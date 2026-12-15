@@ -443,17 +443,18 @@ namespace tgfx {
             return graphics_host_;
         }
 
-        // Return the built-in fullscreen-quad vertex shader, lazily creating it
-        // and the FSQ VBO/IBO on first access. Exposed for passes that provide
-        // their own fragment shader but use RenderContext2's canonical fullscreen
-        // quad vertex stream.
+        // Pipeline preparation needs the actual context-owned VS, but no buffers.
         ShaderHandle fsq_vertex_shader();
+        static VertexLayoutDesc fullscreen_quad_vertex_layout_desc();
+        CompareOp depth_func() const { return depth_stencil_.depth_compare; }
+        const BlendState& blend_state() const { return blend_; }
 
     private:
         // Shared body for draw_immediate_lines / draw_immediate_triangles.
         void draw_immediate_generic(const float* data, uint32_t vertex_count, PrimitiveTopology topo);
 
         void ensure_fsq_resources(termin::ShaderArtifactLoadStatus* status = nullptr);
+        void ensure_fsq_shader(termin::ShaderArtifactLoadStatus* status);
         // Returns false when the backend cannot create the requested pipeline.
         // Callers must not issue a draw in that case: an old bound pipeline may
         // still be active on the command list.

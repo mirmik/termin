@@ -7,6 +7,7 @@
 // VMA: forward-declare opaque handle (full header only needed in .cpp)
 VK_DEFINE_HANDLE(VmaAllocator)
 VK_DEFINE_HANDLE(VmaAllocation)
+struct VmaAllocationInfo;
 
 #include <array>
 #include <atomic>
@@ -492,7 +493,9 @@ namespace tgfx {
         std::unique_ptr<ITcUploadQueue> uploads_;
         uint64_t upload_image_bytes_ = 0;
         uint64_t upload_buffer_bytes_ = 0;
-        BufferHandle create_upload_buffer(const BufferDesc& desc) override;
+        static VkResult allocate_buffer(VmaAllocator allocator, VkBufferResource& resource, VmaAllocationInfo& info);
+        void create_upload_buffers(const BufferDesc& vertices, const BufferDesc& indices,
+                                   TcMeshBufferCache::Buffers& out) override;
         void discard_upload_buffer(BufferHandle buffer) override;
         void destroy_buffer_now(BufferHandle buffer);
         TextureHandle create_texture_impl(const TextureDesc& desc, bool initialize_layout);
@@ -791,8 +794,9 @@ namespace tgfx {
         bool ensure_tc_shader(const tc_shader* shader,
                               ShaderHandle* out_vs,
                               ShaderHandle* out_fs,
-                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
-            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved = nullptr,
+                              const PreparedShader* prepared = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(TcShaderKey key) override {
             tc_shader_cache_.invalidate(*this, key);

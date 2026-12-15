@@ -61,7 +61,14 @@ namespace tgfx {
         virtual void discard_upload_image(TextureHandle image) { destroy(image); }
         // Only unpublished buffers owned by completed or abandoned upload
         // packets may bypass the normal frame retirement path.
-        virtual BufferHandle create_upload_buffer(const BufferDesc& desc) { return create_buffer(desc); }
+        // The transfer owns each handle as soon as it is assigned, even if
+        // creating the other buffer fails or throws.
+        virtual void create_upload_buffers(const BufferDesc& vertices, const BufferDesc& indices,
+                                           std::pair<BufferHandle, BufferHandle>& out) {
+            out.first = create_buffer(vertices);
+            if (out.first)
+                out.second = create_buffer(indices);
+        }
         virtual void discard_upload_buffer(BufferHandle buffer) { destroy(buffer); }
 
         struct LifetimeToken {};
@@ -503,7 +510,8 @@ namespace tgfx {
         virtual bool ensure_tc_shader(const tc_shader* /*shader*/,
                                       ShaderHandle* /*out_vs*/,
                                       ShaderHandle* /*out_fs*/,
-                                      std::shared_ptr<const tc_shader>* /*resolved*/ = nullptr) {
+                                      std::shared_ptr<const tc_shader>* /*resolved*/ = nullptr,
+                                      const PreparedShader* /*prepared*/ = nullptr) {
             return false;
         }
         // Device-side invalidation. Registry hooks enqueue a retirement,

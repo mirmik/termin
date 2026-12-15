@@ -19,6 +19,10 @@ namespace termin {
         std::string_view resolve_to{};
         std::optional<tgfx::CompareOp> depth_override{};
         bool clear_depth = false;
+        // Standalone passes open their own render scope and never participate
+        // in a later color resolve. Shadow maps have no frame-graph color FBO.
+        enum class Scope { Shared, Standalone, DepthOnly };
+        Scope scope = Scope::Shared;
     };
 
     class RENDER_CORE_API RasterScopeProvider {
@@ -35,5 +39,6 @@ namespace termin {
     using RasterTargets = std::unordered_map<const tc_pass*, tgfx::PipelineCacheKeyState>;
 
     // Standard schedule, with no debugging barriers or capture boundaries.
-    RENDER_CORE_API RasterTargets plan_raster_targets(const RenderPipeline& pipeline, tgfx::PixelFormat output);
+    RENDER_CORE_API RasterTargets plan_raster_targets(const RenderPipeline& pipeline, tgfx::PixelFormat output,
+                                                     tgfx::CompareOp initial_depth = tgfx::CompareOp::Less);
 } // namespace termin

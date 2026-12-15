@@ -48,8 +48,9 @@ namespace {
         bool ensure_tc_shader(const tc_shader* source,
                               tgfx::ShaderHandle* vs,
                               tgfx::ShaderHandle* fs,
-                              std::shared_ptr<const tc_shader>* resolved) override {
-            return shader_cache.ensure(*this, retirements, source, vs, fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader* prepared) override {
+            return shader_cache.ensure(*this, retirements, source, vs, fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(tgfx::TcShaderKey key) override {
             retired_shaders.push_back(key);
@@ -1126,6 +1127,71 @@ TEST_CASE("Shader device cache keeps both stages and reflection across equivalen
     current = {};
     device.retirements.collect(device);
     CHECK_EQ(device.destroyed_shaders.size(), 4u);
+}
+
+TEST_CASE("Prepared stages carry reflection into the matching device cache without a second artifact read") {
+    FakeRenderDevice device;
+    int reads = 0;
+    termin::ShaderArtifactResolver settings("memory", {}, {}, false, false,
+        [&](std::string_view path, std::vector<uint8_t>& out) {
+            ++reads;
+            if (path.ends_with(".layout.json")) {
+                constexpr std::string_view layout =
+                    R"({"resources":[{"name":"from_worker","kind":"constant_buffer","set":0,"binding":0,"stage_mask":1,"size":16}]})";
+                out.assign(layout.begin(), layout.end());
+                return true;
+            }
+            if (!path.ends_with(".spv")) return false;
+            out = {1, 2, 3, 4};
+            return true;
+        });
+    device.configure_shader_artifacts(settings);
+    termin::TcShaderCreateInfo info;
+    info.uuid = "prepared-device-program";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    info.sources.vertex = "vertex A";
+    info.sources.fragment = "fragment A";
+    auto owner = termin::TcShader::from_sources(info);
+    auto source = owner.read();
+    REQUIRE(source);
+    const auto target = tgfx::ShaderPreparationTarget::capture(device);
+    // Test the handoff on the owner. Applications with a read callback need
+    // not allow running their callback on a loader thread.
+    auto program = tgfx::prepare_shader_artifacts(settings, target, source.get());
+    REQUIRE(program);
+    const int prepared_reads = reads;
+    CHECK(prepared_reads > 0);
+    CHECK_EQ(device.shader_count, 0u);
+    CHECK_FALSE(tc_shader_has_resource_layout(source.get()));
+    termin::Tgfx2ShaderView view;
+    FakeRenderDevice other;
+    other.configure_shader_artifacts(settings);
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &other, &view, program.get()));
+    CHECK_EQ(other.shader_count, 0u);
+    device.fail_fragment = true;
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &view, program.get()));
+    CHECK_FALSE(view.resolved_shader);
+    REQUIRE_EQ(device.destroyed_shaders.size(), 1u);
+    device.fail_fragment = false;
+    REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &view, program.get()));
+    CHECK(tc_shader_has_contract(view.resolved_shader.get()));
+    CHECK(tc_shader_find_resource_binding(view.resolved_shader.get(), "from_worker") != nullptr);
+    termin::Tgfx2ShaderView hit;
+    REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &hit));
+    CHECK(hit.resolved_shader == view.resolved_shader);
+    CHECK_EQ(device.shader_count, 3u);
+    REQUIRE(owner.set_sources("vertex B", "fragment B"));
+    auto changed = owner.read();
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(changed.get(), &device, &hit, program.get()));
+    device.configure_shader_artifacts(settings);
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &hit, program.get()));
+    CHECK_EQ(reads, prepared_reads);
+    CHECK_EQ(device.shader_count, 3u);
+    source = {};
+    view = {};
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 3u); // Keeping program alive cannot pin the registry version.
 }
 
 TEST_CASE("Shader device cache retains old frames through failed and successful reload and slot reuse") {

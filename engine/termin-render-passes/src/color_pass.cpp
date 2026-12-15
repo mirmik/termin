@@ -463,9 +463,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             std::unordered_multimap<uint32_t, MeshInput> static_inputs{};
 
             void add_pipeline(const TcShader& shader, const ColorState& state, const MeshInput& mesh) {
-                const auto version = shader.read();
-                if (!version || !tc_shader_is_executable(version.get()))
-                    return;
                 tgfx::PipelineCacheLookupKey key;
                 static_cast<tgfx::PipelineCacheKeyState&>(key) = selection->target;
                 key.depth_stencil.depth_test = state.depth.depth_test;
@@ -477,12 +474,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 // compact semantic view used by encode_render_item_mesh_draw.
                 key.vertex_layouts = std::span(&mesh.layout, 1);
                 key.vertex_layouts_hash = tgfx::hash_vertex_layout_descs(&mesh.layout, 1);
-                for (const auto& usage : selection->usages)
-                    if (tc_shader_handle_eq(usage.shader.handle, shader.handle) &&
-                        tgfx::PipelineCacheKeyEqual{}(usage.state, key))
-                        return;
-                selection->usages.push_back({TcShader::snapshot(version.get()), tgfx::PipelineCacheKey(key),
-                                             ScenePipelineUsage::Input::MaterialMesh});
+                selection->add(shader, key, ScenePipelineUsage::Input::MaterialMesh);
             }
         };
 

@@ -20,6 +20,13 @@ from cold_relay_menu import MENU, MISSION, MenuProbe
 class FrameProbe(MenuProbe):
     sample = None
 
+    def launch(self, menu, world):
+        request = super().launch(menu, world)
+        if self.join_preload:
+            # Keep the real Enter and its timestamp, but require a complete preload.
+            assert world.preload_scene(MISSION) and world.scene_load_status.id == request
+        return request
+
     def frame(self):
         profiler = Profiler.instance()
         profiler.begin_frame()
@@ -108,7 +115,8 @@ class FrameProbe(MenuProbe):
             if self.retry_upload:
                 self.wait_in_menu(world, first)
                 status = world.scene_load_status
-                assert status.state == SceneLoadState.FAILED and "texture publication" in status.error
+                kind = "mesh" if os.environ.get("PROBE_MESH_UPLOADS") == "reject" else "texture"
+                assert status.state == SceneLoadState.FAILED and f"{kind} publication" in status.error
                 assert len(self._engine.runtime_scenes()) == 1 and menu._destination is None
                 print("RETRY after", status.error, flush=True)
                 assert self.launch(menu, world) > status.id
@@ -178,19 +186,23 @@ def main():
     mode.add_argument("--cycles", type=int, default=0, help="Additional menu/mission round trips with VMA samples")
     mode.add_argument("--menu-stall", type=float, help="Seconds to pause before frame 55")
     policy = parser.add_mutually_exclusive_group()
+    parser.add_argument("--join-preload", action="store_true", help="Request a full preload on the pending transition")
     policy.add_argument("--preload", action="store_true")
     policy.add_argument("--cancel-upload", action="store_true", help="Requires PROBE_UPLOADS=observe")
-    policy.add_argument("--retry-upload", action="store_true", help="Requires PROBE_UPLOADS=reject")
+    policy.add_argument("--retry-upload", action="store_true", help="Reject the first texture or mesh publication")
     policy.add_argument("--snow-only", action="store_true", help="Prepare just the two snow materials on first entry")
     policy.add_argument("--skip-resources", action="store_true", help="Skip automatic preparation on first entry")
     args = parser.parse_args()
     if args.fixed_step and not args.capture:
         parser.error("--fixed-step is only for --capture, not timing runs")
+    if args.join_preload and (args.preload or args.skip_resources or args.snow_only):
+        parser.error("--join-preload requires a standard transition without an earlier preload")
     sync_stdlib(args.project)
     game = FrameProbe(args.project, MENU, width=960, height=540, fullscreen=False)
     assert game._background_scene_loading
     game.cycles = 1 if args.repeat else args.cycles
     game.preload = args.preload
+    game.join_preload = args.join_preload
     game.cancel_upload = args.cancel_upload
     game.retry_upload = args.retry_upload
     game.capture = args.capture

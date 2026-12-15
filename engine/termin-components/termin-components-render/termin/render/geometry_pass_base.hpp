@@ -23,6 +23,7 @@
 #include <termin/render/render_item_submission.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/resource_spec.hpp>
+#include <termin/render/raster_plan.hpp>
 #include <termin/render/scene_shader_usage_provider.hpp>
 
 extern "C" {
@@ -79,6 +80,8 @@ namespace termin {
         void destroy() override;
 
     protected:
+        void collect_geometry_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                     ScenePipelineSelection* selection, ScenePipelineUsage::Input input) const;
         virtual LinearColor clear_color() const = 0;
 
         // Drawable/material routing label requested by this pass. It is mandatory

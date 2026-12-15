@@ -1,5 +1,7 @@
 #include "scene_shader_preparation.hpp"
 #include "rendering_manager_utils.hpp"
+#include "scene_light_collector.hpp"
+#include <tgfx2/render_context.hpp>
 #include <chrono>
 #include <core/tc_scene_render_mount.h>
 #include <tcbase/profiler_scope.hpp>
@@ -26,12 +28,16 @@ namespace termin::engine_detail {
 
     namespace {
 
-        void compile_programs(const std::vector<TcShaderRead>& versions, const ShaderArtifactResolver& settings,
-                              tgfx::BackendType backend, tgfx::ShaderArtifactTarget target, std::stop_token stop) {
+        PreparedPrograms compile_programs(const std::vector<TcShaderRead>& versions,
+                                          const ShaderArtifactResolver& settings,
+                                          const tgfx::ShaderPreparationTarget& target,
+                                          bool keep_stages, std::stop_token stop) {
             // External compilers are CPU and memory intensive. Keep one core
             // available to the menu and cap the number of child processes.
             const auto cores = std::thread::hardware_concurrency();
             const auto count = std::min<size_t>({versions.size(), 4, cores > 1 ? cores - 1 : 1});
+            // Each worker writes only its own slot. Build the lookup table after all joins.
+            std::vector<std::shared_ptr<const tgfx::PreparedShader>> results(keep_stages ? versions.size() : 0);
             std::atomic<size_t> next{0};
             std::stop_source cancel;
             std::stop_callback on_stop(stop, [&] { cancel.request_stop(); });
@@ -43,10 +49,12 @@ namespace termin::engine_detail {
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= versions.size()) return;
                     const auto& shader = versions[index];
-                    if (!tgfx::prepare_shader_artifacts(resolver, backend, target, shader.get(), cancel.get_token())) {
+                    auto program = tgfx::prepare_shader_artifacts(resolver, target, shader.get(), cancel.get_token());
+                    if (!program) {
                         if (!cancel.request_stop()) return;
                         throw std::runtime_error(std::string("Cannot prepare shader ") + shader->uuid);
                     }
+                    if (keep_stages) results[index] = std::move(program);
                 }
             };
             // All joins are on the scene worker. Futures also join on unwind.
@@ -55,6 +63,15 @@ namespace termin::engine_detail {
                 workers.push_back(std::async(std::launch::async, run));
             run();
             for (auto& worker : workers) worker.get();
+            PreparedPrograms programs;
+            if (!stop.stop_requested()) {
+                for (size_t i = 0; i < results.size(); ++i) {
+                    const auto& source = versions[i];
+                    const tgfx::TcShaderKey key{source->pool_index, source->pool_generation, source->version};
+                    programs.emplace(key, std::move(results[i]));
+                }
+            }
+            return programs;
         }
     }
 
@@ -67,8 +84,9 @@ namespace termin::engine_detail {
         return &usages_;
     }
 
-    bool ScenePipelinePreparation::advance(tgfx::IRenderDevice* device, tgfx::PipelineCache* cache) {
+    bool ScenePipelinePreparation::advance(tgfx::RenderContext2* context, tgfx::PipelineCache* cache) {
         if (usages_.empty()) return true;
+        auto* device = context ? &context->device() : nullptr;
         const tc::ProfilerScope scope("Scene pipeline preparation", tc_profiler_enabled());
         if (!cache || !device || lifetime_.expired() || device != device_ ||
             device->shader_artifact_revision() != artifact_revision_)
@@ -81,8 +99,12 @@ namespace termin::engine_detail {
             const tc::ProfilerScope resolve("Scene pipeline resolution", tc_profiler_enabled());
             std::vector<tgfx::PipelineCacheKey> keys;
             keys.reserve(usages_.size());
-            for (const auto& usage : usages_)
-                keys.push_back(usage.resolve(*device));
+            for (const auto& usage : usages_) {
+                const auto& shader = usage.shader;
+                const auto it = programs_.find({shader.handle.index, shader.handle.generation, shader.version()});
+                keys.push_back(usage.resolve(*context, it == programs_.end() ? nullptr : it->second.get()));
+            }
+            programs_.clear(); // The device cache now owns the handles and reflection.
             batch_ = cache->prepare(std::move(keys));
         }
         const auto status = cache->advance(*batch_);
@@ -110,8 +132,17 @@ namespace termin::engine_detail {
             if (!config.enabled || !config.name || !*config.name) continue;
             Target target{config.pipeline_uuid ? config.pipeline_uuid : "",
                           config.pipeline_name ? config.pipeline_name : "", target_color(config)};
-            if (std::find(result.begin(), result.end(), target) == result.end())
+            // A pipeline shared by several cameras needs the union of their layers.
+            const auto mask = config.layer_mask ? config.layer_mask : UINT64_MAX;
+            auto same = std::find_if(result.begin(), result.end(), [&](const Target& t) {
+                return t.uuid == target.uuid && t.name == target.name && t.output == target.output;
+            });
+            if (same == result.end()) {
+                target.layer_mask = mask;
                 result.push_back(std::move(target));
+            } else {
+                same->layer_mask |= mask;
+            }
         }
         for (size_t i = 0; i < mount->pipeline_template_count; ++i) {
             const auto source = mount->pipeline_templates[i];
@@ -147,6 +178,15 @@ namespace termin::engine_detail {
             selection.device = device;
             selection.lifetime = device->lifetime_token();
             selection.targets = targets(scene);
+            if (plans && !selection.targets.empty()) {
+                for (const auto& light : rendering_manager_detail::collect_lights(scene)) {
+                    if (light.type != LightType::Directional || !light.shadows.enabled) continue;
+                    const auto slope = static_cast<float>(light.shadows.normal_bias);
+                    if (std::find(selection.shadow_slopes.begin(), selection.shadow_slopes.end(), slope) ==
+                        selection.shadow_slopes.end())
+                        selection.shadow_slopes.push_back(slope);
+                }
+            }
         } else if (selection.targets != targets(scene)) {
             throw std::runtime_error("render targets changed during shader selection");
         }
@@ -157,8 +197,14 @@ namespace termin::engine_detail {
         }
         auto& selected = selection.selected;
         auto& versions = selection.versions;
-        auto collect = [&](const RenderPipeline& pipeline, tgfx::PixelFormat output) {
-            auto usages = collect_render_usages_for_pipeline(scene, pipeline, output, plans);
+        auto collect = [&](const RenderPipeline& pipeline, const Target& item) {
+            ScenePipelineInputs inputs{item.layer_mask, selection.shadow_slopes};
+            if (plans) {
+                auto* ctx = manager.render_engine()->tgfx2_ctx();
+                inputs.depth_compare = ctx->depth_func();
+                inputs.blend = ctx->blend_state();
+            }
+            auto usages = collect_render_usages_for_pipeline(scene, pipeline, item.output, plans, inputs);
             if (!compile) return;
             for (const auto& usage : usages) {
                 auto shader = usage.read();
@@ -189,7 +235,7 @@ namespace termin::engine_detail {
                 if (pipeline.is_valid() && Clock::now() >= deadline) return false;
             }
             if (pipeline.is_valid()) {
-                collect(pipeline, item.output);
+                collect(pipeline, item);
                 pipeline.destroy();
             }
             ++selection.next;
@@ -200,14 +246,18 @@ namespace termin::engine_detail {
         // The worker has no access to the scene, passes or device. A copy of
         // the resolver keeps the menu's compile mutex independent of this job.
         for (const auto& shader : versions) ready_.erase(shader->uuid);
-        auto publish = [this, selected = std::move(selected)] {
+        auto publish = [this, &pipelines, selected = std::move(selected)](PreparedPrograms programs) {
+            pipelines.accept(std::move(programs));
             for (const auto& [uuid, program] : selected) ready_.insert_or_assign(uuid, program);
         };
-        work = [versions = std::move(versions), resolver, target, backend = device->backend_type(),
-                publish = std::move(publish)](std::stop_token stop) -> EngineCore::ScenePublication {
-            compile_programs(versions, resolver, backend, target, stop);
+        work = [versions = std::move(versions), resolver, publish = std::move(publish),
+                target = tgfx::ShaderPreparationTarget::capture(*device), keep = plans && !plans->empty()]
+               (std::stop_token stop) mutable -> EngineCore::ScenePublication {
+            auto programs = compile_programs(versions, resolver, target, keep, stop);
             if (stop.stop_requested()) return {};
-            return publish;
+            return [publish = std::move(publish), programs = std::move(programs)]() mutable {
+                publish(std::move(programs));
+            };
         };
         return true;
     }

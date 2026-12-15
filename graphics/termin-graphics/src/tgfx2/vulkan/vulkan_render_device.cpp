@@ -739,6 +739,7 @@ namespace tgfx {
         VmaVulkanFunctions functions{};
         functions.vkGetInstanceProcAddr = &vkGetInstanceProcAddr;
         functions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
+        functions.vkCreateBuffer = device_ops_.create_buffer;
 
         VmaAllocatorCreateInfo ci{};
 #if defined(__linux__) && !defined(__ANDROID__)

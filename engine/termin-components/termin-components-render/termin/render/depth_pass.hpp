@@ -22,7 +22,7 @@ namespace termin {
         uint64_t render_category_mask = 0xFFFFFFFFFFFFFFFFULL;
     };
 
-    class ENTITY_API DepthPass : public GeometryPassBase {
+    class ENTITY_API DepthPass : public GeometryPassBase, public RasterScopeProvider {
     private:
         float _near_plane = 0.1f;
         float _far_plane = 1000.0f;
@@ -77,6 +77,14 @@ namespace termin {
 
         // tgfx2-native DepthPass entry — requires ctx.ctx2 to be non-null.
         void execute_with_data_tgfx2(ExecuteContext& ctx, const DepthPassExecuteData& data);
+
+        RasterScopePlan raster_scope_plan() const override {
+            return {output_res, 1, {}, {}, false, RasterScopePlan::Scope::Standalone};
+        }
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override {
+            collect_geometry_usages(scene, emit, selection, ScenePipelineUsage::Input::Position);
+        }
 
         void execute(ExecuteContext& ctx) override;
 

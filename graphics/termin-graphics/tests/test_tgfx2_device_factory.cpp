@@ -1044,7 +1044,7 @@ TEST_CASE("scene preparation and device stage reads share artifact keys without 
     const auto target = tgfx::ShaderArtifactTarget::Vulkan;
     auto prepare = [&](const tc_shader* shader, std::stop_token stop = {}) {
         const auto resolver = fixture.resolver;
-        return tgfx::prepare_shader_artifacts(resolver, tgfx::BackendType::Vulkan, target, shader, stop);
+        return tgfx::prepare_shader_artifacts(resolver, {tgfx::BackendType::Vulkan, target, 0, {}}, shader, stop);
     };
     std::stop_source cancelled;
     cancelled.request_stop();

@@ -296,7 +296,8 @@ namespace termin {
                !tgfx::is_depth_format(source.format);
     }
 
-    RasterTargets plan_raster_targets(const RenderPipeline& pipeline, tgfx::PixelFormat output) {
+    RasterTargets plan_raster_targets(const RenderPipeline& pipeline, tgfx::PixelFormat output,
+                                      tgfx::CompareOp initial_depth) {
         RasterTargets targets;
         auto* fg = tc_pipeline_get_frame_graph(pipeline.handle());
         if (!fg || tc_frame_graph_get_error(fg) != TC_FG_OK)
@@ -316,8 +317,9 @@ namespace termin {
             return desc;
         };
         std::vector<const tc_pass*> group;
+        const std::array viewport_colors{canonical("RT_COLOR"), canonical("DISPLAY"), canonical("OUTPUT")};
         std::string current;
-        auto depth = tgfx::DepthStencilState{}.depth_compare;
+        auto depth = initial_depth;
         for (size_t i = 0; i < tc_frame_graph_schedule_count(fg); ++i) {
             const auto* pass = tc_frame_graph_schedule_at(fg, i);
             if (!pass || !pass->enabled || pass->passthrough)
@@ -328,6 +330,15 @@ namespace termin {
                 continue;
             }
             const auto plan = provider->raster_scope_plan();
+            if (plan.scope != RasterScopePlan::Scope::Shared)
+                group.clear();
+            if (plan.scope == RasterScopePlan::Scope::DepthOnly) {
+                auto& target = targets[pass];
+                target.color_format_count = 0;
+                target.depth_format = fbo_depth_format;
+                target.depth_stencil.depth_compare = depth;
+                continue;
+            }
             const auto name = canonical(plan.resource);
             const auto* spec = lookup_spec(fg, specs, name);
             // External textures and composed attachments are known only after
@@ -337,7 +348,11 @@ namespace termin {
                 group.clear();
                 continue;
             }
-            const auto color = describe(*spec);
+            auto color = describe(*spec);
+            // In-place writes to the viewport use the caller's attachment.
+            // A downstream alias may carry a different default FBO format.
+            if (std::ranges::find(viewport_colors, name) != viewport_colors.end())
+                color.format = output;
             if (color.format == tgfx::PixelFormat::Undefined || color.array_layers != plan.views) {
                 group.clear();
                 continue;
@@ -368,7 +383,8 @@ namespace termin {
             target.view_count = plan.views;
             target.depth_format = spec->has_depth.value_or(true) ? fbo_depth_format : tgfx::PixelFormat::Undefined;
             target.depth_stencil.depth_compare = depth;
-            group.push_back(pass);
+            if (plan.scope == RasterScopePlan::Scope::Shared)
+                group.push_back(pass);
         }
         return targets;
     }

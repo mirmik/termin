@@ -1,95 +1,24 @@
 #include "guard_main.h"
-#include "texture_test_device.hpp"
+#include "scene_upload_test_device.hpp"
 
 #include <termin/engine/engine_core.hpp>
 #include <termin/engine/scene_resources.hpp>
 #include <termin/render/render_engine.hpp>
 #include <tgfx2/graphics_host.hpp>
-#include <tgfx2/tc_dependency_retirements.hpp>
-#include <tgfx2/tc_upload_queue.hpp>
 
 namespace {
     using namespace termin;
     const SceneKey menu{"menu", SceneRole::Runtime};
     const SceneKey room{"room", SceneRole::Runtime};
 
-    struct DelayedDevice final : TextureTestDevice, tgfx::ITcUploadQueue {
-        tgfx::TcTextureCache cache;
-        tgfx::TcDependencyRetirements retirements;
-        // Tiny slots let a small test image exercise multiple packets.
-        tgfx::TcTextureUploadBatch first{*this, 64, 4, 4}, second{*this, 64, 4, 4};
-        tgfx::TcUploadStats counters;
-        std::vector<size_t> limits;
-        std::vector<Clock::time_point> deadlines;
-        bool enabled = true, signal = false, reject = false, lost = false;
-        int publications = 0, polls = 0, presents = 0, waits = 0;
-
-        ~DelayedDevice() override { cache.clear(*this); }
-        ITcUploadQueue* upload_queue() override { return enabled ? this : nullptr; }
-        void wait_idle() override { ++waits; }
-        void present() override { ++presents; }
-
-        tgfx::TcTextureTransfer begin(const tc_texture* source) override {
-            return cache.begin_upload(*this, source);
-        }
-        tgfx::TcMeshTransfer begin(const tc_mesh*) override {
-            throw std::logic_error("unexpected mesh in texture preparation");
-        }
-        tgfx::TcMeshBufferCache::Buffers publish(tgfx::TcMeshTransfer&) override {
-            throw std::logic_error("unexpected mesh publication");
-        }
-        Result submit(std::span<tgfx::TcTextureTransfer> transfers, std::span<tgfx::TcMeshTransfer> meshes,
-                      size_t limit, Clock::time_point deadline) override {
-            CHECK(meshes.empty());
-            CHECK(deadline != Clock::time_point::max());
-            CHECK(limit <= 32);
-            if (reject) return Result::Failed;
-            if (counters.in_flight == 2) return Result::Busy;
-            limits.push_back(limit);
-            deadlines.push_back(deadline);
-            auto& batch = counters.in_flight ? second : first;
-            for (auto& transfer : transfers) {
-                while (transfer.status() == tgfx::TcTextureTransferStatus::Recording && batch.count() < limit) {
-                    const auto result = batch.append(transfer);
-                    if (result == tgfx::TcTextureUploadBatch::Result::Failed) return Result::Failed;
-                    if (result == tgfx::TcTextureUploadBatch::Result::Full) break;
-                }
-                if (transfer.status() == tgfx::TcTextureTransferStatus::Recording) break;
-            }
-            if (!batch.count()) return Result::Idle;
-            ++counters.submissions;
-            ++counters.in_flight;
-            counters.copies += batch.count();
-            return Result::Submitted;
-        }
-        void poll() override {
-            ++polls;
-            if (lost) throw std::runtime_error("controlled device failure");
-            if (signal && counters.in_flight) {
-                first.finish(true);
-                second.finish(true);
-                counters.in_flight = 0;
-            }
-        }
-        tgfx::TextureHandle publish(tgfx::TcTextureTransfer& transfer) override {
-            ++publications;
-            return cache.publish(retirements, transfer);
-        }
-        tgfx::TcUploadStats stats() const override { return counters; }
-    };
-
-    struct TextureRegistry {
-        TextureRegistry() { tc_texture_init(); }
-        ~TextureRegistry() { tc_texture_shutdown(); }
-    };
-
     struct Transition {
-        TextureRegistry registry;
+        UploadRegistries registry;
         TcTexture image = TcTexture::adopt(tc_texture_create(nullptr));
+        TcMesh mesh;
         std::vector<TcTexture> extra_images;
         std::unique_ptr<tgfx::GraphicsHost> host = tgfx::GraphicsHost::adopt_isolated_device(
-            std::make_unique<DelayedDevice>());
-        DelayedDevice& device = static_cast<DelayedDevice&>(host->device());
+            std::make_unique<DelayedUploadDevice>());
+        DelayedUploadDevice& device = static_cast<DelayedUploadDevice&>(host->device());
         RenderEngine renderer;
         EngineCore engine;
         WorldContext world;
@@ -109,6 +38,7 @@ namespace {
                 [&](tc_scene_handle scene, ResourceSet& roots) -> EngineCore::SceneResourceWork {
                     if (!tc_scene_handle_eq(scene, first)) {
                         roots.add(image);
+                        if (!tc_mesh_handle_is_invalid(mesh.handle)) roots.add(mesh);
                         for (const auto& extra : extra_images) roots.add(extra);
                     }
                     return {};
@@ -233,21 +163,185 @@ TEST_CASE("A completed preload remains inactive and is reused on the next tick")
     CHECK_EQ(run.device.created_descriptions.size(), 1u);
 }
 
+TEST_CASE("A mesh preload shares the texture budget, stays inactive and reuses section-only edits") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    auto& device = run.device;
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.engine.tick(0);
+    REQUIRE_EQ(device.counters.in_flight, 2u);
+    REQUIRE_EQ(device.limits.size(), 2u);
+    CHECK_EQ(device.limits[0], 29u); // One image and two buffer allocations.
+    CHECK_EQ(device.limits[1], 24u); // One strip and four ranges in the first slot.
+    CHECK(device.deadlines[0] == device.deadlines[1]);
+    CHECK_EQ(device.buffers, 2u);
+    CHECK_EQ(device.mesh_publications, 0u);
+    CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+    auto read = run.mesh.read();
+    auto section = read->submeshes[0];
+    section.material_slot = 3;
+    REQUIRE(run.mesh.set_submeshes({section}));
+    auto edited = run.mesh.read();
+    REQUIRE(tc_mesh_prepare_bounds(edited.get(), nullptr, nullptr));
+    device.signal = true;
+    run.engine.tick(0);
+    CHECK_EQ(device.publications, 1);
+    CHECK_EQ(device.mesh_publications, 0u);
+    CHECK_EQ(device.counters.mesh_bytes, test_mesh_bytes);
+    run.engine.tick(0);
+    REQUIRE(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(device.mesh_publications, 1u);
+    auto loaded = run.engine.scene_manager.get_scene(room);
+    CHECK(tc_scene_get_mode(loaded) == TC_SCENE_MODE_INACTIVE);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    REQUIRE(run.world.transition_to(room.identity));
+    run.engine.tick(0);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), loaded));
+    CHECK_EQ(device.counters.submissions, 3u);
+    CHECK_EQ(device.counters.mesh_bytes, test_mesh_bytes);
+    CHECK_EQ(device.buffers, 2u);
+    CHECK_EQ(device.presents, 0);
+    CHECK_EQ(device.waits, 0);
+}
+
+TEST_CASE("A transition joining a preload waits for a new buffer version without resending the image") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    auto& device = run.device;
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.engine.tick(0);
+    REQUIRE_EQ(device.counters.in_flight, 2u);
+    REQUIRE(run.world.transition_to(room.identity));
+    publish_test_mesh(run.mesh);
+    device.signal = true;
+    run.engine.tick(0);
+    run.engine.tick(0);
+    REQUIRE_EQ(device.mesh_publications, 1u);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+    for (int i = 0; i < 4 && run.world.scene_load_status().pending(); ++i)
+        run.engine.tick(0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(device.mesh_publications, 2u);
+    CHECK_EQ(device.buffers, 4u);
+    CHECK_EQ(device.counters.mesh_bytes, 2 * test_mesh_bytes);
+    CHECK_EQ(device.created_descriptions.size(), 1u);
+    CHECK_EQ(device.publications, 1);
+}
+
+TEST_CASE("A direct switch with no background work leaves unstarted geometry for the first draw") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    REQUIRE(run.world.transition_to(room.identity));
+    run.submitted();
+    run.device.signal = true;
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(run.device.buffers, 0u);
+    CHECK_EQ(run.device.counters.mesh_bytes, 0u);
+}
+
+TEST_CASE("A failed mesh publication can be retried without retaining the rejected pair") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    auto& device = run.device;
+    device.reject_mesh = true;
+    device.signal = true;
+    REQUIRE(run.world.preload_scene(room.identity));
+    for (int i = 0; i < 5 && run.world.scene_load_status().pending(); ++i)
+        run.engine.tick(0);
+    REQUIRE(run.world.scene_load_status().state == SceneLoadState::Failed);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+    CHECK_EQ(device.discarded, 2u);
+    CHECK_EQ(device.mesh_publications, 0u);
+    device.reject_mesh = false;
+    REQUIRE(run.world.preload_scene(room.identity));
+    for (int i = 0; i < 5 && run.world.scene_load_status().pending(); ++i)
+        run.engine.tick(0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(device.mesh_publications, 1u);
+    CHECK_EQ(device.buffers, 4u);
+    CHECK_EQ(device.created_descriptions.size(), 1u);
+}
+
+TEST_CASE("Cancellation keeps polling a mesh allocation before the first submission") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    auto& device = run.device;
+    device.counters.allocating = true;
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.engine.tick(0);
+    REQUIRE_EQ(device.buffers, 2u);
+    REQUIRE_EQ(device.counters.in_flight, 0u);
+    REQUIRE(run.engine.end_session());
+    CHECK_EQ(device.discarded, 2u);
+    const int before = device.polls;
+    run.engine.tick(0);
+    run.engine.tick(0);
+    CHECK_EQ(device.polls, before + 2);
+    device.signal = true;
+    run.engine.tick(0);
+    CHECK_FALSE(device.counters.allocating);
+    run.engine.tick(0);
+    CHECK_EQ(device.polls, before + 3);
+    CHECK_EQ(device.counters.submissions, 0u);
+    CHECK_EQ(device.mesh_publications, 0u);
+    CHECK_EQ(device.waits, 0);
+    CHECK_EQ(device.presents, 0);
+}
+
+TEST_CASE("Cancellation and device replacement drain mixed packets without a frame") {
+    for (bool replace : {false, true}) {
+        Transition run;
+        run.start();
+        publish_test_mesh(run.mesh);
+        REQUIRE(run.world.preload_scene(room.identity));
+        run.engine.tick(0);
+        auto& device = run.device;
+        REQUIRE_EQ(device.counters.in_flight, 2u);
+        if (replace) {
+            run.engine.rendering_manager.set_render_engine(nullptr);
+            run.engine.tick(0);
+            CHECK(run.world.scene_load_status().state == SceneLoadState::Failed);
+            CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+        } else {
+            REQUIRE(run.engine.end_session());
+        }
+        CHECK_EQ(device.discarded, 0u);
+        device.signal = true;
+        run.engine.tick(0);
+        CHECK_EQ(device.discarded, 2u);
+        CHECK_EQ(device.mesh_publications, 0u);
+        CHECK_EQ(device.counters.in_flight, 0u);
+        CHECK_EQ(device.waits, 0);
+        CHECK_EQ(device.presents, 0);
+    }
+}
+
 TEST_CASE("Skip, custom selection and a backend without a queue do not schedule automatic GPU work") {
     for (int mode = 0; mode < 3; ++mode) {
         Transition run;
         run.start();
+        publish_test_mesh(run.mesh);
         run.device.enabled = mode != 2;
         auto policy = mode == 0 ? SceneResourcePolicy::skip() : mode == 1 ?
             SceneResourcePolicy::custom([&](tc_scene_handle) {
                 ResourceSet roots;
                 roots.add(run.image);
+                roots.add(run.mesh);
                 return roots;
             }) : SceneResourcePolicy{};
         REQUIRE(run.world.transition_to(room.identity, policy));
         run.engine.tick(0);
         CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
         CHECK(run.device.created_descriptions.empty());
+        CHECK_EQ(run.device.buffers, 0u);
     }
 }
 

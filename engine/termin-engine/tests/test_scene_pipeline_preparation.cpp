@@ -1,5 +1,5 @@
 #include "guard_main.h"
-#include "texture_test_device.hpp"
+#include "scene_upload_test_device.hpp"
 
 #include <core/tc_scene_render_mount.h>
 #include <core/tc_scene_render_state.h>
@@ -22,11 +22,19 @@ namespace {
     using namespace tgfx;
 
     struct DelayedCompiler final : TextureTestDevice, IPipelineCompiler {
+        std::unique_ptr<DelayedUploadDevice> uploads;
+        ITcUploadQueue* upload_queue() override { return uploads.get(); }
+
         std::weak_ptr<PipelineTicket> ticket;
         std::vector<PipelineDesc> work;
         std::vector<PipelineHandle> destroyed;
         bool release = false, reject = false;
         int starts = 0, waits = 0, draws = 0;
+        int prepared_uses = 0;
+
+        BackendType backend_type() const override {
+            return BackendType::Vulkan;
+        }
 
         void wait_idle() override {
             ++waits;
@@ -45,7 +53,9 @@ namespace {
         bool ensure_tc_shader(const tc_shader* source,
                               ShaderHandle* vs,
                               ShaderHandle* fs,
-                              std::shared_ptr<const tc_shader>* resolved) override {
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader* prepared) override {
+            if (prepared) ++prepared_uses;
             *vs = {1};
             *fs = {2};
             *resolved = std::shared_ptr<const tc_shader>(source, [pin = TcShaderRead::retain(source)](auto*) {});
@@ -78,16 +88,18 @@ namespace {
     struct PlannedPass final : CxxFramePass, RasterScopeProvider, SceneShaderUsageProvider {
         TcShader program;
         uint32_t views = 1;
+        RasterScopePlan::Scope scope = RasterScopePlan::Scope::Shared;
+        const char* resource = "color";
         explicit PlannedPass(TcShader program)
             : program(std::move(program)) {
             pass_name_set("Test color");
             tc_pass_set_side_effect(tc_pass_ptr(), true);
         }
         RasterScopePlan raster_scope_plan() const override {
-            return {"color", views};
+            return {resource, views, {}, {}, false, scope};
         }
         std::set<const char*> compute_writes() const override {
-            return {"color"};
+            return {resource};
         }
         void collect_scene_shader_usages(tc_scene_handle, const std::function<void(TcShader)>& emit) const override {
             emit(program);
@@ -146,7 +158,7 @@ namespace {
         tc_pipeline_handle planned = TC_PIPELINE_HANDLE_INVALID;
         tc_scene_handle candidate = TC_SCENE_HANDLE_INVALID;
 
-        void start() {
+        void start(EngineCore::SceneResourcePlanner planner = {}) {
             TcShaderCreateInfo info{};
             info.sources.name = info.uuid = "transition-planner";
             info.sources.vertex = "void main() {}";
@@ -183,7 +195,7 @@ namespace {
                     tc_scene_add_render_target_config(scene, &config);
                     tc_render_target_config_free(&config);
                 },
-                EngineCore::SceneLoadExecution::Inline));
+                EngineCore::SceneLoadExecution::Inline, {}, nullptr, std::move(planner)));
             REQUIRE(world.transition_to(menu.identity));
             engine.tick(0);
             REQUIRE(tc_scene_handle_eq(first, world.primary_scene()));
@@ -229,6 +241,52 @@ TEST_CASE("Raster plans preserve formats, attachment presence, sample count and 
             CHECK(plan_raster_targets(pipeline, PixelFormat::Undefined).empty());
             pipeline.destroy();
         }
+    }
+}
+
+TEST_CASE("A standalone raster pass does not inherit a later resolve or the default viewport format") {
+    RenderPipeline pipeline("standalone");
+    auto* pass = new PlannedPass({});
+    pass->scope = RasterScopePlan::Scope::Standalone;
+    pipeline.add_pass(pass->tc_pass_ptr());
+    pipeline.add_pass((new Resolve(1))->tc_pass_ptr());
+    ResourceSpec source("color", "fbo");
+    source.format = "rgba16f";
+    source.samples = 4;
+    pipeline.add_spec(source);
+    source.resource = "resolved";
+    source.samples = 1;
+    pipeline.add_spec(source);
+    auto targets = plan_raster_targets(pipeline, PixelFormat::RGBA8_UNorm, CompareOp::LessEqual);
+    REQUIRE(targets.contains(pass->tc_pass_ptr()));
+    const auto& color = targets.at(pass->tc_pass_ptr());
+    CHECK_EQ(color.color_resolve_mask, 0u);
+    CHECK_EQ(color.sample_count, 4u);
+    CHECK(color.depth_stencil.depth_compare == CompareOp::LessEqual);
+    CHECK(color.color_formats[0] == PixelFormat::RGBA16F);
+    pipeline.destroy();
+}
+
+TEST_CASE("Raster plans distinguish the viewport from a depth-only shadow map") {
+    for (bool shadow : {false, true}) {
+        RenderPipeline pipeline("output");
+        auto* pass = new PlannedPass({});
+        pass->scope = shadow ? RasterScopePlan::Scope::DepthOnly : RasterScopePlan::Scope::Standalone;
+        pass->resource = shadow ? "shadow" : "RT_COLOR";
+        pipeline.add_pass(pass->tc_pass_ptr());
+        if (!shadow) {
+            ResourceSpec source("RT_COLOR", "fbo");
+            source.format = "rgba8";
+            source.has_depth = false;
+            pipeline.add_spec(source);
+        }
+        auto targets = plan_raster_targets(pipeline, PixelFormat::RGBA16F);
+        REQUIRE(targets.contains(pass->tc_pass_ptr()));
+        const auto& key = targets.at(pass->tc_pass_ptr());
+        CHECK_EQ(key.color_format_count, shadow ? 0u : 1u);
+        CHECK(key.depth_format == (shadow ? PixelFormat::D32F : PixelFormat::Undefined));
+        if (!shadow) CHECK(key.color_formats[0] == PixelFormat::RGBA16F);
+        pipeline.destroy();
     }
 }
 
@@ -340,6 +398,69 @@ TEST_CASE("Only automatic preparation packs lighting and scans mesh bounds witho
         CHECK(tc_mesh_bounds_prepared(mesh.get()) == (mode == 0));
     }
     tc_mesh_shutdown();
+}
+
+TEST_CASE("A direct switch finishes just the mesh in flight when the pipeline becomes ready") {
+    UploadRegistries registry;
+    TcMesh a, b;
+    publish_test_mesh(a);
+    publish_test_mesh(b);
+    PipelineTransition run;
+    run.device.uploads = std::make_unique<DelayedUploadDevice>();
+    auto& queue = *run.device.uploads;
+    run.start([&](tc_scene_handle scene, ResourceSet& roots) -> EngineCore::SceneResourceWork {
+        if (!tc_scene_handle_eq(scene, run.first)) {
+            roots.add(a);
+            roots.add(b);
+        }
+        return {};
+    });
+    REQUIRE(run.world.transition_to(run.room.identity));
+    run.submitted();
+    REQUIRE_EQ(queue.counters.in_flight, 2u);
+    REQUIRE_EQ(queue.buffers, 2u);
+    run.device.release = true;
+    run.engine.tick(0);
+    CHECK(tc_scene_handle_eq(run.first, run.world.primary_scene()));
+    CHECK_EQ(queue.mesh_publications, 0u);
+    queue.signal = true;
+    for (int i = 0; i < 4 && run.world.scene_load_status().pending(); ++i)
+        run.engine.tick(0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(queue.mesh_publications, 1u);
+    CHECK_EQ(queue.buffers, 2u);
+    CHECK_EQ(queue.counters.mesh_bytes, test_mesh_bytes);
+    CHECK_EQ(run.device.waits, 0);
+    CHECK_EQ(run.device.draws, 0);
+}
+
+TEST_CASE("Scene compilation supplies prepared stages to every matching usage and respects host callbacks") {
+    for (bool callback : {false, true}) {
+        PipelineTransition run;
+        run.start();
+        ShaderArtifactResolver::ReadCallback read;
+        if (callback) read = [](std::string_view, std::vector<uint8_t>&) { return false; };
+        // Optional GLSL stages need no external compiler or writable artifact directory.
+        run.device.configure_shader_artifacts(ShaderArtifactResolver({}, {}, {}, true, false, std::move(read)));
+        REQUIRE(run.world.preload_scene(run.room.identity));
+        // Even with an inline scene provider, shader preparation runs on the resource worker.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!run.device.starts && run.world.scene_load_status().pending() &&
+               std::chrono::steady_clock::now() < deadline) {
+            run.engine.tick(0);
+            std::this_thread::yield();
+        }
+        run.submitted();
+        CHECK_EQ(run.device.prepared_uses, callback ? 0 : 2);
+        run.device.release = true;
+        run.engine.tick(0);
+        CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+        REQUIRE(run.world.transition_to(run.room.identity));
+        run.engine.tick(0);
+        CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+        CHECK_EQ(run.device.prepared_uses, callback ? 0 : 2);
+        CHECK_EQ(run.device.starts, 1);
+    }
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {

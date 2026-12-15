@@ -116,6 +116,32 @@ namespace termin {
     // tgfx2 path
     // ----------------------------------------------------------------------------
 
+    static constexpr auto bloom_format = tgfx::PixelFormat::RGBA16F;
+
+    void BloomPass::collect_scene_shader_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit) const {
+        collect_scene_render_usages(scene, emit, nullptr);
+    }
+
+    void BloomPass::collect_scene_render_usages(tc_scene_handle, const std::function<void(TcShader)>& emit,
+                                               ScenePipelineSelection* selection) const {
+        auto collect = [&](const char* uuid, bool composite = false) {
+            TcShader shader(tgfx::register_builtin_shader_from_catalog(uuid));
+            if (emit) emit(shader);
+            if (!selection) return;
+            auto target = selection->target;
+            if (!composite) {
+                target.color_formats[0] = bloom_format;
+                target.sample_count = 1;
+            }
+            ScenePipelineSelection{target, selection->usages, selection->inputs}.add_fullscreen(shader);
+        };
+        collect(BLOOM_BRIGHT_SHADER_UUID);
+        collect(BLOOM_DOWNSAMPLE_SHADER_UUID);
+        collect(BLOOM_BLUR_VERTICAL_SHADER_UUID);
+        if (mip_levels > 1) collect(BLOOM_UPSAMPLE_SHADER_UUID);
+        collect(BLOOM_COMPOSITE_SHADER_UUID, true);
+    }
+
     void BloomPass::ensure_tgfx2_shaders() {
         // FS-only TcShaders (vertex_source is NULL; VS comes from ctx2's
         // built-in FSQ). Hash-based dedup keeps compiled VkShaderModules
@@ -202,7 +228,7 @@ namespace termin {
             desc.height = mip_h;
             desc.mip_levels = 1;
             desc.sample_count = 1;
-            desc.format = tgfx::PixelFormat::RGBA16F;
+            desc.format = bloom_format;
             desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::Sampled;
             mip_textures_.push_back(device2_->create_texture(desc));
             // Unity's Gaussian path uses its "up" chain as the horizontal
@@ -215,7 +241,7 @@ namespace termin {
         resolve_desc.height = std::max(1, height >> 1);
         resolve_desc.mip_levels = 1;
         resolve_desc.sample_count = 1;
-        resolve_desc.format = tgfx::PixelFormat::RGBA16F;
+        resolve_desc.format = bloom_format;
         resolve_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::Sampled;
         resolve_texture_ = device2_->create_texture(resolve_desc);
     }
@@ -232,13 +258,7 @@ namespace termin {
 
         ctx.bind_shader(ctx.fsq_vertex_shader(), fs);
 
-        tgfx::VertexLayoutDesc fsq_layout;
-        fsq_layout.stride = 4 * sizeof(float);
-        fsq_layout.attribute_count = 2;
-        fsq_layout.attributes[0] = {0, tgfx::VertexFormat::Float2, 0, tgfx::intern_vertex_semantic("position")};
-        fsq_layout.attributes[1] = {
-            1, tgfx::VertexFormat::Float2, 2 * sizeof(float), tgfx::intern_vertex_semantic("uv")};
-        ctx.set_vertex_layout(fsq_layout);
+        ctx.set_vertex_layout(tgfx::RenderContext2::fullscreen_quad_vertex_layout_desc());
     }
 
     void BloomPass::execute(ExecuteContext& ctx) {

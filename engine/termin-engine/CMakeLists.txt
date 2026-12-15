@@ -71,7 +71,7 @@ set(TERMIN_ENGINE_SOURCES
     src/scene_manager.cpp
     src/scene_resources.cpp
     src/scene_shader_preparation.cpp
-    src/scene_texture_preparation.cpp
+    src/scene_upload_preparation.cpp
     src/resource_preload.cpp
     src/scene_light_collector.cpp
     src/tc_scene_render_ext.cpp
@@ -246,7 +246,7 @@ if(TERMIN_BUILD_TESTS)
     add_executable(termin_engine_runtime_session_test
         tests/test_engine_runtime_session.cpp
         tests/test_scene_loading.cpp
-        tests/test_scene_texture_preparation.cpp
+        tests/test_scene_upload_preparation.cpp
         tests/test_scene_pipeline_preparation.cpp
     )
     target_include_directories(termin_engine_runtime_session_test PRIVATE

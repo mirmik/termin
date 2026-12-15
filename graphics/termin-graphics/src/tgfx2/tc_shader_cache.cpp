@@ -70,18 +70,49 @@ namespace tgfx {
         }
     } // namespace
 
-    bool prepare_shader_artifacts(const termin::ShaderArtifactResolver& resolver, BackendType backend,
-                                  ShaderArtifactTarget target, const tc_shader* source, std::stop_token stop) {
-        if (stop.stop_requested() || !tc_shader_require_executable(source, "prepare_shader_artifacts"))
-            return false;
-        std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(source), tc_shader_free_clone);
-        if (!copy)
-            return false;
+    ShaderPreparationTarget ShaderPreparationTarget::capture(const IRenderDevice& device) {
+        return {device.backend_type(), device.shader_artifact_target(), device.shader_artifact_revision(),
+                device.lifetime_token()};
+    }
+
+    struct PreparedShader {
+        ShaderPreparationTarget destination;
+        TcShaderKey key;
         ShaderDesc vs, fs;
+        std::shared_ptr<const tc_shader> layout;
+
+        bool matches(const IRenderDevice& device, TcShaderKey source) const {
+            return key == source && destination.revision == device.shader_artifact_revision() &&
+                   destination.backend == device.backend_type() && destination.target == device.shader_artifact_target() &&
+                   destination.device.lock() == device.lifetime_token().lock();
+        }
+    };
+
+    std::shared_ptr<const PreparedShader> prepare_shader_artifacts(
+        const termin::ShaderArtifactResolver& resolver, const ShaderPreparationTarget& destination,
+        const tc_shader* source, std::stop_token stop) {
+        if (stop.stop_requested() || !tc_shader_require_executable(source, "prepare_shader_artifacts"))
+            return {};
+        std::shared_ptr<tc_shader> copy(tc_shader_clone(source), tc_shader_free_clone);
+        if (!copy) {
+            tc_log_error("TcShaderCache: cannot clone '%s'", source->uuid);
+            return {};
+        }
+        auto result = std::make_shared<PreparedShader>();
+        result->destination = destination;
+        result->key = {source->pool_index, source->pool_generation, source->version};
         if (source->vertex_source && source->vertex_source[0] &&
-            !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Vertex, vs))
-            return false;
-        return !stop.stop_requested() && prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Fragment, fs);
+            !prepare_stage(resolver, destination.backend, destination.target, copy.get(), ShaderStage::Vertex, result->vs))
+            return {};
+        if (stop.stop_requested() ||
+            !prepare_stage(resolver, destination.backend, destination.target, copy.get(), ShaderStage::Fragment, result->fs))
+            return {};
+        if (tc_shader_has_resource_layout(copy.get()) && !tc_shader_sync_reflected_contract_resources(copy.get())) {
+            tc_log_error("TcShaderCache: cannot synchronize reflected contract for '%s'", source->uuid);
+            return {};
+        }
+        result->layout = std::move(copy);
+        return result;
     }
 
     struct TcShaderCache::Impl {
@@ -97,7 +128,8 @@ namespace tgfx {
                                const tc_shader* source,
                                ShaderHandle* out_vs,
                                ShaderHandle* out_fs,
-                               std::shared_ptr<const tc_shader>* resolved) {
+                               std::shared_ptr<const tc_shader>* resolved,
+                               const PreparedShader* prepared) {
         if (!source || !source->_snapshot || !source->fragment_source || !out_fs) {
             tc_log_error("TcShaderCache: a published shader with a fragment stage and an output handle are required");
             return false;
@@ -107,6 +139,10 @@ namespace tgfx {
         retirements.observe(*source);
         const TcShaderKey key{source->pool_index, source->pool_generation, source->version};
         const uint64_t revision = device.shader_artifact_revision();
+        if (prepared && !prepared->matches(device, key)) {
+            tc_log_error("TcShaderCache: mismatched prepared shader for '%s'", source->uuid);
+            return false;
+        }
         {
             std::lock_guard lock(impl_->mutex);
             auto it = impl_->entries.find(key);
@@ -121,29 +157,20 @@ namespace tgfx {
         Entry candidate;
         candidate.revision = revision;
         try {
-            std::shared_ptr<tc_shader> copy(tc_shader_clone(source), tc_shader_free_clone);
-            if (!copy) {
-                tc_log_error("TcShaderCache: cannot clone '%s'", source->uuid);
-                return false;
+            std::shared_ptr<const PreparedShader> local;
+            if (!prepared) {
+                local = prepare_shader_artifacts(device.shader_artifact_resolver(),
+                                                 ShaderPreparationTarget::capture(device), source);
+                if (!local)
+                    return false;
+                prepared = local.get();
             }
-            const bool has_vs = source->vertex_source && source->vertex_source[0];
-            ShaderDesc vs, fs;
-            const auto& resolver = device.shader_artifact_resolver();
-            const auto target = device.shader_artifact_target();
-            const auto backend = device.backend_type();
-            if ((has_vs && !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Vertex, vs)) ||
-                !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Fragment, fs))
-                return false;
-            if (tc_shader_has_resource_layout(copy.get()) && !tc_shader_sync_reflected_contract_resources(copy.get())) {
-                tc_log_error("TcShaderCache: cannot synchronize reflected contract for '%s'", source->uuid);
-                return false;
-            }
-            candidate.layout = std::move(copy);
-            if (has_vs && !(candidate.vs = device.create_shader(vs))) {
+            candidate.layout = prepared->layout;
+            if (source->vertex_source && source->vertex_source[0] && !(candidate.vs = device.create_shader(prepared->vs))) {
                 tc_log_error("TcShaderCache: vertex shader creation failed for '%s'", source->uuid);
                 return false;
             }
-            if (!(candidate.fs = device.create_shader(fs))) {
+            if (!(candidate.fs = device.create_shader(prepared->fs))) {
                 candidate.destroy(device);
                 tc_log_error("TcShaderCache: fragment shader creation failed for '%s'", source->uuid);
                 return false;

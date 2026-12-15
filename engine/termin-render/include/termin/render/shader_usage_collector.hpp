@@ -17,6 +17,7 @@ namespace termin {
     RENDER_API std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene,
                                                                         const RenderPipeline& pipeline,
                                                                         tgfx::PixelFormat output,
-                                                                        std::vector<ScenePipelineUsage>* plans);
+                                                                        std::vector<ScenePipelineUsage>* plans,
+                                                                        ScenePipelineInputs inputs = {});
 
 } // namespace termin

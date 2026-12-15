@@ -6,22 +6,27 @@
 #include <optional>
 #include <termin/render/render_pipeline.hpp>
 #include <termin/render/scene_shader_usage_provider.hpp>
+#include <tgfx2/tc_shader_cache.hpp>
 
 namespace termin::engine_detail {
 
     // Same UUID/name resolution for planning and the live render target.
     tc_pipeline_handle create_target_pipeline(RenderingManager& manager, const tc_render_target_config& target);
 
+    using PreparedPrograms = std::map<tgfx::TcShaderKey, std::shared_ptr<const tgfx::PreparedShader>>;
+
     class ScenePipelinePreparation {
         tgfx::IRenderDevice* device_ = nullptr;
         std::weak_ptr<const void> lifetime_;
         uint64_t artifact_revision_ = 0;
         std::vector<ScenePipelineUsage> usages_;
+        PreparedPrograms programs_;
         std::optional<tgfx::PipelineBatch> batch_;
 
     public:
         std::vector<ScenePipelineUsage>* select(tgfx::IRenderDevice& device, tgfx::PipelineCache& cache);
-        bool advance(tgfx::IRenderDevice* device, tgfx::PipelineCache* cache);
+        void accept(PreparedPrograms programs) { programs_ = std::move(programs); }
+        bool advance(tgfx::RenderContext2* context, tgfx::PipelineCache* cache);
         bool pending() const { return batch_ && batch_->pending(); }
     };
 
@@ -31,8 +36,9 @@ namespace termin::engine_detail {
             tgfx::PixelFormat output;
             tc_pipeline_template_handle source = tc_pipeline_template_handle_invalid();
             uint32_t version = 0;
+            uint64_t layer_mask = UINT64_MAX;
             bool operator==(const Target& other) const {
-                return uuid == other.uuid && name == other.name && output == other.output &&
+                return uuid == other.uuid && name == other.name && output == other.output && layer_mask == other.layer_mask &&
                        tc_pipeline_template_handle_eq(source, other.source) && version == other.version;
             }
         };
@@ -59,6 +65,7 @@ namespace termin::engine_detail {
             tgfx::IRenderDevice* device = nullptr;
             std::weak_ptr<const void> lifetime;
             std::vector<Target> targets;
+            std::vector<float> shadow_slopes;
             size_t next = 0;
             RenderPipeline pipeline;
             std::map<std::string, Program> selected;

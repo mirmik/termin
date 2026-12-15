@@ -102,10 +102,8 @@ namespace tgfx {
 
     // --- Buffer ---
 
-    BufferHandle VulkanRenderDevice::create_buffer(const BufferDesc& desc) {
-        VkBufferResource res;
-        res.desc = desc;
-
+    VkResult VulkanRenderDevice::allocate_buffer(VmaAllocator allocator, VkBufferResource& res, VmaAllocationInfo& info) {
+        const auto& desc = res.desc;
         VkBufferCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         ci.size = desc.size;
@@ -142,8 +140,14 @@ namespace tgfx {
             alloc_ci.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         }
 
+        return vmaCreateBuffer(allocator, &ci, &alloc_ci, &res.buffer, &res.allocation, &info);
+    }
+
+    BufferHandle VulkanRenderDevice::create_buffer(const BufferDesc& desc) {
+        VkBufferResource res;
+        res.desc = desc;
         VmaAllocationInfo alloc_info{};
-        if (vmaCreateBuffer(allocator_, &ci, &alloc_ci, &res.buffer, &res.allocation, &alloc_info) != VK_SUCCESS) {
+        if (allocate_buffer(allocator_, res, alloc_info) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create Vulkan buffer");
         }
         res.mapped_ptr = alloc_info.pMappedData; // NULL for GPU-only buffers

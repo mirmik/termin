@@ -1801,7 +1801,8 @@ namespace termin {
 
     bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                  tgfx::IRenderDevice* device,
-                                 Tgfx2ShaderView* out_view) {
+                                 Tgfx2ShaderView* out_view,
+                                 const tgfx::PreparedShader* prepared) {
         if (!out_view) {
             tc_log(TC_LOG_ERROR, "tc_shader_resolve_tgfx2: out_view is NULL");
             return false;
@@ -1820,7 +1821,7 @@ namespace termin {
         }
         if (!tc_shader_require_executable(shader, "tc_shader_resolve_tgfx2") ||
             !device->ensure_tc_shader(shader, &resolved.vertex_shader, &resolved.fragment_shader,
-                                      &resolved.resolved_shader)) {
+                                      &resolved.resolved_shader, prepared)) {
             return false;
         }
         if (!resolved.resolved_shader) {

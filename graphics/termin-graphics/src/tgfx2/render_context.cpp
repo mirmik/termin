@@ -56,26 +56,26 @@ namespace tgfx {
             return name.size() == TC_SHADER_RESOURCE_NAME_MAX;
         }
 
-        VertexLayoutDesc fullscreen_quad_vertex_layout_desc() {
-            VertexLayoutDesc layout;
-            layout.stride = 4 * sizeof(float);
-            layout.attribute_count = 2;
-            layout.attributes[0] = {
-                0,
-                VertexFormat::Float2,
-                0,
-                intern_vertex_semantic("position"),
-            };
-            layout.attributes[1] = {
-                1,
-                VertexFormat::Float2,
-                2 * sizeof(float),
-                intern_vertex_semantic("uv"),
-            };
-            return layout;
-        }
-
     } // namespace
+
+    VertexLayoutDesc RenderContext2::fullscreen_quad_vertex_layout_desc() {
+        VertexLayoutDesc layout;
+        layout.stride = 4 * sizeof(float);
+        layout.attribute_count = 2;
+        layout.attributes[0] = {
+            0,
+            VertexFormat::Float2,
+            0,
+            intern_vertex_semantic("position"),
+        };
+        layout.attributes[1] = {
+            1,
+            VertexFormat::Float2,
+            2 * sizeof(float),
+            intern_vertex_semantic("uv"),
+        };
+        return layout;
+    }
 
     // ============================================================================
     // Fullscreen quad shader (built-in, minimal)
@@ -1438,6 +1438,10 @@ namespace tgfx {
             fsq_ibo_ = device_.create_buffer(ibo_desc);
             device_.upload_buffer(fsq_ibo_, {reinterpret_cast<const uint8_t*>(FSQ_INDICES), sizeof(FSQ_INDICES)});
         }
+        ensure_fsq_shader(status);
+    }
+
+    void RenderContext2::ensure_fsq_shader(termin::ShaderArtifactLoadStatus* status) {
         if (fsq_vs_)
             return;
 
@@ -1474,7 +1478,7 @@ namespace tgfx {
     }
 
     ShaderHandle RenderContext2::fsq_vertex_shader() {
-        ensure_fsq_resources();
+        ensure_fsq_shader(nullptr);
         return fsq_vs_;
     }
 

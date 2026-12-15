@@ -61,16 +61,20 @@ namespace tgfx {
         }
 
         bool allocate(const TcMeshBufferInfo& info, const tc_mesh& mesh) {
-            auto create = [&](const BufferDesc& desc) {
-                return path == Path::Upload ? device.create_upload_buffer(desc) : device.create_buffer(desc);
-            };
+            const BufferDesc vertices{info.vertex_bytes, BufferUsage::Vertex | BufferUsage::CopyDst};
+            const BufferDesc indices{info.index_bytes, BufferUsage::Index | BufferUsage::CopyDst};
             auto& [vbo, ibo] = buffers;
-            vbo = create({info.vertex_bytes, BufferUsage::Vertex | BufferUsage::CopyDst});
+            if (path == Path::Upload) {
+                device.create_upload_buffers(vertices, indices, buffers);
+            } else {
+                vbo = device.create_buffer(vertices);
+                if (vbo)
+                    ibo = device.create_buffer(indices);
+            }
             if (!vbo) {
                 tc_log_error("TcMeshBufferCache: vertex allocation failed for '%s'", mesh.header.uuid);
                 return false;
             }
-            ibo = create({info.index_bytes, BufferUsage::Index | BufferUsage::CopyDst});
             if (!ibo) {
                 tc_log_error("TcMeshBufferCache: index allocation failed for '%s'", mesh.header.uuid);
                 return false;
