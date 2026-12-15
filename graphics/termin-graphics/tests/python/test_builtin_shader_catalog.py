@@ -181,7 +181,8 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
         "inputs = [pathlib.Path(sys.argv[index + 1]).read_text()\n"
         "          for index, arg in enumerate(sys.argv) if arg == '--program-source']\n"
         "out.write_text(opt('--debug-name') + opt('--target') + ''.join(inputs))\n"
-        "pathlib.Path(str(out) + '.layout.json').write_text('{}')\n",
+        "pathlib.Path(str(out) + '.layout.json').write_text('{}')\n"
+        "if opt('--stage') == 'fragment' and pathlib.Path(__file__).with_name('stop').exists(): sys.exit(1)\n",
         encoding="utf-8",
     )
     compiler.chmod(0o755)
@@ -203,7 +204,22 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
             assert result.stdout.count("] compiling ") == count, result.stdout
         return result.stdout
 
-    build(count=6)
+    # Fail after both vertex targets have completed. Even a failed compiler
+    # that leaves both files behind must not make its own result reusable.
+    stop = tmp_path / "stop"
+    stop.touch()
+    build(expected=1, count=3)
+    pending = output / ".builtin-shaders-pending"
+    assert not (output / "builtin-shader-artifacts.json").exists()
+    assert not (output / "shaders").exists()
+    build(expected=1, count=1)
+    (pending / "shaders/vulkan/program.vert.spv.layout.json").write_text("damaged")
+    build(expected=1, count=2)
+    (source_root / "math.slang").write_text("// changed while stopped\n", encoding="utf-8")
+    build(expected=1, count=3)
+    stop.unlink()
+    build(count=4)
+    assert not pending.exists()
     manifest = output / "builtin-shader-artifacts.json"
     reused = output / "shaders/vulkan/other.vert.spv"
     stamp = Path(str(reused) + ".artifact")

@@ -253,6 +253,23 @@ def cache_matches(output_root: pathlib.Path, path: str, layout: str, old: dict, 
     )
 
 
+def pending_artifact(root: pathlib.Path, expected: dict) -> dict | None:
+    path = expected["path"]
+    record = root / (path + ".ready.json")
+    if not record.is_file():
+        return None
+    try:
+        entry = json.loads(record.read_text(encoding="utf-8"))
+    except ValueError as error:
+        print(f"termin-graphics: ignoring invalid checkpoint {record}: {error}", file=sys.stderr)
+        return None
+    if not isinstance(entry, dict) or any(entry.get(k) != v for k, v in expected.items()):
+        return None
+    if cache_matches(root, path, expected["layout"], entry, expected["input_sha256"]):
+        return entry
+    return None
+
+
 def synchronize_sources(source_dir: pathlib.Path, destination: pathlib.Path) -> None:
     if source_dir.resolve() == destination.resolve():
         return
@@ -361,6 +378,7 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                 jobs.append((shader["uuid"], stage, spec, stage_paths, target, program_inputs))
 
     output_root.mkdir(parents=True, exist_ok=True)
+    pending = output_root / ".builtin-shaders-pending"
     artifacts = []
     changed = []
     reused = 0
@@ -373,6 +391,17 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
             old = previous.get(path, {})
             if cache_matches(output_root, path, layout, old, key):
                 artifacts.append(old)
+                reused += 1
+                continue
+
+            identity = {
+                "uuid": uuid, "target": target, "stage": stage,
+                "path": path, "layout": layout, "input_sha256": key,
+            }
+            changed.extend((path, layout))
+            ready = pending_artifact(pending, identity)
+            if ready is not None:
+                artifacts.append(ready)
                 reused += 1
                 continue
 
@@ -405,24 +434,29 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                     file=sys.stderr,
                 )
                 return 1
-            artifacts.append({
-                "uuid": uuid,
-                "target": target,
-                "stage": stage,
-                "path": path,
+            entry = {
+                **identity,
                 "sha256": file_sha256(output_path),
-                "layout": layout,
                 "layout_sha256": file_sha256(build_root / layout),
-                "input_sha256": key,
-            })
-            changed.extend((path, layout))
+            }
+            # Only a successfully completed pair gets a checkpoint. Keep the
+            # previous published set intact until all stages have succeeded.
+            record = pending / (path + ".ready.json")
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.unlink(missing_ok=True)
+            output_path.replace(pending / path)
+            (build_root / layout).replace(pending / layout)
+            write_json_atomic(record, entry)
+            artifacts.append(entry)
 
-        # Publish only after every changed job succeeds. If publication is
-        # interrupted, the next build verifies file hashes against the manifest.
+        # Retain checkpoints through publication, including a possible Ctrl+C
+        # between replacing the binaries and writing the final manifest.
         for name in changed:
             destination = output_root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            (build_root / name).replace(destination)
+            staged = build_root / "publish.tmp"
+            shutil.copyfile(pending / name, staged)
+            staged.replace(destination)
 
     staged_source_dir = output_root / "builtin_shaders"
     synchronize_sources(source_dir, staged_source_dir)
@@ -446,6 +480,9 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
             "artifacts": artifacts,
         },
     )
+
+    if pending.exists():
+        shutil.rmtree(pending)
 
     print(
         f"termin-graphics: compiled {len(jobs) - reused}, reused {reused} built-in shader artifacts "
