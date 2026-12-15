@@ -221,8 +221,8 @@ TEST_CASE("Raster plans preserve formats, attachment presence, sample count and 
 
 TEST_CASE("Material layout planning selects static, lightmapped and skinned semantics") {
     VertexLayoutDesc source{};
-    source.stride = 88;
-    for (const char* semantic : {"position", "normal", "uv", "tangent", "joints", "weights", "lightmap_uv"}) {
+    source.stride = 104;
+    for (const char* semantic : {"position", "normal", "uv", "tangent", "joints", "weights", "lightmap_uv", "color"}) {
         auto& attribute = source.attributes[source.attribute_count];
         attribute.semantic = semantic;
         attribute.location = source.attribute_count++;
@@ -239,6 +239,12 @@ TEST_CASE("Material layout planning selects static, lightmapped and skinned sema
     CHECK_EQ(view.attribute_count, 6u);
     CHECK_EQ(view.stride, source.stride);
     CHECK(std::string_view(view.attributes[5].semantic) == "weights");
+    REQUIRE(material_mesh_vertex_layout(source, MaterialMeshVertexInput::SkinnedColoredMaterial, view));
+    CHECK_EQ(view.attribute_count, 7u);
+    CHECK(view.use_shader_input_locations);
+    CHECK_EQ(view.stride, source.stride);
+    CHECK(std::string_view(view.attributes[5].semantic) == "weights");
+    CHECK(std::string_view(view.attributes[6].semantic) == "color");
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {
