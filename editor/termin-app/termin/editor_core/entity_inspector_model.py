@@ -24,7 +24,9 @@ from termin.editor_core.inspector_fields_model import (
     collect_inspect_fields,
     collect_inspector_metadata,
 )
+from termin.editor_core.scene_document_view import DocumentComponent, DocumentEntity, Suppression
 from termin.editor_core.undo_stack import UndoCommand
+from termin.scene.scene_overrides import FieldAddress
 from termin.inspect import InspectField
 from termin.editor_core.prefab_override_capture import (
     find_containing_instance,
@@ -62,6 +64,7 @@ class EntityInspectorComponent:
     label: str
     type_name: str
     soa: bool = False
+    suppression: Suppression | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,7 @@ class EntityInspectorSnapshot:
     transform: EntityTransformSnapshot
     fields: InspectorFieldsSnapshot
     overrides: tuple[SceneOverrideField, ...] = ()
+    suppression: Suppression | None = None
 
 
 class EntityInspectorController:
@@ -175,6 +179,8 @@ class EntityInspectorController:
     ) -> None:
         self._scene = None
         self._entity: Entity | None = None
+        self._hidden: DocumentEntity | None = None
+        self._document_provider = None
         self._selected_component = -1
         self._undo_handler = undo_handler
         self._snapshot_changed = snapshot_changed
@@ -214,6 +220,45 @@ class EntityInspectorController:
     def set_component_field_changed_handler(self, handler: Callable[[], None] | None) -> None:
         self._component_field_changed = handler
 
+    def set_document_provider(self, provider) -> None:
+        self._document_provider = provider
+
+    def _document_target(self) -> DocumentEntity | None:
+        if self._hidden is not None:
+            return self._hidden
+        if self._entity is not None and self._document_provider is not None:
+            session = self._document_provider(self._scene)
+            if session is not None and self._entity.uuid in session.view.parents:
+                return DocumentEntity(session, self._entity.uuid)
+        return None
+
+    def _components(self):
+        live = list(self._entity.tc_components) if self._entity is not None else []
+        target = self._document_target()
+        if target is None:
+            return live
+        view = target.session.view
+        by_type = {ref.source_type: ref for ref in live}
+        result = []
+        for record in view.document.entities[target.uuid].get("components", []):
+            name = record["type"]
+            if view.suppression(target.uuid, name).hidden:
+                result.append(DocumentComponent(target.session, target.uuid, name))
+            elif name in by_type:
+                result.append(by_type.pop(name))
+        result.extend(by_type.values())
+        return result
+
+    def suppress_selected_component(self, value: bool | None) -> EntityInspectorSnapshot:
+        target = self._document_target()
+        index = self._selected_component
+        components = self._components()
+        if target is None or index < 0 or index >= len(components):
+            raise ValueError("Select a document component first")
+        name = components[index].source_type
+        self._execute(target.session.suppression_action(target.uuid, name, value))
+        return self.refresh()
+
     def set_scene_override_handlers(
         self,
         query: SceneOverrideQuery | None,
@@ -252,6 +297,7 @@ class EntityInspectorController:
         else:
             entity = None
         self._entity = entity
+        self._hidden = target if isinstance(target, DocumentEntity) else None
         self._selected_component = -1
         self.fields.set_targets(())
         self._notify_component_selection(None)
@@ -263,38 +309,51 @@ class EntityInspectorController:
 
     def refresh(self) -> EntityInspectorSnapshot:
         self._reconcile_component_selection()
-        if self.fields.targets and self._snapshot.overrides:
+        if self.fields.targets and (self._snapshot.overrides or isinstance(self.fields.targets[0], DocumentComponent)):
             self.fields.refresh()
         self._snapshot = self._build_snapshot()
         if self._snapshot_changed is not None:
             self._snapshot_changed(self._snapshot)
         return self._snapshot
 
+    def _edit_hidden(self, field, value):
+        target = self._hidden
+        if target.value(field) != value:
+            address = FieldAddress(target.uuid, None, field)
+            self._execute(target.session.edit_fields({address: value}, f"Change {field}"))
+        return self.refresh()
+
     def set_name(self, value: str) -> EntityInspectorSnapshot:
+        new_name = value.strip() or "entity"
+        if self._hidden is not None:
+            return self._edit_hidden("name", new_name)
         if self._entity is None:
             return self._snapshot
-        new_name = value.strip() or "entity"
         old_name = self._entity.name
         if new_name != old_name:
             self._execute(EntityPropertyEditCommand(self._entity, "name", old_name, new_name))
         return self.refresh()
 
     def set_layer(self, layer: int) -> EntityInspectorSnapshot:
-        if self._entity is None:
-            return self._snapshot
         if layer < 0 or layer >= 64:
             raise ValueError("entity layer must be in [0, 63]")
+        if self._hidden is not None:
+            return self._edit_hidden("layer", layer)
+        if self._entity is None:
+            return self._snapshot
         old_layer = int(self._entity.layer)
         if layer != old_layer:
             self._execute(EntityPropertyEditCommand(self._entity, "layer", old_layer, layer))
         return self.refresh()
 
     def set_flags(self, flags: int) -> EntityInspectorSnapshot:
-        if self._entity is None:
-            return self._snapshot
         value = int(flags)
         if not 0 <= value < (1 << 64):
             raise ValueError("entity flags must be an unsigned 64-bit mask")
+        if self._hidden is not None:
+            return self._edit_hidden("flags", f"0x{value:016x}")
+        if self._entity is None:
+            return self._snapshot
         old_value = int(self._entity.flags)
         if value != old_value:
             self._execute(
@@ -319,42 +378,32 @@ class EntityInspectorController:
         scale: tuple[float, float, float],
     ) -> EntityInspectorSnapshot:
         entity = self._entity
-        if entity is None or entity.transform is None:
+        if self._hidden is None and (entity is None or entity.transform is None):
             return self._snapshot
-        old_pose = entity.transform.local_pose()
         rotation_radians = Vec3(rotation_degrees) * (math.pi / 180.0)
         new_pose = GeneralPose3(
             lin=Vec3(position),
             ang=Quat.from_euler(rotation_radians),
             scale=Vec3(scale),
         )
-        self._execute(
-            TransformEditCommand(entity.transform, old_pose, new_pose),
-            merge=True,
-        )
+        if self._hidden is not None:
+            target = self._hidden
+            changes = TransformEditCommand.pose_edits(target.uuid, target.pose(), new_pose)
+            if changes:
+                self._execute(target.session.edit_fields(changes, "Transform change"), merge=True)
+        else:
+            self._execute(TransformEditCommand(entity.transform, entity.transform.local_pose(), new_pose), merge=True)
         return self.refresh()
 
     def select_component(self, index: int) -> EntityInspectorSnapshot:
-        if self._entity is None or index < 0:
-            self._selected_component = -1
-            self.fields.set_targets(())
-            self._notify_component_selection(None)
-            return self.refresh()
-        components = self._entity.tc_components
-        if index >= len(components) or components[index].type_name == "UnknownComponent":
-            self._selected_component = index
-            self.fields.set_targets(())
-            self._notify_component_selection(None)
-            return self.refresh()
         self._selected_component = index
-        self.fields.set_targets((components[index],))
-        self._notify_component_selection(components[index])
+        self._reconcile_component_selection(force=True)
         return self.refresh()
 
     def available_component_types(self) -> tuple[EntityInspectorComponentType, ...]:
         if self._entity is None:
             return ()
-        attached = {component.source_type for component in self._entity.tc_components}
+        attached = {component.source_type for component in self._components()}
         return tuple(item for item in self._component_type_collector() if item.type_name not in attached)
 
     def available_soa_component_types(self) -> tuple[str, ...]:
@@ -367,29 +416,17 @@ class EntityInspectorController:
         if self._entity is None:
             return self._snapshot
         self._execute(AddComponentCommand(self._entity, type_name))
-        components = self._entity.tc_components
-        self._selected_component = next(
-            (
-                index
-                for index, component in enumerate(components)
-                if component.type_name == type_name
-            ),
-            -1,
-        )
-        if self._selected_component >= 0:
-            self.fields.set_targets((components[self._selected_component],))
-            self._notify_component_selection(components[self._selected_component])
-        else:
-            self.fields.set_targets(())
-            self._notify_component_selection(None)
-        return self.refresh()
+        index = next((i for i, ref in enumerate(self._components()) if ref.source_type == type_name), -1)
+        return self.select_component(index)
 
     def remove_selected_component(self) -> EntityInspectorSnapshot:
         entity = self._entity
         index = self._selected_component
         if entity is None or index < 0:
             return self._snapshot
-        components = entity.tc_components
+        components = self._components()
+        if index < len(components) and self._document_target() is not None:
+            return self.suppress_selected_component(True)
         if index < len(components):
             self._execute(RemoveComponentCommand(entity, components[index].source_type))
         else:
@@ -408,7 +445,7 @@ class EntityInspectorController:
         if self._entity is None:
             return self._snapshot
         self._execute(AddSoAComponentCommand(self._entity, type_name))
-        self._selected_component = len(self._entity.tc_components) + list(
+        self._selected_component = len(self._components()) + list(
             self._entity.soa_component_names
         ).index(type_name)
         self.fields.set_targets(())
@@ -424,31 +461,27 @@ class EntityInspectorController:
             _logger.exception("Entity inspector component selection handler failed")
             raise
 
-    def _reconcile_component_selection(self) -> None:
-        entity = self._entity
+    def _reconcile_component_selection(self, *, force=False) -> None:
         index = self._selected_component
-        if entity is None or index < 0:
+        if index < 0 and not force:
             return
-        components = entity.tc_components
-        total_count = len(components) + len(entity.soa_component_names)
-        if index >= total_count:
+        components = self._components()
+        soa_count = len(self._entity.soa_component_names) if self._entity is not None else 0
+        if index < 0 or index >= len(components) + soa_count:
             self._selected_component = -1
-            self.fields.set_targets(())
-            self._notify_component_selection(None)
-            return
-        if index >= len(components) or components[index].type_name == "UnknownComponent":
-            if self.fields.targets:
-                self.fields.set_targets(())
-            return
-        component = components[index]
+        component = components[index] if 0 <= index < len(components) else None
+        if component is not None and component.type_name == "UnknownComponent":
+            component = None
         targets = self.fields.targets
-        if (
-            len(targets) != 1
-            or not isinstance(targets[0], TcComponentRef)
-            or not targets[0].valid
-            or targets[0] != component
-        ):
+        if component is None:
+            if force or targets:
+                self.fields.set_targets(())
+                self._notify_component_selection(None)
+            return
+        if (force or len(targets) != 1 or type(targets[0]) is not type(component)
+                or (isinstance(component, TcComponentRef) and not targets[0].valid) or targets[0] != component):
             self.fields.set_targets((component,))
+            self._notify_component_selection(component if isinstance(component, TcComponentRef) else None)
 
     def _apply_component_field_change(
         self,
@@ -464,12 +497,14 @@ class EntityInspectorController:
                 len(targets),
             )
             raise RuntimeError("entity inspector component edit target count mismatch")
-        command = ComponentFieldEditCommand(
-            component=targets[0],
-            field=field,
-            old_value=old_values[0],
-            new_value=value,
-        )
+        target = targets[0]
+        if isinstance(target, DocumentComponent):
+            address = FieldAddress(target.uuid, target.type_name, field.path)
+            command = target.session.edit_fields({address: value}, f"Change {field.label or field.path}")
+        else:
+            command = ComponentFieldEditCommand(
+                component=target, field=field, old_value=old_values[0], new_value=value,
+            )
         self._execute(command, merge=merge)
         if self._snapshot.overrides:
             fields = self.fields.refresh()
@@ -498,9 +533,9 @@ class EntityInspectorController:
             self._collect_descendants(child, output)
 
     def _scene_overrides(self, fields: InspectorFieldsSnapshot) -> tuple[SceneOverrideField, ...]:
-        if self._entity is None or self._override_query is None:
+        if (self._entity is None and self._hidden is None) or self._override_query is None:
             return ()
-        uuid = self._entity.uuid
+        uuid = self._hidden.uuid if self._hidden else self._entity.uuid
         rows: list[SceneOverrideField] = []
 
         def append(component: str | None, path: str, label: str) -> None:
@@ -508,7 +543,7 @@ class EntityInspectorController:
             if result is not None:
                 rows.append(SceneOverrideField(uuid, component, path, label, *result))
 
-        if self._entity.transform is not None:
+        if self._hidden is not None or self._entity.transform is not None:
             append(None, "transform.position", "Position")
             append(None, "transform.rotation", "Rotation (deg)")
             append(None, "transform.scale", "Scale")
@@ -526,7 +561,7 @@ class EntityInspectorController:
     def _build_snapshot(self) -> EntityInspectorSnapshot:
         entity = self._entity
         layer_names, flag_names = self._read_classification_names()
-        if entity is None:
+        if entity is None and self._hidden is None:
             return EntityInspectorSnapshot(
                 entity=None,
                 name="",
@@ -546,20 +581,23 @@ class EntityInspectorController:
                 ),
                 fields=self.fields.snapshot,
             )
+        target = self._document_target()
+        view = target.session.view if target else None
         components = []
-        for index, component in enumerate(entity.tc_components):
+        for index, component in enumerate(self._components()):
             type_name = component.type_name
             label = type_name
             if type_name == "UnknownComponent":
                 label = f"[Missing] {component.source_type}"
-            components.append(
-                EntityInspectorComponent(
-                    stable_id=f"component:{index}:{type_name}",
-                    label=label,
-                    type_name=type_name,
-                )
-            )
-        for soa_name in entity.soa_component_names:
+            state = None
+            if view and (target.uuid, component.source_type) in view.document.components:
+                state = view.suppression(target.uuid, component.source_type)
+                if state.label:
+                    label += f" · {state.label}"
+            components.append(EntityInspectorComponent(
+                stable_id=f"component:{index}:{type_name}", label=label, type_name=type_name, suppression=state,
+            ))
+        for soa_name in (entity.soa_component_names if entity is not None else ()):
             components.append(
                 EntityInspectorComponent(
                     stable_id=f"soa:{soa_name}",
@@ -570,13 +608,14 @@ class EntityInspectorController:
             )
         return EntityInspectorSnapshot(
             entity=entity,
-            name=entity.name or "",
-            uuid=entity.uuid or "-",
-            layer=int(entity.layer),
+            name=self._hidden.value("name") if self._hidden else entity.name or "",
+            uuid=self._hidden.uuid if self._hidden else entity.uuid or "-",
+            layer=self._hidden.value("layer") if self._hidden else int(entity.layer),
             layer_names=layer_names,
-            flags=int(entity.flags),
+            flags=int(self._hidden.value("flags"), 16) if self._hidden else int(entity.flags),
             flag_names=flag_names,
-            prefab_status=self._prefab_status(entity),
+            prefab_status="" if self._hidden else self._prefab_status(entity),
+            suppression=view.suppression(target.uuid) if target else None,
             components=tuple(components),
             selected_component=self._selected_component,
             transform=self._transform_snapshot(entity),
@@ -598,16 +637,15 @@ class EntityInspectorController:
             f"{state.structural_override_count} structural overrides · {validity}"
         )
 
-    def _transform_snapshot(self, entity: Entity) -> EntityTransformSnapshot:
-        transform = entity.transform
-        if transform is None:
+    def _transform_snapshot(self, entity: Entity | None) -> EntityTransformSnapshot:
+        if self._hidden is None and entity.transform is None:
             return EntityTransformSnapshot(
                 enabled=False,
                 position=(0.0, 0.0, 0.0),
                 rotation_degrees=(0.0, 0.0, 0.0),
                 scale=(1.0, 1.0, 1.0),
             )
-        pose = transform.local_pose()
+        pose = self._hidden.pose() if self._hidden else entity.transform.local_pose()
         try:
             rotation_radians = pose.ang.to_euler()
             rotation_degrees = tuple(
@@ -616,7 +654,7 @@ class EntityInspectorController:
         except ValueError as error:
             _logger.error(
                 "Failed to read transform rotation for entity %s: %s",
-                entity.name or entity.uuid or "<unnamed>",
+                self._hidden.uuid if self._hidden else entity.name or entity.uuid or "<unnamed>",
                 error,
             )
             rotation_degrees = (math.nan, math.nan, math.nan)

@@ -8,6 +8,8 @@ from typing import Any
 from uuid import uuid4
 
 from termin.base import log
+from termin.editor_core.scene_document_view import SceneDocumentView
+from termin.editor_core.scene_suppression import SuppressionCommand
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.inspect import InspectRegistry
@@ -49,6 +51,26 @@ class SceneEditingSession:
         self.layer = SceneOverrides(str(self.document.path), self.document.overrides)
         self.scene = None
         self._expected: ResolvedSceneDocument | None = None
+        self._view: SceneDocumentView | None = None
+
+    @property
+    def view(self) -> SceneDocumentView:
+        if self._view is None or self._view.layer is not self.layer:
+            self._view = SceneDocumentView(self.layer, self.layer.apply(self.base, self._kind))
+        return self._view
+
+    def suppression_action(self, uid: str, component: str | None, value: bool | None) -> UndoCommand:
+        return SuppressionCommand(self, uid, component, value)
+
+    def edit_fields(self, changes: dict[FieldAddress, Any], text: str) -> UndoCommand:
+        return _LayerEdit(self, changes, text)
+
+    @staticmethod
+    def changes_tree_label(command: UndoCommand) -> bool:
+        # Hidden entity edits do not emit native scene structure events.
+        return isinstance(command, _LayerEdit) and any(
+            not address.component and address.field in ("name", "visible", "enabled") for address in command.new
+        )
 
     def _kind(self, name: str, field: str) -> str | None:
         if name not in self._kinds:
@@ -57,7 +79,7 @@ class SceneEditingSession:
         return self._kinds[name].get(field)
 
     def _project_layer(self, layer: SceneOverrides) -> tuple[dict, list]:
-        resolved = layer.apply(self.base, self._kind)
+        resolved = self.view.document if layer is self.layer else layer.apply(self.base, self._kind)
         data = resolved.to_scene_data(
             self.document.uuid, kind_of=self._kind, requirements_of=ComponentRegistry.instance().requirements_of,
         )
@@ -124,7 +146,7 @@ class SceneEditingSession:
         if info is None:
             raise ValueError(f"No editable field {uid} / {component} / {field}")
         address = FieldAddress(uid, component, field)
-        value = info[1] if reset else self._expected.value(address)
+        value = info[1] if reset else self._record_for(address).value(address)
         return _LayerEdit(self, {address: value}, "Reset to base" if reset else "Pin override", reset=reset)
 
     def wrap(self, command: UndoCommand) -> UndoCommand:
@@ -142,23 +164,36 @@ class SceneEditingSession:
             raise ValueError("Scene edit belongs to another document")
         return _LayerEdit(self, changes, command.text)
 
+    def _record_for(self, address: FieldAddress) -> ResolvedSceneDocument:
+        uid, component = address.entity, address.component
+        if not uid or (uid in self._expected.entities and
+                       (component is None or (uid, component) in self._expected.components)):
+            return self._expected
+        if uid not in self.view.parents or (component and (uid, component) not in self.view.document.components):
+            raise ValueError(f"Unknown document object: {address}")
+        if not self.view.suppression(uid, component).hidden:
+            raise ValueError(f"Missing live object: {address}")
+        return self.view.document
+
+    def can_edit_scalar(self, address: FieldAddress) -> bool:
+        if not self.layer.owns(address):
+            return self.query(address.entity, address.component, address.field) is not None
+        record = self._record_for(address).components[address.entity, address.component]
+        return address.field in record["data"] and self._kind(address.component, address.field) in _SCALARS
+
     def _check_address(self, address: FieldAddress) -> None:
+        record = self._record_for(address)
         if address.component:
-            local = self.layer.owns(address)
-            if local:
-                if self._kind(address.component, address.field) not in _SCALARS:
-                    raise ValueError(f"Unsupported local component field: {address}")
-            elif self.query(address.entity, address.component, address.field) is None:
+            if not self.can_edit_scalar(address):
                 raise ValueError(f"Unsupported field or missing stable component ID: {address}")
-            owner = self._expected if local else self.base
-            ref = self.scene.get_entity(address.entity).get_tc_component(address.component)
-            if ref is None or ref.source_id != owner.components[address.entity, address.component]["source_id"]:
-                raise ValueError(f"Component was replaced: {address}")
-        elif not address.entity:
-            if address.field not in ("time_scale", "fixed_timestep"):
-                raise ValueError(f"Unsupported derived scene setting: {address.field}")
-        elif address.entity not in self._expected.entities:
-            raise ValueError(f"Unknown entity: {address.entity}")
+            if record is self._expected:
+                owner = record if self.layer.owns(address) else self.base
+                entity = self.scene.get_entity(address.entity)
+                ref = entity.get_tc_component(address.component) if entity is not None else None
+                if ref is None or ref.source_id != owner.components[address.entity, address.component]["source_id"]:
+                    raise ValueError(f"Component was replaced: {address}")
+        elif not address.entity and address.field not in ("time_scale", "fixed_timestep"):
+            raise ValueError(f"Unsupported derived scene setting: {address.field}")
 
     def _write_live(self, address: FieldAddress, value: Any) -> None:
         uid, component, field = address.entity, address.component, address.field
@@ -168,6 +203,8 @@ class SceneEditingSession:
             else:
                 self.scene.fixed_timestep = value
             self._expected.data[field] = value
+            return
+        if self._record_for(address) is not self._expected:
             return
         entity = self.scene.get_entity(uid)
         if component:
@@ -290,16 +327,20 @@ class _LayerEdit(UndoCommand):
         self.new = changes
         for address, value in changes.items():
             session._check_address(address)
-            self.old[address] = session._expected.value(address)
+            owner = session._record_for(address)
+            self.old[address] = owner.value(address)
             if reset:
                 self.after = self.after.reset(address)
             elif address.component:
-                record = session._expected.components[address.entity, address.component]
+                record = owner.components[address.entity, address.component]
                 self.after = self.after.set(
                     address, value, source_id=record["source_id"], kind=session._kind(address.component, address.field),
                 )
             else:
                 self.after = self.after.set(address, value)
+        if any(session._record_for(a) is not session._expected for a in changes):
+            # Reject malformed hidden values now, before a later restoration.
+            self.after.apply(session.base, session._kind)
 
     def _apply(self, values, previous, layer):
         applied = []

@@ -11,6 +11,7 @@ from termin.editor_core.entity_inspector_model import (
     EntityInspectorSnapshot,
     SceneOverrideField,
 )
+from termin.editor_core.scene_document_view import SUPPRESSION_VALUES
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
 from termin.editor_native.entity_inspector_overrides import SceneOverridePanel
 from termin.editor_native.inspector_fields import (
@@ -44,6 +45,7 @@ class NativeEntityInspector:
     name_input: object
     uuid_value: object
     prefab_status: object
+    suppression_status: object
     layer_combo: object
     apply_layer_button: object
     flags_button: object
@@ -73,7 +75,10 @@ class NativeEntityInspector:
         self.updating = True
         try:
             self.name_input.text = snapshot.name
-            self.name_input.widget.enabled = snapshot.entity is not None
+            self.name_input.widget.enabled = bool(snapshot.uuid)
+            status = snapshot.suppression.label if snapshot.suppression else ""
+            self.suppression_status.text = status
+            self.suppression_status.widget.visible = bool(status)
             self.uuid_value.text = snapshot.uuid or "No entity selected"
             self.prefab_status.text = snapshot.prefab_status
             self.prefab_status.widget.visible = bool(snapshot.prefab_status)
@@ -86,9 +91,9 @@ class NativeEntityInspector:
                 for name in snapshot.layer_names:
                     self.layer_combo.add_item(name)
             self.layer_combo.selected_index = snapshot.layer
-            self.layer_combo.widget.enabled = snapshot.entity is not None
+            self.layer_combo.widget.enabled = bool(snapshot.uuid)
             self.apply_layer_button.widget.enabled = snapshot.entity is not None
-            self.flags_button.widget.enabled = snapshot.entity is not None
+            self.flags_button.widget.enabled = bool(snapshot.uuid)
             transform_values = (
                 snapshot.transform.position,
                 snapshot.transform.rotation_degrees,
@@ -187,15 +192,21 @@ class NativeEntityInspector:
         commands = []
         if index >= 0:
             component = snapshot.components[index]
-            commands.append(
-                CommandData(
-                    "remove-component",
-                    "Remove SoA Component" if component.soa else "Remove Component",
-                )
-            )
-            commands.append(CommandData("separator", kind=CommandKind.Separator))
-        commands.append(CommandData("add-component", "Add Component..."))
-        commands.append(CommandData("add-soa-component", "Add SoA Component..."))
+            if component.suppression is not None:
+                commands.extend(CommandData(key, label) for key, label in component.suppression.actions())
+                if not commands:
+                    commands.append(CommandData("missing-id", "No stable component ID", enabled=False))
+            else:
+                commands.append(CommandData(
+                    "remove-component", "Remove SoA Component" if component.soa else "Remove Component",
+                ))
+        if snapshot.entity is not None:
+            if commands:
+                commands.append(CommandData("separator", kind=CommandKind.Separator))
+            commands.append(CommandData("add-component", "Add Component..."))
+            commands.append(CommandData("add-soa-component", "Add SoA Component..."))
+        if not commands:
+            return
         self.component_context_model.set_commands(commands)
         if not self.component_context_menu.show(Point(x, y), self.viewport()):
             raise RuntimeError("failed to show native component context menu")
@@ -260,6 +271,11 @@ def build_native_entity_inspector(
     uuid_value = document.create_status_bar("No entity selected")
     uuid_row.add_stretch_child(uuid_value.widget)
     content.add_fixed_child(uuid_row, 26.0)
+
+    suppression_status = document.create_status_bar("")
+    suppression_status.widget.stable_id = "editor.inspector.suppression"
+    suppression_status.widget.visible = False
+    content.add_fixed_child(suppression_status.widget, 26.0)
 
     prefab_status = document.create_status_bar("")
     prefab_status.widget.stable_id = "editor.inspector.prefab-status"
@@ -349,6 +365,7 @@ def build_native_entity_inspector(
         name_input=name_input,
         uuid_value=uuid_value,
         prefab_status=prefab_status,
+        suppression_status=suppression_status,
         layer_combo=layer_combo,
         apply_layer_button=apply_layer_button,
         flags_button=flags_button,
@@ -457,7 +474,9 @@ def build_native_entity_inspector(
         owner = current()
         if owner is None:
             return
-        if command.stable_id == "remove-component":
+        if command.stable_id in SUPPRESSION_VALUES:
+            owner.controller.suppress_selected_component(SUPPRESSION_VALUES[command.stable_id])
+        elif command.stable_id == "remove-component":
             owner.controller.remove_selected_component()
         elif command.stable_id == "add-component":
             owner.show_add_component_menu(owner.context_menu_position)

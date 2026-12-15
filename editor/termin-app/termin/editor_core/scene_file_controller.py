@@ -126,11 +126,14 @@ class SceneFileController:
 
     @property
     def editing(self) -> SceneEditingSession | None:
+        return self.editing_for(self._get_scene())
+
+    def editing_for(self, scene) -> SceneEditingSession | None:
+        # Scene models bind before the viewport announces the new active scene.
         session = self._editing
-        if session is None or not session.scene.is_alive():
+        if session is None or scene is None or not session.scene.is_alive():
             return None
-        current = self._get_scene()
-        return session if current is not None and session.scene.equal(current) else None
+        return session if session.scene.equal(scene) else None
 
     def _error(self, title: str, message: str) -> None:
         log.error(f"{title}: {message}")

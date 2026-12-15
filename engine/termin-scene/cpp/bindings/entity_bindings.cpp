@@ -368,6 +368,15 @@ namespace termin {
                 nb::arg("ref"))
 
             .def(
+                "set_component_index",
+                [](Entity& e, nb::object ref, size_t index) {
+                    uintptr_t ptr = nb::cast<uintptr_t>(ref.attr("tc_component_ptr"));
+                    auto* component = reinterpret_cast<tc_component*>(ptr);
+                    if (e.component_index(component) == SIZE_MAX || !e.set_component_index(component, index))
+                        throw nb::value_error("Component does not belong to this entity");
+                },
+                nb::arg("ref"), nb::arg("index"))
+            .def(
                 "has_component_ref",
                 [](Entity& e, nb::object ref) -> bool {
                     uintptr_t ptr = nb::cast<uintptr_t>(ref.attr("tc_component_ptr"));

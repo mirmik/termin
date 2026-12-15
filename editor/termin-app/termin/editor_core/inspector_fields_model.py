@@ -7,6 +7,7 @@ from typing import Any, Callable, Iterable
 
 from termin.base import log
 from termin.inspect import InspectField
+from termin.editor_core.scene_document_view import DocumentComponent
 
 
 FieldCollector = Callable[[Any], dict[str, InspectField]]
@@ -72,12 +73,16 @@ def collect_inspect_fields(target: Any) -> dict[str, InspectField]:
 
     registry = InspectRegistry.instance()
     result: dict[str, InspectField] = {}
-    if isinstance(target, TcComponentRef):
+    if isinstance(target, (TcComponentRef, DocumentComponent)):
         type_name = target.type_name
         for info in registry.all_fields(type_name):
             if not info.is_inspectable:
                 continue
 
+            if isinstance(target, DocumentComponent) and (
+                info.action is not None or not info.is_serializable or not target.supports(info.path)
+            ):
+                continue
             is_action = info.action is not None
 
             def getter(component, path=info.path):
@@ -100,7 +105,7 @@ def collect_inspect_fields(target: Any) -> dict[str, InspectField]:
                 action=action if info.action is not None else None,
                 metadata={},
                 getter=(lambda _component: None) if is_action else getter,
-                setter=None if is_action else setter,
+                setter=None if is_action or isinstance(target, DocumentComponent) else setter,
                 is_serializable=info.is_serializable,
                 is_inspectable=info.is_inspectable,
             )
@@ -152,6 +157,9 @@ def collect_inspector_metadata(target: Any) -> dict[str, Any]:
     from termin.inspect import InspectRegistry
     from termin.scene import TcComponentRef
 
+    if isinstance(target, DocumentComponent):
+        # The serialized subset has no live visibility predicates or action rows.
+        return {}
     type_name = target.type_name if isinstance(target, TcComponentRef) else target.__class__.__name__
     metadata = InspectRegistry.instance().get_type_metadata(type_name)
     inspector = metadata.get("inspector", {}) if isinstance(metadata, dict) else {}

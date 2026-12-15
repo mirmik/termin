@@ -20,7 +20,7 @@ def native_editor_state_io(native_viewport, current_scene, scene_tree, scene_hie
 
 def connect_scene_file_commands(
     scene_file_controller: SceneFileController, *, shell, file_menu, dialog_service, scene_tree,
-    entity_inspector_controller, scene_properties_dialog, get_selected_entity, current_scene,
+    entity_inspector_controller, scene_properties_dialog,
     push_undo_command, request_editor_render,
 ) -> None:
     def query_scene_field(uid, component, field):
@@ -33,6 +33,8 @@ def connect_scene_file_commands(
             push_undo_command(editing.field_action(uid, component, field, reset))
             request_editor_render()
 
+    scene_tree.controller.set_document_provider(scene_file_controller.editing_for)
+    entity_inspector_controller.set_document_provider(scene_file_controller.editing_for)
     entity_inspector_controller.set_scene_override_handlers(query_scene_field, change_scene_field)
     if scene_properties_dialog is not None:
         scene_properties_dialog.set_scene_override_handlers(query_scene_field, change_scene_field)
@@ -41,10 +43,11 @@ def connect_scene_file_commands(
         def accept(choice):
             if choice != "Reload":
                 return
-            selected_entity = get_selected_entity()
-            uid = selected_entity.uuid if selected_entity is not None and selected_entity.valid() else None
+            tree = scene_tree.controller
+            uid = tree.snapshot().selected_id
             if scene_file_controller.refresh_base() and uid:
-                scene_tree.select_object(current_scene().get_entity(uid))
+                if any(node.stable_id == uid for node in tree.snapshot().nodes):
+                    tree.select_id(uid)
 
         dialog_service.show_choice(
             "Reload Base", "Keep current overrides and reload the base from disk? This clears Undo history.",

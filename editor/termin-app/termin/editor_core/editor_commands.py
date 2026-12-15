@@ -358,8 +358,12 @@ class TransformEditCommand(SceneFieldCommand):
             raise
 
     def scene_field_edits(self):
-        before = self._override_values(self._old_pose)
-        after = self._override_values(self._new_pose)
+        return self._scene, self.pose_edits(self._entity_uuid, self._old_pose, self._new_pose)
+
+    @staticmethod
+    def pose_edits(uid: str, old_pose: GeneralPose3, new_pose: GeneralPose3) -> dict:
+        before = TransformEditCommand._override_values(old_pose)
+        after = TransformEditCommand._override_values(new_pose)
         changes = {}
         fields = ("transform.position", "transform.rotation", "transform.scale")
         for field, old, new in zip(fields, before, after, strict=True):
@@ -372,8 +376,8 @@ class TransformEditCommand(SceneFieldCommand):
                 for sign in (-1, 1)
             ):
                 continue
-            changes[FieldAddress(self._entity_uuid, None, field)] = new
-        return self._scene, changes
+            changes[FieldAddress(uid, None, field)] = new
+        return changes
 
     @staticmethod
     def _override_values(pose) -> tuple[list[float], list[float], list[float]]:
@@ -1277,6 +1281,9 @@ class DuplicateEntityCommand(UndoCommand):
     @property
     def entity(self) -> Entity | None:
         """The duplicated entity (available after do())."""
+        if self._copy is not None and not _entity_is_valid(self._copy):
+            # Restoring a suppressed ancestor recreates the subtree with new handles.
+            self._copy = _resolve_command_entity(self._scene, self._serialized_data["uuid"], self.text)
         return self._copy
 
     def do(self) -> None:
@@ -1292,6 +1299,7 @@ class DuplicateEntityCommand(UndoCommand):
             raise RuntimeError(f"Failed to duplicate entity '{self._source_name}'")
 
     def undo(self) -> None:
-        if self._copy is not None:
-            _remove_entity_tree(self._scene, self._copy)
+        entity = self.entity
+        if entity is not None:
+            _remove_entity_tree(self._scene, entity)
             self._copy = None

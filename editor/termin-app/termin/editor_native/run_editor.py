@@ -14,6 +14,7 @@ from termin.editor_core.component_editor_extension import (
 )
 from termin.editor_core.application_icon import apply_editor_window_icon
 from termin.editor_core.entity_inspector_model import EntityInspectorController
+from termin.editor_core.scene_document_view import DocumentEntity
 from termin.editor_core.inspector_model import InspectorKind, InspectorModel
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
 from termin.editor_core.material_inspector_model import MaterialInspectorController
@@ -443,6 +444,8 @@ def _compose_native_editor(
             return
         if editing is not None:
             update_window_title()
+            if editing.changes_tree_label(command):
+                scene_hierarchy_controller.rebuild()
         undo_history_controller.refresh()
         update_undo_commands()
 
@@ -672,14 +675,14 @@ def _compose_native_editor(
 
     def on_scene_object_selected(obj: object | None) -> None:
         nonlocal selected_entity, suppress_scene_inspector
-        selected_entity = obj
+        selected_entity = None if isinstance(obj, DocumentEntity) else obj
         if suppress_scene_inspector:
             suppress_scene_inspector = False
         else:
             inspector_model.resync_from_selection(obj)
         if native_viewport is not None:
             native_viewport.select_scene_object(
-                obj,
+                selected_entity,
                 active_tools=extension_context.active_viewport_tools,
             )
         host.request_render_update()
@@ -1435,8 +1438,8 @@ def _compose_native_editor(
     connect_scene_file_commands(
         scene_file_controller, shell=shell, file_menu=file_menu, dialog_service=dialog_service,
         scene_tree=scene_tree, entity_inspector_controller=entity_inspector_controller,
-        scene_properties_dialog=scene_properties_dialog, get_selected_entity=lambda: selected_entity,
-        current_scene=current_scene, push_undo_command=push_undo_command, request_editor_render=request_editor_render,
+        scene_properties_dialog=scene_properties_dialog,
+        push_undo_command=push_undo_command, request_editor_render=request_editor_render,
     )
 
     lighting_bake, lighting_bake_dialog = configure_native_lighting_bake(

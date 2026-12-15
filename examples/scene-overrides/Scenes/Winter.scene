@@ -1,0 +1,39 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "ce3de447-a056-4e00-b7d4-dfe23f130c1b",
+    "base": {
+      "path": "Scenes/Autumn.scene",
+      "uuid": "1f82888c-5a4b-4907-9371-c0e3b4a2156a"
+    },
+    "overrides": {
+      "entities": {
+        "081680ba-2518-5b74-a876-558d5a9489b8": {
+          "fields": {
+            "transform.position": [
+              -3.75,
+              -0.26,
+              0.0
+            ]
+          }
+        },
+        "6354c4b7-4e2d-51ba-bd55-1ba1176a2e72": {
+          "suppressed": true
+        },
+        "f6d95de8-759f-5d58-8714-0699b1dc90d6": {
+          "components": {
+            "LightComponent": {
+              "fields": {
+                "intensity": {
+                  "kind": "double",
+                  "value": 5.5
+                }
+              },
+              "source_id": "86e62ff8-125b-5259-b4d4-4c7e92782ad2"
+            }
+          }
+        }
+      }
+    }
+  }
+}

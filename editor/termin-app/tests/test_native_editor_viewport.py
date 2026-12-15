@@ -234,6 +234,23 @@ class _RenderingManager:
         self.removed.append(display)
 
 
+def test_document_selection_can_clear_viewport_without_echoing_a_deselection():
+    runtime = object.__new__(NativeEditorViewport)
+    runtime.interaction = _Interaction()
+    runtime._request_render = Mock()
+    selected = []
+    runtime.configure_interaction(
+        on_selection_changed=selected.append, on_hover_changed=Mock(), on_entity_click=Mock(),
+        on_pointer=Mock(), on_key=Mock(),
+    )
+    selection = runtime.interaction.selection
+    selection.clear = lambda: selection.on_selection_changed(None)
+    runtime.select_scene_object(None)
+    assert not selected and runtime.interaction.gizmo_target is None
+    selection.on_selection_changed("picked")
+    assert selected == ["picked"]
+
+
 def test_native_editor_viewport_uses_legacy_camera_relative_gizmo_scale():
     runtime = object.__new__(NativeEditorViewport)
     target = _Entity(3.0)
