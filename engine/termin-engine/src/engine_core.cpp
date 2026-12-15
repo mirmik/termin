@@ -464,17 +464,19 @@ namespace termin {
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during resource publication");
                         }
-                        EngineCore::SceneResourceWork work;
-                        if (prepared->next == Preparation::Stage::Lightmaps) {
-                            work = plan_lightmaps(candidate, prepared->resources);
-                            prepared->next = Preparation::Stage::Render;
-                        }
                         auto& rendering = _engine.rendering_manager;
                         auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
                         auto* device = engine ? engine->tgfx2_device() : nullptr;
                         const auto roots = prepared->resources.roots().entries();
-                        if (!work && prepared->next == Preparation::Stage::Render) {
+                        EngineCore::SceneResourceWork work;
+                        if (prepared->next == Preparation::Stage::Lightmaps) {
+                            // Material slots and direct textures are already resident.
+                            // Only shader selection needs the derived UV geometry.
                             prepared->textures.select(device, roots);
+                            work = plan_lightmaps(candidate, prepared->resources);
+                            prepared->next = work ? Preparation::Stage::WaitingForLightmaps
+                                                  : Preparation::Stage::Shaders;
+                        } else if (prepared->next == Preparation::Stage::WaitingForLightmaps && !prepared->extra) {
                             prepared->next = Preparation::Stage::Shaders;
                         }
                         if (prepared->next == Preparation::Stage::Shaders) {
@@ -485,13 +487,14 @@ namespace termin {
                             if (prepared->next == Preparation::Stage::Done)
                                 work = plan_mesh_bounds(candidate, prepared->resources.roots(), std::move(work));
                         }
+                        // Keep the first staging allocation off the CPU publication
+                        // tick. A yielded shader traversal has also spent its budget.
+                        const bool defer_upload = prepared->next == Preparation::Stage::Shaders ||
+                            (work && prepared->next == Preparation::Stage::WaitingForLightmaps);
                         if (work) prepared->extra = loader->submit_resources(std::move(work));
-                        // A yielded shader traversal has spent this tick's budget.
-                        // Do not add a potentially large staging copy to the same tick.
-                        const bool selecting = prepared->next == Preparation::Stage::Shaders;
-                        const bool programs_ready = !selecting && !prepared->extra &&
+                        const bool programs_ready = prepared->next == Preparation::Stage::Done && !prepared->extra &&
                             prepared->pipelines.advance(device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
-                        if (selecting ||
+                        if (defer_upload ||
                             !prepared->textures.advance(device, _engine._loop_state->uploads, roots, programs_ready)) {
                             prepared->request = std::move(request);
                             prepared->job = std::move(job);
@@ -529,7 +532,7 @@ namespace termin {
                 SceneShaderPreparation::Selection selection;
                 ScenePipelinePreparation pipelines;
                 std::shared_ptr<SceneLoader::Extra> extra;
-                enum class Stage { Lightmaps, Render, Shaders, Done };
+                enum class Stage { Lightmaps, WaitingForLightmaps, Shaders, Done };
                 Stage next = Stage::Done;
 
                 bool ready() const {

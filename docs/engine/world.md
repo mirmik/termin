@@ -303,9 +303,10 @@ world.transition_to(identity, resources=selection)    # свой набор
 границы для отсечения невидимых секций. Если геометрия успела измениться,
 при первом обращении движок рассчитает границы новой версии.
 
-На Vulkan стандартная политика также запускает
+На Vulkan стандартная политика начинает
 [передачу текстур](../architecture/2026-12-14-scene-loading.md#gpu-upload-plan)
-и [фоновое создание конвейеров ColorPass](../architecture/2026-12-14-scene-loading.md#scene-pipelines).
+уже во время построения мешей с UV. После подготовки программ начинается
+[фоновое создание конвейеров ColorPass](../architecture/2026-12-14-scene-loading.md#scene-pipelines).
 Меню продолжает работать, пока запрос в `Loading`. Включать
 [файловый кеш Vulkan](../architecture/2026-12-14-scene-loading.md#vulkan-pipeline-storage)
 для этого не требуется.

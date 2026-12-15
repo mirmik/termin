@@ -70,11 +70,21 @@ namespace termin::engine_detail {
             active_.push_back(std::move(transfer));
             --remaining;
         }
-        if (!active_.empty() && remaining && Queue::Clock::now() < deadline &&
-            std::any_of(active_.begin(), active_.end(), [](const auto& t) { return t.status() == Status::Recording; })) {
+        // Fill a second free staging slot only with the time and operations
+        // left from this tick. Never poll for space or wait between submits.
+        for (unsigned packet = 0; packet < 2 && remaining && Queue::Clock::now() < deadline; ++packet) {
+            if (std::none_of(active_.begin(), active_.end(), [](const auto& t) {
+                    return t.status() == Status::Recording;
+                })) break;
             watch_ = poller.watch(*device, *queue_);
-            if (queue_->submit(active_, remaining, deadline) == Queue::Result::Failed)
+            const auto before = queue_->stats().copies;
+            const auto result = queue_->submit(active_, remaining, deadline);
+            if (result == Queue::Result::Failed)
                 throw std::runtime_error("texture upload submission failed");
+            if (result != Queue::Result::Submitted) break;
+            const auto copies = queue_->stats().copies - before;
+            if (!copies || copies >= remaining) break;
+            remaining -= static_cast<size_t>(copies);
         }
         if (pending() || !cpu_done) return false;
 

@@ -71,6 +71,14 @@ def texture_selection(path):
         raise ValueError(f"{path}: no ColdRelay entry")
 
 
+TRANSITION_COLUMNS = (
+    "run frame scene returned_ms next_poll_ms link_GT_s_x_width cpu_ms gpu_ms present_ms "
+    "shader_selection_ms texture_selection_ms poll_ms upload_ms pipeline_ms in_flight packets "
+    "copies queued_bytes staging_capacity staging_bytes destination_bytes matched reuploaded "
+    "texture_bytes buffer_bytes"
+).split()
+
+
 def transition(path):
     """Keep every frame from the Enter event through the end of the run."""
     profiles = sections(path.with_suffix(".tree"))
@@ -121,7 +129,8 @@ def transition(path):
                 speeds[f"{sample[1]}x{sample[2]}"] = None
             sample = next(readings, "").split()
         packets, copies, size = (queue[j] - previous[j] for j in (1, 2, 3))
-        if not (0 <= packets <= 1 and 0 <= copies <= 32 and 0 <= size <= 16 << 20):
+        if not (0 <= packets <= 2 and 0 <= copies <= 32 and 0 <= size <= packets * (16 << 20)
+                and 0 <= queue[0] <= 2 and queue[4] <= 32 << 20 and queue[5] <= 32 << 20):
             raise ValueError(f"{path}: upload budget exceeded in frame {i}")
         previous = queue
         durations = [profile[key] for key in ("cpu", "gpu", "Present", "Scene shader selection",
@@ -130,6 +139,42 @@ def transition(path):
                round(1000 * (end - mark["post_poll"]), 3) if end else "", "/".join(speeds),
                *(round(t, 4) for t in durations), queue[0], packets, copies, size, *queue[4:],
                matches, duplicates, transfer[1], transfer[3]]
+
+
+def upload_summary(path):
+    """First automatic transition. Measure the upload interval between SDL polls."""
+    rows = [dict(zip(TRANSITION_COLUMNS, row, strict=True)) for row in transition(path)]
+    first = next(i for i, row in enumerate(rows) if row["scene"] == "ColdRelay")
+    menu = rows[:first]
+    mission = rows[first:first + 20]
+    if len(mission) != 20 or any(row["scene"] != "ColdRelay" for row in mission):
+        raise ValueError(f"{path}: incomplete first entry")
+    start = next(i for i, row in enumerate(menu) if row["upload_ms"])
+    last = max(i for i, row in enumerate(menu) if row["packets"])
+    done = next(i for i in range(last + 1, first + 1) if not rows[i]["in_flight"])
+    shaders = next(i for i, row in enumerate(menu) if row["shader_selection_ms"])
+    rss = next((line.split()[-1] for line in path.read_text(errors="replace").splitlines()
+                if "Maximum resident set size (kbytes)" in line), "")
+    return {
+        "run": path.stem,
+        "enter_1_ms": mission[0]["returned_ms"],
+        "enter_20_ms": mission[-1]["returned_ms"],
+        "cpu_1_ms": mission[0]["cpu_ms"],
+        "cpu_20_ms": mission[-1]["cpu_ms"],
+        "menu_poll_max_ms": max(row["next_poll_ms"] for row in menu),
+        "switch_poll_ms": mission[0]["next_poll_ms"],
+        "upload_ticks": done - start,
+        "upload_span_ms": round(sum(row["next_poll_ms"] for row in rows[start:done]), 3),
+        "upload_cpu_ms": round(sum(row["upload_ms"] + row["poll_ms"] for row in rows[start:done + 1]), 3),
+        "upload_peak_ms": max(row["upload_ms"] for row in menu),
+        "early_packets": sum(row["packets"] for row in menu[:shaders]),
+        "packets": sum(row["packets"] for row in menu),
+        "double_ticks": sum(row["packets"] == 2 for row in menu),
+        "queued_bytes": sum(row["queued_bytes"] for row in menu),
+        "staging_peak_bytes": max(row["staging_bytes"] for row in menu),
+        "destination_bytes": menu[-1]["destination_bytes"],
+        "rss_peak_kib": rss,
+    }
 
 
 def samples(path):
@@ -182,16 +227,19 @@ if __name__ == "__main__":
     report = parser.add_mutually_exclusive_group()
     report.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
     report.add_argument("--transition", action="store_true", help="full transition CSV with upload and PCIe data")
+    report.add_argument("--upload-summary", action="store_true", help="summarize the first queued texture upload")
     parser.add_argument("args", nargs="+", help="Player command after --, or probe logs")
     options = parser.parse_args()
     if options.monitor:
         monitor(*options.monitor, options.args)
+    elif options.upload_summary:
+        results = [upload_summary(Path(log)) for log in options.args]
+        writer = csv.DictWriter(sys.stdout, fieldnames=results[0].keys(), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(results)
     elif options.transition:
         writer = csv.writer(sys.stdout, lineterminator="\n")
-        writer.writerow("run frame scene returned_ms next_poll_ms link_GT_s_x_width cpu_ms gpu_ms present_ms "
-                        "shader_selection_ms texture_selection_ms poll_ms upload_ms pipeline_ms in_flight packets "
-                        "copies queued_bytes staging_capacity staging_bytes destination_bytes matched reuploaded "
-                        "texture_bytes buffer_bytes".split())
+        writer.writerow(TRANSITION_COLUMNS)
         for log in options.args:
             writer.writerows(transition(Path(log)))
     elif options.selection:

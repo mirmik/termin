@@ -16,8 +16,11 @@ namespace {
     struct DelayedDevice final : TextureTestDevice, tgfx::ITcTextureUploadQueue {
         tgfx::TcTextureCache cache;
         tgfx::TcDependencyRetirements retirements;
-        tgfx::TcTextureUploadBatch batch{*this, 16 * 1024 * 1024, 4};
+        // Tiny slots let a small test image exercise multiple packets.
+        tgfx::TcTextureUploadBatch first{*this, 64, 4, 4}, second{*this, 64, 4, 4};
         tgfx::TcTextureUploadStats counters;
+        std::vector<size_t> limits;
+        std::vector<Clock::time_point> deadlines;
         bool enabled = true, signal = false, reject = false, lost = false;
         int publications = 0, polls = 0, presents = 0, waits = 0;
 
@@ -33,22 +36,30 @@ namespace {
             CHECK(deadline != Clock::time_point::max());
             CHECK(limit <= 32);
             if (reject) return Result::Failed;
-            if (counters.in_flight) return Result::Busy;
+            if (counters.in_flight == 2) return Result::Busy;
+            limits.push_back(limit);
+            deadlines.push_back(deadline);
+            auto& batch = counters.in_flight ? second : first;
             for (auto& transfer : transfers) {
-                if (transfer.status() != tgfx::TcTextureTransferStatus::Recording) continue;
-                if (batch.count() == limit) break;
-                if (batch.append(transfer) != tgfx::TcTextureUploadBatch::Result::Recorded) return Result::Failed;
+                while (transfer.status() == tgfx::TcTextureTransferStatus::Recording && batch.count() < limit) {
+                    const auto result = batch.append(transfer);
+                    if (result == tgfx::TcTextureUploadBatch::Result::Failed) return Result::Failed;
+                    if (result == tgfx::TcTextureUploadBatch::Result::Full) break;
+                }
+                if (transfer.status() == tgfx::TcTextureTransferStatus::Recording) break;
             }
             if (!batch.count()) return Result::Idle;
             ++counters.submissions;
-            counters.in_flight = 1;
+            ++counters.in_flight;
+            counters.copies += batch.count();
             return Result::Submitted;
         }
         void poll() override {
             ++polls;
             if (lost) throw std::runtime_error("controlled device failure");
             if (signal && counters.in_flight) {
-                batch.finish(true);
+                first.finish(true);
+                second.finish(true);
                 counters.in_flight = 0;
             }
         }
@@ -105,6 +116,35 @@ namespace {
             CHECK(tc_scene_handle_eq(first, world.primary_scene()));
         }
     };
+}
+
+TEST_CASE("Two texture packets share one tick's operation count and deadline without presenting") {
+    Transition run;
+    run.start();
+    uint8_t pixels[4 * 32]{};
+    REQUIRE(run.image.set_data({pixels, sizeof(pixels), 4, 32, 1}));
+    REQUIRE(run.world.transition_to(room.identity));
+    run.engine.tick(0);
+    auto& device = run.device;
+    REQUIRE_EQ(device.counters.in_flight, 2u);
+    REQUIRE_EQ(device.limits.size(), 2u);
+    CHECK_EQ(device.limits[0], 31u); // One allocation, then 16 + 15 strips.
+    CHECK_EQ(device.limits[1], 15u);
+    CHECK_EQ(device.counters.copies, 31u);
+    CHECK(device.deadlines[0] == device.deadlines[1]);
+    run.engine.tick(0);
+    CHECK_EQ(device.counters.submissions, 2u);
+    CHECK_EQ(device.publications, 0);
+    device.signal = true;
+    run.engine.tick(0);
+    CHECK_EQ(device.counters.copies, 32u);
+    CHECK_EQ(device.publications, 0);
+    CHECK(tc_scene_handle_eq(run.first, run.world.primary_scene()));
+    run.engine.tick(0);
+    CHECK_EQ(device.publications, 1);
+    CHECK_EQ(device.waits, 0);
+    CHECK_EQ(device.presents, 0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
 }
 
 TEST_CASE("A transition can join a pending image upload and must await a replacement version") {
@@ -172,9 +212,13 @@ TEST_CASE("Skip, custom selection and a backend without a queue do not schedule 
 TEST_CASE("Ending the session drains submitted batches without publishing or presenting") {
     Transition run;
     run.start();
+    uint8_t pixels[4 * 30]{};
+    REQUIRE(run.image.set_data({pixels, sizeof(pixels), 4, 30, 1}));
     REQUIRE(run.world.transition_to(room.identity));
-    run.submitted();
+    run.engine.tick(0);
+    REQUIRE_EQ(run.device.counters.in_flight, 2u);
     REQUIRE(run.engine.end_session());
+    CHECK(run.device.destroyed_textures.empty());
     run.device.signal = true;
     run.engine.tick(0);
     CHECK_EQ(run.device.counters.in_flight, 0u);
