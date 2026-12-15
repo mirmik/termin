@@ -11,6 +11,7 @@ GUARD_TEST_MAIN();
 #include <core/tc_input_source.h>
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_init.h>
+#include <render/tc_viewport.h>
 #include <tc_input_event.h>
 #include <termin/entity/unknown_component.hpp>
 #include <termin/gui_native/ui_document_asset.hpp>
@@ -209,6 +210,49 @@ TEST_CASE("UIComponent native inspect serialization uses a typed asset ref") {
     tc_value_free(&data);
     delete component;
     TcUiDocumentAsset::clear_registry_for_tests();
+}
+
+TEST_CASE("desktop input supplies metrics before a new document's first draw") {
+    using namespace termin;
+    using namespace termin::gui_native;
+    TcUiDocumentAsset::clear_registry_for_tests();
+    const auto asset = TcUiDocumentAsset::declare_source(
+        "desktop-first-event", "Desktop", "UI/desktop.uiscript", kInputSource);
+    auto scene = TcSceneRef::create("desktop-first-event");
+    const auto viewport = tc_viewport_new("desktop", scene.handle());
+    tc_viewport_set_pixel_rect(viewport, 100, 50, 640, 360);
+    tc_input_platform_services desktop{};
+    desktop.identity_viewport_metrics = true;
+    for (bool motion_first : {true, false}) {
+        UIComponent component;
+        REQUIRE(component.set_ui_layout_uuid(asset.uuid()));
+        auto document = component.document();
+        REQUIRE_FALSE(document.has_presentation_metrics());
+        tc_mouse_move_event move{.viewport = viewport, .x = 10, .y = 10, .platform_services = &desktop};
+        if (motion_first) {
+            tc_component_on_mouse_move(component.tc_component_ptr(), &move);
+            CHECK(document.has_presentation_metrics());
+        }
+        tc_mouse_button_event button{.viewport = viewport, .x = 10, .y = 10, .button = TC_MOUSE_BUTTON_LEFT,
+                                     .action = TC_ACTION_PRESS, .platform_services = &desktop};
+        tc_component_on_mouse_button(component.tc_component_ptr(), &button);
+        tc_ui_presentation_metrics metrics{};
+        REQUIRE(document.presentation_metrics(metrics));
+        CHECK_EQ(metrics.physical_extent.width, 640.0f);
+        CHECK_EQ(metrics.physical_extent.height, 360.0f);
+        CHECK_EQ(metrics.density_scale, 1.0f);
+        CHECK_FALSE(button.handled);
+        button.action = TC_ACTION_RELEASE;
+        tc_component_on_mouse_button(component.tc_component_ptr(), &button);
+        CHECK_FALSE(button.handled);
+        CHECK(tc_widget_handle_is_invalid(document.pointer_capture()));
+        metrics.density_scale = 2.0f;
+        REQUIRE(document.set_presentation_metrics(metrics));
+        tc_component_on_mouse_move(component.tc_component_ptr(), &move);
+        REQUIRE(document.presentation_metrics(metrics));
+        CHECK_EQ(metrics.density_scale, 2.0f);
+    }
+    tc_viewport_free(viewport);
 }
 
 TEST_CASE("UIComponent handles viewport-local pointer streams and focus teardown") {

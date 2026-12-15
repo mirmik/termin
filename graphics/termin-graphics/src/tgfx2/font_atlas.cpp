@@ -222,7 +222,17 @@ namespace tgfx {
             ensure_glyph(cp, preload_px);
         }
         // Bake SDF outlines on demand to keep bitmap-only initialization cheap.
-        dirty_ = true;
+    }
+
+    void FontAtlas::DirtyRect::include(int x, int y, int width, int height) {
+        if (empty()) {
+            *this = {x, y, x + width, y + height};
+            return;
+        }
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x + width);
+        bottom = std::max(bottom, y + height);
     }
 
     FontAtlas::~FontAtlas() {
@@ -365,7 +375,7 @@ namespace tgfx {
             glyph.height_px = static_cast<float>(h);
             glyph.offset_x_px = static_cast<float>(face->glyph->bitmap_left);
             glyph.offset_y_px = static_cast<float>(-face->glyph->bitmap_top);
-            dirty_ = true;
+            dirty_.include(cell.x, cell.y, w, h);
         }
         impl_->screen_glyphs.emplace(key, glyph);
         return glyph;
@@ -478,6 +488,7 @@ namespace tgfx {
             if (kOversampleX > 1) {
                 stbtt__h_prefilter(dst, stored_w, rows_to_write, atlas_w_, kOversampleX);
             }
+            dirty_.include(cell.x, dst_row0_clamped, stored_w, rows_to_write);
         }
 
         GlyphInfo g{};
@@ -491,7 +502,6 @@ namespace tgfx {
         g.offset_x_px = static_cast<float>(x0) / kOversampleX + stbtt__oversample_shift(kOversampleX);
         glyphs_[key] = g;
 
-        dirty_ = true;
         return true;
     }
 
@@ -783,13 +793,13 @@ namespace tgfx {
             gpu_texture_ = device.create_texture(desc);
             if (gpu_texture_.id != 0) {
                 device.upload_texture(gpu_texture_, std::span<const uint8_t>(atlas_.data(), atlas_.size()));
-                dirty_ = false;
+                dirty_ = {};
             } else {
                 tc_log(TC_LOG_ERROR, "[FontAtlas] failed to create bitmap atlas texture");
             }
             if (profile)
                 tc_profiler_end_section();
-        } else if (dirty_) {
+        } else if (!dirty_.empty()) {
             if (profile)
                 tc_profiler_begin_section("atlas.reupload");
             sync_gpu_(ctx);
@@ -804,10 +814,23 @@ namespace tgfx {
             return;
         IRenderDevice& device = ctx->device();
         ensure_gpu_device_(device);
-        if (gpu_texture_.id == 0)
+        if (gpu_texture_.id == 0 || dirty_.empty())
             return;
-        device.upload_texture(gpu_texture_, std::span<const uint8_t>(atlas_.data(), atlas_.size()));
-        dirty_ = false;
+        const int width = dirty_.right - dirty_.left;
+        const int height = dirty_.bottom - dirty_.top;
+        const auto* start = atlas_.data() + static_cast<size_t>(dirty_.top) * atlas_w_ + dirty_.left;
+        const size_t size = static_cast<size_t>(width) * height;
+        std::vector<uint8_t> packed;
+        if (width != atlas_w_) {
+            packed.resize(size);
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(packed.data() + static_cast<size_t>(row) * width,
+                            start + static_cast<size_t>(row) * atlas_w_, width);
+            }
+            start = packed.data();
+        }
+        device.upload_texture_region(gpu_texture_, dirty_.left, dirty_.top, width, height, {start, size});
+        dirty_ = {};
     }
 
     void FontAtlas::release_gpu() {
@@ -831,7 +854,7 @@ namespace tgfx {
         gpu_device_lifetime_.reset();
         // CPU atlas + glyphs stay — the caller may re-ensure on a new
         // context without paying the rasterisation cost again.
-        dirty_ = true;
+        dirty_ = {};
         sdf_dirty_ = true;
     }
 

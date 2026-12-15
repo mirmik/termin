@@ -109,6 +109,7 @@ namespace termin {
         std::optional<MaterialPipelinePassContract> pass_contract;
         tc_shader_variant_op shader_variant_op = TC_SHADER_VARIANT_NONE;
         const char* debug_context = nullptr;
+        bool vertex_color = false;
     };
 
     // Returns a registry-owned canonical variant for the complete shader/pass/
@@ -127,13 +128,15 @@ namespace termin {
     public:
         explicit MaterialShaderVariantBatch(const MaterialPipelinePassContract& contract);
         const MaterialPipelinePassContract& contract() const { return contract_; }
-        TcShader resolve(TcShader original, VertexTransformKind kind, const char* debug_context);
+        TcShader resolve(TcShader original, VertexTransformKind kind, const char* debug_context,
+                         bool vertex_color = false);
 
     private:
         struct Entry {
             tc_shader_handle original;
             uint32_t source_version;
             VertexTransformKind kind;
+            bool vertex_color;
             TcShader shader;
         };
         const MaterialPipelinePassContract contract_;
@@ -156,6 +159,7 @@ namespace termin {
         PositionPickId,
         PositionUv,
         LightmappedMaterial,
+        SkinnedColoredMaterial,
     };
 
     RENDER_CORE_API MaterialMeshVertexInput material_mesh_vertex_input_for_shader(const tc_shader* shader,

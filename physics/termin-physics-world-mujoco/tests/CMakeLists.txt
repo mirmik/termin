@@ -20,8 +20,13 @@ target_link_libraries(mujoco_module_test PRIVATE
     termin_modules::termin_modules
     termin_components_physics_fem::termin_components_physics_fem
     termin_components_collision::termin_components_collision)
+find_program(python_for_install python3 REQUIRED)
 add_test(NAME stage_mujoco_module
-    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --prefix "${CMAKE_CURRENT_BINARY_DIR}/project")
+    COMMAND "${python_for_install}" "${CMAKE_CURRENT_SOURCE_DIR}/../install_package.py"
+            "${CMAKE_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/project")
 set_tests_properties(stage_mujoco_module PROPERTIES FIXTURES_SETUP mujoco_project)
+add_test(NAME mujoco_package_replacement
+    COMMAND "${python_for_install}" "${CMAKE_CURRENT_SOURCE_DIR}/check_install.py" "${CMAKE_BINARY_DIR}")
+set_tests_properties(mujoco_package_replacement PROPERTIES FIXTURES_REQUIRED mujoco_project)
 add_test(NAME mujoco_module_lifecycle COMMAND mujoco_module_test --test-case "FEM MuJoCo")
 set_tests_properties(mujoco_module_lifecycle PROPERTIES FIXTURES_REQUIRED mujoco_project)

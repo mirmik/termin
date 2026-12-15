@@ -1,5 +1,6 @@
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
@@ -96,7 +97,15 @@ namespace termin {
                     throw nb::type_error("resource preparation must return a commit function");
                 return new nb::object(std::move(value));
             } catch (const std::exception& e) {
-                tc_log_error("[resource_load] preparation of '%s' failed: %s", context->uuid, e.what());
+                // Keep the exception and innermost Python frames in the bounded log message.
+                std::string_view detail(e.what());
+                constexpr size_t budget = TC_LOG_MESSAGE_CAPACITY - 256; // prefix and resource UUID
+                if (detail.size() > budget) {
+                    const auto line = detail.find('\n', detail.size() - budget);
+                    if (line != std::string_view::npos && line + 1 < detail.size())
+                        detail.remove_prefix(line + 1);
+                }
+                tc_log_error("[resource_load] preparation of '%s' failed: %s", context->uuid, detail.data());
                 return nullptr;
             }
         }
@@ -113,8 +122,11 @@ namespace termin {
         void defer(Context& context, const Request& request, nb::callable fn) {
             auto state = std::make_unique<Callback>(Callback{context.adapter, std::move(fn)});
             std::lock_guard lock(context.mutex);
-            if (!tc_resource_load_defer(context.current, request.pending(), invoke, release<Callback>, state.get()))
+            if (!tc_resource_load_defer(context.current, request.pending(), invoke, release<Callback>, state.get())) {
+                if (context.current && tc_resource_load_poll(context.current->ticket) == TC_LOAD_CANCELLED)
+                    return; // Detached after the Python caller observed PENDING.
                 throw nb::value_error("cannot suspend resource request on this dependency");
+            }
             state.release();
         }
 
@@ -155,6 +167,12 @@ namespace termin {
             .def_prop_ro("uuid", [](const Context& c) { return c.uuid; })
             .def_prop_ro("expected_version", [](const Context& c) { return c.value.expected_version; })
             .def_prop_ro("reload", [](const Context& c) { return c.value.mode == TC_LOAD_RELOAD; })
+            .def("cancel", [](Context& c) {
+                std::lock_guard lock(c.mutex);
+                if (!c.current)
+                    throw nb::value_error("expired resource load context");
+                tc_resource_load_cancel_preparation(c.current);
+            })
             .def_prop_ro("cancelled", [](Context& c) {
                 std::lock_guard lock(c.mutex);
                 return !c.current || tc_resource_load_poll(c.current->ticket) == TC_LOAD_CANCELLED;

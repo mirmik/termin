@@ -31,6 +31,9 @@ typedef struct tc_input_platform_services {
     bool (*set_clipboard_text)(void* userdata, const char* text_utf8, size_t byte_length);
     void (*set_cursor)(void* userdata, tc_input_cursor cursor);
     void (*set_text_input_enabled)(void* userdata, bool enabled);
+    // The host presents viewport-local physical pixels at unit density.
+    // Only bootstrap documents without an explicit host presentation.
+    bool identity_viewport_metrics;
 } tc_input_platform_services;
 
 #ifdef __cplusplus

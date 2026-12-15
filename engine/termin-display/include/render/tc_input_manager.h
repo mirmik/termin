@@ -94,7 +94,7 @@ static inline void tc_input_manager_init(tc_input_manager* m, const tc_input_man
     m->vtable = vtable;
     m->body = NULL;
     m->userdata = NULL;
-    const tc_input_platform_services empty_services = {NULL, NULL, NULL, NULL, NULL};
+    const tc_input_platform_services empty_services = {NULL, NULL, NULL, NULL, NULL, false};
     m->platform_services = empty_services;
 }
 
@@ -155,7 +155,7 @@ static inline void tc_input_manager_on_focus_lost(tc_input_manager* m) {
 static inline void tc_input_manager_set_platform_services(tc_input_manager* m,
                                                           const tc_input_platform_services* services) {
     if (m) {
-        const tc_input_platform_services empty_services = {NULL, NULL, NULL, NULL, NULL};
+        const tc_input_platform_services empty_services = {NULL, NULL, NULL, NULL, NULL, false};
         m->platform_services = services ? *services : empty_services;
     }
 }

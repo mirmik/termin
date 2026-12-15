@@ -343,6 +343,21 @@ bool tc_resource_load_defer(const tc_resource_load_context* context, tc_resource
     return ok;
 }
 
+void tc_resource_load_cancel_preparation(const tc_resource_load_context* context) {
+    if (!context || !context->ticket) {
+        tc_log_error("[resource_load] cannot cancel preparation without an active ticket");
+        return;
+    }
+    tc_resource_load_ticket* ticket = (tc_resource_load_ticket*)context->ticket;
+    lock();
+    if (ticket->result == TC_LOAD_PENDING && !ticket->committing) {
+        ticket->result = TC_LOAD_CANCELLED;
+        notify_all();
+    }
+    unlock();
+    // run_provider owns cleanup and dispatches observers on return.
+}
+
 static void release_continuation(continuation* next) {
     if (!next)
         return;
@@ -408,7 +423,7 @@ static void advance(tc_resource_load_ticket* leader, const tc_resource_load_cont
     if (result == TC_LOAD_FAILED)
         tc_log_error("[resource_load] load failed for '%s'", context->uuid);
     else if (result == TC_LOAD_CANCELLED)
-        tc_log_error("[resource_load] cancelled load for '%s'", context->uuid);
+        tc_log_debug("[resource_load] cancelled load for '%s'", context->uuid);
     tc_resource_store_end_request(context->store, context->handle);
     release_provider(leader->owner);
     tc_resource_load_release(leader);

@@ -836,6 +836,57 @@ def test_desktop_runtime_packager_copies_requirements_from_project_venv(
     )
 
 
+@pytest.mark.parametrize("missing", [
+    "lamphelper/__init__.py", "lamphelper/native.so", "lamphelper/map.dat", "lamphelper/bin/transform",
+])
+@pytest.mark.parametrize("transitive", [False, True])
+def test_strict_runtime_requires_each_distribution_payload(tmp_path, missing, transitive):
+    packages = tmp_path / "source"
+    sdk = _write_fake_desktop_sdk(tmp_path)
+    _write_fake_distribution(packages, "lamphelper", {
+        "lamphelper/__init__.py": "",
+        "lamphelper/native.so": "library",
+        "lamphelper/map.dat": "data",
+        "lamphelper/bin/transform": "runtime tool",
+        "lamphelper/__pycache__/__init__.cpython-314.pyc": "cache",
+    })
+    (packages / "lamphelper/__pycache__/__init__.cpython-314.pyc").unlink()
+    with (packages / "lamphelper-1.0.dist-info/RECORD").open("a", encoding="utf-8") as record:
+        record.write("../../bin/lamp-config,,\n../../../Scripts/lamp-config.exe,,\n")
+    _write_fake_distribution(packages, "lighting", {}, requires=["lamphelper"])
+    _write_fake_distribution(packages, "fixtures", {}, requires=["lamphelper"])
+    dist = tmp_path / "out"
+
+    def package():
+        return package_desktop_runtime(
+            dist_dir=dist, sdk_root=sdk, python_package_policy="minimal_strict",
+            requirements=["lighting", "fixtures"] if transitive else ["lamphelper"],
+            requirement_search_paths=[packages],
+        )
+
+    assert package().diagnostics == []
+    assert (dist / "python-runtime.json").is_file()
+    (packages / missing).unlink()
+    failed = package()
+    errors = [d for d in failed.diagnostics if d.level == "error"]
+    assert len(errors) == 1, failed.diagnostics
+    assert "lamphelper" in errors[0].message and missing in errors[0].message
+    assert "lamphelper" not in {d.name for d in failed.bundled_distributions}
+    assert not (failed.python_site_packages / "lamphelper").exists()
+    assert failed.python_runtime_manifest_path is None
+    assert not (dist / "python-runtime.json").exists()
+
+
+def test_strict_runtime_copies_installed_packaging(tmp_path):
+    result = package_desktop_runtime(
+        dist_dir=tmp_path / "out", sdk_root=_write_fake_desktop_sdk(tmp_path),
+        python_package_policy="minimal_strict", requirements=["packaging"],
+    )
+    assert result.diagnostics == []
+    assert (result.python_site_packages / "packaging" / "__init__.py").is_file()
+    assert "packaging" in {d.name for d in result.bundled_distributions}
+
+
 def test_desktop_runtime_packager_rejects_requirement_version_mismatch(
     tmp_path: Path,
 ) -> None:

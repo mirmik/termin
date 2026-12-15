@@ -69,6 +69,9 @@ def _drive(context, manager, asset, record, steps, value=None):
         _check_owner(manager, dependency, value)
         child = request(dependency, parent=context)
         status = child.status
+        if status == LoadStatus.CANCELLED:
+            context.cancel()
+            return None
         if status == LoadStatus.PENDING:
             def resume(next_context, dependency=dependency, resolved=value):
                 _check_owner(manager, dependency, resolved)

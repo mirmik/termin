@@ -63,6 +63,10 @@ TCBASE_API bool tc_resource_load_defer(const tc_resource_load_context* context,
                                        tc_resource_load_resume_fn resume,
                                        void (*release_state)(void*), void* state);
 
+// Propagate cancellation of a synchronous dependency. Only valid inside
+// prepare/resume. Return NULL afterwards, just as for a deferred dependency.
+TCBASE_API void tc_resource_load_cancel_preparation(const tc_resource_load_context* context);
+
 // One registration per typed store. A nonzero token transfers ownership
 // of user to the coordinator. Old tokens cannot remove later registrations.
 TCBASE_API uint64_t tc_resource_load_register(tc_resource_store* store, tc_resource_load_provider provider);

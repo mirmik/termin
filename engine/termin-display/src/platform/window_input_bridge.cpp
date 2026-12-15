@@ -144,6 +144,7 @@ namespace termin {
             .set_clipboard_text = platform_set_clipboard_text,
             .set_cursor = platform_set_cursor,
             .set_text_input_enabled = platform_set_text_input_enabled,
+            .identity_viewport_metrics = true,
         };
         if (!tc_display_set_input_platform_services(display, &services)) {
             tc_log_error("[window_input_bridge] failed to install input platform services");

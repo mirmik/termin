@@ -138,6 +138,7 @@ namespace termin {
     // Pass through a second UV set alongside the standard material interface.
     // The consumer receives TEXCOORD6 separately from the authored FragmentInput.
     RENDER_CORE_API void material_pipeline_add_lightmap_uv(VertexTransformProvider& provider, VertexOutputAdapter& adapter);
+    RENDER_CORE_API void material_pipeline_add_vertex_color(VertexTransformProvider& provider, VertexOutputAdapter& adapter);
 
     RENDER_CORE_API VertexTransformProvider
     material_pipeline_make_foliage_material_vertex_transform_provider(std::string debug_name);

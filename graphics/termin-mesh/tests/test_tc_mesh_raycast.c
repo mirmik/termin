@@ -422,8 +422,14 @@ GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_chan
         GUARD_C_CHECK(memcmp(&hit, &unchanged, sizeof(hit)) == 0);
         GUARD_C_CHECK(state.grew);
         GUARD_C_CHECK(state.uuid_survived);
-        GUARD_C_CHECK(g_raycast_error_log_count > 0);
-        GUARD_C_CHECK(strstr(g_last_raycast_error, "mesh-loader-target") != NULL);
+        if (mode == LOAD_REBOOTSTRAP) {
+            // Shutting down the registry unregisters its provider and cancels
+            // the pending request before it can commit to the new generation.
+            GUARD_C_CHECK_EQ_INT(0, g_raycast_error_log_count);
+        } else {
+            GUARD_C_CHECK(g_raycast_error_log_count > 0);
+            GUARD_C_CHECK(strstr(g_last_raycast_error, "mesh-loader-target") != NULL);
+        }
         if (mode == LOAD_FAIL || mode == LOAD_UNPUBLISH) {
             GUARD_C_CHECK_FALSE(tc_mesh_is_loaded(state.target));
         } else {

@@ -274,7 +274,30 @@ def test_reload_keeps_resident_read_and_rejects_stale_publication(catalog, monke
     assert asset.reload() and record.version == old.version + 2
 
 
-def test_detach_during_python_cancels_leader_and_suspended_material(catalog, monkeypatch):
+@pytest.mark.parametrize("cancel", [True, False])
+def test_synchronous_dependency_propagates_cancel_or_failure(catalog, monkeypatch, capfd, cancel):
+    _, _, texture, register = catalog
+    material = register("Floor")
+
+    def prepare(context, manager):
+        if cancel:
+            context.cancel()
+            return None
+        raise RuntimeError("test texture decoder failure")
+
+    monkeypatch.setattr(texture, "prepare_load", prepare)
+    capfd.readouterr()
+    result = request(material)
+    assert result.status == (Status.CANCELLED if cancel else Status.FAILED)
+    assert material.cached_data.version == texture.cached_data.revision == 0
+    out, err = capfd.readouterr()
+    if cancel:
+        assert "RuntimeError" not in out + err and "load failed" not in out + err
+    else:
+        assert "test texture decoder failure" in out + err
+
+
+def test_detach_during_python_cancels_leader_and_suspended_material(catalog, monkeypatch, capfd):
     manager, _, texture, register = catalog
     first, second = register("First"), register("Waiting")
     entered, release, _ = gate(monkeypatch, texture)
@@ -301,6 +324,9 @@ def test_detach_during_python_cancels_leader_and_suspended_material(catalog, mon
     gc.collect()
     assert factory_ref() is None
     assert first.cached_data.version == second.cached_data.version == texture.cached_data.revision == 0
+    out, err = capfd.readouterr()
+    assert "RuntimeError" not in out + err
+    assert "[ERROR] [resource_load] cancelled load" not in out + err
 
 
 def test_staged_failure_retries_corrected_file_and_direct_registration(catalog, tmp_path):

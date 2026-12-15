@@ -34,7 +34,22 @@ def press(window, key):
             raise RuntimeError("SDL did not accept the key event")
 
 
+def pointer_burst(window):
+    """Queue motion and a full click between opening a document and its first draw."""
+    sdl = ctypes.CDLL("libSDL2-2.0.so.0")
+    sdl.SDL_PushEvent.argtypes = [ctypes.c_void_p]
+    for kind in (0x400, 0x401, 0x400, 0x402):
+        # SDL2 mouse events have a common header through 'which', then a
+        # uint32 motion state or four bytes (button, state, clicks, padding).
+        state = 0 if kind == 0x400 else 1 | (int(kind == 0x401) << 8) | (1 << 16)
+        event = (ctypes.c_uint32 * 14)(kind, 0, window.window_id(), 0, state, 10, 10)
+        if sdl.SDL_PushEvent(event) != 1:
+            raise RuntimeError("SDL did not accept the mouse event")
+
+
 class MenuProbe(PlayerRuntime):
+    pointer_on_pause = False
+
     def frame(self):
         super()._tick()
         if not self.running:
@@ -132,8 +147,13 @@ class MenuProbe(PlayerRuntime):
             self.frame()
         pause, = self.scene.get_components_of_type("GameMenuController")
         press(self.window, 27)
+        if self.pointer_on_pause:
+            pointer_burst(self.window)
         self.frame()
         assert pause._previous_scale is not None
+        if self.pointer_on_pause:
+            assert pause._ui.document.has_presentation_metrics
+            assert not pause._ui.document.pointer_capture
         press(self.window, 27)
         self.frame()
         assert pause._previous_scale is None
@@ -176,6 +196,7 @@ exec "$REAL_TERMIN_SHADERC" "$@"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
+    parser.add_argument("--pointer-on-pause", action="store_true")
     parser.add_argument("mode", choices=("cold", "barrier", "retry", "cancel", "lighting",
                                          "shader-retry", "shader-cancel"))
     args = parser.parse_args()
@@ -183,6 +204,7 @@ def main():
     game = MenuProbe(args.project, MENU, width=960, height=540, fullscreen=False)
     assert game._background_scene_loading
     game.mode = args.mode
+    game.pointer_on_pause = args.pointer_on_pause
     game.loaded = loaded = Event()
     game.resume = resume = Event()
     game.lighting_finished = lighting_finished = Event()
