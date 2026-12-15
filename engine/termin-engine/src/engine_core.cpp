@@ -5,6 +5,8 @@
 #include "scene_shader_preparation.hpp"
 #include <core/tc_scene_render_state.h>
 #include <termin/engine/scene_resources.hpp>
+#include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 #include "scene_texture_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
@@ -374,7 +376,8 @@ namespace termin {
             }
 
             bool has_gpu_work() const {
-                return _preparing && (_preparing->textures.pending() || _preparing->pipelines.pending());
+                return _preparing && (_preparing->next == Preparation::Stage::Shaders ||
+                                      _preparing->textures.pending() || _preparing->pipelines.pending());
             }
 
             void process_primary_scene_request() {
@@ -470,16 +473,23 @@ namespace termin {
                         auto* device = engine ? engine->tgfx2_device() : nullptr;
                         const auto roots = prepared->resources.roots().entries();
                         if (!work && prepared->next == Preparation::Stage::Render) {
-                            prepared->next = Preparation::Stage::Done;
                             prepared->textures.select(device, roots);
-                            work = _shaders.plan(rendering, candidate, prepared->pipelines);
+                            prepared->next = Preparation::Stage::Shaders;
+                        }
+                        if (prepared->next == Preparation::Stage::Shaders) {
+                            if (_shaders.plan(rendering, candidate, prepared->pipelines, prepared->selection, work))
+                                prepared->next = Preparation::Stage::Done;
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during shader selection");
                         }
                         if (work) prepared->extra = loader->submit_resources(std::move(work));
-                        const bool programs_ready = !prepared->extra && prepared->pipelines.advance(
-                            device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
-                        if (!prepared->textures.advance(device, _engine._loop_state->uploads, roots, programs_ready)) {
+                        // A yielded shader traversal has spent this tick's budget.
+                        // Do not add a potentially large staging copy to the same tick.
+                        const bool selecting = prepared->next == Preparation::Stage::Shaders;
+                        const bool programs_ready = !selecting && !prepared->extra &&
+                            prepared->pipelines.advance(device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
+                        if (selecting ||
+                            !prepared->textures.advance(device, _engine._loop_state->uploads, roots, programs_ready)) {
                             prepared->request = std::move(request);
                             prepared->job = std::move(job);
                             _preparing = std::move(prepared);
@@ -513,9 +523,10 @@ namespace termin {
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
                 SceneTexturePreparation textures;
+                SceneShaderPreparation::Selection selection;
                 ScenePipelinePreparation pipelines;
                 std::shared_ptr<SceneLoader::Extra> extra;
-                enum class Stage { Lightmaps, Render, Done };
+                enum class Stage { Lightmaps, Render, Shaders, Done };
                 Stage next = Stage::Done;
 
                 bool ready() const {
@@ -554,6 +565,25 @@ namespace termin {
                 };
             }
 
+            // Pack alongside the mesh and texture reads. Only the immutable
+            // bake and the device limit cross the thread boundary.
+            EngineCore::SceneResourceWork plan_lighting(tc_scene_handle scene,
+                                                       EngineCore::SceneResourceWork project) const {
+                auto bake = BakedLightingRead::adopt(tc_scene_baked_lighting_read(scene));
+                if (!bake) return project;
+                auto& rendering = _engine.rendering_manager;
+                auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
+                auto* device = engine ? engine->tgfx2_device() : nullptr;
+                const auto limit = device ? std::min(device->capabilities().max_texture_dimension_2d, 4096u) : 4096u;
+                if (prepared_lighting_pixels(bake.get(), limit)) return project;
+                return [project = std::move(project), bake = std::move(bake), limit](std::stop_token stop) {
+                    auto publish = project ? project(stop) : EngineCore::ScenePublication{};
+                    if (!prepare_lighting_pixels(bake.get(), limit, stop) && !stop.stop_requested())
+                        throw std::runtime_error("cannot prepare baked lighting atlases");
+                    return publish;
+                };
+            }
+
             std::unique_ptr<Preparation> prepare_resources(const WorldContextSceneRequest& request,
                                                            tc_scene_handle candidate,
                                                            const SceneLoader::Job* job) const {
@@ -567,9 +597,12 @@ namespace termin {
                 // A project selector may have closed a bound scene.
                 if (!valid_target(request, candidate, job))
                     throw std::runtime_error("target changed during resource selection");
+
                 auto result = std::make_unique<Preparation>(request, roots);
-                if (loader && policy.automatic())
+                if (loader && policy.automatic()) {
+                    work = plan_lighting(candidate, std::move(work));
                     result->next = Preparation::Stage::Lightmaps;
+                }
                 auto status = result->resources.status();
                 if (work && (status == TC_LOAD_PENDING || status == TC_LOAD_LOADED))
                     result->extra = loader->submit_resources(std::move(work));

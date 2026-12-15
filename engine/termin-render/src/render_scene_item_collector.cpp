@@ -71,13 +71,18 @@ namespace termin {
 
     } // namespace
 
-    const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene, const RenderItemSnapshot* snapshot) {
+    const tc_baked_lighting* render_scene_baked_lighting(tc_scene_handle scene, const RenderItemSnapshot* snapshot) {
         if (snapshot) {
             const auto& captured = snapshot->storage().source_snapshot;
             if (captured.get_deleter() == release_scene_lighting)
-                return captured ? tc_baked_lighting_field(static_cast<const tc_baked_lighting*>(captured.get())) : nullptr;
+                return static_cast<const tc_baked_lighting*>(captured.get());
         }
-        return tc_scene_get_sky_visibility(scene);
+        const auto* state = tc_scene_render_state_get(scene);
+        return state ? state->baked_version : nullptr;
+    }
+
+    const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene, const RenderItemSnapshot* snapshot) {
+        return tc_baked_lighting_field(render_scene_baked_lighting(scene, snapshot));
     }
 
     bool collect_scene_materials(const RenderSceneItemCollectRequest& request, tc_material_sink& sink) {

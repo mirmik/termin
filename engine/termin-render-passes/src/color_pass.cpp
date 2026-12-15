@@ -867,7 +867,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         sorted_draw_calls_.clear();
         sorted_draw_calls_.reserve(cached_draw_calls_.size());
         size_t source_draw_index = 0;
-        const auto* sky = render_scene_sky_visibility(data.scene, scene_items);
+        const auto* bake = render_scene_baked_lighting(data.scene, scene_items);
+        const auto* sky = tc_baked_lighting_field(bake);
         std::optional<MaterialShaderVariantBatch> lightmapped_variants;
         auto lightmapped_planning = task_planning_contract;
         const bool has_lightmap = sky && sky->lightmap && task_shader_contract.surface_consumer;
@@ -974,8 +975,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         tgfx::BufferHandle lighting_ubo_tgfx2{};
         const bool environment_lighting_ready = data.environment_lighting && data.environment_lighting->ready();
         if (!cached_draw_calls_.empty()) {
-            if (!sky_visibility_.prepare(device, sky, forward_surface) ||
-                (lightmapped_variants && !lightmap_.prepare(device, sky))) {
+            if (!sky_visibility_.prepare(device, sky, forward_surface, bake) ||
+                (lightmapped_variants && !lightmap_.prepare(device, sky, bake))) {
                 if (!raster_scope_already_open) {
                     ctx2->end_pass();
                 }

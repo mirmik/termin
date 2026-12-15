@@ -371,7 +371,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         const std::string pass_name = get_pass_name();
         const RenderItemTaskPlanningContract task_contract =
             gbuffer_task_contract(opaque_phase, shader_contract, pass_name.c_str());
-        const auto* sky = render_scene_sky_visibility(scene, snapshot);
+        const auto* bake = render_scene_baked_lighting(scene, snapshot);
+        const auto* sky = tc_baked_lighting_field(bake);
         const bool has_lightmap = sky && sky->lightmap;
         if (!has_lightmap)
             lightmap_.destroy();
@@ -457,7 +458,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             task.debug_name = entity_name ? entity_name : "";
         }
 
-        if (lightmapped_variants && !lightmap_.prepare(ctx.ctx2->device(), sky))
+        if (lightmapped_variants && !lightmap_.prepare(ctx.ctx2->device(), sky, bake))
             return;
 
         std::array<FrameGraphColorAttachment, 3> colors{{

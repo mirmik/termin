@@ -310,6 +310,7 @@ namespace tgfx {
         }
         destroy_pixel_readbacks(pixel_readbacks_current_);
         drain_pending_destroy(pending_destroy_current_);
+        release_completed_staging(true);
 
         // Destroy cached framebuffers
         for (auto& [k, fb] : framebuffer_cache_)

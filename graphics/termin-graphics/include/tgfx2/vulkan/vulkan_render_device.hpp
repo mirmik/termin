@@ -406,6 +406,15 @@ namespace tgfx {
         uint32_t gpu_timestamp_valid_bits_ = 0;
         PendingDestroyQueue pending_destroy_current_;
         std::array<PendingDestroyQueue, kFrameSlotCount> pending_destroy_slots_;
+        // Only raw buffers whose slot fence has already signalled. Never
+        // recycle in-flight storage or delay retirement of ordinary handles.
+        struct CompletedStaging {
+            VkBuffer buffer;
+            VmaAllocation allocation;
+            VkDeviceSize bytes;
+        };
+        std::deque<CompletedStaging> completed_staging_;
+        VkDeviceSize completed_staging_bytes_ = 0;
 
         VkCommandBuffer immediate_cb_ = VK_NULL_HANDLE;
         bool immediate_cb_open_ = false;
@@ -749,6 +758,8 @@ namespace tgfx {
             }
         }
 
+        VkDeviceSize completed_staging_bytes() const { return completed_staging_bytes_; }
+
         // Get (and lazily open) the shared immediate command buffer. Every
         // copy / layout-transition / clear that used to be its own submit
         // now records into this single cb; it's ended and flushed inside
@@ -817,6 +828,7 @@ namespace tgfx {
         // Drain `q` now — actually free the underlying Vk objects. Caller is
         // responsible for ensuring GPU has finished using these resources.
         void drain_pending_destroy(PendingDestroyQueue& q);
+        void release_completed_staging(bool all);
         uint64_t request_pixel_readback(TextureHandle tex, int x, int y, PixelReadbackKind kind);
         bool create_readback_buffer(size_t size, VkBuffer& buffer, VmaAllocation& allocation);
         VkCommandBuffer begin_readback_commands();

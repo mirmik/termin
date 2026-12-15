@@ -14,6 +14,7 @@ extern "C" {
 }
 
 struct tc_sky_visibility;
+struct tc_baked_lighting;
 
 namespace termin {
     class StaticMeshBatchCache;
@@ -39,6 +40,8 @@ namespace termin {
     // A tc_scene snapshot owns this field through execution, including a
     // captured absence of lighting. Standalone passes without a scene capture
     // borrow the current field until the scene's next lighting change.
+    RENDER_API const tc_baked_lighting* render_scene_baked_lighting(tc_scene_handle scene,
+                                                                   const RenderItemSnapshot* snapshot);
     RENDER_API const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene,
                                                                    const RenderItemSnapshot* snapshot);
 

@@ -57,6 +57,7 @@ set(TERMIN_RENDER_SOURCES
     src/tc_camera_capability.c
     src/tc_scene_drawable.c
     src/tc_baked_lighting.cpp
+    src/lighting_pixels.cpp
     src/tc_baked_lighting_file.cpp
     src/tc_scene_lightmaps.c
     src/tc_scene_render_mount.c

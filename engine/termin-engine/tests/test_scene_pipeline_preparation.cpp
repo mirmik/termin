@@ -2,9 +2,14 @@
 #include "texture_test_device.hpp"
 
 #include <core/tc_scene_render_mount.h>
+#include <core/tc_scene_render_state.h>
+#include <chrono>
+#include <thread>
 #include <termin/engine/engine_core.hpp>
 #include <termin/engine/scene_resources.hpp>
 #include <termin/render/frame_pass.hpp>
+#include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 #include <termin/render/material_pipeline.hpp>
 #include <termin/render/raster_plan.hpp>
 #include <termin/render/render_engine.hpp>
@@ -136,6 +141,10 @@ namespace {
         WorldContext world;
         tc_scene_handle first = TC_SCENE_HANDLE_INVALID;
         SceneKey menu{"menu", SceneRole::Runtime}, room{"room", SceneRole::Runtime};
+        bool slow_factory = false;
+        int created = 0;
+        tc_pipeline_handle planned = TC_PIPELINE_HANDLE_INVALID;
+        tc_scene_handle candidate = TC_SCENE_HANDLE_INVALID;
 
         void start() {
             TcShaderCreateInfo info{};
@@ -148,19 +157,23 @@ namespace {
             renderer.set_graphics_host(*host);
             engine.rendering_manager.set_render_engine(&renderer);
             engine.rendering_manager.set_pipeline_factory([this](const std::string&) {
+                if (slow_factory) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                ++created;
                 RenderPipeline pipeline("test");
                 ResourceSpec spec("color");
                 spec.format = "render_target";
                 pipeline.add_spec(spec);
                 pipeline.add_pass((new PlannedPass(shader))->tc_pass_ptr());
-                return pipeline.handle();
+                planned = pipeline.handle();
+                return planned;
             });
             REQUIRE(engine.begin_session());
             first = engine.scene_manager.create_scene(menu);
             REQUIRE(engine.bind_runtime_scene(first));
             world = WorldContext::from_scene(first);
             REQUIRE(engine.set_scene_load_provider(
-                [](const SceneKey&, tc_scene_handle scene, std::stop_token) {
+                [this](const SceneKey&, tc_scene_handle scene, std::stop_token) {
+                    candidate = scene;
                     tc_render_target_config config{};
                     tc_render_target_config_init(&config);
                     config.name = "test";
@@ -245,6 +258,70 @@ TEST_CASE("Material layout planning selects static, lightmapped and skinned sema
     CHECK_EQ(view.stride, source.stride);
     CHECK(std::string_view(view.attributes[5].semantic) == "weights");
     CHECK(std::string_view(view.attributes[6].semantic) == "color");
+}
+
+TEST_CASE("Shader selection resumes once or discards the temporary pipeline on cancellation and target change") {
+    for (int mode = 0; mode < 4; ++mode) {
+        PipelineTransition run;
+        run.start();
+        run.slow_factory = true;
+        REQUIRE(run.world.transition_to(run.room.identity));
+        run.engine.tick(0);
+        REQUIRE(run.created == 1);
+        REQUIRE(tc_pipeline_pool_alive(run.planned));
+        REQUIRE(run.device.starts == 0);
+        if (mode == 0) {
+            run.submitted();
+            CHECK(run.created == 1);
+        } else if (mode == 1) {
+            REQUIRE(run.engine.end_session());
+        } else {
+            if (mode == 2) run.engine.rendering_manager.set_render_engine(nullptr);
+            if (mode == 3) tc_scene_clear_render_target_configs(run.candidate);
+            run.engine.tick(0);
+            CHECK(run.world.scene_load_status().state == SceneLoadState::Failed);
+            CHECK(run.device.starts == 0);
+        }
+        CHECK_FALSE(tc_pipeline_pool_alive(run.planned));
+    }
+}
+
+TEST_CASE("Only automatic preparation packs immutable lighting without a render device") {
+    tc_scene_render_state_extension_init();
+    for (int mode = 0; mode < 3; ++mode) {
+        EngineCore engine;
+        REQUIRE(engine.begin_session());
+        const SceneKey menu{"menu", SceneRole::Runtime};
+        auto first = engine.scene_manager.create_scene(menu);
+        REQUIRE(engine.bind_runtime_scene(first));
+        auto world = WorldContext::from_scene(first);
+        REQUIRE(engine.set_scene_load_provider(
+            [](const SceneKey&, tc_scene_handle scene, std::stop_token) {
+                const uint8_t sample = 117;
+                tc_sky_visibility field{};
+                field.size_x = field.size_y = field.size_z = 1;
+                field.spacing = 1;
+                field.values = &sample;
+                if (!tc_scene_set_sky_visibility(scene, &field))
+                    throw std::runtime_error("could not attach test lighting");
+            }, EngineCore::SceneLoadExecution::Inline));
+        auto policy = !mode       ? SceneResourcePolicy{}
+                      : mode == 1 ? SceneResourcePolicy::skip()
+                                  : SceneResourcePolicy::custom([](tc_scene_handle) { return ResourceSet{}; });
+        REQUIRE(world.transition_to("room", policy));
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do {
+            engine.tick(0);
+            std::this_thread::yield();
+        } while (world.scene_load_status().state == SceneLoadState::Loading &&
+                 std::chrono::steady_clock::now() < deadline);
+        REQUIRE(world.scene_load_status().state == SceneLoadState::Ready);
+        auto read = BakedLightingRead::adopt(tc_scene_baked_lighting_read(world.primary_scene()));
+        REQUIRE(read);
+        auto pixels = prepared_lighting_pixels(read.get(), 4096);
+        REQUIRE(bool(pixels) == (mode == 0));
+        if (pixels) CHECK(pixels->sky == std::vector<uint8_t>{117});
+    }
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {

@@ -4,6 +4,7 @@
 #include <tc_render_target_config.h>
 #include <map>
 #include <optional>
+#include <termin/render/render_pipeline.hpp>
 #include <termin/render/scene_shader_usage_provider.hpp>
 
 namespace termin::engine_detail {
@@ -25,6 +26,18 @@ namespace termin::engine_detail {
     };
 
     class SceneShaderPreparation {
+        struct Target {
+            std::string uuid, name;
+            tgfx::PixelFormat output;
+            tc_pipeline_template_handle source = tc_pipeline_template_handle_invalid();
+            uint32_t version = 0;
+            bool operator==(const Target& other) const {
+                return uuid == other.uuid && name == other.name && output == other.output &&
+                       tc_pipeline_template_handle_eq(source, other.source) && version == other.version;
+            }
+        };
+        static std::vector<Target> targets(tc_scene_handle scene);
+
         struct Program {
             std::string source_hash;
             uint32_t version;
@@ -37,8 +50,26 @@ namespace termin::engine_detail {
         tgfx::ShaderArtifactTarget target_ = tgfx::ShaderArtifactTarget::None;
 
     public:
-        EngineCore::SceneResourceWork plan(RenderingManager& manager, tc_scene_handle scene,
-                                           ScenePipelinePreparation& pipelines);
+        // Request-local state. Pass instances and the scene stay on the owner
+        // thread, including when a request is cancelled between ticks.
+        struct Selection {
+            Selection() = default;
+            Selection(const Selection&) = delete;
+            Selection& operator=(const Selection&) = delete;
+            tgfx::IRenderDevice* device = nullptr;
+            std::weak_ptr<const void> lifetime;
+            std::vector<Target> targets;
+            size_t next = 0;
+            RenderPipeline pipeline;
+            std::map<std::string, Program> selected;
+            std::vector<TcShaderRead> versions;
+            ~Selection() {
+                if (pipeline.is_valid()) pipeline.destroy();
+            }
+        };
+
+        bool plan(RenderingManager& manager, tc_scene_handle scene, ScenePipelinePreparation& pipelines,
+                  Selection& selection, EngineCore::SceneResourceWork& work);
     };
 
 } // namespace termin::engine_detail

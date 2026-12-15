@@ -178,7 +178,8 @@ namespace termin {
             destroy();
             device_ = &device;
         }
-        if (!sky_visibility_.prepare(device, render_scene_sky_visibility(scene, ctx.render_item_snapshot), false)) {
+        const auto* bake = render_scene_baked_lighting(scene, ctx.render_item_snapshot);
+        if (!sky_visibility_.prepare(device, tc_baked_lighting_field(bake), false, bake)) {
             return;
         }
         LightingUBO lighting;

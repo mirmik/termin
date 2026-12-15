@@ -286,6 +286,44 @@ static VKAPI_ATTR VkResult VKAPI_CALL lost_fence(VkDevice, VkFence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
+static void test_staging_retirement(bool close_early) {
+    VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
+    TextureDesc desc;
+    desc.width = desc.height = 1;
+    desc.format = PixelFormat::RGBA8_UNorm;
+    desc.usage = TextureUsage::Sampled | TextureUsage::CopyDst;
+    const uint8_t bytes[] = {7, 42, 0, 255};
+    for (unsigned i = 0; i < 80; ++i) {
+        auto texture = device.create_texture(desc);
+        device.upload_texture(texture, bytes);
+        device.destroy(texture);
+    }
+    trace = {};
+    auto advance = [&] {
+        auto commands = device.create_command_list();
+        commands->begin();
+        commands->end();
+        device.submit(*commands);
+    };
+    for (unsigned i = 0; i < 10 && !trace.waits; ++i) {
+        require(!device.completed_staging_bytes(), "staging retired before slot fence");
+        advance();
+    }
+    auto pending = device.completed_staging_bytes();
+    require(trace.waits && pending >= 64 * sizeof(bytes), "staging burst was not spread over submissions");
+    if (close_early) {
+        auto texture = device.create_texture(desc);
+        device.upload_texture(texture, bytes);
+        device.destroy(texture);
+        return; // Teardown must drain both completed and unsubmitted staging.
+    }
+    while (pending) {
+        advance();
+        require(device.completed_staging_bytes() < pending, "completed staging did not make progress");
+        pending = device.completed_staging_bytes();
+    }
+}
+
 static void test_failed_poll() {
     auto owner = make_texture(3, 5, true);
     auto read = owner.read();
@@ -336,6 +374,8 @@ int main() {
     try {
         test_progress();
         test_limits_and_cancellation();
+        test_staging_retirement(false);
+        test_staging_retirement(true);
         test_failed_submission();
         test_failed_poll();
     } catch (const std::exception& e) {

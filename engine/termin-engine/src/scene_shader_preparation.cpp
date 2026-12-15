@@ -1,6 +1,6 @@
 #include "scene_shader_preparation.hpp"
 #include "rendering_manager_utils.hpp"
-#include <tuple>
+#include <chrono>
 #include <core/tc_scene_render_mount.h>
 #include <tcbase/profiler_scope.hpp>
 #include <termin/render/shader_usage_collector.hpp>
@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
-#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -26,10 +25,6 @@ namespace termin::engine_detail {
     }
 
     namespace {
-        struct PlanningPipeline {
-            RenderPipeline pipeline;
-            ~PlanningPipeline() { if (pipeline.is_valid()) pipeline.destroy(); }
-        };
 
         void compile_programs(const std::vector<TcShaderRead>& versions, const ShaderArtifactResolver& settings,
                               tgfx::BackendType backend, tgfx::ShaderArtifactTarget target, std::stop_token stop) {
@@ -106,10 +101,33 @@ namespace termin::engine_detail {
         return render_target_format_to_tgfx2(format);
     }
 
-    EngineCore::SceneResourceWork SceneShaderPreparation::plan(RenderingManager& manager, tc_scene_handle scene,
-                                                              ScenePipelinePreparation& pipelines) {
+    std::vector<SceneShaderPreparation::Target> SceneShaderPreparation::targets(tc_scene_handle scene) {
+        std::vector<Target> result;
+        const auto* mount = tc_scene_render_mount_get(scene);
+        if (!mount) return result;
+        for (size_t i = 0; i < mount->render_target_config_count; ++i) {
+            const auto& config = mount->render_target_configs[i];
+            if (!config.enabled || !config.name || !*config.name) continue;
+            Target target{config.pipeline_uuid ? config.pipeline_uuid : "",
+                          config.pipeline_name ? config.pipeline_name : "", target_color(config)};
+            if (std::find(result.begin(), result.end(), target) == result.end())
+                result.push_back(std::move(target));
+        }
+        for (size_t i = 0; i < mount->pipeline_template_count; ++i) {
+            const auto source = mount->pipeline_templates[i];
+            const auto version = tc_pipeline_template_version(tc_pipeline_template_get(source));
+            result.push_back({{}, {}, tgfx::PixelFormat::Undefined, source, version});
+        }
+        return result;
+    }
+
+    bool SceneShaderPreparation::plan(RenderingManager& manager, tc_scene_handle scene,
+                                      ScenePipelinePreparation& pipelines, Selection& selection,
+                                      EngineCore::SceneResourceWork& work) {
         auto* device = manager.render_engine_if_created() ? manager.render_engine()->tgfx2_device() : nullptr;
-        if (!device) return {};
+        if (selection.device && (selection.lifetime.expired() || selection.device != device))
+            throw std::runtime_error("render device changed during shader selection");
+        if (!device) return true;
         const auto& resolver = device->shader_artifact_resolver();
         const auto target = device->shader_artifact_target();
         // Packaged and callback-backed shaders are already supplied by the
@@ -117,22 +135,29 @@ namespace termin::engine_detail {
         const bool compile = resolver.dev_compile_enabled() && !resolver.has_read_callback() &&
                              target != tgfx::ShaderArtifactTarget::None;
         auto* cache = manager.render_engine()->tgfx2_pipeline_cache();
-        auto* plans = cache ? pipelines.select(*device, *cache) : nullptr;
-        if (!compile && !plans) return {};
-        const auto* mount = tc_scene_render_mount_get(scene);
-        if (!mount) return {};
-        const tc::ProfilerScope scope("Scene shader selection");
         const auto revision = device->shader_artifact_revision();
+        if (selection.device && (target_ != target || revision_ != revision))
+            throw std::runtime_error("shader configuration changed during selection");
+        auto* plans = cache ? pipelines.select(*device, *cache) : nullptr;
+        if (!compile && !plans) return true;
+        const tc::ProfilerScope scope("Scene shader selection");
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(2);
+        if (!selection.device) {
+            selection.device = device;
+            selection.lifetime = device->lifetime_token();
+            selection.targets = targets(scene);
+        } else if (selection.targets != targets(scene)) {
+            throw std::runtime_error("render targets changed during shader selection");
+        }
         if (revision_ != revision || target_ != target) {
             ready_.clear();
             revision_ = revision;
             target_ = target;
         }
-        std::map<std::string, Program> selected;
-        std::vector<TcShaderRead> versions;
-        auto collect = [&](RenderPipeline pipeline, tgfx::PixelFormat output) {
-            PlanningPipeline owner{pipeline};
-            if (!pipeline.is_valid()) return;
+        auto& selected = selection.selected;
+        auto& versions = selection.versions;
+        auto collect = [&](const RenderPipeline& pipeline, tgfx::PixelFormat output) {
             auto usages = collect_render_usages_for_pipeline(scene, pipeline, output, plans);
             if (!compile) return;
             for (const auto& usage : usages) {
@@ -147,18 +172,30 @@ namespace termin::engine_detail {
                     versions.push_back(std::move(shader));
             }
         };
-        std::set<std::tuple<std::string, std::string, tgfx::PixelFormat>> visited;
-        for (size_t i = 0; i < mount->render_target_config_count; ++i) {
-            const auto& config = mount->render_target_configs[i];
-            if (!config.enabled || !config.name || !*config.name) continue;
-            const auto output = target_color(config);
-            if (visited.emplace(config.pipeline_uuid ? config.pipeline_uuid : "",
-                                config.pipeline_name ? config.pipeline_name : "", output).second)
-                collect(RenderPipeline(create_target_pipeline(manager, config)), output);
+        // Construction and the first traversal can each be expensive. Yield
+        // at either boundary without repeating work or exposing partial plans.
+        auto& pipeline = selection.pipeline;
+        while (selection.next < selection.targets.size()) {
+            const auto& item = selection.targets[selection.next];
+            if (!pipeline.is_valid()) {
+                if (tc_pipeline_template_handle_is_invalid(item.source)) {
+                    tc_render_target_config config{};
+                    config.pipeline_uuid = item.uuid.c_str();
+                    config.pipeline_name = item.name.c_str();
+                    pipeline = RenderPipeline(create_target_pipeline(manager, config));
+                } else {
+                    pipeline = RenderPipeline(TcPipelineTemplate(item.source));
+                }
+                if (pipeline.is_valid() && Clock::now() >= deadline) return false;
+            }
+            if (pipeline.is_valid()) {
+                collect(pipeline, item.output);
+                pipeline.destroy();
+            }
+            ++selection.next;
+            if (selection.next < selection.targets.size() && Clock::now() >= deadline) return false;
         }
-        for (size_t i = 0; i < mount->pipeline_template_count; ++i)
-            collect(RenderPipeline(TcPipelineTemplate(mount->pipeline_templates[i])), tgfx::PixelFormat::Undefined);
-        if (versions.empty()) return {};
+        if (versions.empty()) return true;
 
         // The worker has no access to the scene, passes or device. A copy of
         // the resolver keeps the menu's compile mutex independent of this job.
@@ -166,12 +203,13 @@ namespace termin::engine_detail {
         auto publish = [this, selected = std::move(selected)] {
             for (const auto& [uuid, program] : selected) ready_.insert_or_assign(uuid, program);
         };
-        return [versions = std::move(versions), resolver, target, backend = device->backend_type(),
+        work = [versions = std::move(versions), resolver, target, backend = device->backend_type(),
                 publish = std::move(publish)](std::stop_token stop) -> EngineCore::ScenePublication {
             compile_programs(versions, resolver, backend, target, stop);
             if (stop.stop_requested()) return {};
             return publish;
         };
+        return true;
     }
 
 } // namespace termin::engine_detail

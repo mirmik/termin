@@ -74,9 +74,11 @@ def texture_selection(path):
 def transition(path):
     """Keep every frame from the Enter event through the end of the run."""
     profiles = sections(path.with_suffix(".tree"))
-    readings = iter(path.with_suffix(".link").read_text().splitlines())
+    # Integrated GPUs have no discrete PCIe link to sample.
+    link = path.with_suffix(".link")
+    readings = iter(link.read_text().splitlines() if link.exists() else ())
     sample = next(readings, "").split()
-    if not sample:
+    if link.exists() and not sample:
         raise ValueError(f"{path}: missing PCIe samples")
     marks = []
     queue = (0,) * 7

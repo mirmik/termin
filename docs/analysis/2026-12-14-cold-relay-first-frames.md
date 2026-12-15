@@ -1,6 +1,9 @@
 # Почему при входе в ColdRelay пропадает окно
 
-**[Замер после слияния 15 декабря](#first-frame-after-merge)** показывает,
+**[Повторный замер на Aurora](2026-12-15-cold-relay-loading.md)** охватывает
+фоновую упаковку атласов, выбор шейдеров и освобождение буферов Vulkan.
+
+[Замер после слияния 15 декабря](#first-frame-after-merge) показывает,
 что основная пауза теперь приходится на первый кадр миссии.
 Ниже приведена исходная диагностика и история изменений.
 
@@ -571,7 +574,7 @@ Nsight Systems 2025.3.2. Ни разгон, ни скорость линии п�
 
 ```bash
 g++ -std=c++20 -DTGFX2_HAS_VULKAN -Wall -Wextra -O2 -shared -fPIC -Isdk/include \
-    docs/analysis/cold_relay_vulkan.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
+    -Isdk/include/tcbase docs/analysis/cold_relay_vulkan.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
     -ltermin_graphics -ltermin_base -ldl -o "$run/vulkan.so"
 pci=/sys/bus/pci/devices/0000:01:00.0
 for name in link1 idle1; do

@@ -10,6 +10,7 @@
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
 #include <termin/materials/shader_parser.hpp>
+#include <termin/render/shader_usage_collector.hpp>
 #include <termin/render/texture_upload_selection.hpp>
 #include <tcbase/profiler_scope.hpp>
 #include <cstdio>
@@ -39,6 +40,7 @@ namespace {
     } frame;
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
+    const bool trace_shaders = std::getenv("PROBE_SHADER_SELECTION") != nullptr;
     const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
     std::set<tgfx::TcTextureKey> used;
     const char* upload_mode = std::getenv("PROBE_UPLOADS");
@@ -84,6 +86,23 @@ extern "C" void sample_memory() {
 
 // A pass may contain expensive CPU preparation before the first device call.
 namespace termin {
+    std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
+                                                            tgfx::PixelFormat output,
+                                                            std::vector<ScenePipelineUsage>* plans) {
+        static auto call = resolve<decltype(&collect_render_usages_for_pipeline)>(
+            "_ZN6termin34collect_render_usages_for_pipelineE15tc_scene_handleRKNS_14RenderPipelineEN4tgfx11PixelFormatE"
+            "PSt6vectorINS_18ScenePipelineUsageESaIS7_EE", "libtermin_render.so");
+        auto usages = call(scene, pipeline, output, plans);
+        if (trace_shaders) {
+            for (const auto& usage : usages) {
+                auto shader = usage.read();
+                if (shader)
+                    std::fprintf(stderr, "USAGE %s %s\n", shader->uuid, shader->source_hash);
+            }
+        }
+        return usages;
+    }
+
     TextureUploadSelection collect_texture_uploads(std::span<const tc_graphics_resource> roots) {
         static auto call = resolve<decltype(&collect_texture_uploads)>(
             "_ZN6termin23collect_texture_uploadsESt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
@@ -97,23 +116,29 @@ namespace termin {
         return selection;
     }
 
-    bool LightmapTexture::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field) {
-        static auto call = resolve<bool (*)(LightmapTexture*, tgfx::IRenderDevice&, const tc_sky_visibility*)>(
-            "_ZN6termin15LightmapTexture7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibility",
+    bool LightmapTexture::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field,
+                                  const tc_baked_lighting* version) {
+        using Prepare = bool (*)(LightmapTexture*, tgfx::IRenderDevice&, const tc_sky_visibility*,
+                                 const tc_baked_lighting*);
+        static auto call = resolve<Prepare>(
+            "_ZN6termin15LightmapTexture7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibilityPK17tc_baked_lighting",
             "libtermin_render_passes.so");
         const tc::ProfilerScope scope("Probe lightmap");
-        const auto ok = call(this, device, field);
+        const auto ok = call(this, device, field, version);
         if (trace_lighting && ok && field && field->lightmap)
             std::fprintf(stderr, "FIELD lightmap %lu %u\n", field->revision, texture().id);
         return ok;
     }
 
-    bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward) {
-        static auto call = resolve<bool (*)(SkyVisibilityAtlas*, tgfx::IRenderDevice&, const tc_sky_visibility*, bool)>(
-            "_ZN6termin18SkyVisibilityAtlas7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibilityb",
+    bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward,
+                                     const tc_baked_lighting* version) {
+        using Prepare = bool (*)(SkyVisibilityAtlas*, tgfx::IRenderDevice&, const tc_sky_visibility*, bool,
+                                 const tc_baked_lighting*);
+        static auto call = resolve<Prepare>(
+            "_ZN6termin18SkyVisibilityAtlas7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibilitybPK17tc_baked_lighting",
             "libtermin_render_passes.so");
         const tc::ProfilerScope scope("Probe sky visibility");
-        const auto ok = call(this, device, field, forward);
+        const auto ok = call(this, device, field, forward, version);
         if (trace_lighting && ok && field)
             std::fprintf(stderr, "FIELD sky %lu %u\n", field->revision, texture().id);
         return ok;
@@ -253,9 +278,13 @@ namespace tgfx {
         static auto call = resolve<void (*)(VulkanRenderDevice*, PendingDestroyQueue&)>(
             "_ZN4tgfx18VulkanRenderDevice21drain_pending_destroyERNS0_19PendingDestroyQueueE");
         const tc::ProfilerScope scope("Probe drain pending destroy");
-        if (queue.vma_buffers.size() >= 10)
-            std::fprintf(stderr, "RETIRE %zu\n", queue.vma_buffers.size());
+        const auto count = queue.vma_buffers.size();
+        const auto pending = completed_staging_bytes();
         call(this, queue);
+        if (count >= 10)
+            std::fprintf(stderr, "RETIRE %zu\n", count);
+        if (pending || completed_staging_bytes())
+            std::fprintf(stderr, "STAGING %zu %lu\n", completed_staging_.size(), completed_staging_bytes());
     }
 }
 

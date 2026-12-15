@@ -1,4 +1,5 @@
 #include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 
 #include "tc_baked_lighting_file.h"
 #include <tcbase/sha256.hpp>
@@ -16,15 +17,46 @@
 #include <new>
 
 // The file reader and the programmatic constructor produce the same owned
-// arrays. Once published, only snapshot ownership changes.
+// arrays. The derived atlas cache never modifies the published samples.
 struct tc_baked_lighting {
     tc_baked_lighting_file content{};
     const tc_resource_snapshot* snapshot = nullptr;
+    mutable std::mutex pixels_mutex;
+    mutable std::shared_ptr<const termin::LightingPixels> pixels;
 
     ~tc_baked_lighting() {
         tc_baked_lighting_file_free(&content);
     }
 };
+
+namespace termin {
+    std::shared_ptr<const LightingPixels> prepared_lighting_pixels(const tc_baked_lighting* version, uint32_t limit) {
+        if (!version)
+            return {};
+        std::lock_guard lock(version->pixels_mutex);
+        const auto& pixels = version->pixels;
+        return pixels && pixels->limit == limit ? pixels : nullptr;
+    }
+
+    bool prepare_lighting_pixels(const tc_baked_lighting* version, uint32_t limit, std::stop_token stop) {
+        if (stop.stop_requested())
+            return false;
+        if (!version || prepared_lighting_pixels(version, limit))
+            return true;
+        const auto* field = tc_baked_lighting_field(version);
+        auto pixels = std::make_shared<LightingPixels>();
+        pixels->limit = limit;
+        if (!pack_sky_visibility(field, limit, *pixels, stop) ||
+            (field->lightmap && !pack_lightmap(*field, limit, *pixels, stop)) || stop.stop_requested())
+            return false;
+        // Never hold the mutex during packing or destruction of an old atlas.
+        std::shared_ptr<const LightingPixels> ready = std::move(pixels);
+        std::lock_guard lock(version->pixels_mutex);
+        if (!version->pixels || version->pixels->limit != limit)
+            version->pixels.swap(ready);
+        return true;
+    }
+} // namespace termin
 
 namespace {
     std::atomic<tc_resource_store*> store{nullptr};

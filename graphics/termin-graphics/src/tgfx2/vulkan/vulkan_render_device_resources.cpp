@@ -532,9 +532,36 @@ namespace tgfx {
             vkFreeCommandBuffers(device_, command_pool_, 1, &cb);
         }
         for (auto& [buf, alloc] : q.vma_buffers) {
-            vmaDestroyBuffer(allocator_, buf, alloc);
+            VmaAllocationInfo info{};
+            vmaGetAllocationInfo(allocator_, alloc, &info);
+            completed_staging_.push_back({buf, alloc, info.size});
+            completed_staging_bytes_ += info.size;
         }
         q = {};
+        release_completed_staging(false);
+    }
+
+    void VulkanRenderDevice::release_completed_staging(bool all) {
+        if (completed_staging_.empty()) return;
+        // Releasing the last suballocation can trigger a slow vkFreeMemory.
+        // Bound each submit, but allow one large allocation to make progress.
+        // Sustained uploads above the retention limit take priority over time.
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(1);
+        constexpr VkDeviceSize mib = 1024 * 1024;
+        VkDeviceSize bytes = 0;
+        size_t count = 0;
+        while (!completed_staging_.empty()) {
+            const auto& item = completed_staging_.front();
+            if (!all && count && completed_staging_.size() <= 1024 && completed_staging_bytes_ <= 512 * mib &&
+                (count >= 16 || bytes + item.bytes > 32 * mib || Clock::now() >= deadline))
+                break;
+            vmaDestroyBuffer(allocator_, item.buffer, item.allocation);
+            completed_staging_bytes_ -= item.bytes;
+            bytes += item.bytes;
+            ++count;
+            completed_staging_.pop_front();
+        }
     }
 
 } // namespace tgfx

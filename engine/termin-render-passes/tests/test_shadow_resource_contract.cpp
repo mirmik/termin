@@ -2,6 +2,7 @@
 
 GUARD_TEST_MAIN();
 
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -13,6 +14,7 @@ GUARD_TEST_MAIN();
 #include <termin/lighting/environment_lighting.hpp>
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
+#include <termin/render/baked_lighting.hpp>
 #include <termin/render/builtin_passes.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin/render/frame_graph_resource_registry.hpp>
@@ -31,11 +33,13 @@ extern "C" {
 namespace {
     struct LightingDevice final : termin::test::ExecutionRecordingDevice {
         unsigned uploads = 0;
+        std::vector<std::vector<uint8_t>> bytes;
         std::vector<tgfx::TextureHandle> retired;
         bool fail_upload = false;
 
-        void upload_texture(tgfx::TextureHandle, std::span<const uint8_t>, uint32_t) override {
+        void upload_texture(tgfx::TextureHandle, std::span<const uint8_t> data, uint32_t) override {
             ++uploads;
+            bytes.emplace_back(data.begin(), data.end());
             if (fail_upload)
                 throw std::runtime_error("upload failed");
         }
@@ -72,6 +76,55 @@ namespace {
         }
     };
 } // namespace
+
+TEST_CASE("prepacked lighting matches lazy uploads and stays with the immutable revision") {
+    using namespace termin;
+    constexpr float samples[] = {131072, 2, 0, -262144, 1, 0, 0, -2, 3, 5, 6, 7};
+    constexpr float uv[] = {0, 0, 1, 0, 0, 1};
+    const tc_lightmap_binding binding{"receiver", uv, 3};
+    BakedLightingRead previous;
+    for (int mode = 0; mode < 3; ++mode) {
+        auto source = lighting_field(0);
+        if (mode == 2) {
+            source.sh = samples;
+        } else {
+            source.lightmap = nullptr;
+            source.lightmap_width = source.lightmap_height = 0;
+            if (mode == 1) source.indirect = samples;
+        }
+        auto read = BakedLighting::adopt(tc_baked_lighting_create(&source, &binding, mode == 2 ? 1 : 0)).read();
+        REQUIRE(read);
+        if (previous) CHECK(read.field()->revision != previous.field()->revision);
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        CHECK_FALSE(prepare_lighting_pixels(read.get(), 4096, cancelled.get_token()));
+        CHECK_FALSE(prepared_lighting_pixels(read.get(), 4096));
+        REQUIRE(prepare_lighting_pixels(read.get(), 4096, {}));
+        const auto ready = prepared_lighting_pixels(read.get(), 4096);
+        REQUIRE(ready);
+        CHECK_FALSE(prepared_lighting_pixels(read.get(), 2048));
+        CHECK(ready->sky.size() == (mode == 0 ? 1u : mode == 1 ? 8u : 32u));
+        CHECK(ready->sky_params.indirect_scale[0] == (mode == 0 ? 0.f : mode == 1 ? 4.f : 8.f));
+        REQUIRE(prepare_lighting_pixels(read.get(), 4096, {}));
+        CHECK(ready == prepared_lighting_pixels(read.get(), 4096));
+
+        LightingDevice lazy, device;
+        LightingPass reference, pass;
+        REQUIRE(reference.prepare(lazy, read.field()));
+        REQUIRE(pass.sky.prepare(device, read.field(), false, read.get()));
+        REQUIRE(pass.lightmap.prepare(device, read.field(), read.get()));
+        CHECK(device.bytes == lazy.bytes);
+        CHECK(std::memcmp(&pass.sky.params(), &reference.sky.params(), sizeof(SkyVisibilityStd140)) == 0);
+        CHECK(std::memcmp(&pass.lightmap.params(), &reference.lightmap.params(), sizeof(LightmapParams)) == 0);
+        if (previous) {
+            pass.destroy();
+            device.bytes.clear();
+            REQUIRE(pass.sky.prepare(device, read.field(), false, previous.get()));
+            CHECK(device.bytes.front() == lazy.bytes.front());
+        }
+        previous = read;
+    }
+}
 
 TEST_CASE("lighting passes share uploads by device and revision until the last pass releases each texture") {
     LightingDevice device;
