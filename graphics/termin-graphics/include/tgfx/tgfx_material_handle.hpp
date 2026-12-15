@@ -21,6 +21,7 @@ extern "C" {
 #include <termin/geom/mat44.hpp>
 #include <termin/geom/vec3.hpp>
 #include <termin/geom/vec4.hpp>
+#include <tgfx/detail/tc_material_texture.h>
 #include <tgfx/detail/tgfx_fixed_string.hpp>
 #include <tgfx/tgfx_shader_handle.hpp>
 #include <tgfx/tgfx_texture_handle.hpp>
@@ -364,6 +365,8 @@ namespace termin {
             return set_texture(name, tex.handle);
         }
         size_t set_texture(const char* name, tc_texture_handle tex_handle) {
+            if (auto held = read(); tc_material_texture_unchanged(held.get(), name, tex_handle))
+                return held->phase_count;
             auto draft = edit();
             size_t updated = tc_material_set_texture(draft.get(), name, tex_handle);
             return updated && draft.commit() ? updated : 0;

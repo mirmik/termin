@@ -403,6 +403,23 @@ def test_create_material_from_unconstrained_texture_property_uses_linear_default
     assert texture.is_valid
     assert texture.encoding == TextureEncoding.LINEAR
 
+    phase = material.get_phase(0)
+    version = material.version
+    # The parser binds the default to the phase only. The first explicit
+    # assignment also populates the inspector slot.
+    assert material.set_texture("u_input", texture) == 1
+    assert material.version == version + 1
+    for _ in range(2):
+        assert material.set_texture("u_input", texture) == 1
+        pinned, = material.set_params({}, textures={"u_input": texture})
+        assert phase.set_texture("u_input", texture)
+        phase.state = phase.state
+        assert material.version == version + 1
+        with pytest.raises(RuntimeError, match="read-only"):
+            pinned.set_texture("u_input", texture)
+        with pytest.raises(RuntimeError, match="read-only"):
+            pinned.state = pinned.state
+
 
 @pytest.mark.parametrize(
     ("directive", "message"),

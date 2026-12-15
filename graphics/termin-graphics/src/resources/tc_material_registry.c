@@ -1,5 +1,6 @@
 // The registry owns identity only. All authored data is private until commit.
 #include "tgfx/resources/tc_material_registry.h"
+#include "tgfx/detail/tc_material_texture.h"
 #include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture_registry.h"
 #include <stdatomic.h>
@@ -1176,21 +1177,7 @@ size_t tc_material_set_texture(tc_material* mat, const char* name, tc_texture_ha
     if (!mat || !name || mat->phase_count == 0)
         return 0;
 
-    bool has_declared_schema = false;
-    bool target_is_declared = false;
-    for (size_t phase_index = 0; phase_index < mat->phase_count; ++phase_index) {
-        const tc_material_phase* phase = &mat->phases[phase_index];
-        for (size_t slot_index = 0; slot_index < phase->texture_count; ++slot_index) {
-            const tc_material_texture* slot = &phase->textures[slot_index];
-            if (!slot->is_declared)
-                continue;
-            has_declared_schema = true;
-            if (strcmp(slot->name, name) == 0) {
-                target_is_declared = true;
-            }
-        }
-    }
-    if (has_declared_schema && !target_is_declared) {
+    if (!tc_material_schema_accepts_slot(mat, name)) {
         tc_log(TC_LOG_ERROR, "tc_material_set_texture: slot '%s' is not present in canonical schema", name);
         return 0;
     }

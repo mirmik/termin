@@ -384,6 +384,42 @@ def test_texture_and_parameters_publish_together_and_retain_previous_bindings() 
     assert old.texture_sources["u_texture"]["channel"] == "depth"
 
 
+def test_same_texture_must_match_all_phases_inspector_and_symbolic_source() -> None:
+    material = TcMaterial.create("Shared binding", "")
+    first = _add_phase(material)
+    second = material.add_phase(first.shader, "transparent")
+    first.declare_texture("u_texture")
+    tex = TcTexture.white_1x1()
+    other = TcTexture.normal_1x1()
+    assert material.set_texture("u_texture", tex, render_target="Panel") == 2
+    original = material.read()
+    material.set_params({}, textures={"u_texture": tex})
+    assert material.version == original.version + 1
+    assert original.texture_sources["u_texture"]["target"] == "Panel"
+    assert material.texture_sources == {}
+    assert second.set_texture("u_texture", other)
+    divergent = material.read()
+    assert material.set_texture("u_texture", tex) == 2
+    assert material.version == divergent.version + 1
+    assert divergent.get_phase(1).textures["u_texture"].uuid == other.uuid
+    assert second.textures["u_texture"].uuid == tex.uuid
+    version = material.version
+    result = material.set_params({"u_float": 0.5}, textures={"u_texture": tex})
+    assert material.version == version + 1
+    assert len(result) == 2 and result[1].uniforms["u_float"] == 0.5
+    with pytest.raises(RuntimeError, match="changed"):
+        material.set_params({}, textures={"u_texture": tex}, expected_version=version)
+    first.state = TcRenderState.transparent()
+    assert first.state.blend
+    assert material.version == version + 2
+    assert material._unpublish()
+    assert not material.set_texture("u_texture", tex)
+    with pytest.raises(RuntimeError):
+        first.state = first.state
+    with pytest.raises(RuntimeError):
+        second.set_texture("u_texture", tex)
+
+
 def test_competing_imports_publish_exactly_one_complete_material() -> None:
     material = TcMaterial.create("Original", "")
     shader = _add_phase(material).shader

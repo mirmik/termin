@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <tuple>
+#include <type_traits>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -402,6 +403,8 @@ namespace termin {
                     auto name = nb::cast<std::string>(key);
                     const auto& texture = nb::cast<const TcTexture&>(value);
                     require_texture_record(texture);
+                    if (tc_material_texture_unchanged(held.get(), name.c_str(), texture.handle))
+                        continue;
                     if (!tc_material_set_texture(begin().get(), name.c_str(), texture.handle))
                         throw std::runtime_error("failed to set texture '" + name + "'");
                 }
@@ -412,6 +415,16 @@ namespace termin {
                     throw std::runtime_error("failed to publish material parameters");
             }
             return read_phases(held, phase);
+        }
+
+        // Fall through to update() for read-only, retired or missing slots so
+        // an identical value cannot turn a rejected write into a success.
+        template <class Matches> bool phase_unchanged(const TcMaterialPhaseRef& ref, Matches matches) {
+            if (ref.snapshot)
+                return false;
+            auto held = ref.material.read();
+            const auto* phase = held.get_phase(ref.index);
+            return phase && matches(*phase) && tc_material_still_published(held.get());
         }
 
         void bind_phase_writes(nb::class_<TcMaterialPhaseRef>& cls) {
@@ -448,6 +461,10 @@ namespace termin {
                 })
                 .def("set_texture", [](Target& target, const char* name, const TcTexture& tex) {
                     require_texture_record(tex);
+                    if (phase_unchanged(target, [&](const tc_material_phase& phase) {
+                            return tc_material_phase_has_texture(&phase, name, tex.handle) && tex.is_valid();
+                        }))
+                        return true;
                     return target.update([&](tc_material_phase* phase) {
                         return tc_material_phase_set_texture(phase, name, tex.handle);
                     });
@@ -1068,6 +1085,11 @@ namespace termin {
                              return held->phases[ref.index].state;
                          },
                          [](const TcMaterialPhaseRef& ref, const tc_render_state& state) {
+                             static_assert(std::has_unique_object_representations_v<tc_render_state>);
+                             if (phase_unchanged(ref, [&](const tc_material_phase& phase) {
+                                     return std::memcmp(&phase.state, &state, sizeof(state)) == 0;
+                                 }))
+                                 return;
                              ref.update([&](tc_material_phase* phase) {
                                  phase->state = state;
                                  return true;

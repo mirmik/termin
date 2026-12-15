@@ -62,9 +62,17 @@ namespace tgfx {
                                        std::vector<uint8_t> output) {
             Entry& entry = entries_[{domain, hint}];
             entry.input_sizes.clear();
-            entry.input_bytes.clear();
+            entry.input_sizes.reserve(inputs.size());
+            size_t bytes = 0;
             for (const FrameDataInput& input : inputs) {
                 entry.input_sizes.push_back(input.size);
+                bytes += input.size;
+            }
+            // A material key includes metadata, uniforms and layout. Avoid
+            // reallocating and copying the prefix for each successive segment.
+            entry.input_bytes.clear();
+            entry.input_bytes.reserve(bytes);
+            for (const FrameDataInput& input : inputs) {
                 if (input.size) {
                     const auto* begin = static_cast<const uint8_t*>(input.data);
                     entry.input_bytes.insert(entry.input_bytes.end(), begin, begin + input.size);
