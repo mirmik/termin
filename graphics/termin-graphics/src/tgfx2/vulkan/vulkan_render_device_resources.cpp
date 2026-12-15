@@ -467,6 +467,14 @@ namespace tgfx {
             pending_destroy_current_.resource_sets.push_back(h);
     }
 
+    void VulkanRenderDevice::destroy_buffer_now(BufferHandle h) {
+        if (auto* r = buffers_.get(h.id)) {
+            if (r->buffer)
+                vmaDestroyBuffer(allocator_, r->buffer, r->allocation);
+            buffers_.remove(h.id);
+        }
+    }
+
     void VulkanRenderDevice::destroy_texture_now(TextureHandle h) {
         if (auto* r = textures_.get(h.id)) {
             if (r->attachment_view)
@@ -481,13 +489,8 @@ namespace tgfx {
 
     void VulkanRenderDevice::drain_pending_destroy(PendingDestroyQueue& q) {
         discard_pipeline_work(false);
-        for (auto h : q.buffers) {
-            if (auto* r = buffers_.get(h.id)) {
-                if (r->buffer)
-                    vmaDestroyBuffer(allocator_, r->buffer, r->allocation);
-                buffers_.remove(h.id);
-            }
-        }
+        for (auto h : q.buffers)
+            destroy_buffer_now(h);
         for (auto h : q.textures)
             destroy_texture_now(h);
         for (auto h : q.samplers) {

@@ -6,7 +6,7 @@
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/pixel_format_utils.hpp>
 #include <tgfx2/tc_texture_cache.hpp>
-#include <tgfx2/tc_texture_transfer.hpp>
+#include <tgfx2/tc_upload_queue.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -30,7 +30,7 @@ namespace {
         std::set<tgfx::TcTextureKey> keys;
         std::vector<Image> images;
         std::vector<tgfx::TcTextureTransfer> transfers;
-        tgfx::ITcTextureUploadQueue* queue = nullptr;
+        tgfx::ITcUploadQueue* queue = nullptr;
         size_t index = 0;
         uint32_t mip = 0, row = 0;
 
@@ -71,7 +71,7 @@ namespace {
         }
 
         size_t queue_step(int micros) {
-            using Queue = tgfx::ITcTextureUploadQueue;
+            using Queue = tgfx::ITcUploadQueue;
             using Status = tgfx::TcTextureTransferStatus;
             const auto deadline = micros ? Queue::Clock::now() + std::chrono::microseconds(micros)
                                          : Queue::Clock::time_point::max();
@@ -96,17 +96,17 @@ namespace {
                                      "allocation=%llu destination=%llu pending=%zu\n",
                              static_cast<unsigned long long>(before.submissions),
                              static_cast<unsigned long long>(before.copies),
-                             static_cast<unsigned long long>(before.copied_bytes),
+                             static_cast<unsigned long long>(before.texture_bytes),
                              static_cast<unsigned long long>(before.staging_capacity),
                              static_cast<unsigned long long>(before.staging_allocation_bytes),
-                             static_cast<unsigned long long>(before.destination_allocation_bytes),
+                             static_cast<unsigned long long>(before.texture_allocation_bytes),
                              before.in_flight);
                 return 0;
             }
             auto work = std::span(transfers).subspan(index);
-            if (queue->submit(work, 32 - ops, deadline) == Queue::Result::Failed)
+            if (queue->submit(work, {}, 32 - ops, deadline) == Queue::Result::Failed)
                 throw std::runtime_error("texture queue submission failed");
-            return queue->stats().copied_bytes - before.copied_bytes;
+            return queue->stats().texture_bytes - before.texture_bytes;
         }
 
         size_t step(size_t limit, int micros) {
@@ -158,7 +158,7 @@ extern "C" void* plan_images(const char** materials, size_t count, int use_queue
             throw std::runtime_error("no active render device");
         auto probe = std::make_unique<Probe>(*device);
         if (use_queue) {
-            probe->queue = device->texture_upload_queue();
+            probe->queue = device->upload_queue();
             if (!probe->queue)
                 throw std::runtime_error("device does not support texture uploads in batches");
         }

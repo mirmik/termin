@@ -6,33 +6,41 @@
 #include <termin/render/render_engine.hpp>
 #include <tgfx2/graphics_host.hpp>
 #include <tgfx2/tc_dependency_retirements.hpp>
-#include <tgfx2/tc_texture_transfer.hpp>
+#include <tgfx2/tc_upload_queue.hpp>
 
 namespace {
     using namespace termin;
     const SceneKey menu{"menu", SceneRole::Runtime};
     const SceneKey room{"room", SceneRole::Runtime};
 
-    struct DelayedDevice final : TextureTestDevice, tgfx::ITcTextureUploadQueue {
+    struct DelayedDevice final : TextureTestDevice, tgfx::ITcUploadQueue {
         tgfx::TcTextureCache cache;
         tgfx::TcDependencyRetirements retirements;
         // Tiny slots let a small test image exercise multiple packets.
         tgfx::TcTextureUploadBatch first{*this, 64, 4, 4}, second{*this, 64, 4, 4};
-        tgfx::TcTextureUploadStats counters;
+        tgfx::TcUploadStats counters;
         std::vector<size_t> limits;
         std::vector<Clock::time_point> deadlines;
         bool enabled = true, signal = false, reject = false, lost = false;
         int publications = 0, polls = 0, presents = 0, waits = 0;
 
         ~DelayedDevice() override { cache.clear(*this); }
-        ITcTextureUploadQueue* texture_upload_queue() override { return enabled ? this : nullptr; }
+        ITcUploadQueue* upload_queue() override { return enabled ? this : nullptr; }
         void wait_idle() override { ++waits; }
         void present() override { ++presents; }
 
         tgfx::TcTextureTransfer begin(const tc_texture* source) override {
             return cache.begin_upload(*this, source);
         }
-        Result submit(std::span<tgfx::TcTextureTransfer> transfers, size_t limit, Clock::time_point deadline) override {
+        tgfx::TcMeshTransfer begin(const tc_mesh*) override {
+            throw std::logic_error("unexpected mesh in texture preparation");
+        }
+        tgfx::TcMeshBufferCache::Buffers publish(tgfx::TcMeshTransfer&) override {
+            throw std::logic_error("unexpected mesh publication");
+        }
+        Result submit(std::span<tgfx::TcTextureTransfer> transfers, std::span<tgfx::TcMeshTransfer> meshes,
+                      size_t limit, Clock::time_point deadline) override {
+            CHECK(meshes.empty());
             CHECK(deadline != Clock::time_point::max());
             CHECK(limit <= 32);
             if (reject) return Result::Failed;
@@ -67,7 +75,7 @@ namespace {
             ++publications;
             return cache.publish(retirements, transfer);
         }
-        tgfx::TcTextureUploadStats stats() const override { return counters; }
+        tgfx::TcUploadStats stats() const override { return counters; }
     };
 
     struct TextureRegistry {

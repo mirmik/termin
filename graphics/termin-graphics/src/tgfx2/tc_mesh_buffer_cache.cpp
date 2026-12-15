@@ -38,41 +38,58 @@ namespace tgfx {
                 device.destroy(buffers.second);
         }
 
-        struct PendingBuffers {
-            IRenderDevice& device;
-            std::weak_ptr<const void> lifetime;
-            Buffers buffers{};
-
-            explicit PendingBuffers(IRenderDevice& device)
-                : device(device),
-                  lifetime(device.lifetime_token()) {}
-            PendingBuffers(const PendingBuffers&) = delete;
-            PendingBuffers& operator=(const PendingBuffers&) = delete;
-            ~PendingBuffers() {
-                discard();
-            }
-
-            bool allocate(const TcMeshBufferInfo& info, const tc_mesh& mesh) {
-                auto& [vbo, ibo] = buffers;
-                vbo = device.create_buffer({info.vertex_bytes, BufferUsage::Vertex | BufferUsage::CopyDst});
-                if (!vbo) {
-                    tc_log_error("TcMeshBufferCache: vertex allocation failed for '%s'", mesh.header.uuid);
-                    return false;
-                }
-                ibo = device.create_buffer({info.index_bytes, BufferUsage::Index | BufferUsage::CopyDst});
-                if (!ibo) {
-                    tc_log_error("TcMeshBufferCache: index allocation failed for '%s'", mesh.header.uuid);
-                    return false;
-                }
-                return true;
-            }
-
-            void discard() {
-                if (!lifetime.expired())
-                    release(device, std::exchange(buffers, {}));
-            }
-        };
     } // namespace
+
+    struct TcMeshBufferCache::PendingBuffers {
+        enum class Path {
+            Frame,
+            Upload
+        };
+        IRenderDevice& device;
+        std::weak_ptr<const void> lifetime;
+        Path path;
+        Buffers buffers{};
+
+        PendingBuffers(IRenderDevice& device, Path path)
+            : device(device),
+              lifetime(device.lifetime_token()),
+              path(path) {}
+        PendingBuffers(const PendingBuffers&) = delete;
+        PendingBuffers& operator=(const PendingBuffers&) = delete;
+        ~PendingBuffers() {
+            discard();
+        }
+
+        bool allocate(const TcMeshBufferInfo& info, const tc_mesh& mesh) {
+            auto create = [&](const BufferDesc& desc) {
+                return path == Path::Upload ? device.create_upload_buffer(desc) : device.create_buffer(desc);
+            };
+            auto& [vbo, ibo] = buffers;
+            vbo = create({info.vertex_bytes, BufferUsage::Vertex | BufferUsage::CopyDst});
+            if (!vbo) {
+                tc_log_error("TcMeshBufferCache: vertex allocation failed for '%s'", mesh.header.uuid);
+                return false;
+            }
+            ibo = create({info.index_bytes, BufferUsage::Index | BufferUsage::CopyDst});
+            if (!ibo) {
+                tc_log_error("TcMeshBufferCache: index allocation failed for '%s'", mesh.header.uuid);
+                return false;
+            }
+            return true;
+        }
+
+        void discard() {
+            if (lifetime.expired())
+                return;
+            const auto pair = std::exchange(buffers, {});
+            if (path == Path::Frame)
+                return release(device, pair);
+            if (pair.first)
+                device.discard_upload_buffer(pair.first);
+            if (pair.second)
+                device.discard_upload_buffer(pair.second);
+        }
+    };
 
     struct TcMeshBufferCache::Impl {
         using Key = TcMeshBufferKey;
@@ -142,7 +159,7 @@ namespace tgfx {
         if (auto hit = impl_->find(info.key); hit.first)
             return hit;
 
-        PendingBuffers pending(device);
+        PendingBuffers pending(device, PendingBuffers::Path::Frame);
         if (!pending.allocate(info, *mesh))
             return {};
         auto [vbo, ibo] = pending.buffers;
@@ -155,7 +172,7 @@ namespace tgfx {
         TcMeshBufferCache& cache;
         termin::TcMeshRead source;
         TcMeshBufferInfo info;
-        PendingBuffers pending;
+        TcMeshBufferCache::PendingBuffers pending;
         size_t cursor = 0;
         size_t outstanding = 0;
         bool failed = false;
@@ -164,7 +181,7 @@ namespace tgfx {
             : cache(owner),
               source(termin::TcMeshRead::retain(mesh)),
               info(info),
-              pending(device) {
+              pending(device, TcMeshBufferCache::PendingBuffers::Path::Upload) {
             if (!source)
                 throw std::runtime_error("cannot retain mesh version");
         }
@@ -237,7 +254,7 @@ namespace tgfx {
             finish(false);
     }
 
-    TcMeshUploadBatch::Result TcMeshUploadBatch::append(TcMeshTransfer& transfer) {
+    TcMeshUploadBatch::Result TcMeshUploadBatch::append(TcMeshTransfer& transfer, size_t staging_prefix) {
         if (transfer.status() != TcMeshTransferStatus::Recording || &transfer.state_->pending.device != &device_) {
             tc_log_error("TcMeshUploadBatch: expected a recording transfer from this device");
             return Result::Failed;
@@ -251,10 +268,11 @@ namespace tgfx {
         // Keep staging and interior destination offsets word-aligned, without
         // rounding up past capacity or reading beyond a final partial word.
         constexpr size_t word = sizeof(uint32_t);
-        const size_t padding = (word - used_ % word) % word;
-        if (padding > capacity_ - used_)
+        const size_t start = std::max(used_, staging_prefix);
+        const size_t padding = (word - start % word) % word;
+        if (start > capacity_ || padding > capacity_ - start)
             return Result::Full;
-        const size_t offset = used_ + padding;
+        const size_t offset = start + padding;
         size_t bytes = std::min({remaining, capacity_ - offset, max_copy_bytes_});
         if (bytes < remaining)
             bytes -= bytes % word;

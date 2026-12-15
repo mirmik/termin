@@ -8,7 +8,7 @@
 
 namespace termin::engine_detail {
     std::shared_ptr<SceneUploadPoller::Watch> SceneUploadPoller::watch(
-        tgfx::IRenderDevice& device, tgfx::ITcTextureUploadQueue& queue) {
+        tgfx::IRenderDevice& device, tgfx::ITcUploadQueue& queue) {
         for (auto& entry : queues_)
             if (entry->queue == &queue && !entry->lifetime.expired()) return entry;
         return queues_.emplace_back(std::make_shared<Watch>(Watch{&queue, device.lifetime_token(), {}}));
@@ -31,7 +31,7 @@ namespace termin::engine_detail {
     }
 
     void SceneTexturePreparation::select(tgfx::IRenderDevice* device, Roots roots) {
-        queue_ = device ? device->texture_upload_queue() : nullptr;
+        queue_ = device ? device->upload_queue() : nullptr;
         if (!queue_) return;
         lifetime_ = device->lifetime_token();
         const tc::ProfilerScope scope("Scene texture selection", tc_profiler_enabled());
@@ -42,7 +42,7 @@ namespace termin::engine_detail {
     bool SceneTexturePreparation::advance(tgfx::IRenderDevice* device, SceneUploadPoller& poller,
                                           Roots roots, bool cpu_done) {
         if (!queue_) return cpu_done;
-        if (lifetime_.expired() || !device || device->texture_upload_queue() != queue_)
+        if (lifetime_.expired() || !device || device->upload_queue() != queue_)
             throw std::runtime_error("render device changed during texture preparation");
         if (watch_ && watch_->failure) std::rethrow_exception(watch_->failure);
 
@@ -87,7 +87,7 @@ namespace termin::engine_detail {
             if (!recording()) break;
             watch_ = poller.watch(*device, *queue_);
             const auto before = queue_->stats().copies;
-            const auto result = queue_->submit(active_, remaining, deadline);
+            const auto result = queue_->submit(active_, {}, remaining, deadline);
             if (result == Queue::Result::Failed)
                 throw std::runtime_error("texture upload submission failed");
             if (result != Queue::Result::Submitted) return false;

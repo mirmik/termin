@@ -51,7 +51,9 @@ namespace tgfx {
         TcMeshUploadBatch(const TcMeshUploadBatch&) = delete;
         TcMeshUploadBatch& operator=(const TcMeshUploadBatch&) = delete;
 
-        [[nodiscard]] Result append(TcMeshTransfer& transfer);
+        // A shared staging slot may already contain a prefix of texture data.
+        // Offsets and size_bytes() are relative to the start of the whole slot.
+        [[nodiscard]] Result append(TcMeshTransfer& transfer, size_t staging_prefix = 0);
         size_t size_bytes() const {
             return used_;
         }

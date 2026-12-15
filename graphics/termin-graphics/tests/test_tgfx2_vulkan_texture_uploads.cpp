@@ -1,19 +1,23 @@
+#include "tgfx/tgfx_mesh_handle.hpp"
 #include "tgfx/tgfx_texture_handle.hpp"
-#include "tgfx2/tc_texture_transfer.hpp"
+#include "tgfx2/tc_upload_queue.hpp"
 #include "tgfx2/vulkan/vulkan_render_device.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
 using namespace tgfx;
-using Queue = ITcTextureUploadQueue;
+using Queue = ITcUploadQueue;
 using Result = Queue::Result;
 using Status = TcTextureTransferStatus;
+using MeshStatus = TcMeshTransferStatus;
+constexpr size_t mib = 1024 * 1024;
 
 static void require(bool ok, const char* message) {
     if (!ok)
@@ -22,11 +26,15 @@ static void require(bool ok, const char* message) {
 
 static struct {
     bool hold = false, fail = false;
+    VkFence first = VK_NULL_HANDLE;
+    bool hold_first = false;
     unsigned submits = 0, waits = 0, polls = 0, resets = 0;
 } trace;
 
 static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue q, uint32_t n, const VkSubmitInfo* infos, VkFence fence) {
     ++trace.submits;
+    if (trace.submits == 1)
+        trace.first = fence;
     if (trace.fail)
         return VK_ERROR_DEVICE_LOST;
     return vkQueueSubmit(q, n, infos, fence);
@@ -34,7 +42,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue q, uint32_t n, const VkSubm
 
 static VKAPI_ATTR VkResult VKAPI_CALL status(VkDevice device, VkFence fence) {
     ++trace.polls;
-    return trace.hold ? VK_NOT_READY : vkGetFenceStatus(device, fence);
+    return trace.hold || (trace.hold_first && fence == trace.first) ? VK_NOT_READY : vkGetFenceStatus(device, fence);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL reset(VkDevice device, uint32_t n, const VkFence* fences) {
@@ -69,13 +77,55 @@ static vulkan_detail::DeviceOps device_ops() {
     return ops;
 }
 
-static void drain(Queue& queue) {
+static void drain(Queue& queue, size_t remaining = 0) {
     auto deadline = Queue::Clock::now() + std::chrono::seconds(10);
-    while (queue.stats().in_flight) {
+    while (queue.stats().in_flight > remaining) {
         queue.poll();
         require(Queue::Clock::now() < deadline, "upload fence timeout");
         std::this_thread::yield();
     }
+}
+
+// Observe the private handles only to check their lifetime under cancellation.
+struct TrackedDevice final : VulkanRenderDevice {
+    TrackedDevice()
+        : VulkanRenderDevice(VulkanDeviceCreateInfo{}, device_ops()) {}
+    TcMeshBufferCache::Buffers last{};
+    bool reject_index = false;
+
+    BufferHandle create_buffer(const BufferDesc& desc) override {
+        if (reject_index && has_flag(desc.usage, BufferUsage::Index))
+            return {};
+        const auto handle = VulkanRenderDevice::create_buffer(desc);
+        if (has_flag(desc.usage, BufferUsage::Vertex))
+            last.first = handle;
+        if (has_flag(desc.usage, BufferUsage::Index))
+            last.second = handle;
+        return handle;
+    }
+};
+
+static termin::TcMesh make_mesh(bool large = false) {
+    auto owner = termin::TcMesh::adopt(tc_mesh_create(nullptr));
+    const auto layout = tc_vertex_layout_pos();
+    const size_t count = large ? 18 * mib / layout.stride : 3;
+    std::vector<float> vertices(3 * count);
+    std::vector<uint32_t> indices(large ? 3 * mib / sizeof(uint32_t) : 3);
+    for (size_t i = 0; i < vertices.size(); ++i)
+        vertices[i] = static_cast<float>((i * 181 + i / 101) % 65521);
+    for (size_t i = 0; i < indices.size(); ++i)
+        indices[i] = static_cast<uint32_t>((i * 263) % count);
+    // Draw with vertices on opposite sides of the slot boundary and indices
+    // from the end of the buffer, including the final word.
+    const uint32_t triangle[] = {0, static_cast<uint32_t>(count / 2), static_cast<uint32_t>(count - 1)};
+    const float positions[][3] = {{-1, -1, 0}, {3, -1, 0}, {-1, 3, 0}};
+    for (size_t i = 0; i < 3; ++i) {
+        std::memcpy(vertices.data() + triangle[i] * 3, positions[i], sizeof(positions[i]));
+        indices[indices.size() - 3 + i] = triangle[i];
+    }
+    require(tc_mesh_set_data(owner.handle, vertices.data(), count, &layout, indices.data(), indices.size(), nullptr),
+            "mesh setup failed");
+    return owner;
 }
 
 static termin::TcTexture make_texture(uint32_t w, uint32_t h, bool mips) {
@@ -88,7 +138,11 @@ static termin::TcTexture make_texture(uint32_t w, uint32_t h, bool mips) {
 }
 
 // Sample every level only after publication. This is the first draw in the test.
-static void verify_mips(VulkanRenderDevice& device, TextureHandle source, const tc_texture* version) {
+static void verify_mips(VulkanRenderDevice& device,
+                        TextureHandle source,
+                        const tc_texture* version,
+                        TcMeshBufferCache::Buffers geometry = {},
+                        uint32_t first_index = 0) {
     const auto* levels = tc_texture_get_upload(version);
     const auto w = version->width, h = version->height;
     uint32_t rows = 0;
@@ -104,7 +158,12 @@ static void verify_mips(VulkanRenderDevice& device, TextureHandle source, const 
     std::unique_ptr<ICommandList> commands;
     ShaderDesc shader;
     shader.stage = ShaderStage::Vertex;
-    shader.source = R"(
+    shader.source = geometry.first ? R"(
+#version 450
+layout(location=0) in vec3 position;
+void main() { gl_Position=vec4(position,1); }
+)"
+                                   : R"(
 #version 450
 void main() {
     vec2 p[3]=vec2[](vec2(-1,-1),vec2(3,-1),vec2(-1,3));
@@ -138,6 +197,12 @@ void main(){
     pipeline_desc.depth_stencil.depth_test = false;
     pipeline_desc.depth_stencil.depth_write = false;
     pipeline_desc.raster.cull = CullMode::None;
+    if (geometry.first) {
+        VertexBufferLayout layout;
+        layout.stride = 3 * sizeof(float);
+        layout.attributes = {{0, VertexFormat::Float3, 0}};
+        pipeline_desc.vertex_layouts.push_back(make_vertex_layout_desc(layout));
+    }
     const auto pipeline = device.create_pipeline(pipeline_desc);
     SamplerDesc sampler_desc;
     sampler_desc.min_filter = sampler_desc.mag_filter = sampler_desc.mip_filter = FilterMode::Nearest;
@@ -163,7 +228,13 @@ void main(){
     commands->set_viewport(0, 0, w, rows);
     commands->bind_pipeline(pipeline);
     commands->bind_resource_set(resources);
-    commands->draw(3);
+    if (geometry.first) {
+        commands->bind_vertex_buffer(0, geometry.first);
+        commands->bind_index_buffer(geometry.second, IndexType::Uint32);
+        commands->draw_indexed(3, first_index);
+    } else {
+        commands->draw(3);
+    }
     commands->end_render_pass();
     commands->end();
     device.submit(*commands);
@@ -194,16 +265,16 @@ void main(){
 static void test_progress() {
     VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
     trace = {};
-    auto& queue = *device.texture_upload_queue();
+    auto& queue = *device.upload_queue();
     require(queue.stats().staging_capacity == 0, "eager staging allocation");
     auto owner = make_texture(1025, 1025, true);
     auto read = owner.read();
     auto transfer = queue.begin(read.get());
     std::span work{&transfer, 1u};
-    require(queue.submit(work, 0) == Result::Idle && queue.submit(work, 1, Queue::Clock::now()) == Result::Idle,
+    require(queue.submit(work, {}, 0) == Result::Idle && queue.submit(work, {}, 1, Queue::Clock::now()) == Result::Idle,
             "empty step consumed work");
     trace.hold = true;
-    require(queue.submit(work, 1) == Result::Submitted && queue.submit(work, 1) == Result::Submitted,
+    require(queue.submit(work, {}, 1) == Result::Submitted && queue.submit(work, {}, 1) == Result::Submitted,
             "submit two strips");
     queue.poll();
     require(queue.submit(work) == Result::Busy && trace.submits == 2 && trace.polls == 2 && trace.resets == 0,
@@ -211,7 +282,7 @@ static void test_progress() {
     auto stats = queue.stats();
     require(stats.in_flight == 2 && stats.copies == 2 && stats.staging_capacity == 32u * 1024 * 1024 &&
                 stats.staging_allocation_bytes >= stats.staging_capacity &&
-                stats.destination_allocation_bytes >= 1025 * 1025 * 4,
+                stats.texture_allocation_bytes >= 1025 * 1025 * 4,
             "incorrect staging or image accounting");
     require(transfer.status() == Status::Recording, "busy consumed a strip");
     trace.hold = false;
@@ -231,24 +302,151 @@ static void test_progress() {
     std::printf("submits=%llu strips=%llu payload=%llu staging=%llu allocation=%llu destination=%llu waits=%u\n",
                 (unsigned long long)stats.submissions,
                 (unsigned long long)stats.copies,
-                (unsigned long long)stats.copied_bytes,
+                (unsigned long long)stats.texture_bytes,
                 (unsigned long long)stats.staging_capacity,
                 (unsigned long long)stats.staging_allocation_bytes,
-                (unsigned long long)stats.destination_allocation_bytes,
+                (unsigned long long)stats.texture_allocation_bytes,
                 trace.waits);
     verify_mips(device, image, read.get());
 }
 
+static void test_mixed_progress() {
+    VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
+    auto& queue = *device.upload_queue();
+    auto texture = make_texture(31, 13, true);
+    auto pixels = texture.read();
+    const auto* levels = tc_texture_get_upload(pixels.get());
+    size_t texture_bytes = 0;
+    for (uint32_t m = 0; m < levels->count; ++m)
+        texture_bytes += levels->levels[m].size;
+    auto mesh = make_mesh(true);
+    auto read = mesh.read();
+    auto image = queue.begin(pixels.get());
+    auto geometry = queue.begin(read.get());
+    std::span images{&image, 1u};
+    std::span meshes{&geometry, 1u};
+    trace = {};
+    trace.hold = true;
+    require(queue.submit(images, meshes, 0) == Result::Idle &&
+                queue.submit(images, meshes, 32, Queue::Clock::now()) == Result::Idle &&
+                !queue.stats().staging_capacity,
+            "zero budget allocated staging");
+    require(queue.submit(images, meshes) == Result::Submitted, "mixed submit failed");
+    const auto first = queue.stats();
+    require(first.texture_bytes == texture_bytes && first.mesh_bytes > 15 * mib &&
+                first.texture_bytes + first.mesh_bytes <= 16 * mib && first.staging_capacity == 16 * mib &&
+                image.status() == Status::Waiting && geometry.status() == MeshStatus::Recording,
+            "texture and mesh ranges did not share the first slot");
+    require(queue.submit(images, meshes) == Result::Submitted && geometry.status() == MeshStatus::Waiting,
+            "remaining mesh ranges not submitted");
+    const auto both = queue.stats();
+    require(both.in_flight == 2 && both.submissions == 2 && both.staging_capacity == 32 * mib &&
+                both.texture_bytes == texture_bytes && both.mesh_bytes == 21 * mib &&
+                both.mesh_allocation_bytes >= both.mesh_bytes && both.texture_allocation_bytes >= texture_bytes,
+            "incorrect mixed allocation or payload counters");
+    auto extra = make_mesh();
+    auto extra_read = extra.read();
+    auto next = queue.begin(extra_read.get());
+    require(queue.submit({}, {&next, 1}) == Result::Busy && next.status() == MeshStatus::Recording,
+            "occupied slots consumed the next mesh");
+    trace.hold_first = true;
+    trace.hold = false;
+    drain(queue, 1);
+    require(trace.resets == 1 && image.status() == Status::Waiting && geometry.status() == MeshStatus::Waiting &&
+                !queue.publish(geometry).first,
+            "later fence exposed buffers before the first fence");
+    require(queue.submit({}, {&next, 1}) == Result::Submitted, "could not reuse second slot");
+    drain(queue, 1);
+    require(next.status() == MeshStatus::Complete && queue.publish(next).first &&
+                geometry.status() == MeshStatus::Waiting && queue.stats().staging_capacity == 32 * mib,
+            "unrelated mesh was coupled to the first fence");
+    trace.hold_first = false;
+    drain(queue);
+    require(image.status() == Status::Complete && geometry.status() == MeshStatus::Complete,
+            "mixed packet not completed");
+    auto handle = queue.publish(image);
+    auto buffers = queue.publish(geometry);
+    require(handle && buffers.first && buffers.second && device.ensure_tc_mesh(read.get()) == buffers,
+            "published mesh was not reused by the device cache");
+    auto hit = queue.begin(read.get());
+    require(hit.status() == MeshStatus::Complete && queue.publish(hit) == buffers &&
+                queue.submit({}, {&hit, 1}) == Result::Idle && trace.submits == 3 && !trace.waits,
+            "mixed uploads needed a frame, a wait or a repeated copy");
+    std::printf("Mixed upload: texture=%zu mesh=%zu staging=%zu waits=%u\n",
+                texture_bytes,
+                size_t(both.mesh_bytes),
+                size_t(both.staging_capacity),
+                trace.waits);
+    // The first frame consumes both resources. Readbacks may wait only after
+    // the non-blocking transfer and publication checks above.
+    verify_mips(device, handle, pixels.get(), buffers, static_cast<uint32_t>(read->index_count - 3));
+    auto compare = [&](BufferHandle buffer, const void* expected, size_t size) {
+        std::vector<uint8_t> bytes(size);
+        device.read_buffer(buffer, bytes);
+        require(std::memcmp(bytes.data(), expected, size) == 0, "mesh readback mismatch");
+    };
+    compare(buffers.first, read->vertices, tc_mesh_vertices_size(read.get()));
+    compare(buffers.second, read->indices, tc_mesh_indices_size(read.get()));
+}
+
+static void test_mixed_limit_and_cancellation() {
+    TrackedDevice device;
+    auto& queue = *device.upload_queue();
+    auto mesh = make_mesh();
+    auto read = mesh.read();
+    device.reject_index = true;
+    require(queue.begin(read.get()).status() == MeshStatus::Failed && device.last.first &&
+                !device.get_buffer(device.last.first),
+            "failed index allocation retained the private vertex buffer");
+    device.reject_index = false;
+    auto geometry = queue.begin(read.get());
+    const auto [vbo, ibo] = device.last;
+    std::vector<termin::TcTexture> owners;
+    std::vector<TcTextureTransfer> images;
+    for (unsigned i = 0; i < 31; ++i) {
+        owners.push_back(make_texture(1, 1, false));
+        auto version = owners.back().read();
+        images.push_back(queue.begin(version.get()));
+    }
+    trace = {};
+    trace.hold = true;
+    require(queue.submit(images, {&geometry, 1}, 100) == Result::Submitted && queue.stats().copies == 32 &&
+                queue.stats().texture_bytes == 124 && queue.stats().mesh_bytes == 36 &&
+                geometry.status() == MeshStatus::Recording,
+            "copy limit was not shared across resource kinds");
+    require(queue.submit({}, {&geometry, 1}, 1) == Result::Submitted && queue.stats().mesh_bytes == 48 &&
+                geometry.status() == MeshStatus::Waiting,
+            "second slot did not start at the index buffer");
+    geometry = {};
+    images.clear();
+    queue.poll();
+    require(device.get_buffer(vbo) && device.get_buffer(ibo) && queue.stats().in_flight == 2,
+            "cancelled destinations released before device completion");
+    trace.hold_first = true;
+    trace.hold = false;
+    drain(queue, 1);
+    require(device.get_buffer(vbo) && device.get_buffer(ibo), "cancelled pair released on only one fence");
+    trace.hold_first = false;
+    drain(queue);
+    require(!device.get_buffer(vbo) && !device.get_buffer(ibo) && !trace.waits,
+            "cancelled mesh leaked until frame submission");
+    auto retry = queue.begin(read.get());
+    require(retry.status() == MeshStatus::Recording, "cancelled mesh was published");
+    require(queue.submit({}, {&retry, 1}) == Result::Submitted, "cancelled mesh retry failed");
+    drain(queue);
+    require(queue.publish(retry) == device.last && !trace.waits, "retry did not publish the new pair");
+}
+
 static void test_limits_and_cancellation() {
     VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
-    auto& queue = *device.texture_upload_queue();
+    auto& queue = *device.upload_queue();
     auto owner = make_texture(2049, 2049, false);
     auto read = owner.read();
     auto transfer = queue.begin(read.get());
     trace = {};
     trace.hold = true;
     require(queue.submit({&transfer, 1}) == Result::Submitted && transfer.status() == Status::Recording &&
-                queue.stats().copied_bytes <= 16 * 1024 * 1024,
+                queue.stats().texture_bytes <= 16 * 1024 * 1024,
             "packet exceeded byte budget");
     require(queue.submit({&transfer, 1}) == Result::Submitted && transfer.status() == Status::Waiting,
             "missing final strip");
@@ -271,7 +469,7 @@ static void test_limits_and_cancellation() {
         items.push_back(queue.begin(version.get()));
     }
     const auto before = queue.stats();
-    require(queue.submit(items, 100) == Result::Submitted && queue.stats().copies == before.copies + 32 &&
+    require(queue.submit(items, {}, 100) == Result::Submitted && queue.stats().copies == before.copies + 32 &&
                 items.back().status() == Status::Recording,
             "operation limit ignored");
     drain(queue);
@@ -327,15 +525,19 @@ static void test_staging_retirement(bool close_early) {
 static void test_failed_poll() {
     auto owner = make_texture(3, 5, true);
     auto read = owner.read();
+    auto mesh = make_mesh();
+    auto version = mesh.read();
     TcTextureTransfer transfer;
+    TcMeshTransfer geometry;
     {
         auto ops = device_ops();
         ops.get_fence_status = lost_fence;
         VulkanRenderDevice device(VulkanDeviceCreateInfo{}, ops);
-        auto& queue = *device.texture_upload_queue();
+        auto& queue = *device.upload_queue();
         transfer = queue.begin(read.get());
+        geometry = queue.begin(version.get());
         trace = {};
-        require(queue.submit({&transfer, 1}) == Result::Submitted, "submit before failed poll");
+        require(queue.submit({&transfer, 1}, {&geometry, 1}) == Result::Submitted, "submit before failed poll");
         bool threw = false;
         try {
             queue.poll();
@@ -343,46 +545,68 @@ static void test_failed_poll() {
             threw = true;
         }
         require(threw && device.has_terminal_error() && transfer.status() == Status::Waiting &&
-                    queue.stats().in_flight == 1 && trace.polls == 1 && !trace.resets && !trace.waits,
-                "fence failure released or published an unconfirmed image");
+                    geometry.status() == MeshStatus::Waiting && queue.stats().in_flight == 1 && trace.polls == 1 &&
+                    !trace.resets && !trace.waits,
+                "fence failure released or published unconfirmed resources");
     }
-    require(transfer.status() == Status::Failed, "transfer survived device teardown");
+    require(transfer.status() == Status::Failed && geometry.status() == MeshStatus::Failed,
+            "transfer survived device teardown");
 }
 
-static void test_failed_submission() {
+static void test_failed_submission(bool pending_vertices) {
     auto owner = make_texture(3, 5, true);
     auto read = owner.read();
-    VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
-    auto& queue = *device.texture_upload_queue();
+    TrackedDevice device;
+    auto& queue = *device.upload_queue();
     auto transfer = queue.begin(read.get());
+    auto mesh = make_mesh();
+    auto version = mesh.read();
+    auto geometry = queue.begin(version.get());
+    const auto [vbo, ibo] = device.last;
+    require(device.get_buffer(vbo) && device.get_buffer(ibo), "missing private mesh buffers");
     trace = {};
+    if (pending_vertices)
+        require(queue.submit({}, {&geometry, 1}, 1) == Result::Submitted, "first vertex packet failed");
     trace.fail = true;
     bool threw = false;
     try {
-        (void)queue.submit({&transfer, 1});
+        (void)queue.submit({&transfer, 1}, {&geometry, 1});
     } catch (const std::runtime_error&) {
         threw = true;
     }
     trace.fail = false;
-    require(threw && device.has_terminal_error() && transfer.status() == Status::Failed && !queue.stats().in_flight &&
-                !queue.stats().submissions && trace.submits == 1 && !trace.polls && !trace.waits,
+    const unsigned submitted = pending_vertices ? 1 : 0;
+    require(threw && device.has_terminal_error() && transfer.status() == Status::Failed &&
+                geometry.status() == MeshStatus::Failed && queue.stats().in_flight == submitted &&
+                queue.stats().mesh_bytes == submitted * 36 && !queue.stats().texture_bytes &&
+                queue.stats().submissions == submitted && trace.submits == submitted + 1 && !trace.polls &&
+                !trace.waits,
             "failed submission left an unsignalable fence");
+    geometry = {};
+    require(bool(device.get_buffer(vbo)) == pending_vertices && bool(device.get_buffer(ibo)) == pending_vertices,
+            "private buffers must survive exactly as long as submitted work");
 }
 
 int main() {
     tc_texture_init();
+    tc_mesh_init();
     try {
         test_progress();
+        test_mixed_progress();
+        test_mixed_limit_and_cancellation();
         test_limits_and_cancellation();
         test_staging_retirement(false);
         test_staging_retirement(true);
-        test_failed_submission();
+        test_failed_submission(false);
+        test_failed_submission(true);
         test_failed_poll();
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "Vulkan texture upload test: %s\n", e.what());
+        std::fprintf(stderr, "Vulkan upload test: %s\n", e.what());
+        tc_mesh_shutdown();
         tc_texture_shutdown();
         return 1;
     }
+    tc_mesh_shutdown();
     tc_texture_shutdown();
     return 0;
 }
