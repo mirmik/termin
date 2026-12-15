@@ -20,7 +20,8 @@ namespace termin::engine_detail {
             if (entry->lifetime.expired()) return true;
             try {
                 entry->queue->poll();
-                return entry->queue->stats().in_flight == 0;
+                const auto stats = entry->queue->stats();
+                return !stats.in_flight && !stats.allocating;
             } catch (...) {
                 entry->failure = std::current_exception();
                 tc_log_error("[EngineCore] Upload queue poll failed");

@@ -47,6 +47,7 @@ namespace {
             CHECK(deadline != Clock::time_point::max());
             CHECK(limit <= 32);
             if (reject) return Result::Failed;
+            if (counters.allocating) return Result::Idle;
             if (counters.in_flight == 2) return Result::Busy;
             limits.push_back(limit);
             deadlines.push_back(deadline);
@@ -79,6 +80,7 @@ namespace {
         void poll() override {
             ++polls;
             if (lost) throw std::runtime_error("controlled device failure");
+            if (signal) counters.allocating = false;
             if (signal && counters.in_flight) {
                 first.finish(true);
                 second.finish(true);

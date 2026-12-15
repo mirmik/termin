@@ -4,6 +4,7 @@
 #include "tgfx2/vulkan/vulkan_render_device.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -79,7 +80,7 @@ static vulkan_detail::DeviceOps device_ops() {
 
 static void drain(Queue& queue, size_t remaining = 0) {
     auto deadline = Queue::Clock::now() + std::chrono::seconds(10);
-    while (queue.stats().in_flight > remaining) {
+    while (queue.stats().in_flight > remaining || queue.stats().allocating) {
         queue.poll();
         require(Queue::Clock::now() < deadline, "upload fence timeout");
         std::this_thread::yield();
@@ -310,8 +311,128 @@ static void test_progress() {
     verify_mips(device, image, read.get());
 }
 
+// Exercise both allocation policies independently of the test machine's adapter.
+struct UploadTestDevice final : VulkanRenderDevice {
+    AdapterClass hardware;
+    UploadTestDevice(AdapterClass hardware, const vulkan_detail::DeviceOps& ops)
+        : VulkanRenderDevice(VulkanDeviceCreateInfo{}, ops),
+          hardware(hardware) {}
+
+    AdapterInfo adapter_info() const override {
+        auto info = VulkanRenderDevice::adapter_info();
+        info.hardware_class = hardware;
+        return info;
+    }
+};
+
+#if defined(__linux__) && !defined(__ANDROID__)
+static struct {
+    std::thread::id owner;
+    std::atomic<bool> hold{false}, started{false}, timed_out{false}, on_owner{false}, reject_index{false};
+} allocation;
+
+static VKAPI_ATTR VkResult VKAPI_CALL controlled_create_buffer(VkDevice device,
+                                                               const VkBufferCreateInfo* info,
+                                                               const VkAllocationCallbacks* callbacks,
+                                                               VkBuffer* out) {
+    if (info->usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+        if (std::this_thread::get_id() == allocation.owner)
+            allocation.on_owner = true;
+        if ((info->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) && allocation.reject_index)
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        allocation.started = true;
+        const auto limit = Queue::Clock::now() + std::chrono::seconds(5);
+        while (allocation.hold) {
+            if (Queue::Clock::now() >= limit) {
+                allocation.timed_out = true;
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            std::this_thread::yield();
+        }
+    }
+    return vkCreateBuffer(device, info, callbacks, out);
+}
+
+static void test_deferred_mesh_allocations() {
+    auto ops = device_ops();
+    ops.create_buffer = controlled_create_buffer;
+    auto mesh = make_mesh(true);
+    auto read = mesh.read();
+    allocation.owner = std::this_thread::get_id();
+    {
+        UploadTestDevice device(AdapterClass::IntegratedGpu, ops);
+        auto& queue = *device.upload_queue();
+        trace = {};
+        allocation.started = allocation.on_owner = false;
+        allocation.hold = true;
+        auto geometry = queue.begin(read.get());
+        std::span meshes{&geometry, 1u};
+        require(queue.submit({}, meshes, 0) == Result::Idle &&
+                    queue.submit({}, meshes, 32, Queue::Clock::now()) == Result::Idle && !allocation.started &&
+                    !queue.stats().allocating,
+                "allocated a mesh outside the submit budget");
+        geometry = {}; // Cancel before the worker starts.
+        geometry = queue.begin(read.get());
+        require(queue.submit({}, meshes) == Result::Idle && queue.stats().allocating, "allocation did not start");
+        auto deadline = Queue::Clock::now() + std::chrono::seconds(5);
+        while (!allocation.started) {
+            require(Queue::Clock::now() < deadline, "worker did not enter vkCreateBuffer");
+            std::this_thread::yield();
+        }
+        queue.poll();
+        require(queue.submit({}, meshes) == Result::Idle && !queue.stats().staging_capacity &&
+                    !queue.stats().in_flight && geometry.status() == MeshStatus::Recording,
+                "recorded into an unfinished buffer");
+        auto texture = make_texture(1, 1, false);
+        auto pixels = texture.read();
+        auto image = queue.begin(pixels.get());
+        require(queue.submit({&image, 1}, meshes) == Result::Submitted && !queue.stats().mesh_bytes,
+                "pending mesh blocked an independent texture");
+        geometry = {};
+        require(queue.stats().allocating && !allocation.timed_out, "cancellation waited for the driver");
+        allocation.hold = false;
+        drain(queue);
+        const size_t bytes = tc_mesh_vertices_size(read.get()) + tc_mesh_indices_size(read.get());
+        require(queue.stats().mesh_allocation_bytes == bytes && !allocation.on_owner && trace.submits == 1 &&
+                    queue.publish(image),
+                "cancelled allocation ran on owner, leaked reservations or submitted commands");
+
+        allocation.reject_index = true;
+        geometry = queue.begin(read.get());
+        require(queue.submit({}, meshes) == Result::Idle, "failed to start retry");
+        drain(queue);
+        require(queue.submit({}, meshes) == Result::Failed && geometry.status() == MeshStatus::Failed &&
+                    !queue.publish(geometry).first && trace.submits == 1,
+                "failed index allocation exposed a partial pair");
+        allocation.reject_index = false;
+        geometry = queue.begin(read.get());
+        require(queue.submit({}, meshes) == Result::Idle, "failed to retry after allocation failure");
+        drain(queue);
+        require(queue.submit({}, meshes) == Result::Submitted && queue.submit({}, meshes) == Result::Submitted,
+                "deferred pair did not fill both slots");
+        drain(queue);
+        const auto buffers = queue.publish(geometry);
+        auto hit = queue.begin(read.get());
+        require(buffers.first && buffers.second && queue.publish(hit) == buffers && !queue.stats().allocating &&
+                    queue.stats().mesh_bytes == bytes && !trace.waits && !allocation.on_owner,
+                "deferred pair was not published exactly once");
+        std::vector<uint8_t> data(tc_mesh_vertices_size(read.get()));
+        device.read_buffer(buffers.first, data);
+        require(!std::memcmp(data.data(), read->vertices, data.size()), "deferred vertex readback mismatch");
+        data.resize(tc_mesh_indices_size(read.get()));
+        device.read_buffer(buffers.second, data);
+        require(!std::memcmp(data.data(), read->indices, data.size()), "deferred index readback mismatch");
+    }
+    // Leave the job uncollected. Teardown must join before destroying VMA.
+    UploadTestDevice device(AdapterClass::IntegratedGpu, ops);
+    auto& queue = *device.upload_queue();
+    auto geometry = queue.begin(read.get());
+    require(queue.submit({}, {&geometry, 1}) == Result::Idle && queue.stats().allocating, "missing teardown job");
+}
+#endif
+
 static void test_mixed_progress() {
-    VulkanRenderDevice device(VulkanDeviceCreateInfo{}, device_ops());
+    UploadTestDevice device(AdapterClass::DiscreteGpu, device_ops());
     auto& queue = *device.upload_queue();
     auto texture = make_texture(31, 13, true);
     auto pixels = texture.read();
@@ -593,6 +714,9 @@ int main() {
     try {
         test_progress();
         test_mixed_progress();
+#if defined(__linux__) && !defined(__ANDROID__)
+        test_deferred_mesh_allocations();
+#endif
         test_mixed_limit_and_cancellation();
         test_limits_and_cancellation();
         test_staging_retirement(false);

@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <future>
 #include <stdexcept>
+#include <utility>
 
 namespace tgfx {
     namespace {
@@ -98,6 +100,86 @@ namespace tgfx {
         std::array<std::unique_ptr<Slot>, 2> slots_;
         TcUploadStats stats_;
         size_t alignment_ = 4;
+        bool defer_large_buffers_ = false;
+
+        // Only private upload destinations can be reserved without a native
+        // buffer. Handles are monotonic and stay on the owner. The worker
+        // sees copied descriptions and the internally synchronized allocator.
+        struct BufferWork {
+            struct Request {
+                BufferHandle handle;
+                VkBufferResource resource;
+                VmaAllocationInfo info{};
+                VkResult result = VK_NOT_READY;
+            };
+            VmaAllocator allocator;
+            std::vector<std::array<Request, 2>> pairs;
+            std::future<void> worker;
+
+            ~BufferWork() {
+                if (worker.valid())
+                    worker.wait(); // Device teardown. Poll never waits for pending allocations.
+                for (auto& pair : pairs)
+                    for (auto& r : pair)
+                        if (r.result == VK_SUCCESS && r.resource.buffer)
+                            vmaDestroyBuffer(allocator, r.resource.buffer, r.resource.allocation);
+            }
+        };
+        std::vector<TcMeshBufferCache::Buffers> reserved_;
+        std::unique_ptr<BufferWork> allocating_;
+
+        void collect_buffers() {
+            using namespace std::chrono_literals;
+            if (!allocating_ || allocating_->worker.wait_for(0s) != std::future_status::ready)
+                return;
+            auto done = std::move(allocating_);
+            done->worker.get();
+            for (auto& pair : done->pairs) {
+                for (auto& r : pair) {
+                    if (r.result == VK_SUCCESS)
+                        owner_.upload_buffer_bytes_ += r.info.size;
+                    else if (r.result != VK_NOT_READY)
+                        tc_log_error(
+                            "[Vulkan upload] buffer %u allocation failed: VkResult=%d", r.handle.id, int(r.result));
+                }
+                // Failed pairs stay empty: prepare() rejects the first range
+                // before submission. Cancelled pairs are owned by the job.
+                auto* vertices = owner_.get_buffer(pair[0].handle);
+                auto* indices = owner_.get_buffer(pair[1].handle);
+                if (vertices && indices && pair[1].result == VK_SUCCESS) {
+                    *vertices = std::exchange(pair[0].resource, {});
+                    *indices = std::exchange(pair[1].resource, {});
+                }
+            }
+        }
+
+        bool buffers_ready() {
+            collect_buffers();
+            if (allocating_)
+                return false;
+            if (reserved_.empty())
+                return true;
+            auto work = std::make_unique<BufferWork>();
+            work->allocator = owner_.allocator_;
+            work->pairs.reserve(reserved_.size());
+            for (auto [vbo, ibo] : reserved_) {
+                auto& pair = work->pairs.emplace_back();
+                pair[0] = {vbo, *owner_.get_buffer(vbo)};
+                pair[1] = {ibo, *owner_.get_buffer(ibo)};
+            }
+            work->worker = std::async(std::launch::async, [job = work.get()] {
+                for (auto& pair : job->pairs) {
+                    for (auto& r : pair) {
+                        r.result = allocate_buffer(job->allocator, r.resource, r.info);
+                        if (r.result != VK_SUCCESS)
+                            break;
+                    }
+                }
+            });
+            allocating_ = std::move(work);
+            reserved_.clear();
+            return false;
+        }
 
         Slot* available() {
             for (auto& slot : slots_) {
@@ -209,9 +291,32 @@ namespace tgfx {
     public:
         explicit Uploads(VulkanRenderDevice& owner)
             : owner_(owner) {
+#if defined(__linux__) && !defined(__ANDROID__)
+            defer_large_buffers_ = owner.adapter_info().hardware_class == AdapterClass::IntegratedGpu;
+#endif
             VkPhysicalDeviceProperties props{};
             vkGetPhysicalDeviceProperties(owner.physical_device_, &props);
             alignment_ = std::max<size_t>(4, props.limits.optimalBufferCopyOffsetAlignment);
+        }
+
+        bool reserve_buffers(const BufferDesc& vertices, const BufferDesc& indices, TcMeshBufferCache::Buffers& out) {
+            if (!defer_large_buffers_ || std::max(vertices.size, indices.size) < slot_bytes)
+                return false;
+            // Keep the entire pair off the owner so cancellation cannot free
+            // a sibling allocation while VMA holds the memory type lock.
+            auto reserve = [&](const BufferDesc& desc) {
+                VkBufferResource resource;
+                resource.desc = desc;
+                return BufferHandle{owner_.buffers_.add(std::move(resource))};
+            };
+            out.first = reserve(vertices);
+            out.second = reserve(indices);
+            reserved_.push_back(out);
+            return true;
+        }
+
+        void cancel_buffer(BufferHandle handle) {
+            std::erase_if(reserved_, [handle](auto pair) { return pair.first == handle || pair.second == handle; });
         }
 
         TcTextureTransfer begin(const tc_texture* source) override {
@@ -234,16 +339,24 @@ namespace tgfx {
                 return Result::Idle;
 
             // Do not allocate a slot for cache hits or transfers awaiting a fence.
-            bool recording = false;
-            auto inspect = [&](const auto& transfer) {
-                using Status = decltype(transfer.status());
-                const auto status = transfer.status();
-                recording |= status == Status::Recording;
-                return status == Status::Failed;
+            auto inspect = [](auto transfers, bool& recording) {
+                for (const auto& transfer : transfers) {
+                    using Status = decltype(transfer.status());
+                    const auto status = transfer.status();
+                    if (status == Status::Failed)
+                        return false;
+                    recording |= status == Status::Recording;
+                }
+                return true;
             };
-            if (std::ranges::any_of(textures, inspect) || std::ranges::any_of(meshes, inspect))
+            bool images_ready = false, meshes_ready = false;
+            if (!inspect(textures, images_ready) || !inspect(meshes, meshes_ready))
                 return Result::Failed;
-            if (!recording)
+            if (meshes_ready && !buffers_ready()) {
+                meshes_ready = false;
+                meshes = {};
+            }
+            if (!images_ready && !meshes_ready)
                 return Result::Idle;
             Slot* slot = available();
             if (!slot)
@@ -298,6 +411,7 @@ namespace tgfx {
 
         void poll() override {
             owner_.device_failure_.require_operational("poll uploads");
+            collect_buffers();
             for (auto& slot : slots_) {
                 if (!slot || !slot->generation)
                     continue;
@@ -330,6 +444,7 @@ namespace tgfx {
             auto result = stats_;
             result.texture_allocation_bytes = owner_.upload_image_bytes_;
             result.mesh_allocation_bytes = owner_.upload_buffer_bytes_;
+            result.allocating = allocating_ != nullptr;
             return result;
         }
     };
@@ -340,19 +455,31 @@ namespace tgfx {
         return uploads_.get();
     }
 
-    BufferHandle VulkanRenderDevice::create_upload_buffer(const BufferDesc& desc) {
-        auto readable = desc;
-        readable.usage = desc.usage | BufferUsage::CopySrc;
-        auto buffer = create_buffer(readable);
-        if (!buffer)
-            return {}; // The cache reports which allocation failed.
-        VmaAllocationInfo info{};
-        vmaGetAllocationInfo(allocator_, get_buffer(buffer)->allocation, &info);
-        upload_buffer_bytes_ += info.size;
-        return buffer;
+    void VulkanRenderDevice::create_upload_buffers(const BufferDesc& vertices,
+                                                   const BufferDesc& indices,
+                                                   TcMeshBufferCache::Buffers& out) {
+        auto vbo = vertices, ibo = indices;
+        vbo.usage = vbo.usage | BufferUsage::CopySrc;
+        ibo.usage = ibo.usage | BufferUsage::CopySrc;
+        if (uploads_ && static_cast<Uploads&>(*uploads_).reserve_buffers(vbo, ibo, out))
+            return;
+        auto create = [&](const BufferDesc& desc) {
+            auto buffer = create_buffer(desc);
+            if (buffer) {
+                VmaAllocationInfo info{};
+                vmaGetAllocationInfo(allocator_, get_buffer(buffer)->allocation, &info);
+                upload_buffer_bytes_ += info.size;
+            }
+            return buffer;
+        };
+        out.first = create(vbo);
+        if (out.first)
+            out.second = create(ibo);
     }
 
     void VulkanRenderDevice::discard_upload_buffer(BufferHandle buffer) {
+        if (uploads_)
+            static_cast<Uploads&>(*uploads_).cancel_buffer(buffer);
         if (device_)
             destroy_buffer_now(buffer);
     }

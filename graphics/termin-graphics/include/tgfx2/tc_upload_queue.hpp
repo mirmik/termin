@@ -17,6 +17,8 @@ namespace tgfx {
         // Cumulative destination allocations, including cancelled transfers.
         uint64_t texture_allocation_bytes = 0;
         uint64_t mesh_allocation_bytes = 0;
+        // A native allocation can still be running before the first GPU submission.
+        bool allocating = false;
     };
 
     // Optional, owned by the device. All calls are serialized on its owner.
@@ -35,7 +37,8 @@ namespace tgfx {
         [[nodiscard]] virtual TcMeshTransfer begin(const tc_mesh* source) = 0;
         // Submit at most one packet. Both kinds share its space, copy limit
         // and deadline. Complete and waiting transfers consume no budget.
-        // Busy means both slots are occupied. Idle means no work fit the step.
+        // Busy means both slots are occupied. Idle means no packet was
+        // recorded, including while a private allocation is in progress.
         // Terminal device errors throw as they do on frame submission.
         [[nodiscard]] virtual Result submit(std::span<TcTextureTransfer> textures,
                                             std::span<TcMeshTransfer> meshes = {},

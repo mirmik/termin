@@ -269,6 +269,33 @@ TEST_CASE("A failed mesh publication can be retried without retaining the reject
     CHECK_EQ(device.created_descriptions.size(), 1u);
 }
 
+TEST_CASE("Cancellation keeps polling a mesh allocation before the first submission") {
+    Transition run;
+    run.start();
+    publish_test_mesh(run.mesh);
+    auto& device = run.device;
+    device.counters.allocating = true;
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.engine.tick(0);
+    REQUIRE_EQ(device.buffers, 2u);
+    REQUIRE_EQ(device.counters.in_flight, 0u);
+    REQUIRE(run.engine.end_session());
+    CHECK_EQ(device.discarded, 2u);
+    const int before = device.polls;
+    run.engine.tick(0);
+    run.engine.tick(0);
+    CHECK_EQ(device.polls, before + 2);
+    device.signal = true;
+    run.engine.tick(0);
+    CHECK_FALSE(device.counters.allocating);
+    run.engine.tick(0);
+    CHECK_EQ(device.polls, before + 3);
+    CHECK_EQ(device.counters.submissions, 0u);
+    CHECK_EQ(device.mesh_publications, 0u);
+    CHECK_EQ(device.waits, 0);
+    CHECK_EQ(device.presents, 0);
+}
+
 TEST_CASE("Cancellation and device replacement drain mixed packets without a frame") {
     for (bool replace : {false, true}) {
         Transition run;

@@ -19,6 +19,7 @@
 #include <termin/render/texture_upload_selection.hpp>
 #include <tcbase/profiler_scope.hpp>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
+#include <time.h>
 #include <unistd.h>
 #include <vector>
 
@@ -50,7 +53,9 @@ namespace {
     } frame;
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
-    const bool trace_allocations = std::getenv("PROBE_IMAGE_ALLOCATIONS") != nullptr;
+    const char* mesh_memory = std::getenv("PROBE_MESH_MEMORY");
+    const bool delay_ice = std::getenv("PROBE_DELAY_ICE") != nullptr;
+    const bool trace_allocations = mesh_memory || std::getenv("PROBE_IMAGE_ALLOCATIONS");
     using Clock = std::chrono::steady_clock;
     double elapsed_ms(Clock::time_point start) {
         return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -63,12 +68,36 @@ namespace {
         double create_ms = 0, vma_ms = 0, allocate_ms = 0;
     };
     Allocation* current = nullptr;
+    const tc_mesh* allocating_mesh = nullptr;
+    std::atomic<unsigned> compiling{0};
+    tgfx::VulkanRenderDevice* buffer_device = nullptr;
+    uint64_t inline_bytes = 0;
+    std::vector<tgfx::BufferHandle> unresolved;
+    double thread_ms() {
+        timespec t{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) {
+            std::perror("thread clock");
+            std::abort();
+        }
+        return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+    }
     PFN_vkAllocateMemory allocate_memory = nullptr;
     VkResult measure_memory(VkDevice device, const VkMemoryAllocateInfo* info,
                             const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
+        const auto cpu = mesh_memory ? thread_ms() : 0;
+        const auto programs = compiling.load();
         const auto start = Clock::now();
         const auto result = allocate_memory(device, info, callbacks, memory);
+        // Separate controlled runs only. Hold the dedicated ice allocation
+        // inside VMA as long as the original slow call in pipeMesh8Cold.
+        if (delay_ice && info->allocationSize == 87273936) {
+            std::fprintf(stderr, "DELAY_ICE %.6f\n", elapsed_ms(start));
+            std::this_thread::sleep_until(start + std::chrono::milliseconds(17));
+        }
         const auto ms = elapsed_ms(start);
+        if (mesh_memory && result == VK_SUCCESS)
+            std::fprintf(stderr, "DRIVER_ALLOC %p %d %lu %.6f %.6f %u\n", static_cast<void*>(*memory),
+                         gettid(), info->allocationSize, ms, thread_ms() - cpu, programs);
         const bool image = gettid() == getpid() && current;
         if (image)
             current->allocate_ms += ms;
@@ -167,6 +196,17 @@ extern "C" VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo* info, VmaAl
         functions.vkGetInstanceProcAddr(info->instance, "vkGetPhysicalDeviceProperties"));
     VkPhysicalDeviceProperties gpu{};
     properties(info->physicalDevice, &gpu);
+    if (mesh_memory) {
+        VkPhysicalDeviceMemoryProperties mem{};
+        auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+            functions.vkGetInstanceProcAddr(info->instance, "vkGetPhysicalDeviceMemoryProperties"));
+        query(info->physicalDevice, &mem);
+        for (unsigned i = 0; i < mem.memoryTypeCount; ++i) {
+            const auto& type = mem.memoryTypes[i];
+            std::fprintf(stderr, "MEM_TYPE %u %u %u %lu\n", i, type.heapIndex, type.propertyFlags,
+                         mem.memoryHeaps[type.heapIndex].size);
+        }
+    }
     std::fprintf(stderr, "ALLOC_DEVICE %u %u %lu %s\n", gpu.deviceType, gpu.limits.maxMemoryAllocationCount,
                  options.preferredLargeHeapBlockSize, gpu.deviceName);
     const VmaDeviceMemoryCallbacks callbacks{nullptr, release_memory, nullptr};
@@ -178,6 +218,41 @@ extern "C" VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo* info, VmaAl
     functions.vkAllocateMemory = measure_memory;
     options.pVulkanFunctions = &functions;
     return create(&options, owner);
+}
+
+extern "C" VkResult vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+                                              const VkGraphicsPipelineCreateInfo* infos,
+                                              const VkAllocationCallbacks* callbacks, VkPipeline* output) {
+    static auto call = resolve<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines", "libvulkan.so.1");
+    ++compiling;
+    const auto status = call(device, cache, count, infos, callbacks, output);
+    --compiling;
+    return status;
+}
+
+extern "C" VkResult vmaCreateBuffer(VmaAllocator owner, const VkBufferCreateInfo* buffer,
+                                     const VmaAllocationCreateInfo* options, VkBuffer* result,
+                                     VmaAllocation* allocation, VmaAllocationInfo* info) {
+    static auto create = resolve<decltype(&vmaCreateBuffer)>("vmaCreateBuffer");
+    if (!mesh_memory || (gettid() == getpid() && !allocating_mesh) ||
+        !(buffer->usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)))
+        return create(owner, buffer, options, result, allocation, info);
+    static auto query = resolve<decltype(&vmaGetAllocationInfo2)>("vmaGetAllocationInfo2");
+    std::fprintf(stderr, "MESH_BEGIN %d\n", gettid());
+    const auto start = Clock::now();
+    const auto status = create(owner, buffer, options, result, allocation, info);
+    const auto elapsed = elapsed_ms(start);
+    if (status != VK_SUCCESS) {
+        std::fprintf(stderr, "Mesh buffer allocation failed: %d\n", status);
+        return status;
+    }
+    VmaAllocationInfo2 detail{};
+    query(owner, *allocation, &detail);
+    std::fprintf(stderr, "MESH_ALLOC %p %p %d %d %lu %lu %u %u %lu %.6f\n", static_cast<void*>(*result),
+                 static_cast<void*>(detail.allocationInfo.deviceMemory), gettid(), getpid() == gettid(), buffer->size,
+                 detail.allocationInfo.size, detail.allocationInfo.memoryType, detail.dedicatedMemory,
+                 detail.blockSize, elapsed);
+    return status;
 }
 
 extern "C" VkResult vmaCreateImage(VmaAllocator owner, const VkImageCreateInfo* image,
@@ -411,6 +486,63 @@ extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc
 }
 
 namespace tgfx {
+    TcMeshTransfer TcMeshBufferCache::begin_upload(IRenderDevice& device, const tc_mesh* source) {
+        static auto call = resolve<TcMeshTransfer (*)(TcMeshBufferCache*, IRenderDevice&, const tc_mesh*)>(
+            "_ZN4tgfx17TcMeshBufferCache12begin_uploadERNS_13IRenderDeviceEPK7tc_mesh");
+        if (!mesh_memory || gettid() != getpid())
+            return call(this, device, source);
+        allocating_mesh = source;
+        auto transfer = call(this, device, source);
+        allocating_mesh = nullptr;
+        return transfer;
+    }
+
+    using Pair = TcMeshBufferCache::Buffers;
+    extern "C" void measure_upload_buffers(VulkanRenderDevice*, const BufferDesc&, const BufferDesc&, Pair&)
+        asm("_ZN4tgfx18VulkanRenderDevice21create_upload_buffersERKNS_10BufferDescES3_RSt4pairINS_12BufferHandleES5_E");
+    void measure_upload_buffers(VulkanRenderDevice* device, const BufferDesc& vertices,
+                                const BufferDesc& indices, Pair& out) {
+        static auto call = resolve<decltype(&measure_upload_buffers)>(
+            "_ZN4tgfx18VulkanRenderDevice21create_upload_buffersERKNS_10BufferDescES3_RSt4pairINS_12BufferHandleES5_E");
+        if (mesh_memory && !std::strcmp(mesh_memory, "inline")) {
+            // Control on the same SDK: exactly the previous synchronous path.
+            auto create = [&](BufferDesc desc) {
+                desc.usage = desc.usage | BufferUsage::CopySrc;
+                auto handle = device->create_buffer(desc);
+                if (handle) {
+                    static auto query = resolve<decltype(&vmaGetAllocationInfo)>("vmaGetAllocationInfo");
+                    VmaAllocationInfo info{};
+                    query(device->allocator(), device->get_buffer(handle)->allocation, &info);
+                    inline_bytes += info.size;
+                }
+                return handle;
+            };
+            out.first = create(vertices);
+            if (out.first)
+                out.second = create(indices);
+        } else {
+            call(device, vertices, indices, out);
+        }
+        if (!mesh_memory && !trace_geometry)
+            return;
+        buffer_device = device;
+        for (auto handle : {out.first, out.second}) {
+            if (!handle)
+                continue;
+            const auto& resource = *device->get_buffer(handle);
+            const auto& desc = resource.desc;
+            unresolved.push_back(handle);
+            if (trace_geometry && !resource.buffer)
+                std::fprintf(stderr, "MESH_BUFFER %u %u %d\n", handle.id, unsigned(desc.usage), desc.cpu_visible);
+            if (mesh_memory && allocating_mesh) {
+                const auto& mesh = *allocating_mesh;
+                std::fprintf(stderr, "MESH_REQUEST %u %u %u %u %s %lu %s\n", handle.id, mesh.handle.index,
+                             mesh.handle.generation, buffer_version(&mesh), has_flag(desc.usage, BufferUsage::Vertex)
+                             ? "VBO" : "IBO", desc.size, mesh.header.name ? mesh.header.name : mesh.header.uuid);
+            }
+        }
+    }
+
     TcMeshBufferCache::Buffers TcMeshBufferCache::publish(TcMeshTransfer& transfer) {
         static auto call = resolve<Buffers (*)(TcMeshBufferCache*, TcMeshTransfer&)>(
             "_ZN4tgfx17TcMeshBufferCache7publishERNS_14TcMeshTransferE");
@@ -609,6 +741,15 @@ extern "C" void vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst,
     call(cmd, src, dst, n, regions);
     for (uint32_t i = 0; i < n; ++i)
         frame.buffers += regions[i].size;
+    std::erase_if(unresolved, [](tgfx::BufferHandle handle) {
+        auto* resource = buffer_device->get_buffer(handle);
+        if (!resource) return true;
+        if (!resource->buffer) return false;
+        queued_buffers[resource->buffer] = handle.id;
+        if (mesh_memory)
+            std::fprintf(stderr, "MESH_BIND %u %p\n", handle.id, static_cast<void*>(resource->buffer));
+        return true;
+    });
     if (trace_geometry && queued_buffers.contains(dst)) {
         for (uint32_t i = 0; i < n; ++i)
             std::fprintf(stderr, "MESH_RANGE %u %lu %lu %u\n", queued_buffers.at(dst),
@@ -633,7 +774,7 @@ extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* inf
         const auto s = uploads->stats();
         std::fprintf(stderr, "QUEUE %zu %lu %lu %lu %lu %lu %lu %lu %lu\n", s.in_flight, s.submissions, s.copies,
                      s.texture_bytes, s.staging_capacity, s.staging_allocation_bytes, s.texture_allocation_bytes,
-                     s.mesh_bytes, s.mesh_allocation_bytes);
+                     s.mesh_bytes, s.mesh_allocation_bytes + inline_bytes);
     }
     std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
     frame = {};
