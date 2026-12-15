@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <map>
 #include <set>
 #include <string>
 #include <unistd.h>
@@ -87,6 +88,8 @@ namespace {
     const bool trace_shaders = std::getenv("PROBE_SHADER_SELECTION") != nullptr;
     const bool trace_bounds = std::getenv("PROBE_MESH_BOUNDS") != nullptr;
     const bool trace_geometry = std::getenv("PROBE_GEOMETRY") != nullptr;
+    const char* mesh_mode = std::getenv("PROBE_MESH_UPLOADS");
+    std::map<VkBuffer, uint32_t> queued_buffers;
     const char* preload_mib = std::getenv("PROBE_GEOMETRY_MIB");
     const size_t preload_minimum = preload_mib ? std::stoul(preload_mib) << 20 : 0;
     tgfx::IRenderDevice* mesh_device = nullptr;
@@ -201,7 +204,8 @@ extern "C" void vmaDestroyAllocator(VmaAllocator owner) {
 }
 
 extern "C" int upload_pending() {
-    return uploads && uploads->stats().in_flight;
+    return uploads && uploads->stats().in_flight &&
+           (!mesh_mode || std::strcmp(mesh_mode, "cancel") || uploads->stats().mesh_bytes);
 }
 
 extern "C" void sample_memory() {
@@ -282,22 +286,21 @@ namespace termin {
         return usages;
     }
 
-    std::vector<TcMeshRead> collect_scene_meshes(tc_scene_handle scene, std::span<const tc_graphics_resource> roots) {
-        static auto call = resolve<decltype(&collect_scene_meshes)>(
-            "_ZN6termin20collect_scene_meshesE15tc_scene_handleSt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
+    MeshUploadSelection collect_mesh_uploads(std::span<const TcMeshRead> meshes, size_t minimum) {
+        static auto call = resolve<decltype(&collect_mesh_uploads)>(
+            "_ZN6termin20collect_mesh_uploadsESt4spanIKNS_10TcMeshReadELm18446744073709551615EEm",
             "libtermin_render.so");
-        auto meshes = call(scene, roots);
+        auto selected = call(meshes, minimum);
         if (trace_geometry) {
-            static auto select = resolve<decltype(&collect_mesh_uploads)>(
-                "_ZN6termin20collect_mesh_uploadsESt4spanIKNS_10TcMeshReadELm18446744073709551615EEm",
-                "libtermin_render.so");
-            auto selected = select(meshes, 2 * 1024 * 1024);
             std::fprintf(stderr, "MESH_SELECTION %zu\n", selected.size());
             for (const auto& [key, read] : selected)
                 std::fprintf(stderr, "MESH_SELECTED %u %u %u %zu %zu\n", key.index, key.generation, key.version,
                              tc_mesh_vertices_size(read.get()), tc_mesh_indices_size(read.get()));
         }
-        return meshes;
+        // Keep the same traversal, bounds and texture queue in the control.
+        if (preload_mib || (mesh_mode && !std::strcmp(mesh_mode, "off")))
+            selected.clear();
+        return selected;
     }
 
     TextureUploadSelection collect_texture_uploads(std::span<const tc_graphics_resource> roots) {
@@ -407,6 +410,18 @@ extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc
 }
 
 namespace tgfx {
+    TcMeshBufferCache::Buffers TcMeshBufferCache::publish(TcMeshTransfer& transfer) {
+        static auto call = resolve<Buffers (*)(TcMeshBufferCache*, TcMeshTransfer&)>(
+            "_ZN4tgfx17TcMeshBufferCache7publishERNS_14TcMeshTransferE");
+        static bool reject = mesh_mode && !std::strcmp(mesh_mode, "reject");
+        if (reject) {
+            reject = false;
+            std::fprintf(stderr, "REJECT first completed mesh\n");
+            return {};
+        }
+        return call(this, transfer);
+    }
+
     std::pair<BufferHandle, BufferHandle> TcMeshBufferCache::ensure(IRenderDevice& device, const tc_mesh* mesh) {
         using Call = std::pair<BufferHandle, BufferHandle> (*)(TcMeshBufferCache*, IRenderDevice&, const tc_mesh*);
         static auto call = resolve<Call>("_ZN4tgfx17TcMeshBufferCache6ensureERNS_13IRenderDeviceEPK7tc_mesh");
@@ -554,8 +569,15 @@ namespace tgfx {
             "_ZN4tgfx18VulkanRenderDevice13create_bufferERKNS_10BufferDescE");
         const tc::ProfilerScope scope("Probe create buffer");
         const auto handle = call(this, desc);
-        if (trace_geometry)
+        if (trace_geometry && handle) {
             std::fprintf(stderr, "MESH_BUFFER %u %u %d\n", handle.id, unsigned(desc.usage), desc.cpu_visible);
+            const auto buffer = get_buffer(handle)->buffer;
+            if (has_flag(desc.usage, BufferUsage::CopySrc) &&
+                (has_flag(desc.usage, BufferUsage::Vertex) || has_flag(desc.usage, BufferUsage::Index)))
+                queued_buffers[buffer] = handle.id;
+            else
+                queued_buffers.erase(buffer);
+        }
         return handle;
     }
 
@@ -586,6 +608,11 @@ extern "C" void vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst,
     call(cmd, src, dst, n, regions);
     for (uint32_t i = 0; i < n; ++i)
         frame.buffers += regions[i].size;
+    if (trace_geometry && queued_buffers.contains(dst)) {
+        for (uint32_t i = 0; i < n; ++i)
+            std::fprintf(stderr, "MESH_RANGE %u %lu %lu %u\n", queued_buffers.at(dst),
+                         regions[i].dstOffset, regions[i].size, i);
+    }
     ++frame.copies;
 }
 
@@ -603,8 +630,9 @@ extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* inf
     }
     if (uploads) {
         const auto s = uploads->stats();
-        std::fprintf(stderr, "QUEUE %zu %lu %lu %lu %lu %lu %lu\n", s.in_flight, s.submissions, s.copies,
-                     s.texture_bytes, s.staging_capacity, s.staging_allocation_bytes, s.texture_allocation_bytes);
+        std::fprintf(stderr, "QUEUE %zu %lu %lu %lu %lu %lu %lu %lu %lu\n", s.in_flight, s.submissions, s.copies,
+                     s.texture_bytes, s.staging_capacity, s.staging_allocation_bytes, s.texture_allocation_bytes,
+                     s.mesh_bytes, s.mesh_allocation_bytes);
     }
     std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
     frame = {};

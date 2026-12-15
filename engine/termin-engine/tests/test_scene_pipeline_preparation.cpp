@@ -1,5 +1,5 @@
 #include "guard_main.h"
-#include "texture_test_device.hpp"
+#include "scene_upload_test_device.hpp"
 
 #include <core/tc_scene_render_mount.h>
 #include <core/tc_scene_render_state.h>
@@ -22,6 +22,9 @@ namespace {
     using namespace tgfx;
 
     struct DelayedCompiler final : TextureTestDevice, IPipelineCompiler {
+        std::unique_ptr<DelayedUploadDevice> uploads;
+        ITcUploadQueue* upload_queue() override { return uploads.get(); }
+
         std::weak_ptr<PipelineTicket> ticket;
         std::vector<PipelineDesc> work;
         std::vector<PipelineHandle> destroyed;
@@ -146,7 +149,7 @@ namespace {
         tc_pipeline_handle planned = TC_PIPELINE_HANDLE_INVALID;
         tc_scene_handle candidate = TC_SCENE_HANDLE_INVALID;
 
-        void start() {
+        void start(EngineCore::SceneResourcePlanner planner = {}) {
             TcShaderCreateInfo info{};
             info.sources.name = info.uuid = "transition-planner";
             info.sources.vertex = "void main() {}";
@@ -183,7 +186,7 @@ namespace {
                     tc_scene_add_render_target_config(scene, &config);
                     tc_render_target_config_free(&config);
                 },
-                EngineCore::SceneLoadExecution::Inline));
+                EngineCore::SceneLoadExecution::Inline, {}, nullptr, std::move(planner)));
             REQUIRE(world.transition_to(menu.identity));
             engine.tick(0);
             REQUIRE(tc_scene_handle_eq(first, world.primary_scene()));
@@ -340,6 +343,40 @@ TEST_CASE("Only automatic preparation packs lighting and scans mesh bounds witho
         CHECK(tc_mesh_bounds_prepared(mesh.get()) == (mode == 0));
     }
     tc_mesh_shutdown();
+}
+
+TEST_CASE("A direct switch finishes just the mesh in flight when the pipeline becomes ready") {
+    UploadRegistries registry;
+    TcMesh a, b;
+    publish_test_mesh(a);
+    publish_test_mesh(b);
+    PipelineTransition run;
+    run.device.uploads = std::make_unique<DelayedUploadDevice>();
+    auto& queue = *run.device.uploads;
+    run.start([&](tc_scene_handle scene, ResourceSet& roots) -> EngineCore::SceneResourceWork {
+        if (!tc_scene_handle_eq(scene, run.first)) {
+            roots.add(a);
+            roots.add(b);
+        }
+        return {};
+    });
+    REQUIRE(run.world.transition_to(run.room.identity));
+    run.submitted();
+    REQUIRE_EQ(queue.counters.in_flight, 2u);
+    REQUIRE_EQ(queue.buffers, 2u);
+    run.device.release = true;
+    run.engine.tick(0);
+    CHECK(tc_scene_handle_eq(run.first, run.world.primary_scene()));
+    CHECK_EQ(queue.mesh_publications, 0u);
+    queue.signal = true;
+    for (int i = 0; i < 4 && run.world.scene_load_status().pending(); ++i)
+        run.engine.tick(0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    CHECK_EQ(queue.mesh_publications, 1u);
+    CHECK_EQ(queue.buffers, 2u);
+    CHECK_EQ(queue.counters.mesh_bytes, test_mesh_bytes);
+    CHECK_EQ(run.device.waits, 0);
+    CHECK_EQ(run.device.draws, 0);
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {

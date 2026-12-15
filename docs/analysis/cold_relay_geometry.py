@@ -41,6 +41,7 @@ def geometry(path):
     pairs = {}
     usage = {}
     writes = {}
+    queued = {}
     draws = {}
     transferred = transfers = uniforms = uniform_bytes = 0
     entry = frame = expected = 0
@@ -50,7 +51,7 @@ def geometry(path):
             plan = {}
             selected = {}
             selection_count = None
-            draws = {}
+            # The final key check repeats the plan. Preserve earlier menu uploads.
         elif line.startswith("MESH_BUFFER "):
             _, handle, flags, _ = line.split()
             usage[int(handle)] = int(flags)
@@ -81,6 +82,13 @@ def geometry(path):
             if handle in writes or size != copied:
                 raise ValueError(f"{path}: partial or duplicate write for buffer {handle}")
             writes[handle] = size
+        elif line.startswith("MESH_RANGE "):
+            handle, offset, size, region = map(int, line.split()[1:])
+            if not size or queued.get(handle, 0) != offset:
+                raise ValueError(f"{path}: non-contiguous mesh range for {handle}")
+            queued[handle] = offset + size
+            transferred += size
+            transfers += int(region == 0)
         elif line.startswith("MESH_USE "):
             parts = line.split(maxsplit=14)
             mesh = Mesh(*map(int, parts[1:8]))
@@ -92,6 +100,11 @@ def geometry(path):
             if not vbo or not ibo or pairs.setdefault(key, (vbo, ibo)) != (vbo, ibo):
                 raise ValueError(f"{path}: missing or replaced buffer pair {key}")
             item = draws.setdefault(key, Draws(vbo, ibo))
+            if vbo in queued or ibo in queued:
+                if (item.upload or queued.pop(vbo, None) != mesh.vertex_bytes or
+                        queued.pop(ibo, None) != mesh.index_bytes or not usage[vbo] & 1 or not usage[ibo] & 2):
+                    raise ValueError(f"{path}: incomplete or repeated queued pair for {key}")
+                item.upload = "menu"
             if vbo in writes or ibo in writes:
                 if (item.upload or writes.pop(vbo, None) != mesh.vertex_bytes or
                         writes.pop(ibo, None) != mesh.index_bytes or not usage[vbo] & 1 or not usage[ibo] & 2):
@@ -134,6 +147,8 @@ def geometry(path):
                     raise ValueError(f"{path}: entry {entry} had {frame} frames")
                 frame = 0
             uniforms = uniform_bytes = 0
+    if queued:
+        raise ValueError(f"{path}: unused queued buffers {queued}")
     if entry != 2 or frame != 20:
         raise ValueError(f"{path}: expected two 20-frame entries")
 

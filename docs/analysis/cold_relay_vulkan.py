@@ -76,7 +76,7 @@ TRANSITION_COLUMNS = (
     "run frame scene returned_ms next_poll_ms link_GT_s_x_width cpu_ms gpu_ms present_ms "
     "shader_selection_ms texture_selection_ms poll_ms upload_ms pipeline_ms in_flight packets "
     "copies queued_bytes staging_capacity staging_bytes destination_bytes matched reuploaded "
-    "texture_bytes buffer_bytes"
+    "texture_bytes buffer_bytes queued_mesh_bytes mesh_destination_bytes"
 ).split()
 
 
@@ -90,7 +90,7 @@ def transition(path):
     if link.exists() and not sample:
         raise ValueError(f"{path}: missing PCIe samples")
     marks = []
-    queue = (0,) * 7
+    queue = (0,) * 9
     transfer = None
     enter = 5  # Four startup frames and the level selection page.
     traced = False
@@ -100,6 +100,8 @@ def transition(path):
             enter = int(line.split()[1])
         elif line.startswith("QUEUE "):
             queue = tuple(map(int, line.split()[1:]))
+            if len(queue) == 7:  # Captures before the mesh queue.
+                queue += (0, 0)
         elif line.startswith("TRANSFER "):
             transfer = tuple(map(int, line.split()[1:]))
         elif line.startswith("SELECTION "):
@@ -129,17 +131,21 @@ def transition(path):
             if float(sample[0]) >= mark["post_poll"]:
                 speeds[f"{sample[1]}x{sample[2]}"] = None
             sample = next(readings, "").split()
-        packets, copies, size = (queue[j] - previous[j] for j in (1, 2, 3))
-        if not (0 <= packets <= 2 and 0 <= copies <= 32 and 0 <= size <= packets * (16 << 20)
+        packets, copies, size, mesh_size = (queue[j] - previous[j] for j in (1, 2, 3, 7))
+        if not (0 <= packets <= 2 and 0 <= copies <= 32 and min(size, mesh_size) >= 0
+                and size + mesh_size <= packets * (16 << 20)
                 and 0 <= queue[0] <= 2 and queue[4] <= 32 << 20 and queue[5] <= 32 << 20):
             raise ValueError(f"{path}: upload budget exceeded in frame {i}")
         previous = queue
         durations = [profile[key] for key in ("cpu", "gpu", "Present", "Scene shader selection",
-                     "Scene texture selection", "Scene texture poll", "Scene texture upload", "Probe create pipeline")]
+                     "Scene texture selection")]
+        durations.extend((profile["Scene upload poll"] + profile["Scene texture poll"],
+                          profile["Scene resource upload"] + profile["Scene texture upload"],
+                          profile["Probe create pipeline"]))
         yield [path.stem, i, Path(mark["scene"]).stem, round(1000 * (mark["returned"] - start), 3),
                round(1000 * (end - mark["post_poll"]), 3) if end else "", "/".join(speeds),
-               *(round(t, 4) for t in durations), queue[0], packets, copies, size, *queue[4:],
-               matches, duplicates, transfer[1], transfer[3]]
+               *(round(t, 4) for t in durations), queue[0], packets, copies, size, *queue[4:7],
+               matches, duplicates, transfer[1], transfer[3], mesh_size, queue[8]]
 
 
 def upload_summary(path, *, allocations=False):
@@ -174,6 +180,10 @@ def upload_summary(path, *, allocations=False):
         "queued_bytes": sum(row["queued_bytes"] for row in menu),
         "staging_peak_bytes": max(row["staging_bytes"] for row in menu),
         "destination_bytes": menu[-1]["destination_bytes"],
+        "queued_mesh_bytes": sum(row["queued_mesh_bytes"] for row in menu),
+        "mesh_destination_bytes": menu[-1]["mesh_destination_bytes"],
+        "activation_buffer_bytes": mission[0]["buffer_bytes"],
+        "mesh_ticks": sum(bool(row["queued_mesh_bytes"]) for row in menu),
         "rss_peak_kib": rss,
     }
     if allocations:
@@ -201,12 +211,22 @@ def allocation_summary(path, menu):
     frame = 0
     first_packet = next(row["frame"] for row in menu if row["packets"])
     menu_frames = {row["frame"]: row for row in menu}
+    # Buffer creation can spend the whole tick before a single copy is recorded.
+    mesh_frames = set()
+    mesh_bytes = 0
+    for row in menu:
+        if row["queued_mesh_bytes"] or row["mesh_destination_bytes"] > mesh_bytes:
+            mesh_frames.add(row["frame"])
+        mesh_bytes = row["mesh_destination_bytes"]
+    block_max_ms = 0
     for line in path.read_text(errors="replace").splitlines():
         if line.startswith("ALLOC_DEVICE "):
             preferred = int(line.split()[3])
         elif line.startswith("ALLOC_BLOCK "):
-            _, size, _, _, _, status = line.split()
+            _, size, _, duration, image, status = line.split()
             if int(status) == 0:
+                if frame in mesh_frames and not int(image):
+                    block_max_ms = max(block_max_ms, float(duration))
                 live += int(size)
                 blocks += 1
                 peak = max(peak, live)
@@ -236,6 +256,8 @@ def allocation_summary(path, menu):
         "image_ticks": len(image_frames),
         "ticks_before_packet": first_packet - min(image_frames),
         "image_poll_max_ms": max(menu_frames[i]["next_poll_ms"] for i in image_frames),
+        "mesh_poll_max_ms": max((menu_frames[i]["next_poll_ms"] for i in mesh_frames), default=0),
+        "non_image_block_max_on_mesh_ticks_ms": block_max_ms,
         "first_packet_poll_ms": menu_frames[first_packet]["next_poll_ms"],
         "images": len(images),
         "new_blocks": sum(image.blocks for image in images),
@@ -300,7 +322,7 @@ if __name__ == "__main__":
     report = parser.add_mutually_exclusive_group()
     report.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
     report.add_argument("--transition", action="store_true", help="full transition CSV with upload and PCIe data")
-    report.add_argument("--upload-summary", action="store_true", help="summarize the first queued texture upload")
+    report.add_argument("--upload-summary", action="store_true", help="summarize queued uploads on first entry")
     report.add_argument("--allocations", action="store_true", help="summarize PROBE_IMAGE_ALLOCATIONS records")
     parser.add_argument("args", nargs="+", help="Player command after --, or probe logs")
     options = parser.parse_args()

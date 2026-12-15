@@ -8,7 +8,7 @@
 #include <termin/render/baked_lighting.hpp>
 #include <termin/render/lighting_pixels.hpp>
 #include <termin/render/mesh_upload_selection.hpp>
-#include "scene_texture_preparation.hpp"
+#include "scene_upload_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
 
@@ -378,7 +378,7 @@ namespace termin {
 
             bool has_gpu_work() const {
                 return _preparing && (_preparing->next == Preparation::Stage::Shaders ||
-                                      _preparing->textures.pending() || _preparing->pipelines.pending());
+                                      _preparing->uploads.pending() || _preparing->pipelines.pending());
             }
 
             void process_primary_scene_request() {
@@ -471,8 +471,8 @@ namespace termin {
                         EngineCore::SceneResourceWork work;
                         if (prepared->next == Preparation::Stage::Lightmaps) {
                             // Material slots and direct textures are already resident.
-                            // Only shader selection needs the derived UV geometry.
-                            prepared->textures.select(device, roots);
+                            // Shader and mesh selection need the derived UV geometry.
+                            prepared->uploads.select_textures(device, roots);
                             work = plan_lightmaps(candidate, prepared->resources);
                             prepared->next = work ? Preparation::Stage::WaitingForLightmaps
                                                   : Preparation::Stage::Shaders;
@@ -485,7 +485,7 @@ namespace termin {
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during shader selection");
                             if (prepared->next == Preparation::Stage::Done)
-                                work = plan_mesh_bounds(candidate, prepared->resources.roots(), std::move(work));
+                                work = plan_mesh_bounds(candidate, *prepared, std::move(work));
                         }
                         // Keep the first staging allocation off the CPU publication
                         // tick. A yielded shader traversal has also spent its budget.
@@ -494,15 +494,19 @@ namespace termin {
                         if (work) prepared->extra = loader->submit_resources(std::move(work));
                         const bool programs_ready = prepared->next == Preparation::Stage::Done && !prepared->extra &&
                             prepared->pipelines.advance(device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
+                        using MeshPolicy = SceneUploadPreparation::MeshPolicy;
+                        const auto mesh_policy = scene_request(_context).explicit_preload ? MeshPolicy::Preload :
+                            prepared->pipelines.pending() ? MeshPolicy::PipelinesPending : MeshPolicy::FinishOnly;
                         if (defer_upload ||
-                            !prepared->textures.advance(device, _engine._loop_state->uploads, roots, programs_ready)) {
+                            !prepared->uploads.advance(device, _engine._loop_state->uploads, candidate, roots,
+                                                       programs_ready, mesh_policy)) {
                             prepared->request = std::move(request);
                             prepared->job = std::move(job);
                             _preparing = std::move(prepared);
                             return;
                         }
                         if (!valid_target(request, candidate, job.get()))
-                            throw std::runtime_error("target changed during texture preparation");
+                            throw std::runtime_error("target changed during resource upload");
                     }
                     if (job) {
                         candidate = accept(key, *job);
@@ -528,7 +532,7 @@ namespace termin {
                 WorldContextSceneRequest request;
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
-                SceneTexturePreparation textures;
+                SceneUploadPreparation uploads;
                 SceneShaderPreparation::Selection selection;
                 ScenePipelinePreparation pipelines;
                 std::shared_ptr<SceneLoader::Extra> extra;
@@ -542,7 +546,7 @@ namespace termin {
                         if (!extra->done.load(std::memory_order_acquire)) return false;
                         if (extra->failure) return true;
                     }
-                    return status == TC_LOAD_LOADED && (extra || (!textures.pending() && !pipelines.pending()));
+                    return status == TC_LOAD_LOADED && (extra || (!uploads.pending() && !pipelines.pending()));
                 }
 
                 ~Preparation() {
@@ -572,11 +576,12 @@ namespace termin {
             }
 
             // Snapshot after UV publication. Share the shader job so geometry
-            // scans run alongside texture uploads without an extra owner tick.
-            static EngineCore::SceneResourceWork plan_mesh_bounds(tc_scene_handle scene, const ResourceSet& roots,
+            // scans run alongside uploads without an extra owner tick.
+            static EngineCore::SceneResourceWork plan_mesh_bounds(tc_scene_handle scene, Preparation& preparation,
                                                                    EngineCore::SceneResourceWork compile) {
                 const tc::ProfilerScope scope("Scene mesh bounds selection", tc_profiler_enabled());
-                auto meshes = collect_scene_meshes(scene, roots.entries());
+                auto meshes = collect_scene_meshes(scene, preparation.resources.roots().entries());
+                preparation.uploads.select_meshes(meshes);
                 std::erase_if(meshes, [](const auto& mesh) { return tc_mesh_bounds_prepared(mesh.get()); });
                 if (meshes.empty()) return compile;
                 return [meshes = std::move(meshes), compile = std::move(compile)](std::stop_token stop)
