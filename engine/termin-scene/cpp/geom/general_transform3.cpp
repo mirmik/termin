@@ -8,37 +8,27 @@
 
 namespace termin {
 
-    namespace {
-
-        bool try_affine_as_oriented_trs(const Affine3d& affine,
-                                        const Quat& orientation,
-                                        GeneralPose3& pose,
-                                        double tolerance) {
-            const Quat normalized_orientation = orientation.normalized();
-            const Basis3d rotation_basis = Basis3d::from_quat(normalized_orientation);
-            const Vec3 scale{
-                rotation_basis.x.dot(affine.basis.x),
-                rotation_basis.y.dot(affine.basis.y),
-                rotation_basis.z.dot(affine.basis.z),
-            };
-            const Basis3d representable_basis{
-                rotation_basis.x * scale.x,
-                rotation_basis.y * scale.y,
-                rotation_basis.z * scale.z,
-            };
-            const auto column_matches = [tolerance](const Vec3& actual, const Vec3& expected) {
-                return (actual - expected).norm() <= tolerance * std::max(1.0, actual.norm());
-            };
-            if (!column_matches(affine.basis.x, representable_basis.x) ||
-                !column_matches(affine.basis.y, representable_basis.y) ||
-                !column_matches(affine.basis.z, representable_basis.z)) {
-                return false;
-            }
-            pose = GeneralPose3{normalized_orientation, affine.translation, scale};
-            return true;
+    std::optional<GeneralPose3> GeneralTransform3::try_oriented_pose(
+        const Affine3d& affine, const Quat& orientation, double tolerance) {
+        Quat rotation;
+        if (!affine.is_finite() || !orientation.try_normalized(rotation) || !std::isfinite(tolerance) || tolerance < 0)
+            return std::nullopt;
+        const Basis3d axes = Basis3d::from_quat(rotation);
+        const Vec3 scale{
+            axes.x.dot(affine.basis.x),
+            axes.y.dot(affine.basis.y),
+            axes.z.dot(affine.basis.z),
+        };
+        const auto column_matches = [tolerance](const Vec3& actual, const Vec3& expected) {
+            return (actual - expected).norm() <= tolerance * std::max(1.0, actual.norm());
+        };
+        if (!column_matches(affine.basis.x, axes.x * scale.x) ||
+            !column_matches(affine.basis.y, axes.y * scale.y) ||
+            !column_matches(affine.basis.z, axes.z * scale.z)) {
+            return std::nullopt;
         }
-
-    } // namespace
+        return GeneralPose3{rotation, affine.translation, scale};
+    }
 
     GeneralTransform3::GeneralTransform3(tc_entity_pool* pool, tc_entity_id id) {
         tc_entity_pool_handle pool_h = tc_entity_pool_registry_find(pool);
@@ -286,8 +276,8 @@ namespace termin {
             local_orientation = (new_parent.global_rotation().inverse() * old_world_orientation).normalized();
         }
 
-        GeneralPose3 new_local_pose;
-        if (!try_affine_as_oriented_trs(local_affine, local_orientation, new_local_pose, tolerance)) {
+        const auto new_local_pose = try_oriented_pose(local_affine, local_orientation, tolerance);
+        if (!new_local_pose) {
             tc_log_error("[GeneralTransform3] cannot reparent '%s' while preserving world "
                          "transform: exact local transform requires shear",
                          name());
@@ -301,7 +291,7 @@ namespace termin {
                          name());
             return false;
         }
-        set_local_pose(new_local_pose);
+        set_local_pose(*new_local_pose);
         return true;
     }
     void GeneralTransform3::unparent() {

@@ -283,6 +283,36 @@ class SceneStructure:
         self._record_order(requests, missing, source, owner=uid)
         records[:] = [self.components[uid, name] for name in order]
 
+    def check_removal(self, removed: set[str], kind_of: FieldKind) -> None:
+        """Permanent deletion must not strand references, even in suppressed records."""
+        for (uid, name), record in self.components.items():
+            if uid in removed:
+                continue
+            for field, target in _entity_references(uid, record, kind_of):
+                if target in removed:
+                    raise ValueError(f"{uid} / {name} / {field}: cannot delete referenced entity {target!r}")
+
+
+def _entity_references(uid: str, record: dict, kind_of: FieldKind) -> Iterator[tuple[str, str]]:
+    payload = record.get("data")
+    if not isinstance(payload, dict):
+        return
+    name = record["type"]
+    for field, value in payload.items():
+        kind = kind_of(name, field)
+        if kind not in ("entity", "list[entity]") or value is None:
+            continue
+        refs = [value] if kind == "entity" else value
+        if not isinstance(refs, list):
+            raise ValueError(f"{uid} / {name} / {field}: expected a list of entity references")
+        for ref in refs:
+            target = ref.get("uuid") if isinstance(ref, dict) else ref
+            if target is None or target == "":
+                continue
+            if not isinstance(target, str):
+                raise ValueError(f"{uid} / {name} / {field}: missing referenced entity {target!r}")
+            yield field, target
+
 
 def validate_projection(
     data: dict, kind_of: FieldKind | None, requirements_of: Requirements | None,
@@ -304,19 +334,7 @@ def validate_projection(
                 for required in requirements_of(name):
                     if required not in components:
                         raise ValueError(f"{uid} / {name}: missing required component {required}")
-            payload = record.get("data")
-            if kind_of is None or not isinstance(payload, dict):
-                continue
-            for field, value in payload.items():
-                kind = kind_of(name, field)
-                if kind not in ("entity", "list[entity]") or value is None:
-                    continue
-                refs = [value] if kind == "entity" else value
-                if not isinstance(refs, list):
-                    raise ValueError(f"{uid} / {name} / {field}: expected a list of entity references")
-                for ref in refs:
-                    target = ref.get("uuid") if isinstance(ref, dict) else ref
-                    if target is None or target == "":
-                        continue
-                    if not isinstance(target, str) or target not in entities:
+            if kind_of is not None:
+                for field, target in _entity_references(uid, record, kind_of):
+                    if target not in entities:
                         raise ValueError(f"{uid} / {name} / {field}: missing referenced entity {target!r}")

@@ -133,7 +133,7 @@ def test_rejected_suppression_preserves_scene_layer_and_history(city):
         assert not s.dirty and s.scene.serialize() == original
 
 
-def _controllers(session, stack):
+def _controllers(session, stack, dialog=None):
     from termin.editor_core.entity_inspector_model import EntityInspectorController
     from termin.editor_core.scene_hierarchy_model import SceneHierarchyController
 
@@ -150,10 +150,228 @@ def _controllers(session, stack):
     inspector.set_scene(session.scene)
     inspector.set_document_provider(provider)
     inspector.set_scene_override_handlers(session.query, toggle)
-    hierarchy = SceneHierarchyController(session.scene, undo_handler=push, dialog_service=None,
+    hierarchy = SceneHierarchyController(session.scene, undo_handler=push, dialog_service=dialog,
                                          on_object_selected=inspector.set_target)
     hierarchy.set_document_provider(provider)
     return hierarchy, inspector
+
+
+def test_move_across_hidden_boundary_and_reset_placement(city):
+    with city("B") as (s, stack):
+        tree, inspector = _controllers(s, stack)
+        lamp = s.scene.get_entity("lamp")
+        before = s.scene.get_entity("before")
+        tree.drop_entity("lamp", "crown", "before")
+        assert len(stack) == 1
+        assert lamp.valid() and lamp.parent.uuid == "tree"
+        assert lamp.transform.global_position.x == 0
+        assert s.layer.local == {"entities": {"lamp": {
+            "placement": {"parent": "tree", "after": None},
+            "fields": {"transform.position": [-1, 0, 0]},
+        }}}
+        tree.execute_context_action("suppress", "tree")
+        assert not lamp.valid()
+        tree.drop_entity("lamp", "tree", "after")
+        assert s.view.siblings(None) == ["before", "tree", "lamp"]
+        assert s.scene.get_entity("lamp").transform.global_position.x == 0
+        assert inspector.snapshot.entity.valid()
+        outside = s.layer.local
+        tree.drop_entity("lamp", "trunk", "before")
+        assert s.scene.get_entity("lamp") is None
+        assert s.view.siblings("tree") == ["crown", "lamp", "trunk"]
+        assert not s.view.suppression("lamp").own and inspector.snapshot.entity is None
+        inside = s.layer.local
+        stack.undo()
+        assert s.layer.local == outside and s.scene.get_entity("lamp").parent is None
+        stack.redo()
+        assert s.layer.local == inside and s.scene.get_entity("lamp") is None
+        assert before.valid()
+        s.save(s.document.path)
+
+    with city("B") as (s, stack):
+        assert s.layer.local == inside and s.view.siblings("tree") == ["crown", "lamp", "trunk"]
+        tree, inspector = _controllers(s, stack)
+        tree.execute_context_action("reset-placement", "lamp")
+        assert s.layer.local == {"entities": {"tree": {"suppressed": True}}}
+        assert inspector.snapshot.entity.transform.local_position().x == 0
+        stack.undo()
+        assert s.layer.local == inside and not s.dirty
+
+
+def test_delete_local_branch_previews_all_descendants_and_undo_restores_flags(city):
+    from termin.editor_core.editor_commands import AddEntityCommand, ReparentEntityCommand
+
+    class Dialog:
+        def show_choice(self, **kwargs):
+            self.options = kwargs
+
+    with city("B") as (s, stack):
+        dialog = Dialog()
+        before = s.scene.get_entity("before")
+        balcony = s.scene.create_entity("Balcony")
+        uid = balcony.uuid
+        stack.push(s.wrap(AddEntityCommand(s.scene, balcony)))
+        tree = s.scene.get_entity("tree")
+        stack.push(s.wrap(ReparentEntityCommand(tree, None, balcony.transform)))
+        pot = tree.create_child("Pot")
+        pot_id = pot.uuid
+        stack.push(s.wrap(AddEntityCommand(s.scene, pot)))
+        stack.push(s.suppression_action("crown", None, True))
+        stack.push(s.suppression_action("trunk", None, False))
+        stack.push(s.suppression_action(pot_id, None, True))
+        original = s.layer.local
+        hierarchy, inspector = _controllers(s, stack, dialog)
+        hierarchy.select_id(uid)
+        hierarchy.execute_context_action("delete", uid)
+        assert dialog.options["default"] == "Cancel"
+        assert all(name in dialog.options["message"] for name in ("Balcony", "Tree", "Crown", "Trunk", "Pot"))
+        dialog.options["on_result"]("Cancel")
+        assert s.layer.local == original and len(stack) == 6
+        hierarchy.execute_context_action("delete", uid)
+        dialog.options["on_result"]("Delete")
+        assert len(stack) == 7 and inspector.snapshot.entity is None
+        assert not balcony.valid() and not tree.valid() and before.valid()
+        assert s.layer.local == {"entities": {name: {"suppressed": True} for name in ("tree", "crown", "trunk")}}
+        assert not s.diagnostics
+        assert s.view.parents["tree"] is None
+        assert uid not in s.view.parents and pot_id not in s.view.parents
+        stack.undo()
+        assert s.layer.local == original
+        assert s.scene.get_entity("tree").parent.uuid == uid
+        assert s.scene.get_entity("trunk").valid() and s.scene.get_entity("crown") is None
+        stack.redo()
+        for _ in range(7):
+            stack.undo()
+        assert not s.dirty and before.valid()
+        for _ in range(7):
+            stack.redo()
+        assert before.valid() and s.scene.get_entity("tree") is None
+
+
+def test_after_chains_splice_around_hidden_and_local_rows(city):
+    from termin.editor_core.editor_commands import AddEntityCommand, DeleteEntityCommand
+
+    with city("B") as (s, stack):
+        local = s.scene.create_entity("Local")
+        uid = local.uuid
+        stack.push(s.wrap(AddEntityCommand(s.scene, local)))
+        tree, _ = _controllers(s, stack)
+        tree.execute_context_action("suppress", "tree")
+        tree.drop_entity("lamp", "before", "before")
+        tree.drop_entity(uid, "lamp", "after")
+        tree.drop_entity("tree", uid, "after")
+        assert s.view.siblings(None) == ["lamp", uid, "tree", "before"]
+        assert s.layer.local["entities"]["tree"]["placement"] == {"after": uid}
+        assert [node.uuid for node in s.scene.root_entities] == ["lamp", uid, "before"]
+        stack.push(s.wrap(DeleteEntityCommand(s.scene, local)))
+        assert s.view.siblings(None) == ["lamp", "tree", "before"]
+        assert s.layer.local["entities"]["tree"]["placement"] == {"after": "lamp"}
+        assert not s.diagnostics
+        stack.undo()
+        tree.rebuild()
+        tree.drop_entity("before", uid, "before")
+        assert s.view.siblings(None) == ["lamp", "before", uid, "tree"]
+        tree.drop_entity(uid, "tree", "inside")
+        assert s.view.siblings("tree") == ["crown", "trunk", uid]
+        assert s.layer.local["added_entities"][0]["parent"] == "tree"
+        assert s.scene.get_entity(uid) is None
+        assert not s.diagnostics
+        tree.execute_context_action("restore", "tree")
+        assert s.scene.get_entity(uid).transform.global_position.x == 0
+        assert s.view.siblings(None) == ["lamp", "before", "tree"]
+
+
+def test_delete_repairs_nested_anchors_on_surviving_inherited_children(city):
+    from termin.editor_core.editor_commands import AddEntityCommand
+
+    with city("B") as (s, stack):
+        root = s.scene.create_entity("Local root")
+        stack.push(s.wrap(AddEntityCommand(s.scene, root)))
+        stack.push(s.move_entity_action("tree", root.uuid))
+        child = s.scene.get_entity("tree").create_child("Local child")
+        stack.push(s.wrap(AddEntityCommand(s.scene, child)))
+        stack.push(s.move_entity_action("trunk", "tree", 2))
+        assert s.view.document.value(FieldAddress.after("trunk")) == child.uuid
+        before = s.layer.local
+        stack.push(s.delete_action(root.uuid))
+        assert not s.diagnostics
+        assert s.view.siblings("tree") == ["crown", "trunk"]
+        assert s.layer.local["entities"]["trunk"]["placement"] == {"after": "crown"}
+        stack.undo()
+        assert s.layer.local == before
+
+
+def test_reparent_recovers_world_rotation_and_scale_and_rejects_singular_parent(city):
+    with city("B") as (s, stack):
+        stack.push(s.edit_fields({
+            FieldAddress("tree", None, "transform.rotation"): [0, 0, 0.6, 0.8],
+            FieldAddress("tree", None, "transform.scale"): [2, 2, 2],
+            FieldAddress("before", None, "transform.scale"): [0, 1, 1],
+        }, "Prepare transforms"))
+        lamp = s.scene.get_entity("lamp")
+        original = lamp.transform.global_affine().as_matrix()
+        stack.push(s.move_entity_action("lamp", "tree"))
+        assert lamp.transform.local_scale().x == pytest.approx(0.5)
+        assert lamp.transform.local_rotation().z == pytest.approx(-0.6)
+        moved = s.layer.local
+        for _ in range(3):
+            stack.undo()
+            assert lamp.transform.global_affine().as_matrix() == original
+            stack.redo()
+            assert s.layer.local == moved
+            for row, expected in zip(lamp.transform.global_affine().as_matrix(), original, strict=True):
+                assert row == pytest.approx(expected)
+        with pytest.raises(ValueError, match="singular"):
+            stack.push(s.move_entity_action("lamp", "before"))
+        assert s.layer.local == moved and lamp.parent.uuid == "tree" and len(stack) == 2
+
+
+def test_rejected_hierarchy_edits_leave_history_layer_and_projection_intact(city):
+    from termin.editor_core.editor_commands import AddComponentCommand, RemoveComponentCommand
+
+    with city("B") as (s, stack):
+        lamp = s.scene.get_entity("lamp")
+        stack.push(s.edit_fields({
+            FieldAddress("tree", None, "transform.scale"): [2, 3, 1],
+            FieldAddress("lamp", None, "transform.rotation"): [0, 0, 0.6, 0.8],
+        }, "Prepare shear"))
+        stack.push(s.wrap(RemoveComponentCommand(lamp, "LightComponent")))
+        assert s.view.suppression("lamp", "LightComponent").own
+        stack.push(s.suppression_action("tree", None, True))
+        stack.undo()
+        original, live = s.layer.local, s.scene.serialize()
+        for command, reason in [
+            (s.move_entity_action("tree", "trunk"), "cycle"),
+            (s.move_entity_action("lamp", "tree"), "shear"),
+            (AddComponentCommand(lamp, "LightComponent"), "duplicate component"),
+            (RemoveComponentCommand(lamp, "MeshComponent"), "missing required component"),
+        ]:
+            with pytest.raises(ValueError, match=reason):
+                stack.push(s.wrap(command))
+            assert s.layer.local == original and s.scene.serialize() == live
+            assert len(stack) == 2 and stack.can_redo
+        stack.redo()
+        assert s.scene.get_entity("tree") is None
+
+
+def test_commands_cannot_capture_existing_objects_or_edit_another_document(city):
+    from termin.editor_core.editor_commands import (
+        AddComponentCommand, AddEntityCommand, DeleteEntityCommand, ReparentEntityCommand,
+    )
+
+    with city("B") as (s, stack), city("C") as (other, _):
+        lamp = s.scene.get_entity("lamp")
+        foreign = other.scene.get_entity("tree")
+        first, second = s.scene.serialize(), other.scene.serialize()
+        for command in (
+            AddEntityCommand(s.scene, lamp), DeleteEntityCommand(other.scene, foreign),
+            AddComponentCommand(foreign, "LightComponent"), ReparentEntityCommand(lamp, None, foreign.transform),
+            other.move_entity_action("tree", "lamp"),
+        ):
+            with pytest.raises(ValueError, match="another document|existing entity"):
+                stack.push(s.wrap(command))
+            assert s.scene.serialize() == first and other.scene.serialize() == second
+            assert not stack.can_undo and not s.dirty and not other.dirty
 
 
 def test_document_selection_edits_hidden_subtree_and_component(city):

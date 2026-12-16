@@ -193,9 +193,18 @@ class NativeEntityInspector:
         if index >= 0:
             component = snapshot.components[index]
             if component.suppression is not None:
+                if component.local_addition:
+                    commands.append(CommandData("remove-component", "Remove Local Component"))
                 commands.extend(CommandData(key, label) for key, label in component.suppression.actions())
-                if not commands:
+                if not component.suppression.editable:
                     commands.append(CommandData("missing-id", "No stable component ID", enabled=False))
+                else:
+                    commands.append(CommandData("move-component-up", "Move Up", enabled=index > 0))
+                    commands.append(CommandData(
+                        "move-component-down", "Move Down",
+                        enabled=index + 1 < len(snapshot.components)
+                        and snapshot.components[index + 1].suppression is not None,
+                    ))
             else:
                 commands.append(CommandData(
                     "remove-component", "Remove SoA Component" if component.soa else "Remove Component",
@@ -478,6 +487,10 @@ def build_native_entity_inspector(
             owner.controller.suppress_selected_component(SUPPRESSION_VALUES[command.stable_id])
         elif command.stable_id == "remove-component":
             owner.controller.remove_selected_component()
+        elif command.stable_id == "move-component-up":
+            owner.controller.move_selected_component(-1)
+        elif command.stable_id == "move-component-down":
+            owner.controller.move_selected_component(1)
         elif command.stable_id == "add-component":
             owner.show_add_component_menu(owner.context_menu_position)
         elif command.stable_id == "add-soa-component":

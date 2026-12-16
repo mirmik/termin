@@ -78,6 +78,48 @@ class SceneOverrides:
         local_components(patch, uid, create=True).append(deepcopy(component))
         return self._replace_top(patch)
 
+    def remove_entities(self, uids: set[str], *, suppress: tuple[str, ...] = ()) -> SceneOverrides:
+        """Erase additions and detach inherited descendants in a single copy of the layer."""
+        patch = self.local
+        additions = patch.get("added_entities", [])
+        local = {item["entity"]["uuid"] for item in additions}
+        missing = uids - local
+        if missing:
+            raise ValueError(f"Cannot remove non-local entities: {sorted(missing)}")
+        if local.intersection(suppress):
+            raise ValueError("Expected inherited descendants for suppression")
+        additions[:] = [item for item in additions if item["entity"]["uuid"] not in uids]
+        if not additions:
+            patch.pop("added_entities", None)
+        edits = patch.setdefault("entities", {})
+        for uid in uids:
+            edits.pop(uid, None)
+        for uid in suppress:
+            change = edits.setdefault(uid, {})
+            change["suppressed"] = True
+            if change.get("placement", {}).get("parent") in uids:
+                del change["placement"]
+        if not edits:
+            patch.pop("entities", None)
+        return self._replace_top(patch)
+
+    def remove_component(self, uid: str, name: str, source_id: str) -> SceneOverrides:
+        address = FieldAddress(uid, name, "suppressed")
+        patch = self.reset(address).local
+        record = _local_record(patch, address)
+        if record is None or record["source_id"] != source_id:
+            raise ValueError(f"{address}: missing or changed local component")
+        components = local_components(patch, uid)
+        components.remove(record)
+        if not components and local_entity(patch, uid) is None:
+            edits = patch["entities"]
+            del edits[uid]["added_components"]
+            if not edits[uid]:
+                del edits[uid]
+            if not edits:
+                del patch["entities"]
+        return self._replace_top(patch)
+
     def owns(self, address: FieldAddress) -> bool:
         return _local_record(self._layers[-1].overrides, address) is not None
 

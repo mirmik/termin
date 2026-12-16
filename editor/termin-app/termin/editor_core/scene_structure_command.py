@@ -1,13 +1,15 @@
-"""Publish one suppression edit without replacing the scene or unrelated objects."""
+"""Publish a change to one branch or component, preserving unrelated native handles."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 
 from termin.base import log
+from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.scene import Entity
-from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument
+from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS
 
 from .editor_commands import _component_by_source_type, _remove_entity_tree
 from .undo_stack import UndoCommand
@@ -77,23 +79,40 @@ def _restore(scene, address: FieldAddress, slot: _Slot) -> None:
         parent.set_component_index(ref, slot.index)
 
 
-class SuppressionCommand(UndoCommand):
-    """None removes the local record. False is an explicit restoration."""
+def _move(scene, address: FieldAddress, slot: _Slot) -> None:
+    entity = scene.get_entity(address.entity)
+    if address.component is not None:
+        ref = _component_by_source_type(entity, address.component)
+        if ref is None or ref.source_id != slot.record["source_id"]:
+            raise ValueError(f"Missing or replaced component {address}")
+        entity.set_component_index(ref, slot.index)
+        return
+    parent = scene.get_entity(slot.parent) if slot.parent is not None else None
+    if slot.parent is not None and parent is None:
+        raise ValueError(f"Missing projection parent {slot.parent}")
+    if (entity.parent.uuid if entity.parent else None) != slot.parent:
+        entity.transform.set_parent(parent.transform if parent else None)
+    entity.sibling_index = slot.index
+    if address.field != "parent":
+        return
+    pose = slot.record.get("pose", {})
+    entity.transform.relocate(GeneralPose3(
+        lin=Vec3(*pose.get("position", TRANSFORM_DEFAULTS["transform.position"])),
+        ang=Quat(*pose.get("rotation", TRANSFORM_DEFAULTS["transform.rotation"])),
+        scale=Vec3(*slot.record.get("scale", TRANSFORM_DEFAULTS["transform.scale"])),
+    ))
 
-    def __init__(self, session, uid: str, component: str | None, value: bool | None):
-        action = "Reset suppression" if value is None else ("Suppress" if value else "Restore")
-        super().__init__(f"{action} {component or session.view.document.entities[uid].get('name') or uid}")
+
+class StructureCommand(UndoCommand):
+    """Plan once against the full graph. Undo and redo replay the exact layers."""
+
+    def __init__(self, session, address: FieldAddress, text: str, plan: Callable[[], SceneOverrides]):
+        super().__init__(text)
         self.session = session
-        self.address = FieldAddress(uid, component, "suppressed")
-        state = session.view.suppression(uid, component)
-        if not state.editable or (value is None and not state.local):
-            raise ValueError(f"Cannot {action.lower()} {self.address}")
+        self.address = address
         self.before = session.layer
-        if value is None:
-            self.after = self.before.reset(self.address)
-        else:
-            sid = session.view.document.components[uid, component]["source_id"] if component else ""
-            self.after = self.before.set(self.address, value, source_id=sid)
+        self.after = None
+        self._plan = plan
 
     def _apply(self, layer):
         session = self.session
@@ -102,7 +121,8 @@ class SuppressionCommand(UndoCommand):
         data, diagnostics = session._project_layer(layer)
         previous = _find(session._expected.data, self.address)
         desired = _find(data, self.address)
-        if (previous is None) != (desired is None):
+        visibility_changed = (previous is None) != (desired is None)
+        if visibility_changed or (desired is not None and self.address.field != "suppressed"):
             self._transition(previous, desired)
         session.layer = layer
         session.diagnostics = diagnostics
@@ -112,8 +132,10 @@ class SuppressionCommand(UndoCommand):
         try:
             if desired is None:
                 _remove(session.scene, self.address)
-            else:
+            elif previous is None:
                 _restore(session.scene, self.address, desired)
+            else:
+                _move(session.scene, self.address, desired)
             observed = session.scene.serialize()
             # Native restores expand defaults. Only the addressed branch may differ.
             expected = deepcopy(session._expected.data)
@@ -124,6 +146,15 @@ class SuppressionCommand(UndoCommand):
                 raise ValueError(f"Unexpected structural change while applying {self.text}")
             if actual and (actual.parent, actual.index) != (desired.parent, desired.index):
                 raise ValueError(f"Wrong position after {self.text}")
+            if previous and actual:
+                # Moving a visible object may change only its position and local pose.
+                ignored = {"pose", "scale"} if self.address.field == "parent" else set()
+
+                def payload(record):
+                    return {key: value for key, value in record.items() if key not in ignored}
+
+                if payload(previous.record) != payload(actual.record):
+                    raise ValueError(f"Unexpected data change while applying {self.text}")
             session._expected = ResolvedSceneDocument(observed, str(session.document.path))
         except Exception:
             log.exception(f"[SceneOverrides] Cannot apply {self.text}")
@@ -131,10 +162,34 @@ class SuppressionCommand(UndoCommand):
                 _remove(session.scene, self.address)
             elif _find(session.scene.serialize(), self.address) is None:
                 _restore(session.scene, self.address, previous)
+            else:
+                _move(session.scene, self.address, previous)
             raise
 
     def do(self):
+        if self.after is None:
+            if self.session.layer is not self.before:
+                raise ValueError(f"Document changed before {self.text}")
+            self.after = self._plan()
         self._apply(self.after)
 
     def undo(self):
         self._apply(self.before)
+
+
+def suppression_action(session, uid: str, component: str | None, value: bool | None) -> StructureCommand:
+    """None removes the local record. False is an explicit restoration."""
+    action = "Reset suppression" if value is None else ("Suppress" if value else "Restore")
+    address = FieldAddress(uid, component, "suppressed")
+
+    def plan():
+        state = session.view.suppression(uid, component)
+        if not state.editable or (value is None and not state.local):
+            raise ValueError(f"Cannot {action.lower()} {address}")
+        if value is None:
+            return session.layer.reset(address)
+        sid = session.view.document.components[uid, component]["source_id"] if component else ""
+        return session.layer.set(address, value, source_id=sid)
+
+    name = component or session.view.document.entities[uid].get("name") or uid
+    return StructureCommand(session, address, f"{action} {name}", plan)

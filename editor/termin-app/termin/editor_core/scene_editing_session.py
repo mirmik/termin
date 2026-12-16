@@ -8,8 +8,9 @@ from typing import Any
 from uuid import uuid4
 
 from termin.base import log
+from termin.editor_core import scene_hierarchy_edits
 from termin.editor_core.scene_document_view import SceneDocumentView
-from termin.editor_core.scene_suppression import SuppressionCommand
+from termin.editor_core.scene_structure_command import StructureCommand, suppression_action
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.inspect import InspectRegistry
@@ -60,7 +61,22 @@ class SceneEditingSession:
         return self._view
 
     def suppression_action(self, uid: str, component: str | None, value: bool | None) -> UndoCommand:
-        return SuppressionCommand(self, uid, component, value)
+        return suppression_action(self, uid, component, value)
+
+    def addition_action(self, command: UndoCommand) -> UndoCommand:
+        return _Addition(self, command)
+
+    def delete_action(self, uid: str, component: str | None = None) -> UndoCommand:
+        return scene_hierarchy_edits.delete_action(self, uid, component)
+
+    def move_entity_action(self, uid: str, parent: str | None, index: int | None = None) -> UndoCommand:
+        return scene_hierarchy_edits.move_entity_action(self, uid, parent, index)
+
+    def reset_placement_action(self, uid: str) -> UndoCommand:
+        return scene_hierarchy_edits.reset_placement_action(self, uid)
+
+    def move_component_action(self, uid: str, component: str, index: int) -> UndoCommand:
+        return scene_hierarchy_edits.move_component_action(self, uid, component, index)
 
     def edit_fields(self, changes: dict[FieldAddress, Any], text: str) -> UndoCommand:
         return _LayerEdit(self, changes, text)
@@ -68,6 +84,8 @@ class SceneEditingSession:
     @staticmethod
     def changes_tree_label(command: UndoCommand) -> bool:
         # Hidden entity edits do not emit native scene structure events.
+        if isinstance(command, StructureCommand):
+            return True
         return isinstance(command, _LayerEdit) and any(
             not address.component and address.field in ("name", "visible", "enabled") for address in command.new
         )
@@ -150,12 +168,14 @@ class SceneEditingSession:
         return _LayerEdit(self, {address: value}, "Reset to base" if reset else "Pin override", reset=reset)
 
     def wrap(self, command: UndoCommand) -> UndoCommand:
-        from termin.editor_core.editor_commands import (
-            AddComponentCommand, AddEntityCommand, DuplicateEntityCommand, SceneFieldCommand,
-        )
+        from termin.editor_core.editor_commands import SceneFieldCommand, SceneStructureEdit
 
-        if isinstance(command, (AddComponentCommand, AddEntityCommand, DuplicateEntityCommand)):
-            return _Addition(self, command)
+        if isinstance(command, StructureCommand) and command.session is not self:
+            raise ValueError("Structure edit belongs to another document")
+        if isinstance(command, SceneStructureEdit):
+            if command.scene is None or not self.scene.equal(command.scene):
+                raise ValueError("Structure edit belongs to another document")
+            return command.document_command(self)
 
         if not isinstance(command, SceneFieldCommand):
             return command

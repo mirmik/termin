@@ -65,6 +65,7 @@ class EntityInspectorComponent:
     type_name: str
     soa: bool = False
     suppression: Suppression | None = None
+    local_addition: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,7 @@ class EntityInspectorController:
         self._hidden: DocumentEntity | None = None
         self._document_provider = None
         self._selected_component = -1
+        self._selected_document_type: str | None = None
         self._undo_handler = undo_handler
         self._snapshot_changed = snapshot_changed
         self._component_selection_changed = component_selection_changed
@@ -249,14 +251,24 @@ class EntityInspectorController:
         result.extend(by_type.values())
         return result
 
-    def suppress_selected_component(self, value: bool | None) -> EntityInspectorSnapshot:
+    def _selected_document_component(self) -> tuple[DocumentEntity, str]:
         target = self._document_target()
-        index = self._selected_component
-        components = self._components()
-        if target is None or index < 0 or index >= len(components):
+        if target is None or self._selected_document_type is None:
             raise ValueError("Select a document component first")
-        name = components[index].source_type
+        return target, self._selected_document_type
+
+    def suppress_selected_component(self, value: bool | None) -> EntityInspectorSnapshot:
+        target, name = self._selected_document_component()
         self._execute(target.session.suppression_action(target.uuid, name, value))
+        return self.refresh()
+
+    def move_selected_component(self, offset: int) -> EntityInspectorSnapshot:
+        """Move by one row in the document, including its suppressed components."""
+        target, name = self._selected_document_component()
+        if offset not in (-1, 1):
+            raise ValueError("Expected a single component step")
+        index = self._selected_component + offset
+        self._execute(target.session.move_component_action(target.uuid, name, index))
         return self.refresh()
 
     def set_scene_override_handlers(
@@ -299,6 +311,7 @@ class EntityInspectorController:
         self._entity = entity
         self._hidden = target if isinstance(target, DocumentEntity) else None
         self._selected_component = -1
+        self._selected_document_type = None
         self.fields.set_targets(())
         self._notify_component_selection(None)
         return self.refresh()
@@ -420,13 +433,15 @@ class EntityInspectorController:
         return self.select_component(index)
 
     def remove_selected_component(self) -> EntityInspectorSnapshot:
+        if self._selected_document_type is not None:
+            target, name = self._selected_document_component()
+            self._execute(target.session.delete_action(target.uuid, name))
+            return self.refresh()
         entity = self._entity
         index = self._selected_component
         if entity is None or index < 0:
             return self._snapshot
         components = self._components()
-        if index < len(components) and self._document_target() is not None:
-            return self.suppress_selected_component(True)
         if index < len(components):
             self._execute(RemoveComponentCommand(entity, components[index].source_type))
         else:
@@ -448,6 +463,7 @@ class EntityInspectorController:
         self._selected_component = len(self._components()) + list(
             self._entity.soa_component_names
         ).index(type_name)
+        self._selected_document_type = None
         self.fields.set_targets(())
         self._notify_component_selection(None)
         return self.refresh()
@@ -466,6 +482,20 @@ class EntityInspectorController:
         if index < 0 and not force:
             return
         components = self._components()
+        # A document has one slot per source type. Keep that slot selected
+        # through ordering, suppression and undo, never its former neighbour.
+        if force:
+            self._selected_document_type = (
+                components[index].source_type
+                if 0 <= index < len(components) and self._document_target() is not None else None
+            )
+        elif self._selected_document_type is not None:
+            index = next(
+                (i for i, ref in enumerate(components) if ref.source_type == self._selected_document_type), -1,
+            )
+            self._selected_component = index
+            if index < 0:
+                self._selected_document_type = None
         soa_count = len(self._entity.soa_component_names) if self._entity is not None else 0
         if index < 0 or index >= len(components) + soa_count:
             self._selected_component = -1
@@ -590,12 +620,17 @@ class EntityInspectorController:
             if type_name == "UnknownComponent":
                 label = f"[Missing] {component.source_type}"
             state = None
+            local_addition = False
+            stable_id = f"component:{index}:{type_name}"
             if view and (target.uuid, component.source_type) in view.document.components:
+                stable_id = f"component:{component.source_type}"
                 state = view.suppression(target.uuid, component.source_type)
+                local_addition = view.layer.owns(FieldAddress(target.uuid, component.source_type, "suppressed"))
                 if state.label:
                     label += f" · {state.label}"
             components.append(EntityInspectorComponent(
-                stable_id=f"component:{index}:{type_name}", label=label, type_name=type_name, suppression=state,
+                stable_id=stable_id, label=label, type_name=type_name,
+                suppression=state, local_addition=local_addition,
             ))
         for soa_name in (entity.soa_component_names if entity is not None else ()):
             components.append(

@@ -69,6 +69,10 @@ namespace termin {
 
         GeneralTransform3 parent() const;
         void set_parent(GeneralTransform3 new_parent);
+        // Check a proposed transform without requiring a live entity (e.g. a hidden branch).
+        static std::optional<GeneralPose3> try_oriented_pose(const Affine3d& affine,
+                                                            const Quat& orientation,
+                                                            double tolerance = 1.0e-10);
         bool try_reparent_preserve_world(GeneralTransform3 new_parent, double tolerance = 1.0e-10);
         void unparent();
         size_t children_count() const;

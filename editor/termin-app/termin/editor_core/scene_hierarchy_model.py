@@ -12,6 +12,7 @@ from termin.editor_core.entity_operations import EntityOperations
 from termin.editor_core.scene_document_view import DocumentEntity, SUPPRESSION_VALUES, Suppression
 from termin.editor_core.undo_stack import UndoCommand
 from termin.scene import Entity
+from termin.scene.scene_overrides import FieldAddress
 
 
 _logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class SceneHierarchyController:
         self._on_object_selected = on_object_selected
         self._request_viewport_update = request_viewport_update
         self._undo_handler = undo_handler
+        self._dialog = dialog_service
         self._on_snapshot_changed = on_snapshot_changed
         self._expanded_ids: set[str] = set()
         self._selected_id: str | None = None
@@ -269,6 +271,14 @@ class SceneHierarchyController:
         if session is not None:
             state = session.view.suppression(stable_id)
             actions.extend(SceneHierarchyAction(*item) for item in state.actions())
+            after = FieldAddress.after(stable_id)
+            local = session.layer.owns(after)
+            if local:
+                actions.append(SceneHierarchyAction("delete", "Delete Local Entity"))
+            parent_changed = not local and session.layer.contains(FieldAddress(stable_id, None, "parent"))
+            if parent_changed or session.layer.contains(after):
+                label = "Reset Placement and Pose" if parent_changed else "Reset Order"
+                actions.append(SceneHierarchyAction("reset-placement", label))
         if entity is not None:
             actions.extend((
                 SceneHierarchyAction("create-child", "Add Child Entity"),
@@ -292,6 +302,14 @@ class SceneHierarchyController:
             command = session.suppression_action(stable_id, None, SUPPRESSION_VALUES[action_id])
             self._undo_handler(command, False)
             return self.rebuild()
+        if session is not None and stable_id in self._parents:
+            if action_id == "delete":
+                self._delete_document_entity(session, stable_id)
+                return self.snapshot()
+            if action_id == "reset-placement":
+                self._undo_handler(session.reset_placement_action(stable_id), False)
+                self.rebuild()
+                return self.select_id(stable_id)
         if action_id == "create-root":
             self._ops.create_entity(None)
         elif action_id == "create-child" and entity is not None:
@@ -319,68 +337,88 @@ class SceneHierarchyController:
             raise ValueError(f"invalid scene hierarchy action: {action_id}")
         return self._publish(self.snapshot())
 
+    def _delete_document_entity(self, session, uid: str) -> None:
+        command = session.delete_action(uid)
+
+        def apply(choice):
+            if choice == "Delete" and self._editing() is session:
+                self._undo_handler(command, False)
+                self.rebuild()
+                if self._request_viewport_update is not None:
+                    self._request_viewport_update()
+
+        view = session.view
+        if not session.layer.owns(FieldAddress.after(uid)) or not view.siblings(uid):
+            apply("Delete")
+            return
+        local, inherited = view.branch_ownership(uid)
+
+        def names(items):
+            return ", ".join(view.document.entities[item].get("name") or item for item in items)
+
+        message = f"Delete local entities ({len(local)})?\n{names(local)}"
+        if inherited:
+            message += (f"\nSuppress inherited descendants ({len(inherited)})\n"
+                        f"and detach them from deleted parents?\n{names(inherited)}")
+        self._dialog.show_choice(
+            title="Delete Local Branch", message=message, choices=["Delete", "Cancel"],
+            default="Cancel", cancel="Cancel", on_result=apply,
+        )
+
     def drop_entity(
         self,
         dragged_id: str,
         target_id: str | None,
         position: str,
     ) -> SceneHierarchySnapshot:
-        if dragged_id in self._hidden or target_id in self._hidden:
-            raise ValueError("Cannot move a suppressed branch")
-        dragged = self.entity_for_id(dragged_id)
-        target = self.entity_for_id(target_id)
-        if dragged is None:
+        if dragged_id not in self._parents:
             raise KeyError(dragged_id)
         if position not in ("root", "inside", "before", "after"):
             raise ValueError(f"invalid scene hierarchy drop position: {position}")
-        if position == "inside":
-            new_parent = target
-        elif position == "root" or target is None:
-            new_parent = None
+        if target_id is not None and target_id not in self._parents:
+            raise ValueError(f"Unknown drop target {target_id}")
+        if position == "root" or target_id is None:
+            parent_id = None
+        elif position == "inside":
+            parent_id = target_id
         else:
-            parent_transform = target.transform.parent if target.transform is not None else None
-            new_parent = parent_transform.entity if parent_transform is not None else None
-        if new_parent is dragged or self._is_descendant(new_parent, dragged):
-            _logger.error("Scene hierarchy rejected cyclic drop of %s", dragged_id)
-            raise ValueError("scene hierarchy drop would create a cycle")
+            if target_id == dragged_id:
+                return self.snapshot()
+            parent_id = self._parents[target_id]
+        cursor = parent_id
+        while cursor is not None:
+            if cursor == dragged_id:
+                _logger.error("Scene hierarchy rejected cyclic drop of %s", dragged_id)
+                raise ValueError("scene hierarchy drop would create a cycle")
+            cursor = self._parents[cursor]
 
-        sibling_ids = self._sibling_ids(new_parent)
+        sibling_ids = [uid for uid, parent in self._parents.items() if parent == parent_id]
         if dragged_id in sibling_ids:
-            sibling_ids.remove(dragged_id)
+            old_index = sibling_ids.index(dragged_id)
+            sibling_ids.pop(old_index)
+        else:
+            old_index = None
         if position in ("before", "after") and target_id in sibling_ids:
             index = sibling_ids.index(target_id)
             if position == "after":
                 index += 1
-            sibling_ids.insert(index, dragged_id)
         else:
-            sibling_ids.append(dragged_id)
+            index = len(sibling_ids)
+        if index == old_index:
+            return self.snapshot()
+        session = self._editing()
+        if session is not None:
+            self._undo_handler(session.move_entity_action(dragged_id, parent_id, index), False)
+            self.rebuild()
+            if self._request_viewport_update is not None:
+                self._request_viewport_update()
+            return self.select_id(dragged_id)
         self._ops.reparent_entity(
-            dragged,
-            new_parent,
-            sibling_index=sibling_ids.index(dragged_id),
+            self.entity_for_id(dragged_id),
+            self.entity_for_id(parent_id),
+            sibling_index=index,
         )
         return self.snapshot()
-
-    @staticmethod
-    def _is_descendant(candidate: Entity | None, ancestor: Entity) -> bool:
-        current = candidate
-        while current is not None:
-            if current.uuid == ancestor.uuid:
-                return True
-            parent = current.transform.parent if current.transform is not None else None
-            current = parent.entity if parent is not None else None
-        return False
-
-    def _sibling_ids(self, parent: Entity | None) -> list[str]:
-        if parent is None:
-            entities = list(self._scene.root_entities)
-        else:
-            entities = [
-                transform.entity
-                for transform in parent.transform.children
-                if transform.entity is not None
-            ]
-        return [stable_id for entity in entities if (stable_id := self._entity_id(entity)) is not None]
 
     def can_drop_project_file(self, extension: str) -> bool:
         return extension.casefold() in _EXTERNAL_EXTENSIONS

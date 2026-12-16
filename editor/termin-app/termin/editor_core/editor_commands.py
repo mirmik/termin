@@ -529,7 +529,18 @@ def _add_command_component(
     return ref
 
 
-class AddComponentCommand(UndoCommand):
+class SceneStructureEdit(UndoCommand):
+    """Translate a live command to its document equivalent before any mutation."""
+
+    @property
+    def scene(self) -> TcScene:
+        return self._scene
+
+    def document_command(self, session) -> UndoCommand:
+        raise NotImplementedError
+
+
+class AddComponentCommand(SceneStructureEdit):
     """
     Добавление компонента к сущности.
 
@@ -573,6 +584,11 @@ class AddComponentCommand(UndoCommand):
     def added_components(self) -> list[dict]:
         return [ref.serialize() for ref in self._added_refs()]
 
+    def document_command(self, session) -> UndoCommand:
+        if (self._entity_uuid, self._type_name) in session.view.document.components:
+            raise ValueError(f"duplicate component {self._entity_uuid} / {self._type_name}")
+        return session.addition_action(self)
+
     def do(self) -> None:
         entity = self.entity
         existing = {ref.source_type for ref in entity.tc_components}
@@ -601,7 +617,7 @@ class AddComponentCommand(UndoCommand):
         self.discard()
 
 
-class RemoveComponentCommand(UndoCommand):
+class RemoveComponentCommand(SceneStructureEdit):
     """
     Удаление компонента из сущности.
 
@@ -628,6 +644,12 @@ class RemoveComponentCommand(UndoCommand):
             raise ValueError(f"entity '{entity.uuid}' has no component '{type_name}'")
         self._source_id = existing.source_id
         self._prefab_suppression = capture_component_suppression(existing)
+
+    def document_command(self, session) -> UndoCommand:
+        record = session.view.document.components.get((self._entity_uuid, self._type_name))
+        if not record or record.get("source_id") != self._source_id:
+            raise ValueError(f"Missing or replaced component {self._type_name}")
+        return session.delete_action(self._entity_uuid, self._type_name)
 
     def _current_entity(self) -> Entity:
         if _entity_is_valid(self._entity):
@@ -934,7 +956,7 @@ class SkyboxTypeEditCommand(ScenePropertyEditCommand):
         super().__init__(scene, "skybox_type", old_type, new_type, text)
 
 
-class AddEntityCommand(UndoCommand):
+class AddEntityCommand(SceneStructureEdit):
     """
     Добавление сущности вместе с её потомками в сцену.
 
@@ -957,6 +979,11 @@ class AddEntityCommand(UndoCommand):
             effective_parent_transform = entity.transform.parent
         self._parent_uuid = _transform_entity_uuid(effective_parent_transform)
         self._serialized_data = _snapshot_entity(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if self._entity_uuid in session.view.document.entities:
+            raise ValueError(f"Cannot add an existing entity {self._entity_uuid}")
+        return session.addition_action(self)
 
     @property
     def entity(self) -> Entity | None:
@@ -994,7 +1021,7 @@ class AddEntityCommand(UndoCommand):
         self._entity = None
 
 
-class DeleteEntityCommand(UndoCommand):
+class DeleteEntityCommand(SceneStructureEdit):
     """
     Удаление сущности из сцены.
 
@@ -1014,6 +1041,11 @@ class DeleteEntityCommand(UndoCommand):
         self._parent_uuid = _transform_entity_uuid(entity.transform.parent)
         self._serialized_data = _snapshot_entity(entity)
         self._prefab_suppression = capture_entity_suppression(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if not _same_scene(session.scene, self._entity.scene):
+            raise ValueError("Deletion belongs to another document")
+        return session.delete_action(self._entity_uuid)
 
     @property
     def entity(self) -> Entity | None:
@@ -1062,7 +1094,7 @@ class DeleteEntityCommand(UndoCommand):
                 raise
 
 
-class ReparentEntityCommand(UndoCommand):
+class ReparentEntityCommand(SceneStructureEdit):
     """
     Перемещение сущности к другому родителю (drag-drop в SceneTree).
 
@@ -1091,12 +1123,20 @@ class ReparentEntityCommand(UndoCommand):
         self._entity_uuid = _entity_uuid(entity)
         self._old_parent_uuid = _transform_entity_uuid(old_parent)
         self._new_parent_uuid = _transform_entity_uuid(new_parent)
+        self._parent_scene = new_parent.entity.scene if self._new_parent_uuid is not None else self._scene
         self._old_sibling_index = int(entity.sibling_index)
         self._new_sibling_index = new_sibling_index
         self._old_local_pose = _clone_pose(entity.transform.local_pose())
         self._new_local_pose: GeneralPose3 | None = None
         self._applied_new_sibling_index: int | None = None
         self._prefab_placement = capture_entity_placement(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if not _same_scene(session.scene, self._parent_scene):
+            raise ValueError("Move belongs to another document")
+        if session.view.parents.get(self._entity_uuid) != self._old_parent_uuid:
+            raise ValueError("Parent changed before move")
+        return session.move_entity_action(self._entity_uuid, self._new_parent_uuid, self._new_sibling_index)
 
     @property
     def entity(self) -> Entity | None:
@@ -1253,7 +1293,7 @@ class RenameEntityCommand(SceneFieldCommand):
         return True
 
 
-class DuplicateEntityCommand(UndoCommand):
+class DuplicateEntityCommand(SceneStructureEdit):
     """
     Дублирование сущности.
 
@@ -1277,6 +1317,9 @@ class DuplicateEntityCommand(UndoCommand):
         source_data = source_entity.serialize_hierarchy()
         clone_payload, uuid_remap = Entity.make_clone_payload(source_data, "_copy")
         self._serialized_data = Entity.remap_entity_refs(clone_payload, uuid_remap)
+
+    def document_command(self, session) -> UndoCommand:
+        return session.addition_action(self)
 
     @property
     def entity(self) -> Entity | None:

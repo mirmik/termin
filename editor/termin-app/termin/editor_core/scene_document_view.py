@@ -99,6 +99,24 @@ class SceneDocumentView:
 
         visit(document.data.get("entities", ()), None, None)
 
+    def siblings(self, parent: str | None) -> list[str]:
+        nodes = (self.document.data.get("entities", ()) if parent is None
+                 else self.document.entities[parent].get("children", ()))
+        return [node["uuid"] for node in nodes]
+
+    def branch_ownership(self, uid: str) -> tuple[list[str], list[str]]:
+        """Local deletions and inherited suppressions, in tree order including hidden rows."""
+        local, inherited = [], []
+
+        def visit(item):
+            owned = self.layer.owns(FieldAddress.after(item))
+            (local if owned else inherited).append(item)
+            for child in self.siblings(item):
+                visit(child)
+
+        visit(uid)
+        return local, inherited
+
     def suppression(self, uid: str, component: str | None = None) -> Suppression:
         address = FieldAddress(uid, component, "suppressed")
         doc = self.document
