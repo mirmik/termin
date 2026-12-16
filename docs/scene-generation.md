@@ -314,8 +314,15 @@ termin preview Scenes/Winter.scene --view top -o /tmp/winter.png
 Чтобы запустить этот же квартал в игре, вызови `termin play Scenes/Winter.scene`.
 Для проверки без окна добавь `--headless --frames 4`. Отдельный Player
 читает сохранённые файлы, а Play в редакторе начинает с копии открытой
-сцены, включая несохранённые правки. Экспорт производных сцен описан в
-[плане работ](architecture/2026-12-16-scene-overrides.md).
+сцены, включая несохранённые правки.
+
+Чтобы собрать игру для Linux x86-64 с Vulkan, запусти из корня репозитория
+`sdk/bin/termin build winter-linux --project examples/scene-overrides/SceneOverrides.terminproj`.
+Профиль упакует одну зимнюю сцену с её UUID. Для запуска на другой машине
+перенеси весь каталог `examples/scene-overrides/dist/winter-linux`.
+[Экспорт в игровой пакет](architecture/2026-12-16-scene-overrides.md#экспорт-в-игровой-пакет)
+учитывает сохранённые правки и останавливается, если потеряна активная
+правка или обязательная ссылка.
 
 ## Повторная генерация и локальный реестр
 

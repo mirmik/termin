@@ -147,7 +147,7 @@ namespace termin::runtime {
                 }
             }
 
-            TcSceneRef scene = TcSceneRef::create("runtime-scene");
+            TcSceneRef scene = TcSceneRef::create("runtime-scene", string_field(data, "uuid"));
             if (!scene.valid()) {
                 throw std::runtime_error("failed to create runtime scene");
             }

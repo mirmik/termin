@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import contextmanager
 import json
 import shutil
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from termin.project_build.desktop_runtime_packager import (
     package_desktop_runtime,
 )
 from termin.project_build.pipeline import (
+    ProjectBuildPipelineError,
     TargetPackageStepResult,
     TargetPreflightStepResult,
     run_project_build_pipeline,
@@ -130,6 +132,7 @@ def build_desktop_project(
         default_shader_language=default_shader_language,
         shader_targets=runtime_backends,
         target_platform=(resolved_target_os, resolved_target_arch),
+        component_types=lambda: module_preparation.component_types(use_editor_resources),
         validate_package=module_preparation.validate_package,
         initialize_runtime_state=initialize_project_build_player_runtime_state,
     )
@@ -280,6 +283,25 @@ class _DesktopModuleClosurePreparation:
         self._selected_modules = tuple(module_roots)
         self._result: ProjectModuleBundleResult | None = None
 
+    @contextmanager
+    def component_types(self, use_editor_resources: bool):
+        # The layer resolver needs the same Inspect fields and requirements
+        # as package validation. Borrow the editor's live registry when present.
+        preparer = _DesktopRuntimeTypePreparer(
+            project_root=self._context.project_root,
+            selected_modules=self._selected_modules,
+            world_controller=self._context.world_controller,
+        )
+        try:
+            diagnostics = preparer.prepare(use_editor_resources)
+            if diagnostics:
+                raise ProjectBuildPipelineError("Desktop", diagnostics)
+            yield
+        finally:
+            cleanup_error = preparer.close()
+            if cleanup_error is not None:
+                raise ProjectBuildPipelineError("Desktop", [cleanup_error])
+
     def validate_package(self, package_dir: Path) -> list[DiagnosticLike]:
         module_result = package_project_modules(
             project_root=self._context.project_root,
@@ -287,16 +309,7 @@ class _DesktopModuleClosurePreparation:
             selected_modules=self._selected_modules,
         )
         self._result = module_result
-        # load_module() expects its dependencies to be live. Reuse the
-        # dependency-first order resolved for the package, including indirect
-        # dependencies, without loading unrelated modules from the project.
-        closure = tuple(module.name for module in module_result.modules)
-        module_owners = frozenset(closure)
-        preparer = _DesktopRuntimeTypePreparer(
-            project_root=self._context.project_root,
-            selected_modules=closure,
-            world_controller=self._context.world_controller,
-        )
+        module_owners = frozenset(module.name for module in module_result.modules)
         diagnostics: list[DiagnosticLike] = [*module_result.diagnostics]
         if (
             self._context.world_controller is not None
@@ -308,23 +321,15 @@ class _DesktopModuleClosurePreparation:
                     "the packaged module closure"
                 )
             )
-        try:
-            diagnostics.extend(
-                validate_runtime_package(
-                    package_dir,
-                    component_factory_policy=SceneComponentFactoryPolicy(
-                        allowed_kinds=frozenset({"cxx", "python"}),
-                        allowed_python_owners=(
-                            DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS | module_owners
-                        ),
-                    ),
-                    prepare_component_factories=preparer.prepare,
-                )
+        diagnostics.extend(
+            validate_runtime_package(
+                package_dir,
+                component_factory_policy=SceneComponentFactoryPolicy(
+                    allowed_kinds=frozenset({"cxx", "python"}),
+                    allowed_python_owners=DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS | module_owners,
+                ),
             )
-        finally:
-            cleanup_diagnostic = preparer.close()
-            if cleanup_diagnostic is not None:
-                diagnostics.append(cleanup_diagnostic)
+        )
         return diagnostics
 
     def require_result(self) -> ProjectModuleBundleResult:
@@ -346,19 +351,25 @@ class _DesktopRuntimeTypePreparer:
         self._world_controller = world_controller
         self._runtime = None
 
-    def prepare(self, _required_types: frozenset[str]):
+    def prepare(self, use_editor_resources: bool):
         if not self._selected_modules:
             return []
 
         try:
-            from termin.project_modules.runtime import ProjectModulesRuntime
+            if not use_editor_resources:
+                from termin.project_modules.runtime import ProjectModulesRuntime
 
-            self._runtime = ProjectModulesRuntime(use_project_venv=True)
-            if not self._runtime.discover_project(self._project_root):
-                return [self._error(self._runtime.last_error)]
-            for module_id in self._selected_modules:
-                if not self._runtime.load_module(module_id):
-                    return [self._error(self._runtime.last_error, module_id)]
+                self._runtime = ProjectModulesRuntime(use_project_venv=True)
+                if not self._runtime.discover_project(self._project_root):
+                    return [self._error(self._runtime.last_error)]
+                # load_module expects live dependencies. Keep unrelated project
+                # code out of the build, just as in the packaged module closure.
+                roots = sorted(set(self._selected_modules))
+                for record in self._runtime.runtime().resolve_closure(roots):
+                    if record.ignored:
+                        return [self._error("Selected closure contains an ignored module", record.id)]
+                    if not self._runtime.load_module(record.id):
+                        return [self._error(self._runtime.last_error, record.id)]
             controller_diagnostic = self._validate_world_controller()
             if controller_diagnostic is not None:
                 return [controller_diagnostic]

@@ -526,6 +526,17 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
     tmp_path: Path, fake_shader_compiler: Path,
 ) -> None:
     project = _write_python_component_project(tmp_path)
+    from termin.scene import ComponentRegistry
+    from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
+    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
+
+    base = read_scene_document(project / "Main.scene")
+    layer = new_derived_document(project, "Fast.scene", base)
+    edits = SceneOverrides("Fast").set(
+        FieldAddress("controller", "PackagedPythonController", "speed"), 8.5,
+        kind="float", source_id="controller-script",
+    )
+    write_scene_document(layer.with_overrides(edits.local))
     descriptor = project / "gameplay.pymodule"
     data = json.loads(descriptor.read_text(encoding="utf-8"))
     data["dependencies"] = ["signals"]
@@ -543,7 +554,7 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
 
     result = build_desktop_project(
         project_root=project,
-        entry_scene="Main.scene",
+        entry_scene="Fast.scene",
         output_dir=project / "dist" / "linux-dev",
         shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
@@ -552,6 +563,10 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
         modules=("gameplay",),
     )
 
+    scene = json.loads(result.package_result.scene_path.read_text(encoding="utf-8"))
+    assert scene["uuid"] == layer.uuid
+    assert scene["entities"][0]["components"][0]["data"]["speed"] == 8.5
+    assert not ComponentRegistry.instance().has("PackagedPythonController")
     assert result.module_result.roots == ("gameplay",)
     assert [module.name for module in result.module_result.modules] == ["signals", "gameplay"]
 
@@ -594,7 +609,7 @@ def _write_python_component_project(tmp_path: Path) -> Path:
                 {
                     "uuid": "controller",
                     "components": [
-                        {"type": "PackagedPythonController", "data": {}},
+                        {"type": "PackagedPythonController", "source_id": "controller-script", "data": {"speed": 1.0}},
                     ],
                     "children": [],
                 }
@@ -614,8 +629,9 @@ def _write_python_component_project(tmp_path: Path) -> Path:
     gameplay.mkdir()
     (gameplay / "__init__.py").write_text(
         "from termin.scene import PythonComponent\n"
+        "from termin.inspect import InspectField\n"
         "class PackagedPythonController(PythonComponent):\n"
-        "    pass\n",
+        "    inspect_fields = {'speed': InspectField(path='speed', label='Speed', kind='float')}\n",
         encoding="utf-8",
     )
     return project

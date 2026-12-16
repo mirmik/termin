@@ -148,6 +148,8 @@ def collect_project_material_refs(
     project_root: Path,
     refs: RuntimeRefs,
     diagnostics: list[RuntimePackageExportDiagnostic],
+    *,
+    excluded: set[str],
 ) -> None:
     for path in iter_project_material_paths(project_root):
         try:
@@ -184,7 +186,8 @@ def collect_project_material_refs(
             )
             continue
 
-        refs.materials[uuid_value] = path.stem
+        if uuid_value not in excluded:
+            refs.materials[uuid_value] = path.stem
 
 
 def iter_project_material_paths(project_root: Path):

@@ -187,7 +187,22 @@ sdk/bin/termin play --project examples/scene-overrides --scene Scenes/City.scene
 sdk/bin/termin play --project examples/scene-overrides --scene Scenes/Winter.scene --headless --frames 4
 ```
 
-Экспорт производных файлов в собранную игру пока не подключён.
+## Зимний квартал в собранной игре
+
+Профиль `winter-linux` выбирает только `Scenes/Winter.scene`. На Linux
+x86-64 с Vulkan выполни из корня репозитория следующие команды.
+
+```bash
+sdk/bin/termin build winter-linux --project examples/scene-overrides/SceneOverrides.terminproj
+examples/scene-overrides/dist/winter-linux/SceneOverrides --backend vulkan --windowed
+```
+
+Для переноса скопируй весь каталог `dist/winter-linux`. В
+`package/manifest.json` будет одна сцена. Открой
+`package/scenes/Scenes/Winter.scene.json` и сравни её UUID с
+`derived_scene.uuid` зимнего файла. В исходном примере у `lamp-east`
+координата X равна 1,45. Дерево `tree-west` и подавленный компонент
+света отсутствуют. Исходные слои и `generate_city.py` игре не нужны.
 
 ## Повторная генерация
 

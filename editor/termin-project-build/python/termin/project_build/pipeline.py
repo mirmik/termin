@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Generic, TypeVar
@@ -97,6 +98,7 @@ def run_project_build_pipeline(
     initialize_runtime_state: RuntimeStateInitializer = initialize_project_build_runtime_state,
     cleanup_runtime_state: RuntimeStateCleanup = cleanup_project_build_runtime_state,
     use_editor_resources: bool = False,
+    component_types: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> ProjectBuildPipelineResult[PreflightPayloadT, TargetPayloadT]:
     """Borrow the editor's open project or own a standalone build's resource lifecycle."""
     project_preflight_result = preflight_project_build_context(
@@ -125,8 +127,9 @@ def run_project_build_pipeline(
             export_kwargs["target_platform"] = target_platform
         if fxc is not None:
             export_kwargs["fxc"] = fxc
-        package_result = export_package(**export_kwargs)
-        package_validation_diagnostics = validate_package(package_result.package_dir)
+        with component_types():
+            package_result = export_package(**export_kwargs)
+            package_validation_diagnostics = validate_package(package_result.package_dir)
         pre_target_diagnostics = [
             *project_preflight_result.diagnostics,
             *target_preflight_result.diagnostics,

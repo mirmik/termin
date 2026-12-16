@@ -1,6 +1,23 @@
 #include "guard_main.h"
 
+#include <termin/bootstrap/bootstrap.hpp>
+#include <termin/runtime/runtime_package.hpp>
+
 GUARD_TEST_MAIN();
+
+TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core profile") {
+    termin::bootstrap::shutdown_runtime();
+    termin::runtime::RuntimePackageLoadOptions options;
+    options.bootstrap_profile = termin::bootstrap::RuntimeBootstrapProfile::Minimal;
+    auto result = termin::runtime::load_runtime_package(TERMIN_RUNTIME_READER_FIXTURE_ROOT, options);
+    REQUIRE(result.ok);
+    CHECK_EQ(result.entry_scene_identity, "Main.scene");
+    CHECK_EQ(result.scene.uuid(), "runtime-reader-fixture-scene");
+    result.destroy();
+    termin::bootstrap::shutdown_runtime();
+}
+
+#ifndef TERMIN_RUNTIME_MINIMAL_ONLY
 
 #include <cmath>
 #include <cstdint>
@@ -15,7 +32,6 @@ GUARD_TEST_MAIN();
 #include <vector>
 
 #include <components/collider_component.hpp>
-#include <termin/bootstrap/bootstrap.hpp>
 #include <termin/camera/orbit_camera_controller.hpp>
 #include <termin/collision/collision_world.hpp>
 #include <termin/entity/entity.hpp>
@@ -28,7 +44,6 @@ GUARD_TEST_MAIN();
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_accessors.hpp>
 #include <termin/render/tile_map_asset.hpp>
-#include <termin/runtime/runtime_package.hpp>
 #include <termin/scene/scene_manager.hpp>
 #include <termin/scene/tc_scene_render_ext.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
@@ -544,6 +559,7 @@ TEST_CASE("RuntimePackageLoader minimal bootstrap loads core scenes and rejects 
     termin::runtime::RuntimePackageLoader loader;
     auto supported = loader.load(root.string(), options);
     REQUIRE(supported.ok);
+    CHECK_EQ(supported.scene.uuid(), "minimal-runtime-scene");
     CHECK_EQ(supported.scene.entity_count(), 1);
     for (auto& scene : supported.scenes) {
         scene.scene.destroy();
@@ -1194,6 +1210,8 @@ TEST_CASE("RuntimePackageLoader resolves and transitions between packaged scene 
     REQUIRE_EQ(result.scenes.size(), 2u);
     REQUIRE(result.find_scene("Scenes/Main.scene").valid());
     REQUIRE(result.find_scene("Scenes/Menu.scene").valid());
+    CHECK_EQ(result.scene.uuid(), "runtime-loader-test-scene");
+    CHECK_EQ(result.find_scene("Scenes/Menu.scene").uuid(), "runtime-loader-menu-scene");
     CHECK_FALSE(result.find_scene("Scenes/Missing.scene").valid());
     CHECK_EQ(result.find_scene("Scenes/Menu.scene").source_path(), (root / "scenes" / "Menu.scene.json").string());
 
@@ -1705,6 +1723,8 @@ TEST_CASE("RuntimePackageLoader validates the same package through directory and
     REQUIRE(packed.ok);
     CHECK_EQ(packed.entry_scene_identity, directory.entry_scene_identity);
     CHECK_EQ(packed.scenes.size(), directory.scenes.size());
+    CHECK_EQ(directory.scene.uuid(), "runtime-reader-fixture-scene");
+    CHECK_EQ(packed.scene.uuid(), directory.scene.uuid());
     CHECK_EQ(packed.scene.entity_count(), directory.scene.entity_count());
 
     packed.destroy();
@@ -1717,3 +1737,5 @@ TEST_CASE("RuntimePackageLoader validates the same package through directory and
         CHECK_EQ(std::string(exception.what()), "runtime package blob hash mismatch: scenes/Main.scene.json");
     }
 }
+
+#endif // TERMIN_RUNTIME_MINIMAL_ONLY

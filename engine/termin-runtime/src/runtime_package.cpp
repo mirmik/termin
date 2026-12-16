@@ -81,7 +81,7 @@ namespace termin::runtime {
             if (options.bootstrap_profile == bootstrap::RuntimeBootstrapProfile::Minimal) {
                 validate_minimal_scene(scene_data, rel_path);
             }
-            TcSceneRef scene = TcSceneRef::create("runtime-scene");
+            TcSceneRef scene = TcSceneRef::create("runtime-scene", string_field(scene_data, "uuid"));
             if (!scene.valid()) {
                 throw std::runtime_error("failed to create runtime scene");
             }

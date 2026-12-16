@@ -64,6 +64,7 @@ from termin.project_build.runtime_package.scene_refs import (
     collect_runtime_refs as _collect_runtime_refs,
     resolve_entry_scene as _resolve_entry_scene,
 )
+from termin.project_build.runtime_package.scenes import PackageSceneReader
 from termin.project_build.runtime_package.shaders import (
     DEFAULT_SHADER_LANGUAGE,
     DEFAULT_SHADER_UUID,
@@ -82,7 +83,6 @@ from termin.project_build.runtime_package.standard_resources import (
 )
 from termin.project_build.runtime_package.textures import write_textures as _write_textures
 from termin.project_build.runtime_package.sprites import write_sprite_animation_clips, write_sprites as _write_sprites
-from termin.scene.scene_file import read_scene_data
 from termin.project_build.runtime_package.tiles import write_tile_assets
 from termin.project_build.runtime_package.ui_documents import (
     stage_ui_documents_for_scene_analysis as _stage_ui_documents_for_scene_analysis,
@@ -140,9 +140,10 @@ def export_runtime_package(
 
     diagnostics: list[RuntimePackageExportDiagnostic] = []
     scene_documents: dict[str, dict[str, Any]] = {}
+    reader = PackageSceneReader(project_root_path)
     refs = None
     for identity, source_path in scene_paths.items():
-        scene_data = read_scene_data(source_path)
+        scene_data = reader.read(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
         resolve_named_pipeline_refs(project_root_path, scene_data, diagnostics)
         scene_documents[identity] = scene_data
@@ -164,7 +165,9 @@ def export_runtime_package(
             refs.ui_documents.update(scene_refs.ui_documents)
     if refs is None:
         raise ValueError("Runtime package must contain at least one scene root")
-    _collect_project_material_refs(project_root_path, refs, diagnostics)
+    _collect_project_material_refs(
+        project_root_path, refs, diagnostics, excluded=reader.layer_materials.difference(refs.materials),
+    )
     glb = collect_glb_sources(project_root_path, refs.meshes, diagnostics)
     for texture_uuid, (path, _) in glb.textures.items():
         refs.textures.setdefault(texture_uuid, path.stem)
