@@ -29,7 +29,6 @@ from termin.scene.scene_document import new_derived_document, read_scene_chain, 
 from termin.editor_core.scene_editing_session import SceneEditingSession
 from termin.editor_core.scene_override_review import OverrideReview
 from termin.editor_core.scene_projection import ProjectionReview
-from termin.editor_core.scene_transfer_review import SceneTransferReview
 from termin.editor_core.undo_stack import UndoCommand
 
 SceneMode = engine_scene.SceneMode
@@ -201,25 +200,14 @@ class SceneFileController:
             log.error("Unapplied Overrides requested without a dialog service")
             return
 
-        OverrideReview(self, dialogs, self._push_review_command).show()
+        def push(command):
+            self._push_undo_command(command)
+            inspector = self._get_inspector_controller()
+            if inspector is not None:
+                inspector.refresh()
+            self._request_viewport_update()
 
-    def show_transfer_to_generator(self) -> None:
-        dialogs = self._get_dialog_service()
-        if dialogs is None:
-            log.error("Transfer to Generator requested without a dialog service")
-            return
-        project_path = self._get_project_path()
-        if not project_path:
-            self._error("Transfer to Generator", "Open a project first.")
-            return
-        SceneTransferReview(self, dialogs, Path(project_path), self._push_review_command).show()
-
-    def _push_review_command(self, command: UndoCommand) -> None:
-        self._push_undo_command(command)
-        inspector = self._get_inspector_controller()
-        if inspector is not None:
-            inspector.refresh()
-        self._request_viewport_update()
+        OverrideReview(self, dialogs, push).show()
 
     def refresh_base(self) -> bool:
         session = self.editing
@@ -554,8 +542,6 @@ class SceneFileController:
                 if refreshing is not None:
                     if refreshing.scene is not None:
                         refreshing.check_projection()
-                    if refreshing.transfer_guard is not None:
-                        refreshing.transfer_guard.verify(refreshing)
                     if document.data != refreshing.document.data:
                         raise ValueError("The edited layer changed on disk. Reload it separately.")
                 file_data = document.data

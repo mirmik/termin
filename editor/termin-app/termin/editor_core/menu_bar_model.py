@@ -34,7 +34,6 @@ class FileMenuActions:
     create_derived_scene: VoidCallback
     reload_base: VoidCallback
     unapplied_overrides: VoidCallback
-    transfer_to_generator: VoidCallback
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +227,6 @@ def build_editor_menu_spec(config: EditorMenuSpecConfig) -> list[MenuSpec]:
                 MenuItemSpec("Create Derived Scene...", actions.file.create_derived_scene),
                 MenuItemSpec("Reload Base...", actions.file.reload_base),
                 MenuItemSpec("Unapplied Overrides...", actions.file.unapplied_overrides),
-                MenuItemSpec("Transfer to Generator...", actions.file.transfer_to_generator),
                 MenuItemSpec("Load Scene...", actions.file.load_scene, shortcut="Ctrl+O"),
                 MenuItemSpec("Close Scene", actions.file.close_scene, shortcut="Ctrl+W"),
                 None,
@@ -339,7 +337,7 @@ def build_editor_menu_inventory() -> list[MenuSpec]:
     return build_editor_menu_spec(
         EditorMenuSpecConfig(
             actions=EditorMenuActions(
-                file=FileMenuActions(*([noop] * 12)),
+                file=FileMenuActions(*([noop] * 11)),
                 edit=EditMenuActions(*([noop] * 5)),
                 view=ViewMenuActions(*([noop] * 2)),
                 scene=SceneMenuActions(*([noop] * 4)),

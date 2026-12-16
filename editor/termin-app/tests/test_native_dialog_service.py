@@ -13,7 +13,6 @@ from termin.gui_native import (
     KeyEvent,
     KeyEventType,
     MessageBoxKind,
-    ModifierFlag,
     PaintContext,
     PointerEvent,
     PointerEventType,
@@ -34,10 +33,9 @@ def _painted_text(document) -> list[str]:
     return [command.text for command in draw_list.commands if command.type == DrawCommandType.Text]
 
 
-def _click(document, bounds, *, offset_y=None, modifiers=0) -> None:
+def _click(document, bounds, *, offset_y=None) -> None:
     event = PointerEvent()
     event.button = MouseButton.LEFT.value
-    event.modifiers = modifiers
     event.x = bounds.x + bounds.width * 0.5
     event.y = bounds.y + (bounds.height * 0.5 if offset_y is None else offset_y)
     event.type = PointerEventType.Down
@@ -263,54 +261,6 @@ def test_native_dialog_service_list_choice_requires_explicit_confirmation(action
         else:
             _click(document, confirm.bounds)
         assert results == ([1] if action == "confirm" else [None])
-        assert service.active_count == 0
-        assert document.live_widget_count == 0
-    finally:
-        tc_ui_document_destroy(document)
-
-
-@pytest.mark.parametrize("confirm_selection", [False, True])
-def test_native_dialog_multi_choice_previews_selection_and_waits_for_confirmation(confirm_selection):
-    document = tc_ui_document_create()
-    service = NativeDialogService(
-        document,
-        viewport=lambda: Rect(0.0, 0.0, 640.0, 480.0),
-        request_render=lambda: None,
-    )
-    results = []
-    try:
-        service.show_multi_choice(
-            title="Transfer to Generator",
-            message="Choose local changes to compare with a separately generated base. "
-                    "Use Ctrl to toggle or Shift to select a range.",
-            items=[f"Field {i}\nBase {i} to {i+1}" for i in range(25)],
-            confirm="Choose Base...",
-            on_result=results.append,
-        )
-        dialog = next(iter(service._active.values()))
-        content, confirm, cancel = dialog.widget.children
-        _, tools, listing, preview = content.children
-        _, select_all, clear = tools.children
-        assert not confirm.enabled
-        assert listing.bounds.height > 90
-        assert preview.bounds.y + preview.bounds.height <= confirm.bounds.y
-        assert cancel.bounds.y + cancel.bounds.height <= 480.0
-        _click(document, select_all.bounds)
-        assert confirm.enabled and "25 selected" in _painted_text(document)
-        _scroll_to_end(document, preview.bounds)
-        assert "Base 24 to 25" in _painted_text(document)
-        _click(document, clear.bounds)
-        assert not confirm.enabled and "0 selected" in _painted_text(document)
-        _click(document, listing.bounds, offset_y=10.0)
-        _click(document, listing.bounds, offset_y=98.0, modifiers=int(ModifierFlag.Ctrl))
-        assert "2 selected" in _painted_text(document)
-        assert results == []
-        if confirm_selection:
-            _click(document, confirm.bounds)
-            assert results == [(0, 2)]
-        else:
-            assert document.dispatch_key_event(_key(KeyCode.Escape))
-            assert results == [None]
         assert service.active_count == 0
         assert document.live_widget_count == 0
     finally:

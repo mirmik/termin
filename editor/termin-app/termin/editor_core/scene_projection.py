@@ -171,8 +171,7 @@ def _entity(uid, before, after, can_edit_scalar):
     yield from _components(uid, path, old, new, can_edit_scalar)
 
 
-def projection_changes(before, after, can_edit_scalar):
-    """Compare graph contents by stable IDs, including parent and sibling order."""
+def _changes(before, after, can_edit_scalar):
     def setting(key):
         return FieldAddress("", None, key) if key in ("time_scale", "fixed_timestep") else None
 
@@ -195,7 +194,7 @@ def review_projection(
     except ValueError as error:
         changes = (ProjectionChange("scene", str(error)),)
     else:
-        changes = tuple(projection_changes(expected, observed, can_edit_scalar))
+        changes = tuple(_changes(expected, observed, can_edit_scalar))
     if not changes:
         # Keep unfamiliar native formats fail-closed.
         changes = (ProjectionChange("scene", "unrecognized structural change"),)

@@ -98,18 +98,6 @@ class DialogService(ABC):
         """Return the index of the explicitly confirmed row, or None on dismissal."""
         raise NotImplementedError("this dialog service does not support selecting a list item")
 
-    def show_multi_choice(
-        self,
-        *,
-        title: str,
-        message: str,
-        items: list[str],
-        confirm: str,
-        on_result: Callable[[tuple[int, ...] | None], None],
-    ) -> None:
-        """Return confirmed indices in list order, or None on dismissal."""
-        raise NotImplementedError("this dialog service does not support selecting multiple list items")
-
     def show_open_file(
         self,
         title: str,
