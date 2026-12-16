@@ -26,6 +26,7 @@ from termin.project.scene_paths import (
 )
 from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
 from termin.editor_core.scene_editing_session import SceneEditingSession
+from termin.editor_core.scene_override_review import OverrideReview
 from termin.editor_core.scene_projection import ProjectionReview
 from termin.editor_core.undo_stack import UndoCommand
 
@@ -189,6 +190,21 @@ class SceneFileController:
             self._error("Cannot create derived scene", str(error))
             return False
         return self.load_scene_from_file(str(document.path), preserve_view=True)
+
+    def show_unapplied_overrides(self) -> None:
+        dialogs = self._get_dialog_service()
+        if dialogs is None:
+            log.error("Unapplied Overrides requested without a dialog service")
+            return
+
+        def push(command):
+            self._push_undo_command(command)
+            inspector = self._get_inspector_controller()
+            if inspector is not None:
+                inspector.refresh()
+            self._request_viewport_update()
+
+        OverrideReview(self, dialogs, push).show()
 
     def refresh_base(self) -> bool:
         session = self.editing

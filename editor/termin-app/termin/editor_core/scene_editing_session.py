@@ -23,6 +23,7 @@ from termin.scene.scene_document import SceneDocument, write_scene_document
 from termin.scene.scene_overrides import (
     FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS, resolve_scene_chain,
 )
+from termin.scene.scene_structure import Diagnostic
 
 _SCALARS = {"bool", "int", "float", "double", "string"}
 
@@ -41,8 +42,16 @@ class SceneEditingSession:
     @property
     def view(self) -> SceneDocumentView:
         if self._view is None or self._view.layer is not self.layer:
-            self._view = SceneDocumentView(self.layer, self.layer.apply(self.base, self._kind))
+            self._view = SceneDocumentView(self.layer, self._resolve(self.layer))
         return self._view
+
+    def _resolve(self, layer: SceneOverrides) -> ResolvedSceneDocument:
+        # Undo entries created before Save As still belong to the open document.
+        return layer.with_source(str(self.document.path)).apply(self.base, self._kind)
+
+    @property
+    def diagnostics(self) -> list[Diagnostic]:
+        return self.view.document.diagnostics
 
     def suppression_action(self, uid: str, component: str | None, value: bool | None) -> UndoCommand:
         return suppression_action(self, uid, component, value)
@@ -65,6 +74,16 @@ class SceneEditingSession:
     def edit_fields(self, changes: dict[FieldAddress, Any], text: str) -> UndoCommand:
         return _LayerEdit(self, changes, text)
 
+    def _rebind_field_action(
+        self, sources: tuple[FieldAddress, ...], changes: dict[FieldAddress, Any],
+    ) -> UndoCommand:
+        command = _LayerEdit(self, changes, "Rebind override", replacing=sources)
+        resolved = self._resolve(command.after)
+        for issue in resolved.diagnostics:
+            if issue.address in changes and issue.source == str(self.document.path):
+                raise ValueError(f"Cannot apply the override to {issue.address}: {issue.reason}")
+        return command
+
     @staticmethod
     def changes_tree_label(command: UndoCommand) -> bool:
         # Hidden entity edits do not emit native scene structure events.
@@ -80,15 +99,14 @@ class SceneEditingSession:
             self._kinds[name] = {info.path: info.kind for info in fields}
         return self._kinds[name].get(field)
 
-    def _project_layer(self, layer: SceneOverrides) -> tuple[dict, list]:
-        resolved = self.view.document if layer is self.layer else layer.apply(self.base, self._kind)
-        data = resolved.to_scene_data(
+    def _project_layer(self, layer: SceneOverrides) -> dict:
+        resolved = self.view.document if layer is self.layer else self._resolve(layer)
+        return resolved.to_scene_data(
             self.document.uuid, kind_of=self._kind, requirements_of=ComponentRegistry.instance().requirements_of,
         )
-        return data, resolved.diagnostics
 
     def project(self) -> dict:
-        data, self.diagnostics = self._project_layer(self.layer)
+        data = self._project_layer(self.layer)
         for issue in self.diagnostics:
             log.warn(f"[SceneOverrides] {issue.source} {issue.address}: {issue.reason}")
         return data
@@ -155,6 +173,7 @@ class SceneEditingSession:
         if document.uuid != self.document.uuid:
             self.scene.uuid = document.uuid
             self._expected.data["uuid"] = document.uuid
+            self._view = None
         self.document = document
 
     def query(self, uid: str, component: str | None, field: str):
@@ -165,13 +184,11 @@ class SceneEditingSession:
         elif uid not in self.base.entities:
             return None
         elif component:
-            record = self.base.components.get((uid, component))
-            if (not record or not record.get("source_id") or not isinstance(record.get("data"), dict)
-                    or field not in record["data"] or self._kind(component, field) not in _SCALARS):
+            if self.layer.owns(address) or not self.supports_scalar(address):
                 return None
         elif field not in TRANSFORM_DEFAULTS:
             return None
-        if any(issue.address == address for issue in self.diagnostics):
+        if any(issue.address == address and issue.source == str(self.document.path) for issue in self.diagnostics):
             return None
         return self.layer.contains(address), self.base.value(address), Path(self.base.origin(address)).name
 
@@ -186,8 +203,8 @@ class SceneEditingSession:
     def wrap(self, command: UndoCommand) -> UndoCommand:
         from termin.editor_core.editor_commands import SceneFieldCommand, SceneStructureEdit
 
-        if isinstance(command, StructureCommand) and command.session is not self:
-            raise ValueError("Structure edit belongs to another document")
+        if isinstance(command, (StructureCommand, _LayerEdit)) and command.session is not self:
+            raise ValueError("Scene edit belongs to another document")
         if isinstance(command, SceneStructureEdit):
             if command.scene is None or not self.scene.equal(command.scene):
                 raise ValueError("Structure edit belongs to another document")
@@ -211,16 +228,22 @@ class SceneEditingSession:
             raise ValueError(f"Missing live object: {address}")
         return self.view.document
 
-    def can_edit_scalar(self, address: FieldAddress) -> bool:
-        if not self.layer.owns(address):
-            return self.query(address.entity, address.component, address.field) is not None
-        record = self._record_for(address).components[address.entity, address.component]
-        return address.field in record["data"] and self._kind(address.component, address.field) in _SCALARS
+    def supports_scalar(self, address: FieldAddress) -> bool:
+        source = self._record_for(address) if self.layer.owns(address) else self.base
+        record = source.components.get((address.entity, address.component))
+        return bool(record and record.get("source_id") and isinstance(record.get("data"), dict)
+                    and address.field in record["data"] and self._kind(address.component, address.field) in _SCALARS)
 
-    def _check_address(self, address: FieldAddress) -> None:
+    def can_edit_scalar(self, address: FieldAddress) -> bool:
+        return self.supports_scalar(address) and not any(
+            issue.address == address and issue.source == str(self.document.path) for issue in self.diagnostics
+        )
+
+    def _check_address(self, address: FieldAddress, *, rebinding: bool = False) -> None:
         record = self._record_for(address)
         if address.component:
-            if not self.can_edit_scalar(address):
+            editable = self.supports_scalar(address) if rebinding else self.can_edit_scalar(address)
+            if not editable:
                 raise ValueError(f"Unsupported field or missing stable component ID: {address}")
             if record is self._expected:
                 owner = record if self.layer.owns(address) else self.base
@@ -313,7 +336,7 @@ class _Addition(UndoCommand):
         self.command.do()
         try:
             self.delta, after = self._capture()
-            _, diagnostics = self.session._project_layer(after)
+            self.session._project_layer(after)
             expected = self.delta.apply(self.session._expected)
             mismatch = snapshot_difference(expected.data, authoring_snapshot(self.session.scene))
             if mismatch is not None:
@@ -326,7 +349,6 @@ class _Addition(UndoCommand):
                 self.command.undo()
             raise
         self.session.layer = after
-        self.session.diagnostics = diagnostics
         self.session._expected = expected
 
     def undo(self):
@@ -341,29 +363,31 @@ class _Addition(UndoCommand):
             mismatch = snapshot_difference(self.delta.apply(observed).data, self.session._expected.data)
             if mismatch is not None:
                 raise ValueError(f"Unrecorded scene change at scene{mismatch} during undo of {self.text}")
-            _, diagnostics = self.session._project_layer(self.before)
+            self.session._project_layer(self.before)
         except Exception:
             log.exception(f"[SceneOverrides] Cannot undo {self.text}")
             self.command.do()
             raise
         self.session.layer = self.before
-        self.session.diagnostics = diagnostics
         self.session._expected = observed
 
 
 class _LayerEdit(UndoCommand):
     """Apply one explicit command to both projections, including merge and undo."""
 
-    def __init__(self, session, changes, text, *, reset=False, recording=None):
+    def __init__(self, session, changes, text, *, reset=False, recording=None, replacing=()):
         super().__init__(text)
         self.session = session
         self.recording = recording
         self.before = session.layer
+        self.replacing = replacing
         self.after = self.before
+        for source in replacing:
+            self.after = self.after.reset(source)
         self.old = {}
         self.new = changes
         for address, value in changes.items():
-            session._check_address(address)
+            session._check_address(address, rebinding=address in replacing)
             owner = session._record_for(address)
             self.old[address] = owner.value(address)
             if reset:
@@ -380,10 +404,12 @@ class _LayerEdit(UndoCommand):
             self.after.apply(session.base, session._kind)
 
     def _apply(self, values, previous, layer):
+        if self.replacing:
+            self.session.check_projection()
         applied = []
         try:
             for address, value in values.items():
-                self.session._check_address(address)
+                self.session._check_address(address, rebinding=address in self.replacing)
                 applied.append(address)
                 self.session._write_live(address, value)
             self.session.layer = layer
@@ -401,13 +427,15 @@ class _LayerEdit(UndoCommand):
             self.session.layer = self.after
             self.recording = None
             return
+        if self.replacing and self.session.layer.local != self.before.local:
+            raise ValueError("The scene changed before rebinding the override.")
         self._apply(self.new, self.old, self.after)
 
     def undo(self):
         self._apply(self.old, self.new, self.before)
 
     def merge_with(self, other):
-        if (not isinstance(other, _LayerEdit) or other.session is not self.session
+        if (self.replacing or not isinstance(other, _LayerEdit) or other.session is not self.session
                 or self.new.keys() != other.new.keys() or self.text != other.text):
             return False
         self.new = other.new

@@ -59,6 +59,7 @@ def connect_scene_file_commands(
     scene_file_commands = {
         shell.create_derived_scene_command: scene_file_controller.create_derived_scene,
         shell.reload_base_command: reload_base,
+        shell.unapplied_overrides_command: scene_file_controller.show_unapplied_overrides,
         shell.new_scene_command: scene_file_controller.new_scene,
         shell.load_scene_command: scene_file_controller.load_scene,
         shell.save_scene_command: scene_file_controller.save_scene,

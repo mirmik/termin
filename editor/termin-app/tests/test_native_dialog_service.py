@@ -27,6 +27,32 @@ def _key(key: KeyCode) -> KeyEvent:
     return event
 
 
+def _painted_text(document) -> list[str]:
+    draw_list = DrawList()
+    document.paint(PaintContext(draw_list))
+    return [command.text for command in draw_list.commands if command.type == DrawCommandType.Text]
+
+
+def _click(document, bounds, *, offset_y=None) -> None:
+    event = PointerEvent()
+    event.button = MouseButton.LEFT.value
+    event.x = bounds.x + bounds.width * 0.5
+    event.y = bounds.y + (bounds.height * 0.5 if offset_y is None else offset_y)
+    event.type = PointerEventType.Down
+    assert document.dispatch_pointer_event(event)
+    event.type = PointerEventType.Up
+    document.dispatch_pointer_event(event)
+
+
+def _scroll_to_end(document, bounds) -> None:
+    event = PointerEvent()
+    event.type = PointerEventType.Wheel
+    event.wheel_y = -1000.0
+    event.x = bounds.x + bounds.width * 0.5
+    event.y = bounds.y + bounds.height * 0.5
+    assert document.dispatch_pointer_event(event)
+
+
 def test_native_dialog_service_delivers_input_and_releases_dialog() -> None:
     document = tc_ui_document_create()
     renders: list[bool] = []
@@ -100,11 +126,6 @@ def test_native_dialog_service_scrolls_review_details_and_delivers_explicit_choi
     message = "Review the changes before continuing."
     lines = [f"Field {index}  12345678-1234-1234-1234-{index:012d}" for index in range(100)]
 
-    def painted_text() -> list[str]:
-        draw_list = DrawList()
-        document.paint(PaintContext(draw_list))
-        return [command.text for command in draw_list.commands if command.type == DrawCommandType.Text]
-
     try:
         service.show_review(
             title="Review Changes",
@@ -116,7 +137,7 @@ def test_native_dialog_service_scrolls_review_details_and_delivers_explicit_choi
         )
         dialog = next(iter(service._active.values()))
         content, record, discard, cancel = dialog.widget.children
-        text = painted_text()
+        text = _painted_text(document)
         assert message in text
         assert lines[0] in text
         assert lines[-1] not in text
@@ -124,26 +145,14 @@ def test_native_dialog_service_scrolls_review_details_and_delivers_explicit_choi
         for button in (record, discard, cancel):
             assert bounds.y + bounds.height <= button.bounds.y
             assert button.bounds.y + button.bounds.height <= 480.0
-        event = PointerEvent()
-        event.type = PointerEventType.Wheel
-        event.wheel_y = -100.0
-        event.x = bounds.x + bounds.width * 0.5
-        event.y = bounds.y + bounds.height * 0.5
-        assert document.dispatch_pointer_event(event)
-        text = painted_text()
+        _scroll_to_end(document, bounds)
+        text = _painted_text(document)
         assert message in text
         assert lines[-1] in text
         assert lines[0] not in text
         assert values == []
 
-        event = PointerEvent()
-        event.button = MouseButton.LEFT.value
-        event.x = discard.bounds.x + discard.bounds.width * 0.5
-        event.y = discard.bounds.y + discard.bounds.height * 0.5
-        event.type = PointerEventType.Down
-        assert document.dispatch_pointer_event(event)
-        event.type = PointerEventType.Up
-        assert document.dispatch_pointer_event(event)
+        _click(document, discard.bounds)
         assert values == ["Discard All"]
         assert service.active_count == 0
         assert document.live_widget_count == 0
@@ -171,6 +180,87 @@ def test_native_dialog_service_review_cancels_from_keyboard(key: KeyCode) -> Non
         )
         assert document.dispatch_key_event(_key(key))
         assert values == [None]
+        assert service.active_count == 0
+        assert document.live_widget_count == 0
+    finally:
+        tc_ui_document_destroy(document)
+
+
+def test_native_dialog_service_scrolls_list_and_previews_full_row_before_confirmation() -> None:
+    document = tc_ui_document_create()
+    service = NativeDialogService(
+        document,
+        viewport=lambda: Rect(0.0, 0.0, 640.0, 480.0),
+        request_render=lambda: None,
+    )
+    results = []
+    rows = [f"Field {index}\nUUID {index:012d}" for index in range(100)]
+    rows[-1] += "\n" + "directory/" * 250 + "\nReason at the end"
+    try:
+        service.show_list_choice(
+            title="Unapplied Changes",
+            message="Select a change to inspect.",
+            items=rows,
+            confirm="Inspect",
+            on_result=results.append,
+        )
+        dialog = next(iter(service._active.values()))
+        content, confirm, cancel = dialog.widget.children
+        _, listing, preview = content.children
+        assert not confirm.enabled
+        assert listing.bounds.height > 0
+        assert listing.bounds.y + listing.bounds.height <= preview.bounds.y
+        assert preview.bounds.y + preview.bounds.height <= confirm.bounds.y
+        assert cancel.bounds.y + cancel.bounds.height <= 480.0
+        text = _painted_text(document)
+        assert "Field 0" in text and "Field 99" not in text
+        _scroll_to_end(document, listing.bounds)
+        text = _painted_text(document)
+        assert "Field 99" in text and "Field 0" not in text
+        _click(document, listing.bounds, offset_y=listing.bounds.height - 12.0)
+        assert confirm.enabled and results == []
+        assert "Reason at the end" not in _painted_text(document)
+        _scroll_to_end(document, preview.bounds)
+        assert "Reason at the end" in _painted_text(document)
+        _click(document, confirm.bounds)
+        assert results == [99]
+        assert service.active_count == 0
+        assert document.live_widget_count == 0
+    finally:
+        tc_ui_document_destroy(document)
+
+
+@pytest.mark.parametrize("action", ["escape", "cancel", "close", "confirm"])
+def test_native_dialog_service_list_choice_requires_explicit_confirmation(action: str) -> None:
+    document = tc_ui_document_create()
+    service = NativeDialogService(
+        document,
+        viewport=lambda: Rect(0.0, 0.0, 800.0, 600.0),
+        request_render=lambda: None,
+    )
+    results = []
+    try:
+        service.show_list_choice(
+            title="Select target",
+            message="Select an entity.",
+            items=["Lamp", "Lamp"],
+            confirm="Rebind",
+            on_result=results.append,
+        )
+        dialog = next(iter(service._active.values()))
+        content, confirm, cancel = dialog.widget.children
+        _click(document, content.children[1].bounds, offset_y=12.0)
+        assert document.dispatch_key_event(_key(KeyCode.Down))
+        assert results == []
+        if action == "escape":
+            assert document.dispatch_key_event(_key(KeyCode.Escape))
+        elif action == "close":
+            assert dialog.close()
+        elif action == "cancel":
+            _click(document, cancel.bounds)
+        else:
+            _click(document, confirm.bounds)
+        assert results == ([1] if action == "confirm" else [None])
         assert service.active_count == 0
         assert document.live_widget_count == 0
     finally:

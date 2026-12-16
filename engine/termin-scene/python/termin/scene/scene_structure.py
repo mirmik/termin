@@ -148,6 +148,20 @@ class SceneStructure:
         self.components[uid, name] = component
         self.owners[uid, name] = source
 
+    def _target_problem(self, address: FieldAddress, source_id: str) -> str | None:
+        if address.entity not in self.entities:
+            return "missing entity"
+        if address.component is not None:
+            component = self.components.get((address.entity, address.component))
+            if component is None:
+                return f"missing component (expected source_id {source_id!r})"
+            actual = component.get("source_id")
+            if not actual:
+                return f"missing source_id (expected {source_id!r})"
+            if actual != source_id:
+                return f"changed source_id (expected {source_id!r}, actual {actual!r})"
+        return None
+
     def _siblings(self, parent: str | None) -> list[dict]:
         return self.data.get("entities", []) if parent is None else self.entities[parent].get("children", [])
 
@@ -202,10 +216,10 @@ class SceneStructure:
                 if "after" not in change:
                     continue
                 _check_anchor(change, f"{source} / {uid} / {name}")
-                component = self.components.get((uid, name))
-                if component is None or component.get("source_id") != change["source_id"]:
-                    address = FieldAddress.after(uid, name)
-                    self.diagnostics.append(Diagnostic(source, address, "missing component or changed source_id"))
+                address = FieldAddress.after(uid, name)
+                reason = self._target_problem(address, change["source_id"])
+                if reason:
+                    self.diagnostics.append(Diagnostic(source, address, reason))
                 elif local or any(c["type"] == name for c in changes.get("added_components", [])):
                     raise ValueError(f"{source}: store after inside added component {uid} / {name}")
                 else:

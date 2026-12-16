@@ -56,6 +56,11 @@ class SceneOverrides:
     def local(self) -> dict:
         return deepcopy(self._layers[-1].overrides)
 
+    def with_source(self, source: str) -> SceneOverrides:
+        """Relabel the editable document after Save As, preserving all inherited owners."""
+        top = self._layers[-1]
+        return self if top.source == source else self._replace_top(top.overrides, source=source)
+
     def contains(self, address: FieldAddress) -> bool:
         node = self._layers[-1].overrides
         if address.placement_key:
@@ -179,9 +184,9 @@ class SceneOverrides:
             node = parent
         return self._replace_top(patch)
 
-    def _replace_top(self, patch: dict) -> SceneOverrides:
+    def _replace_top(self, patch: dict, *, source: str | None = None) -> SceneOverrides:
         result = SceneOverrides.__new__(SceneOverrides)
-        result._layers = (*self._layers[:-1], _Layer(self._layers[-1].source, patch))
+        result._layers = (*self._layers[:-1], _Layer(self._layers[-1].source if source is None else source, patch))
         return result
 
     def apply(self, base: ResolvedSceneDocument, kind_of: FieldKind | None = None) -> ResolvedSceneDocument:
@@ -293,7 +298,14 @@ class ResolvedSceneDocument(SceneStructure):
         entries = list(_entries(layer))
         self.apply_structure(layer.overrides, layer.source)
         for address, sid, kind, value in entries:
-            if address.entity and address.field != "suppressed":
+            if address.entity and address.field == "suppressed":
+                if type(value) is not bool:
+                    raise ValueError(f"{address}: expected boolean suppression")
+                # Keep the rule for the next regeneration. A replacement at the
+                # same address still requires a source_id check and a decision.
+                if value and (address.entity, address.component) not in self.owners:
+                    continue
+            elif address.entity:
                 record = _local_record(layer.overrides, address)
                 if record is not None and (not address.component or record["source_id"] == sid):
                     raise ValueError(f"{layer.source}: edit local data directly instead of overriding {address}")
@@ -312,24 +324,24 @@ class ResolvedSceneDocument(SceneStructure):
                 raise ValueError(f"{address}: invalid time setting")
             self.data[field] = value
             return None
-        if uid not in self.entities:
-            return "missing entity"
-        if name:
-            component = self.components.get((uid, name))
-            if component is None or component.get("source_id") != sid:
-                return "missing component or changed source_id"
+        problem = self._target_problem(address, sid)
+        if problem:
+            return problem
         if field == "suppressed":
-            if type(value) is not bool:
-                raise ValueError(f"{address}: expected boolean suppression")
             if value:
                 self.suppressed.add((uid, name))
             else:
                 self.suppressed.discard((uid, name))
             return None
         if name:
-            if kind_of is None or kind_of(name, field) != kind:
-                return "unknown field or incompatible kind"
-            target = component.get("data")
+            if kind_of is None:
+                return f"field kind unavailable (expected {kind!r})"
+            actual = kind_of(name, field)
+            if actual is None:
+                return f"unknown component field (expected kind {kind!r})"
+            if actual != kind:
+                return f"incompatible kind (expected {kind!r}, actual {actual!r})"
+            target = self.components[uid, name].get("data")
             if not isinstance(target, dict) or field not in target:
                 return "missing serialized component field"
             key = field

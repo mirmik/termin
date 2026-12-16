@@ -33,6 +33,7 @@ def _menu_config() -> EditorMenuSpecConfig:
                 exit=_noop,
                 create_derived_scene=_noop,
                 reload_base=_noop,
+                unapplied_overrides=_noop,
             ),
             edit=EditMenuActions(
                 undo=_noop,

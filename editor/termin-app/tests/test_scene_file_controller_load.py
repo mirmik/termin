@@ -647,6 +647,14 @@ class _ReviewDialogs:
         assert self.review is None
         self.review = options
 
+    def show_list_choice(self, **options):
+        assert self.review is None
+        self.review = options
+
+    def select(self, index):
+        review, self.review = self.review, None
+        review["on_result"](index)
+
     def choose(self, choice):
         review, self.review = self.review, None
         assert choice in review["choices"]
@@ -791,3 +799,53 @@ def test_failed_reload_after_review_preserves_direct_and_recorded_changes(review
     assert controller.editing is session and session.layer is layer and len(stack) == 1
     assert session.scene.get_entity("lamp").name == "Direct"
     assert session.scene.get_entity(added) is not None
+
+
+def test_unapplied_overrides_dialog_cancels_then_rebinds_and_rejects_stale_selection(review_scene):
+    controller, dialogs, stack = review_scene
+    before = controller.editing
+    stack.push(before.field_action("lamp", None, "transform.scale", reset=False))
+    assert controller.save_scene_to_file(str(before.document.path))
+    base = before.ancestors[0]
+    base.write_text(base.read_text().replace('"lamp"', '"east"'), encoding="utf-8")
+    assert controller.refresh_base()
+    session = controller.editing
+    controller.show_unapplied_overrides()
+    label, = dialogs.review["items"]
+    assert "City.scene" in label and "lamp / transform.scale" in label and "missing entity" in label
+    dialogs.select(0)
+    dialogs.choose("Rebind...")
+    assert "east" in dialogs.review["items"][0]
+    dialogs.select(None)
+    assert not session.dirty and len(session.diagnostics) == 1
+    controller.show_unapplied_overrides()
+    dialogs.select(0)
+    dialogs.choose("Rebind...")
+    dialogs.select(0)
+    assert not session.diagnostics and session.dirty
+    assert session.query("east", None, "transform.scale")[0]
+    stack.undo()
+    assert len(session.diagnostics) == 1 and not session.dirty
+    controller.show_unapplied_overrides()
+    dialogs.select(0)
+    stack.redo()
+    dialogs.choose("Remove")
+    assert session.query("east", None, "transform.scale")[0]
+    assert "scene changed" in dialogs.errors[-1][1]
+
+
+def test_inherited_diagnostic_shows_read_only_details(review_scene, tmp_path):
+    controller, dialogs, stack = review_scene
+    city = controller.editing
+    stack.push(city.field_action("lamp", None, "transform.scale", reset=False))
+    assert controller.save_scene_to_file(str(city.document.path))
+    assert controller.create_derived_scene_to_file(str(tmp_path / "Night.scene"))
+    base = city.ancestors[0]
+    base.write_text(base.read_text().replace('"lamp"', '"east"'), encoding="utf-8")
+    assert controller.refresh_base()
+    controller.show_unapplied_overrides()
+    dialogs.select(0)
+    assert dialogs.review["choices"] == ["Close"]
+    assert "City.scene" in dialogs.review["details"] and "read only" in dialogs.review["details"]
+    dialogs.choose("Close")
+    assert not controller.editing.dirty and not dialogs.errors

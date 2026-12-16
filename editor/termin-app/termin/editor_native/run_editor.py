@@ -1330,6 +1330,8 @@ def _compose_native_editor(
 
         editing = scene_file_controller.editing if scene_file_controller is not None else None
         suffix = " *" if editing is not None and editing.dirty else ""
+        if editing is not None and editing.diagnostics:
+            suffix += f" · File > Unapplied Overrides ({len(editing.diagnostics)})"
         session_presentation.update(scene_label=scene_display_label(scene_identity) + suffix)
 
     pre_prefab_scene_name: str | None = None

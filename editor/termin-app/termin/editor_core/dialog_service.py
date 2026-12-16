@@ -86,6 +86,18 @@ class DialogService(ABC):
             cancel=cancel,
         )
 
+    def show_list_choice(
+        self,
+        *,
+        title: str,
+        message: str,
+        items: list[str],
+        confirm: str,
+        on_result: Callable[[int | None], None],
+    ) -> None:
+        """Return the index of the explicitly confirmed row, or None on dismissal."""
+        raise NotImplementedError("this dialog service does not support selecting a list item")
+
     def show_open_file(
         self,
         title: str,

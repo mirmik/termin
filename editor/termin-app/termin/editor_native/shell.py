@@ -69,6 +69,7 @@ class NativeEditorShell:
     save_scene_command: int
     create_derived_scene_command: int
     reload_base_command: int
+    unapplied_overrides_command: int
     save_scene_as_command: int
     game_menu_model: CommandModel
     edit_menu_model: CommandModel
@@ -218,6 +219,7 @@ def build_native_editor_shell(document: TcDocument) -> NativeEditorShell:
     save_scene_command = commands[("File", "Save Scene")]
     create_derived_scene_command = commands[("File", "Create Derived Scene...")]
     reload_base_command = commands[("File", "Reload Base...")]
+    unapplied_overrides_command = commands[("File", "Unapplied Overrides...")]
     save_scene_as_command = commands[("File", "Save Scene As...")]
     settings_command = commands[("Edit", "Settings...")]
     undo_command = commands[("Edit", "Undo")]
@@ -407,6 +409,7 @@ def build_native_editor_shell(document: TcDocument) -> NativeEditorShell:
         save_scene_command=save_scene_command,
         create_derived_scene_command=create_derived_scene_command,
         reload_base_command=reload_base_command,
+        unapplied_overrides_command=unapplied_overrides_command,
         save_scene_as_command=save_scene_as_command,
         game_menu_model=game_menu,
         edit_menu_model=edit_menu,

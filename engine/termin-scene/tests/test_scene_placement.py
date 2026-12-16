@@ -166,6 +166,18 @@ def test_missing_anchor_keeps_intent_and_never_uses_another_list():
     assert moved.diagnostics[0].address == AFTER
 
 
+def test_replacement_does_not_inherit_the_old_order_or_suppression():
+    hide = FieldAddress("lamp", "Glow", "suppressed")
+    layer = SceneOverrides("B").set(ORDER, None, source_id="old").set(hide, True, source_id="old")
+    result = layer.apply(city())
+    assert {issue.address for issue in result.diagnostics} == {ORDER, hide}
+    assert {issue.reason for issue in result.diagnostics} == {"changed source_id (expected 'old', actual 'glow')"}
+    assert not result.suppressed and result.data == city().data
+    missing = layer.apply(ResolvedSceneDocument({}, "A"))
+    issue, = missing.diagnostics
+    assert issue.address == ORDER and issue.reason == "missing entity"
+
+
 @pytest.mark.parametrize(("layer", "reason"), [
     (SceneOverrides("B").set(PARENT, "shade"), "cycle"),
     (SceneOverrides("B").set(PARENT, "new").add_entity({"uuid": "new"}, "lamp"), "cycle"),

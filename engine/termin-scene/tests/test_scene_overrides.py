@@ -44,6 +44,20 @@ def test_grouping_preserves_editor_boundary():
     assert data == before == a.data
 
 
+def test_with_source_after_save_as_preserves_inherited_diagnostics_and_undo_snapshots():
+    base = ResolvedSceneDocument({}, "Base.scene")
+    city_layer = SceneOverrides("City.scene").set(POS, [1, 2, 3])
+    night = SceneOverrides("Night.scene").set(LIGHT, 20, kind="double", source_id="light") * city_layer
+    fork = night.with_source("Fork.scene")
+    assert fork.local == night.local and fork.with_source("Fork.scene") is fork
+    for layer, source in ((night, "Night.scene"), (fork, "Fork.scene")):
+        issues = layer.apply(base).diagnostics
+        assert [(issue.source, issue.address) for issue in issues] == [("City.scene", POS), (source, LIGHT)]
+        resolved = layer.apply(ResolvedSceneDocument(city(), "Base.scene"), lambda *_: "double")
+        assert resolved.origin(POS) == "City.scene" and resolved.origin(LIGHT) == source
+    assert fork.reset(LIGHT).local == {} and night.contains(LIGHT)
+
+
 def test_compose_all_groupings_including_hidden_fields():
     base = ResolvedSceneDocument(city(), "A")
     for flags in product((None, False, True), repeat=4):
@@ -82,23 +96,75 @@ def test_suppression_keeps_children_components_and_enabled_independent():
     assert c.reset(hidden_component).reset(HIDE).local == {}
 
 
-def test_component_identity_and_kind_are_checked_even_when_hidden():
+@pytest.mark.parametrize(("change", "reason"), [
+    ("absent", "missing entity"),
+    ("component", "missing component (expected source_id 'light')"),
+    ("source", "changed source_id (expected 'light', actual 'new')"),
+    ("unstable", "missing source_id (expected 'light')"),
+    ("type", "incompatible kind (expected 'double', actual 'float')"),
+    ("unknown", "unknown component field (expected kind 'double')"),
+    ("unavailable", "field kind unavailable (expected 'double')"),
+    ("data", "missing serialized component field"),
+])
+def test_component_identity_and_kind_are_checked_even_when_hidden(change, reason):
     patch = SceneOverrides("B").set(LIGHT, 20, kind="double", source_id="light")
-    assert patch.reset(LIGHT).local == {}
+    hidden = SceneOverrides("C").set(PARENT, True)
     data = city()
-    for change in ("type", "source", "absent", "original"):
-        modified = deepcopy(data)
-        if change == "absent":
-            modified["entities"] = []
-        elif change == "source":
-            modified["entities"][0]["children"][0]["components"][0]["source_id"] = "new"
-        result = patch.apply(ResolvedSceneDocument(modified, "A"), lambda *_, case=change: "float" if case == "type" else "double")
-        if change == "original":
-            assert not result.diagnostics
-            assert result.value(LIGHT) == 20
-        else:
-            assert result.diagnostics[0].address == LIGHT
-            assert result.data == modified
+    children = data["entities"][0]["children"]
+    components = children[0]["components"]
+    if change == "absent":
+        children.clear()
+    elif change == "component":
+        components.clear()
+    elif change == "source":
+        components[0]["source_id"] = "new"
+    elif change == "unstable":
+        del components[0]["source_id"]
+    elif change == "data":
+        components[0]["data"].clear()
+
+    def kind_of(name, field):
+        return {"type": "float", "unknown": None}.get(change, "double")
+
+    result = (hidden * patch).apply(ResolvedSceneDocument(data, "A"), None if change == "unavailable" else kind_of)
+    issue, = result.diagnostics
+    assert (issue.address, issue.source, issue.reason) == (LIGHT, "B", reason)
+    assert result.data == data and result.to_scene_data("C")["entities"] == []
+    restored = patch.apply(ResolvedSceneDocument(city(), "A"), lambda *_: "double")
+    assert not restored.diagnostics and restored.value(LIGHT) == 20
+    assert patch.reset(LIGHT).local == {}
+
+
+@pytest.mark.parametrize("component", [None, "LightComponent"])
+def test_missing_suppression_is_inert_but_lost_restoration_needs_a_decision(component):
+    address = FieldAddress("lamp", component, "suppressed")
+    hide = SceneOverrides("B").set(address, True, source_id="light")
+    show = SceneOverrides("C").set(address, False, source_id="light")
+    data = city()
+    children = data["entities"][0]["children"]
+    if component:
+        children[0]["components"].clear()
+    else:
+        children.clear()
+    missing = ResolvedSceneDocument(data, "A")
+    result = hide.apply(missing)
+    assert not result.suppressed and not result.diagnostics and address not in result.origins
+    assert hide.contains(address) and result.data == data
+    issue, = (show * hide).apply(missing).diagnostics
+    assert issue.source == "C" and issue.address == address
+    original = ResolvedSceneDocument(city(), "A")
+    assert hide.apply(original).value(address)
+    restored = (show * hide).apply(original)
+    assert not restored.diagnostics and not restored.value(address)
+    assert restored.origin(address) == "C"
+
+
+def test_missing_suppression_does_not_hide_other_lost_changes():
+    patch = SceneOverrides("B").set(HIDE, True).set(POS, [3, 0, 0])
+    issue, = patch.apply(ResolvedSceneDocument({}, "A")).diagnostics
+    assert issue.address == POS and issue.reason == "missing entity"
+    with pytest.raises(ValueError, match="boolean suppression"):
+        patch.set(HIDE, 1).apply(ResolvedSceneDocument({}, "A"))
 
 
 @pytest.mark.parametrize("value", [[1, 2], [1, 2, None], [True, 1, 1], [float("inf"), 0, 0]])

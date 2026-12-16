@@ -8,6 +8,7 @@ import weakref
 
 from termin.editor_core.dialog_service import DialogService
 from termin.gui_native import (
+    CollectionItem,
     DialogAction,
     TcDocument,
     FileDialogMode,
@@ -164,6 +165,72 @@ class NativeDialogService(DialogService):
         if cancel not in choices:
             raise ValueError("native review dialog requires a cancel choice")
         self._show_choice(title, message, choices, on_result, default=cancel, cancel=cancel, details=details)
+
+    def show_list_choice(
+        self,
+        *,
+        title: str,
+        message: str,
+        items: list[str],
+        confirm: str,
+        on_result: Callable[[int | None], None],
+    ) -> None:
+        if not items:
+            raise ValueError("native list choice requires at least one item")
+        rows = tuple(items)
+        row_height = 42.0 if any("\n" in row for row in rows) else EDITOR_UI_METRICS.compact_row
+        dialog = self._document.create_dialog(title)
+        content = self._document.create_vstack("native-list-choice-content")
+        content.preferred_size = Size(820.0, min(420.0, 210.0 + row_height * len(rows)))
+        content.max_size = content.preferred_size
+        content.set_layout_spacing(EDITOR_UI_METRICS.dialog_spacing)
+        label = self._document.create_label(message, "native-list-choice-message")
+        label.set_wrap_mode(TextWrapMode.Word)
+        content.add_preferred_child(label.widget)
+        listing = self._document.create_list_widget()
+        listing.widget.stable_id = "editor.list-choice.items"
+        entries = []
+        for index, row in enumerate(rows):
+            heading, _, detail = row.partition("\n")
+            entries.append(CollectionItem(str(index), heading, " · ".join(detail.splitlines())))
+        listing.model.set_items(entries)
+        listing.set_row_height(row_height)
+        content.add_stretch_child(listing.widget)
+        preview = self._document.create_rich_text_view()
+        preview.widget.stable_id = "editor.list-choice.details"
+        preview.word_wrap = True
+        preview.placeholder = "Select a row to see its full text."
+        content.add_fixed_child(preview.widget, 96.0)
+        dialog.set_content(content)
+        dialog.actions = [DialogAction("confirm", confirm), DialogAction("cancel", "Cancel", is_cancel=True)]
+        key = self._retain(dialog, on_result)
+        weak_service = weakref.ref(self)
+        selected: int | None = None
+
+        def finished(result) -> None:
+            service = weak_service()
+            if service is not None:
+                service._finish(key, selected if result.action_id == "confirm" else None)
+
+        dialog.connect_finished(finished)
+        if not dialog.show(self._viewport()):
+            self._discard(key)
+            raise RuntimeError("failed to show native list choice dialog")
+        # Native action buttons are created during the first layout in show().
+        confirm_button = dialog.widget.children[-2]
+        confirm_button.enabled = False
+
+        def selected_row(indices: list[int]) -> None:
+            nonlocal selected
+            selected = indices[0] if indices else None
+            confirm_button.enabled = selected is not None
+            preview.model.set_text(rows[selected] if selected is not None else "")
+            service = weak_service()
+            if service is not None:
+                service._request_render()
+
+        listing.connect_selection_changed(selected_row)
+        self._request_render()
 
     def _show_choice(
         self,

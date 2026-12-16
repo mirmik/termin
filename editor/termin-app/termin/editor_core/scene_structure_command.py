@@ -104,10 +104,19 @@ def _move(scene, address: FieldAddress, slot: _Slot) -> None:
     ))
 
 
+def _siblings(data, address, parent):
+    if address.component:
+        owner = _find(data, FieldAddress(address.entity, None, ""))
+        return owner.record["components"]
+    if parent is None:
+        return data["entities"]
+    return _find(data, FieldAddress(parent, None, "")).record["children"]
+
+
 class StructureCommand(UndoCommand):
     """Plan once against the full graph. Undo and redo replay the exact layers."""
 
-    def __init__(self, session, address: FieldAddress, text: str, plan: Callable[[], SceneOverrides]):
+    def __init__(self, session, address: FieldAddress | None, text: str, plan: Callable[[], SceneOverrides]):
         super().__init__(text)
         self.session = session
         self.address = address
@@ -119,14 +128,55 @@ class StructureCommand(UndoCommand):
         session = self.session
         session.check_projection()
         # Validate dependencies and references before removing any live target.
-        data, diagnostics = session._project_layer(layer)
+        data = session._project_layer(layer)
+        if self.address is None:
+            # Removing an unapplied record must leave the entire projection intact.
+            if data != session._project_layer(session.layer):
+                raise ValueError(f"Unexpected live change during {self.text}")
+            session.layer = layer
+            return
         previous = _find(session._expected.data, self.address)
         desired = _find(data, self.address)
         visibility_changed = (previous is None) != (desired is None)
-        if visibility_changed or (desired is not None and self.address.field != "suppressed"):
+        if previous and desired and self.address.placement_key == "after":
+            self._reorder(data, desired.parent)
+        elif visibility_changed or (desired is not None and self.address.field != "suppressed"):
             self._transition(previous, desired)
         session.layer = layer
-        session.diagnostics = diagnostics
+
+    def _reorder(self, data, parent):
+        # Rebinding a lost anchor moves all explicit successors with it. Move
+        # existing handles in place and verify that no payload changed.
+        session = self.session
+        expected = deepcopy(session._expected.data)
+        items = _siblings(expected, self.address, parent)
+        key = "type" if self.address.component else "uuid"
+        records = {record[key]: record for record in items}
+        original = list(records)
+        desired = [r[key] for r in _siblings(data, self.address, parent)]
+        if original == desired:
+            return
+        if set(desired) != records.keys():
+            raise ValueError(f"Unexpected sibling set during {self.text}")
+        items[:] = [records[item] for item in desired]
+
+        def place(order):
+            for index, item in enumerate(order):
+                if self.address.component:
+                    entity = session.scene.get_entity(self.address.entity)
+                    entity.set_component_index(_component_by_source_type(entity, item), index)
+                else:
+                    session.scene.get_entity(item).sibling_index = index
+
+        try:
+            place(desired)
+            if authoring_snapshot(session.scene) != expected:
+                raise ValueError(f"Unexpected scene change during {self.text}")
+            session._expected = ResolvedSceneDocument(expected, str(session.document.path))
+        except Exception:
+            log.exception(f"[SceneOverrides] Cannot apply {self.text}")
+            place(original)
+            raise
 
     def _transition(self, previous, desired):
         session = self.session
@@ -168,11 +218,14 @@ class StructureCommand(UndoCommand):
             raise
 
     def do(self):
-        if self.after is None:
-            if self.session.layer is not self.before:
-                raise ValueError(f"Document changed before {self.text}")
-            self.after = self._plan()
-        self._apply(self.after)
+        if self.after is not None:
+            self._apply(self.after)
+            return
+        if self.session.layer is not self.before:
+            raise ValueError(f"Document changed before {self.text}")
+        planned = self._plan()
+        self._apply(planned)
+        self.after = planned
 
     def undo(self):
         self._apply(self.before)
