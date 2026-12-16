@@ -15,6 +15,7 @@ from termin.gui_native import (
     FileDialogModel,
     MessageBoxKind,
     Rect,
+    SelectionMode,
     SrgbColor,
     Size,
     TextWrapMode,
@@ -175,13 +176,34 @@ class NativeDialogService(DialogService):
         confirm: str,
         on_result: Callable[[int | None], None],
     ) -> None:
+        self._show_list(
+            title, message, items, confirm, multiple=False,
+            on_result=lambda indices: on_result(indices[0] if indices else None),
+        )
+
+    def show_multi_choice(
+        self,
+        *,
+        title: str,
+        message: str,
+        items: list[str],
+        confirm: str,
+        on_result: Callable[[tuple[int, ...] | None], None],
+    ) -> None:
+        self._show_list(title, message, items, confirm, multiple=True, on_result=on_result)
+
+    def _show_list(
+        self, title: str, message: str, items: list[str], confirm: str, *,
+        multiple: bool, on_result: Callable[[tuple[int, ...] | None], None],
+    ) -> None:
         if not items:
             raise ValueError("native list choice requires at least one item")
         rows = tuple(items)
         row_height = 42.0 if any("\n" in row for row in rows) else EDITOR_UI_METRICS.compact_row
         dialog = self._document.create_dialog(title)
         content = self._document.create_vstack("native-list-choice-content")
-        content.preferred_size = Size(820.0, min(420.0, 210.0 + row_height * len(rows)))
+        extra_height = 260.0 if multiple else 210.0
+        content.preferred_size = Size(820.0, min(420.0, extra_height + row_height * len(rows)))
         content.max_size = content.preferred_size
         content.set_layout_spacing(EDITOR_UI_METRICS.dialog_spacing)
         label = self._document.create_label(message, "native-list-choice-message")
@@ -189,6 +211,25 @@ class NativeDialogService(DialogService):
         content.add_preferred_child(label.widget)
         listing = self._document.create_list_widget()
         listing.widget.stable_id = "editor.list-choice.items"
+        count = None
+        if multiple:
+            listing.selection_mode = SelectionMode.Multiple
+            tools = self._document.create_hstack("native-list-choice-tools")
+            tools.set_layout_spacing(EDITOR_UI_METRICS.spacing)
+            count = self._document.create_label("0 selected", "native-list-choice-count")
+            tools.add_stretch_child(count.widget)
+            all_button = self._document.create_button("Select All", "native-list-choice-all")
+            clear_button = self._document.create_button("Clear", "native-list-choice-clear")
+            tools.add_fixed_child(all_button.widget, 112.0)
+            tools.add_fixed_child(clear_button.widget, 84.0)
+            content.add_fixed_child(tools, EDITOR_UI_METRICS.field_row)
+
+            def select_all():
+                listing.select(len(rows) - 1)
+                listing.select(0, extend=True)
+
+            all_button.connect_clicked(select_all)
+            clear_button.connect_clicked(listing.clear_selection)
         entries = []
         for index, row in enumerate(rows):
             heading, _, detail = row.partition("\n")
@@ -205,12 +246,12 @@ class NativeDialogService(DialogService):
         dialog.actions = [DialogAction("confirm", confirm), DialogAction("cancel", "Cancel", is_cancel=True)]
         key = self._retain(dialog, on_result)
         weak_service = weakref.ref(self)
-        selected: int | None = None
+        selected: tuple[int, ...] = ()
 
         def finished(result) -> None:
             service = weak_service()
             if service is not None:
-                service._finish(key, selected if result.action_id == "confirm" else None)
+                service._finish(key, selected if result.action_id == "confirm" and selected else None)
 
         dialog.connect_finished(finished)
         if not dialog.show(self._viewport()):
@@ -222,9 +263,11 @@ class NativeDialogService(DialogService):
 
         def selected_row(indices: list[int]) -> None:
             nonlocal selected
-            selected = indices[0] if indices else None
-            confirm_button.enabled = selected is not None
-            preview.model.set_text(rows[selected] if selected is not None else "")
+            selected = tuple(indices)
+            confirm_button.enabled = bool(selected)
+            if count is not None:
+                count.text = f"{len(selected)} selected"
+            preview.model.set_text("\n\n".join(rows[index] for index in selected))
             service = weak_service()
             if service is not None:
                 service._request_render()

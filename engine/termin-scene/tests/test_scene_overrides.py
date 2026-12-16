@@ -200,3 +200,30 @@ def test_file_chain_to_native_scene(tmp_path):
                 assert lamp.serialize()["pose"]["position"] == [2, 0, 0]
         finally:
             scene.destroy()
+
+
+def test_selecting_edits_preserves_unselected_pins_and_overrides_on_transferred_objects():
+    lower = SceneOverrides("Base").set(POS, [3, 0, 0])
+    layer = SceneOverrides("City").set(POS, [3, 0, 0]).set(LIGHT, 2., kind="double", source_id="light")
+    layer = layer.set(FieldAddress("lamp", None, "parent"), None).set(FieldAddress.after("lamp"), "house")
+    layer = layer.set(FieldAddress.after("lamp", "LightComponent"), None, source_id="light")
+    layer = layer.add_component("house", {"type": "Switch", "source_id": "switch", "data": {"on": True}})
+    layer = layer.add_entity({"uuid": "deck", "children": [{"uuid": "rail"}]}, "house")
+    layer = layer.set(FieldAddress("deck", None, "suppressed"), True)
+    composite = layer * lower
+    edits = {edit.path: edit for edit in composite.local_edits()}
+    assert set(edits) == {
+        "entities/lamp/fields/transform.position", "entities/lamp/components/LightComponent/fields/intensity",
+        "entities/lamp/placement/parent", "entities/lamp/placement/after",
+        "entities/lamp/components/LightComponent/after", "entities/house/added_components/Switch",
+        "added_entities/deck", "added_entities/rail", "entities/deck/suppressed",
+    }
+    assert edits["added_entities/rail"].value["parent"] == "deck"
+    kept = composite.without_edits(edit for edit in edits.values() if edit.addition or edit.address.placement_key)
+    assert kept.contains(POS) and kept.contains(LIGHT)
+    assert kept.local["entities"]["deck"] == {"suppressed": True}
+    assert kept.local["entities"]["lamp"]["components"]["LightComponent"]["source_id"] == "light"
+    assert composite.local == layer.local
+    transferred = composite.without_edits(edits.values())
+    assert transferred.local == {}
+    assert transferred.apply(ResolvedSceneDocument(city(), "Generated")).origin(POS) == "Base"

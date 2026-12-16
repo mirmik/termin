@@ -653,6 +653,15 @@ class _ReviewDialogs:
         assert self.review is None
         self.review = options
 
+    def show_multi_choice(self, **options):
+        self.show_list_choice(**options)
+
+    def show_open_file(self, **options):
+        self.show_list_choice(**options)
+
+    def show_choice(self, title, message, choices, on_result, **options):
+        self.show_review(title=title, message=message, choices=choices, on_result=on_result, **options)
+
     def select(self, index):
         review, self.review = self.review, None
         review["on_result"](index)
@@ -851,3 +860,105 @@ def test_inherited_diagnostic_shows_read_only_details(review_scene, tmp_path):
     assert "City.scene" in dialogs.review["details"] and "read only" in dialogs.review["details"]
     dialogs.choose("Close")
     assert not controller.editing.dirty and not dialogs.errors
+
+
+@pytest.fixture
+def generator_review(review_scene, tmp_path):
+    from termin.scene.scene_overrides import FieldAddress
+
+    controller, dialogs, stack = review_scene
+    session = controller.editing
+    stack.push(session.edit_fields({
+        FieldAddress("", None, "time_scale"): 0.5,
+        FieldAddress("lamp", None, "name"): "Lantern",
+        FieldAddress("lamp", None, "transform.scale"): [2, 2, 2],
+    }, "Change lamp and speed"))
+    candidate = tmp_path / "Candidate.scene"
+    data = json.loads(session.ancestors[0].read_text(encoding="utf-8"))
+    data["scene"]["entities"][0].update(name="Lantern", scale=[2, 2, 2])
+    candidate.write_text(json.dumps(data), encoding="utf-8")
+    return controller, dialogs, stack, candidate
+
+
+def test_generator_review_cancel_and_apply_only_explicit_selection(generator_review):
+    controller, dialogs, stack, candidate = generator_review
+    session = controller.editing
+    layer = session.layer.local
+    files = {path: path.read_bytes() for path in (session.document.path, *session.ancestors, candidate)}
+
+    controller.show_transfer_to_generator()
+    speed, name, scale = dialogs.review["items"]
+    assert "time_scale" in speed and "Lantern" in name and "transform.scale" in scale
+    dialogs.select(None)
+    assert dialogs.review is None
+    controller.show_transfer_to_generator()
+    dialogs.select((1, 2))
+    assert dialogs.review["title"] == "Choose Generated Base"
+    dialogs.select(None)
+    assert dialogs.review is None
+    controller.show_transfer_to_generator()
+    dialogs.select((1, 2))
+    dialogs.select(str(candidate))
+    assert dialogs.review["choices"] == ["Apply", "Cancel"]
+    assert "City.scene" in dialogs.review["details"]
+    dialogs.choose("Cancel")
+    assert len(stack) == 1 and session.layer.local == layer
+
+    controller.show_transfer_to_generator()
+    dialogs.select((1, 2))
+    dialogs.select(str(candidate))
+    dialogs.choose("Apply")
+    assert len(stack) == 2 and session.layer.local == {"settings": {"time_scale": 0.5}}
+    stack.undo()
+    assert session.layer.local == layer
+    stack.redo()
+    assert session.layer.local == {"settings": {"time_scale": 0.5}}
+    assert all(path.read_bytes() == contents for path, contents in files.items())
+    assert not dialogs.errors
+
+
+def test_generator_review_differences_do_not_offer_apply(generator_review):
+    controller, dialogs, stack, candidate = generator_review
+    candidate.write_text(candidate.read_text(encoding="utf-8").replace("Lantern", "Other"), encoding="utf-8")
+    controller.show_transfer_to_generator()
+    dialogs.select((1, 2))
+    dialogs.select(str(candidate))
+    assert dialogs.review["choices"] == ["Close"] and "name" in dialogs.review["details"]
+    dialogs.choose("Close")
+    assert len(stack) == 1 and not dialogs.errors
+
+
+@pytest.mark.parametrize("stage", ["selection", "file", "apply", "new-session"])
+def test_generator_review_rejects_stale_dialog_callbacks(generator_review, stage):
+    controller, dialogs, stack, candidate = generator_review
+    controller.show_transfer_to_generator()
+    if stage != "selection":
+        dialogs.select((1, 2))
+    if stage in ("apply", "new-session"):
+        dialogs.select(str(candidate))
+    if stage == "new-session":
+        assert controller.refresh_base()
+    else:
+        stack.undo()
+    session = controller.editing
+    layer = session.layer
+    if stage == "selection":
+        dialogs.select((1, 2))
+    elif stage == "file":
+        dialogs.select(str(candidate))
+    else:
+        dialogs.choose("Apply")
+    assert "scene changed" in dialogs.errors[-1][1]
+    assert dialogs.review is None and session.layer is layer
+
+
+def test_generator_review_requires_local_changes_in_a_derived_scene(review_scene):
+    controller, dialogs, stack = review_scene
+    controller.show_transfer_to_generator()
+    assert "no local changes" in dialogs.review["message"]
+    dialogs.choose("Close")
+    assert controller.load_scene_from_file(str(controller.editing.ancestors[0]))
+    controller.show_transfer_to_generator()
+    assert "derived scene" in dialogs.review["message"]
+    dialogs.choose("Close")
+    assert not stack.done_commands and not dialogs.errors

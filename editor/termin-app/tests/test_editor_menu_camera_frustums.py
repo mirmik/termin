@@ -34,6 +34,7 @@ def _menu_config() -> EditorMenuSpecConfig:
                 create_derived_scene=_noop,
                 reload_base=_noop,
                 unapplied_overrides=_noop,
+                transfer_to_generator=_noop,
             ),
             edit=EditMenuActions(
                 undo=_noop,
@@ -116,3 +117,4 @@ def test_editor_file_menu_does_not_own_project_selection():
     assert "New Project..." not in labels
     assert "Open Project..." not in labels
     assert "Load Components..." not in labels
+    assert labels[labels.index("Unapplied Overrides...") + 1] == "Transfer to Generator..."

@@ -16,6 +16,9 @@ from termin.editor_core.scene_projection import (
     ProjectionReview, authoring_snapshot, review_projection, snapshot_difference,
 )
 from termin.editor_core.scene_structure_command import StructureCommand, suppression_action
+from termin.editor_core.scene_transfer import (
+    TransferCommand, TransferEntry, TransferGuard, TransferReview, compare_transfer, transfer_entries,
+)
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.inspect import InspectRegistry
@@ -39,6 +42,9 @@ class SceneEditingSession:
     ):
         self.document = documents[-1]
         self.ancestors = tuple(d.path for d in documents[:-1])
+        self.source_files = documents[:-1]
+        self.prefab_lookup = get_prefab_by_uuid
+        self.transfer_guard: TransferGuard | None = None
         self._kinds: dict[str, dict[str, str]] = {}
         if layer is not None:
             documents = (*documents[:-1], self.document.with_overrides(layer.local))
@@ -88,6 +94,14 @@ class SceneEditingSession:
     def edit_fields(self, changes: dict[FieldAddress, Any], text: str) -> UndoCommand:
         return _LayerEdit(self, changes, text)
 
+    def transfer_entries(self) -> tuple[TransferEntry, ...]:
+        return transfer_entries(self)
+
+    def compare_transfer(
+        self, project_root: Path, candidate_path: Path, selected: tuple[TransferEntry, ...],
+    ) -> TransferReview:
+        return compare_transfer(self, project_root, candidate_path, selected)
+
     def _rebind_field_action(
         self, sources: tuple[FieldAddress, ...], changes: dict[FieldAddress, Any],
     ) -> UndoCommand:
@@ -101,7 +115,7 @@ class SceneEditingSession:
     @staticmethod
     def changes_tree_label(command: UndoCommand) -> bool:
         # Hidden entity edits do not emit native scene structure events.
-        if isinstance(command, StructureCommand):
+        if isinstance(command, (StructureCommand, TransferCommand)):
             return True
         return isinstance(command, _LayerEdit) and any(
             not address.component and address.field in ("name", "visible", "enabled") for address in command.new
@@ -158,6 +172,9 @@ class SceneEditingSession:
         self.check_projection()
         staged = SceneEditingSession(updated)
         staged.document = self.document  # Keep the saved layer as the dirty baseline.
+        staged.source_files = self.source_files
+        staged.prefab_lookup = self.prefab_lookup
+        staged.transfer_guard = self.transfer_guard
         return staged
 
     @property
@@ -208,6 +225,8 @@ class SceneEditingSession:
             raise ValueError("Cannot overwrite a base scene")
         self.check_projection()
         self._project_layer(self.layer)
+        if self.transfer_guard is not None:
+            self.transfer_guard.verify(self)
         document = self.document.with_overrides(self.layer.local)
         if path != document.path:
             document = replace(document, path=path)
@@ -218,6 +237,7 @@ class SceneEditingSession:
             self._expected.data["uuid"] = document.uuid
             self._view = None
         self.document = document
+        self.transfer_guard = None
 
     def query(self, uid: str, component: str | None, field: str):
         address = FieldAddress(uid, component, field)
@@ -246,7 +266,7 @@ class SceneEditingSession:
     def wrap(self, command: UndoCommand) -> UndoCommand:
         from termin.editor_core.editor_commands import SceneFieldCommand, SceneStructureEdit
 
-        if isinstance(command, (StructureCommand, _LayerEdit)) and command.session is not self:
+        if isinstance(command, (StructureCommand, _LayerEdit, TransferCommand)) and command.session is not self:
             raise ValueError("Scene edit belongs to another document")
         if isinstance(command, SceneStructureEdit):
             if command.scene is None or not self.scene.equal(command.scene):

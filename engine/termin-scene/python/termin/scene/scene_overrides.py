@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass
 from math import isfinite
@@ -31,6 +31,23 @@ _SETTINGS = {"time_scale": 1.0, "fixed_timestep": 1 / 60}
 class _Layer:
     source: str
     overrides: dict
+
+
+@dataclass(frozen=True)
+class LocalEdit:
+    """One explicit field or one whole addition, including its placement."""
+
+    address: FieldAddress
+    value: Any
+    addition: bool = False
+
+    @property
+    def path(self) -> str:
+        if not self.addition:
+            return "/".join(self.address.keys())
+        if self.address.component:
+            return f"entities/{self.address.entity}/added_components/{self.address.component}"
+        return f"added_entities/{self.address.entity}"
 
 
 def _local_record(patch: dict, address: FieldAddress) -> dict | None:
@@ -170,6 +187,11 @@ class SceneOverrides:
                     raise ValueError(f"{address}: local entity requires parent")
                 del record[address.placement_key]
                 return self._replace_top(patch)
+        self._erase_field(patch, address)
+        return self._replace_top(patch)
+
+    @staticmethod
+    def _erase_field(patch: dict, address: FieldAddress) -> None:
         node = patch
         path = []
         keys = address.keys()
@@ -183,6 +205,51 @@ class SceneOverrides:
                 break
             del parent[key]
             node = parent
+
+    def local_edits(self) -> Iterator[LocalEdit]:
+        """Enumerate stored decisions, including pins equal to the inherited value."""
+        layer = self._layers[-1]
+        for address, _, _, value in _entries(layer):
+            yield LocalEdit(address, deepcopy(value))
+        for uid, record in layer.overrides.get("entities", {}).items():
+            for key, value in record.get("placement", {}).items():
+                yield LocalEdit(FieldAddress(uid, None, key), value)
+            for name, component in record.get("components", {}).items():
+                if "after" in component:
+                    yield LocalEdit(FieldAddress.after(uid, name), component["after"])
+            for item in record.get("added_components", []):
+                yield LocalEdit(FieldAddress(uid, item["type"], ""), deepcopy(item), addition=True)
+        for item in layer.overrides.get("added_entities", []):
+            yield LocalEdit(FieldAddress(item["entity"]["uuid"], None, ""), deepcopy(item), addition=True)
+
+    def without_edits(self, edits: Iterable[LocalEdit]) -> SceneOverrides:
+        """Transfer ownership without deleting independent edits on the same objects."""
+        patch = self.local
+        entities = set()
+        components: dict[str, set[str]] = {}
+        for edit in edits:
+            address = edit.address
+            if not edit.addition:
+                self._erase_field(patch, address)
+            elif address.component:
+                components.setdefault(address.entity, set()).add(address.component)
+            else:
+                entities.add(address.entity)
+        if entities:
+            items = patch["added_entities"]
+            items[:] = [item for item in items if item["entity"]["uuid"] not in entities]
+            if not items:
+                del patch["added_entities"]
+        for uid, names in components.items():
+            record = patch["entities"][uid]
+            items = record["added_components"]
+            items[:] = [item for item in items if item["type"] not in names]
+            if not items:
+                del record["added_components"]
+            if not record:
+                del patch["entities"][uid]
+        if not patch.get("entities"):
+            patch.pop("entities", None)
         return self._replace_top(patch)
 
     def _replace_top(self, patch: dict, *, source: str | None = None) -> SceneOverrides:
