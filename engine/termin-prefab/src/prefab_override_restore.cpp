@@ -8,7 +8,6 @@
 #include <set>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_context.h>
@@ -447,18 +446,16 @@ namespace termin::prefab {
         struct SourceIndex {
             std::unordered_map<std::string, const nos::trent*> entities;
             std::unordered_map<std::string, const nos::trent*> components;
-            std::unordered_map<std::string, std::string> entity_parents;
             std::unordered_map<std::string, std::string> component_owners;
         };
 
-        void index_source_entity(const nos::trent& entity, const std::string& parent_id, SourceIndex& index) {
+        void index_source_entity(const nos::trent& entity, SourceIndex& index) {
             if (!entity.is_dict())
                 return;
             const std::string entity_id = entity["uuid"].as_string_default("");
             if (entity_id.empty())
                 return;
             index.entities.emplace(entity_id, &entity);
-            index.entity_parents.emplace(entity_id, parent_id);
             if (entity.contains("components") && entity["components"].is_list()) {
                 for (const nos::trent& component : entity["components"].as_list()) {
                     if (!component.is_dict())
@@ -472,7 +469,7 @@ namespace termin::prefab {
             }
             if (entity.contains("children") && entity["children"].is_list()) {
                 for (const nos::trent& child : entity["children"].as_list()) {
-                    index_source_entity(child, entity_id, index);
+                    index_source_entity(child, index);
                 }
             }
         }
@@ -763,7 +760,7 @@ namespace termin::prefab {
         }
 
         SourceIndex index;
-        index_source_entity(source.source_hierarchy(), "", index);
+        index_source_entity(source.source_hierarchy(), index);
         const auto has_entity_mapping = [this](const std::string& source_id) {
             return std::find(_source_entity_ids.begin(), _source_entity_ids.end(), source_id) !=
                    _source_entity_ids.end();
@@ -772,36 +769,12 @@ namespace termin::prefab {
             return std::find(_source_component_ids.begin(), _source_component_ids.end(), source_id) !=
                    _source_component_ids.end();
         };
-        reconcile_structure(source, result);
-
-        std::unordered_set<std::string> suppressed_entities;
-        std::unordered_set<std::string> suppressed_components;
-        for (const PrefabStructuralOverride& item : _structural_overrides) {
-            if (item.kind == PrefabStructuralOverrideKind::SuppressEntity) {
-                suppressed_entities.insert(item.source_entity_id);
-            } else if (item.kind == PrefabStructuralOverrideKind::SuppressComponent) {
-                suppressed_components.insert(item.source_component_id);
-            }
-        }
-        bool suppression_changed = true;
-        while (suppression_changed) {
-            suppression_changed = false;
-            for (const auto& [entity_id, parent_id] : index.entity_parents) {
-                if (!parent_id.empty() && suppressed_entities.contains(parent_id) &&
-                    suppressed_entities.insert(entity_id).second) {
-                    suppression_changed = true;
-                }
-            }
-        }
-        for (const auto& [component_id, owner_id] : index.component_owners) {
-            if (suppressed_entities.contains(owner_id)) {
-                suppressed_components.insert(component_id);
-            }
-        }
+        Suppression exclusions;
+        reconcile_structure(source, result, exclusions);
         std::vector<PrefabPropertyOverride> overrides;
         for (const PrefabPropertyOverride& item : _property_overrides) {
-            if (suppressed_entities.contains(item.source_entity_id) ||
-                (!item.source_component_id.empty() && suppressed_components.contains(item.source_component_id))) {
+            if (exclusions.entities.contains(item.source_entity_id) ||
+                (!item.source_component_id.empty() && exclusions.components.contains(item.source_component_id))) {
                 ++result.dormant_override_count;
             } else {
                 overrides.push_back(item);

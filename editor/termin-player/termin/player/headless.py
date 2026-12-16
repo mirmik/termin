@@ -166,6 +166,12 @@ class HeadlessRuntime:
                 log.error("[HeadlessRuntime] RuntimeSession shutdown reported lifecycle failures")
             self._session_started = False
 
+        if self._bootstrap_started:
+            # Release cached meshes and pipelines while their native registries are still alive.
+            from termin.default_assets.resource_manager import DefaultResourceManager
+
+            DefaultResourceManager.shutdown_instance()
+
         if self._engine is not None:
             if not self._engine.shutdown():
                 log.error("[HeadlessRuntime] EngineCore shutdown reported lifecycle failures")

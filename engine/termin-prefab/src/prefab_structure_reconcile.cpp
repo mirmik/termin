@@ -265,7 +265,9 @@ namespace termin::prefab {
 
     } // namespace
 
-    void PrefabInstanceState::reconcile_structure(const PrefabDocument& source, PrefabReconcileResult& result) {
+    void PrefabInstanceState::reconcile_structure(const PrefabDocument& source,
+                                                  PrefabReconcileResult& result,
+                                                  Suppression& exclusions) {
         OrderedSourceIndex index;
         index_entity(source.source_hierarchy(), "", index);
         const std::string root_id = source.source_hierarchy()["uuid"].as_string_default("");
@@ -278,8 +280,7 @@ namespace termin::prefab {
             return;
         }
 
-        std::unordered_set<std::string> suppressed_entities;
-        std::unordered_set<std::string> suppressed_components;
+        auto& [suppressed_entities, suppressed_components] = exclusions;
         std::unordered_map<std::string, const PrefabStructuralOverride*> entity_placements;
         std::unordered_map<std::string, const PrefabStructuralOverride*> component_placements;
         for (const PrefabStructuralOverride& item : _structural_overrides) {
@@ -303,10 +304,25 @@ namespace termin::prefab {
                 result, Error::StructuralOverrideInvalid, root_id, "", "the prefab instance root cannot be suppressed");
             suppressed_entities.erase(root_id);
         }
+        // A member moved out of a source branch survives deletion of its old
+        // parent. Use the same effective hierarchy for suppression and cycles.
+        auto placement_parents = index.entity_parents;
+        for (const auto& [source_id, placement] : entity_placements) {
+            if (placement->parent.kind == PrefabStructureReferenceKind::Source) {
+                placement_parents[source_id] = placement->parent.source_id;
+            } else {
+                const std::string local_source =
+                    mapped_source_for_entity(_source_entity_ids, _runtime_entities, placement->parent.local_entity);
+                if (!local_source.empty())
+                    placement_parents[source_id] = local_source;
+                else
+                    placement_parents.erase(source_id);
+            }
+        }
         bool suppression_changed = true;
         while (suppression_changed) {
             suppression_changed = false;
-            for (const auto& [entity_id, parent_id] : index.entity_parents) {
+            for (const auto& [entity_id, parent_id] : placement_parents) {
                 if (!parent_id.empty() && suppressed_entities.contains(parent_id) &&
                     suppressed_entities.insert(entity_id).second) {
                     suppression_changed = true;
@@ -347,20 +363,6 @@ namespace termin::prefab {
         }
         std::sort(placed_component_ids.begin(), placed_component_ids.end());
 
-        std::unordered_map<std::string, std::string> placement_parents = index.entity_parents;
-        for (const std::string& source_id : placed_entity_ids) {
-            const PrefabStructuralOverride& placement = *entity_placements.at(source_id);
-            if (placement.parent.kind == PrefabStructureReferenceKind::Source) {
-                placement_parents[source_id] = placement.parent.source_id;
-            } else {
-                const std::string local_source =
-                    mapped_source_for_entity(_source_entity_ids, _runtime_entities, placement.parent.local_entity);
-                if (!local_source.empty())
-                    placement_parents[source_id] = local_source;
-                else
-                    placement_parents.erase(source_id);
-            }
-        }
         std::unordered_map<std::string, int> placement_colors;
         std::string placement_cycle_id;
         std::function<bool(const std::string&)> visit_parent = [&](const std::string& source_id) {
@@ -395,8 +397,11 @@ namespace termin::prefab {
                 return;
             }
         }
-        const auto anchor_cycle = [](const std::vector<std::string>& ids, const auto& placements) -> std::string {
+        // Resolve a chain of "before" constraints from the anchor backwards.
+        // Moving an anchor later would split the chain in source-ID order.
+        const auto order_placements = [](std::vector<std::string>& ids, const auto& placements) -> std::string {
             std::unordered_map<std::string, int> colors;
+            std::vector<std::string> ordered;
             std::string cycle;
             std::function<bool(const std::string&)> visit = [&](const std::string& source_id) {
                 const int color = colors[source_id];
@@ -413,19 +418,21 @@ namespace termin::prefab {
                     return false;
                 }
                 colors[source_id] = 2;
+                ordered.push_back(source_id);
                 return true;
             };
             for (const std::string& source_id : ids) {
                 if (!visit(source_id))
                     return cycle;
             }
+            ids = std::move(ordered);
             return {};
         };
-        if (const std::string cycle = anchor_cycle(placed_entity_ids, entity_placements); !cycle.empty()) {
+        if (const std::string cycle = order_placements(placed_entity_ids, entity_placements); !cycle.empty()) {
             add_failure(result, Error::OrderFailed, cycle, "", "entity placement anchors contain an ordering cycle");
             return;
         }
-        if (const std::string cycle = anchor_cycle(placed_component_ids, component_placements); !cycle.empty()) {
+        if (const std::string cycle = order_placements(placed_component_ids, component_placements); !cycle.empty()) {
             add_failure(result, Error::OrderFailed, "", cycle, "component placement anchors contain an ordering cycle");
             return;
         }

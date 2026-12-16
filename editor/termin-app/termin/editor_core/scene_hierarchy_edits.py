@@ -8,6 +8,7 @@ from termin.scene.scene_overrides import FieldAddress, TRANSFORM_DEFAULTS
 
 from .editor_commands import TransformEditCommand
 from .scene_document_view import DocumentEntity
+from .scene_prefab_edits import capture_local_properties, capture_local_structure
 from .scene_structure_command import StructureCommand, suppression_action
 
 
@@ -102,7 +103,9 @@ def move_entity_action(session, uid: str, parent: str | None, index: int | None)
             changes = TransformEditCommand.pose_edits(uid, DocumentEntity(session, uid).pose(), pose)
             for address, value in changes.items():
                 layer = layer.set(address, value)
-        return _insert(view, layer, view.siblings(parent), uid, index)
+            layer, _ = capture_local_properties(session, layer, changes)
+        layer = _insert(view, layer, view.siblings(parent), uid, index)
+        return capture_local_structure(session, layer, moved=FieldAddress.after(uid))
 
     name = session.view.document.entities.get(uid, {}).get("name") or uid
     address = FieldAddress.after(uid) if session.view.parents.get(uid) == parent else FieldAddress(uid, None, "parent")
@@ -119,7 +122,7 @@ def reset_placement_action(session, uid: str):
             layer = layer.reset(parent)
             for field in TRANSFORM_DEFAULTS:
                 layer = layer.reset(FieldAddress(uid, None, field))
-        return layer
+        return capture_local_structure(session, layer)
 
     return StructureCommand(session, parent if reset_parent else FieldAddress.after(uid), "Reset placement", plan)
 
@@ -129,7 +132,8 @@ def move_component_action(session, uid: str, component: str, index: int):
         view = session.view
         if (uid, component) not in view.document.components or not view.suppression(uid, component).editable:
             raise ValueError(f"Missing or replaced component {uid} / {component}")
-        return _insert(view, view.layer, _component_names(view, uid), component, index, owner=uid)
+        layer = _insert(view, view.layer, _component_names(view, uid), component, index, owner=uid)
+        return capture_local_structure(session, layer, moved=FieldAddress.after(uid, component))
 
     return StructureCommand(session, FieldAddress.after(uid, component), f"Move {component}", plan)
 
@@ -143,11 +147,18 @@ def delete_action(session, uid: str, component: str | None):
         if component is not None:
             names = _component_names(view, uid)
             layer = _relink(view, view.layer, names, [name for name in names if name != component], owner=uid)
-            return layer.remove_component(uid, component, view.document.components[uid, component]["source_id"])
+            sid = view.document.components[uid, component]["source_id"]
+            return capture_local_structure(
+                session, layer.remove_component(uid, component, sid), removed_component=(uid, sid),
+            )
         local, inherited = view.branch_ownership(uid)
         removed = set(local)
-        view.document.check_removal(removed, session._kind)
-        return _detach(view, removed).remove_entities(removed, suppress=tuple(inherited))
+        layer = _detach(view, removed).remove_entities(removed, suppress=tuple(inherited))
+        layer = capture_local_structure(session, layer, removed=removed)
+        # Only the owning instance's bindings have been retired. Check every
+        # surviving reference, including those in suppressed objects.
+        session._resolve(layer).check_removal(removed, session._kind)
+        return layer
 
     name = component or session.view.document.entities[uid].get("name") or uid
     return StructureCommand(session, FieldAddress(uid, component, "suppressed"), f"Delete local {name}", plan)

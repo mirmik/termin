@@ -5,9 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from termin.animation_components import AnimationPlayer
 from termin.bootstrap import bootstrap_player, shutdown_player
-from termin.editor_core.editor_commands import AddEntityCommand
+from termin.editor_core.editor_commands import AddComponentCommand, AddEntityCommand
 from termin.editor_core.scene_hierarchy_model import SceneHierarchyController
+from termin.editor_core.undo_stack import UndoStack
 from termin.engine import SceneManager
 from termin.prefab import (
     PrefabAsset, PrefabInstanceState, PrefabOverrideValue,
@@ -57,9 +59,11 @@ def houses(tmp_path, monkeypatch):
         root = source.create_entity("House")
         lamp = root.create_child("Lamp")
         lamp.add_component_by_name("LightComponent")
+        lamp.add_component_by_name("CameraComponent")
         _light(source, lamp.uuid).set_field_checked("intensity", 10.)
         door = root.create_child("Door")
         window = root.create_child("Window")
+        pane = window.create_child("Pane")
         path = tmp_path / "House.prefab"
         assert PrefabAsset.from_entity(root).save_to_file(path)
         asset = PrefabAsset.from_file(path)
@@ -82,7 +86,7 @@ def houses(tmp_path, monkeypatch):
         patch = SceneOverrides(str(night.path)).set(address, 40., source_id=sid, kind="double")
         write_scene_document(night.with_overrides(patch.local))
 
-        def update(value, *, notify=False, add_child=False):
+        def update(value, *, notify=False, add_child=False, swap=False):
             data = json.loads(path.read_text())
             children = data["root"]["children"]
             child = next(item for item in children if item["uuid"] == lamp.uuid)
@@ -90,6 +94,8 @@ def houses(tmp_path, monkeypatch):
             if add_child:
                 template = next(n for n in children if n["uuid"] == door.uuid)
                 children.append({**template, "name": "Balcony", "uuid": "balcony"})
+            if swap:
+                children[0], children[1] = children[1], children[0]
             path.write_text(json.dumps(data))
             if notify:
                 result = create_import_plugin().preload(str(path))
@@ -102,6 +108,7 @@ def houses(tmp_path, monkeypatch):
             address=address, first=first.entity.uuid, second=second.entity.uuid, a=a, b=b, door=door_id,
             window=first.entity_for_source(window.uuid).uuid, other=second.entity_for_source(window.uuid).uuid,
             base=base, city=city.path, night=night.path, plain=plain, lamp=lamp.uuid, sid=sid,
+            window_source=window.uuid, door_source=door.uuid, pane_source=pane.uuid,
         )
     finally:
         subscription.close()
@@ -109,6 +116,239 @@ def houses(tmp_path, monkeypatch):
             manager.close_scene(entry.key)
         source.destroy()
         plain.destroy()
+
+
+@pytest.fixture
+def local_houses(houses):
+    h = houses
+    c = h.controller
+    assert c.load_scene_from_file(str(h.city))
+    session = c.editing
+    roots = []
+    for _ in range(2):
+        root = h.asset.instantiate(scene=session.scene)
+        session.wrap(AddEntityCommand(session.scene, root)).do()
+        roots.append(root.uuid)
+    first, second = [session.scene.get_entity(uid).get_component(PrefabInstanceState) for uid in roots]
+    h.local = roots
+    h.light_id = first.entity_for_source(h.lamp).uuid
+    h.window_id = first.entity_for_source(h.window_source).uuid
+    h.door_id = first.entity_for_source(h.door_source).uuid
+    session.edit_fields({FieldAddress(h.light_id, None, "transform.position"): [3., 0., 0.]}, "Lamp").do()
+    return h, session, UndoStack(), first, second
+
+
+def test_local_structure_survives_undo_reload_and_reopening_both_layers(local_houses):
+    h, session, stack, first, second = local_houses
+    c = h.controller
+    initial = session.layer.local
+    original = first.serialize_data()
+    other = second.serialize_data()
+    stack.push(session.move_entity_action(h.window_id, h.light_id))
+    assert first.structural_override_count == 1
+    assert first.get_property_override(h.window_source, "", "transform.position").to_python() == [-3., 0., 0.]
+    stack.push(session.delete_action(h.door_id))
+    stack.push(session.delete_action(h.light_id, "LightComponent"))
+    assert first.mapping_valid and first.structural_override_count == 3
+    assert not first.entity_for_source(h.door_source).valid()
+    assert not first.component_owner_for_source(h.sid).valid()
+    assert second.serialize_data() == other
+    edited = session.layer.local
+    for _ in range(3):
+        stack.undo()
+        session.check_projection()
+    assert session.layer.local == initial and first.serialize_data() == original
+    for _ in range(3):
+        stack.redo()
+        session.check_projection()
+    assert session.layer.local == edited and second.serialize_data() == other
+    assert c.save_scene_to_file(str(h.city))
+    saved = h.city.read_bytes()
+    h.update(12., add_child=True)
+    h.asset.apply_to_scenes([session.scene])
+    assert c.editing is not session, h.calls[-3:]
+
+    def check():
+        s = c.editing
+        one, two = [s.scene.get_entity(uid).get_component(PrefabInstanceState) for uid in h.local]
+        assert one.mapping_valid and two.mapping_valid
+        assert one.entity_for_source("balcony").valid() and two.entity_for_source("balcony").valid()
+        window = one.entity_for_source(h.window_source)
+        assert window.uuid == h.window_id and window.parent.uuid == h.light_id
+        assert window.transform.global_position.x == pytest.approx(0.)
+        assert s.scene.get_entity(h.door_id) is None
+        assert not one.entity_for_source(h.door_source).valid()
+        assert _light(s.scene, h.light_id) is None
+        assert two.entity_for_source(h.window_source).parent.uuid == h.local[1]
+        assert two.entity_for_source(h.door_source).valid()
+        assert _intensity(s.scene, two.entity_for_source(h.lamp).uuid) == 12.
+        assert not s.diagnostics
+        s.check_projection()
+
+    check()
+    for path in (h.city, h.night):
+        assert c.load_scene_from_file(str(path)), h.calls[-3:]
+        check()
+    assert h.city.read_bytes() == saved
+
+
+def test_local_structure_cannot_leave_its_instance(local_houses):
+    h, s, stack, first, second = local_houses
+    layer = s.layer
+    for parent in (None, h.second, h.local[1], second.entity_for_source(h.door_source).uuid):
+        with pytest.raises(ValueError, match="outside the instance"):
+            stack.push(s.move_entity_action(h.window_id, parent))
+        assert s.layer is layer and not stack.can_undo
+        assert first.structural_override_count == 0
+        s.check_projection()
+    pane = first.entity_for_source(h.pane_source).uuid
+    stack.push(s.suppression_action(h.window_id, None, True))
+    hidden = s.layer
+    with pytest.raises(ValueError, match="cycle"):
+        stack.push(s.move_entity_action(h.window_id, pane))
+    assert s.layer is hidden and len(stack) == 1
+    assert first.mapping_valid and not first.structural_override_count
+    s.check_projection()
+
+
+def test_local_member_moved_out_of_a_removed_branch_survives_refresh(local_houses):
+    h, s, stack, first, _ = local_houses
+    pane = first.entity_for_source(h.pane_source).uuid
+    stack.push(s.move_entity_action(pane, h.light_id))
+    stack.push(s.delete_action(h.window_id))
+    assert h.controller.save_scene_to_file(str(h.city))
+    h.update(12.)
+    assert h.controller.load_scene_from_file(str(h.night)), h.calls[-3:]
+    current = h.controller.editing
+    assert current.scene.get_entity(h.window_id) is None
+    child = current.scene.get_entity(pane)
+    assert child.parent.uuid == h.light_id
+    assert child.transform.global_position.x == pytest.approx(0.)
+    current.check_projection()
+
+
+def test_delete_local_member_repairs_prefab_order_and_drops_placement(local_houses):
+    h, s, stack, first, second = local_houses
+    stack.push(s.move_entity_action(h.window_id, h.local[0], 1))
+    placement, = first.serialize_data()["structural_overrides"]
+    assert placement["before"] == {"kind": "source", "source_id": h.door_source}
+    stack.push(s.delete_action(h.door_id))
+    items = first.serialize_data()["structural_overrides"]
+    assert items[1]["before"] == {"kind": "end"}
+    stack.push(s.delete_action(h.window_id))
+    items = first.serialize_data()["structural_overrides"]
+    assert {item["source_entity_id"] for item in items} == {h.door_source, h.window_source, h.pane_source}
+    assert all(item["kind"] == "suppress_entity" for item in items)
+    assert second.structural_override_count == 0
+    stack.undo()
+    stack.undo()
+    assert first.serialize_data()["structural_overrides"] == [placement]
+    stack.push(s.delete_action(h.local[0]))
+    assert s.scene.get_entity(h.local[0]) is None
+    stack.undo()
+    assert s.scene.get_entity(h.local[0]).get_component(PrefabInstanceState).mapping_valid
+    s.check_projection()
+
+
+def test_prefab_anchor_wins_over_the_old_snapshot_predecessor(local_houses):
+    h, s, stack, _, _ = local_houses
+    stack.push(s.move_entity_action(h.window_id, h.local[0], 1))
+    assert s.view.siblings(h.local[0]) == [h.light_id, h.window_id, h.door_id]
+    assert h.controller.save_scene_to_file(str(h.city))
+    h.update(11., swap=True)
+    assert h.controller.load_scene_from_file(str(h.night))
+    refreshed = h.controller.editing
+    assert refreshed.view.siblings(h.local[0]) == [h.window_id, h.door_id, h.light_id]
+    assert not refreshed.diagnostics
+    refreshed.check_projection()
+
+
+def test_local_component_order_tracks_source_and_local_anchors(local_houses):
+    h, s, stack, first, second = local_houses
+    lamp = s.scene.get_entity(h.light_id)
+    camera = lamp.get_tc_component("CameraComponent")
+    camera_id = camera.source_id
+    stack.push(s.move_component_action(h.light_id, "CameraComponent", 0))
+    rule, = first.serialize_data()["structural_overrides"]
+    assert rule["kind"] == "place_component" and rule["source_component_id"] == camera_id
+    assert rule["before"] == {"kind": "source", "source_id": h.sid}
+    stack.push(s.delete_action(h.light_id, "LightComponent"))
+    assert first.serialize_data()["structural_overrides"][1]["before"] == {"kind": "end"}
+    stack.undo()
+    stack.push(s.delete_action(h.light_id, "CameraComponent"))
+    removed, = first.serialize_data()["structural_overrides"]
+    assert removed["kind"] == "suppress_component" and removed["source_component_id"] == camera_id
+    stack.undo()
+    assert first.serialize_data()["structural_overrides"] == [rule]
+    assert second.structural_override_count == 0
+    stack.push(s.wrap(AddComponentCommand(lamp, "MeshComponent")))
+    stack.push(s.move_component_action(h.light_id, "CameraComponent", 1))
+    anchor = first.serialize_data()["structural_overrides"][0]["before"]
+    assert anchor == {"kind": "local", "entity": {"uuid": h.light_id},
+                      "component_source_id": lamp.get_tc_component("MeshComponent").source_id}
+    stack.push(s.delete_action(h.light_id, "MeshComponent"))
+    assert first.serialize_data()["structural_overrides"][0]["before"] == {"kind": "end"}
+    for _ in range(3):
+        stack.undo()
+    assert first.serialize_data()["structural_overrides"] == [rule]
+    s.check_projection()
+    assert h.controller.save_scene_to_file(str(h.city))
+    h.update(11.)
+    assert h.controller.load_scene_from_file(str(h.night))
+    scene = h.controller.editing.scene
+    a, b = [scene.get_entity(uid).get_component(PrefabInstanceState).entity_for_source(h.lamp) for uid in h.local]
+    assert [c.source_id for c in a.tc_components] == [camera_id, h.sid]
+    assert [c.source_id for c in b.tc_components] == [h.sid, camera_id]
+
+
+def test_local_delete_keeps_external_reference_checks_even_for_hidden_targets(local_houses):
+    h, s, stack, first, _ = local_houses
+    external = s.scene.create_entity("External")
+    external.add_component_by_name("AnimationPlayer")
+    external.get_component(AnimationPlayer).node_targets = [s.scene.get_entity(h.door_id)]
+    stack.push(s.wrap(AddEntityCommand(s.scene, external)))
+    for hidden in (False, True):
+        if hidden:
+            stack.push(s.suppression_action(external.uuid, None, True))
+            stack.push(s.suppression_action(h.door_id, None, True))
+        layer = s.layer
+        with pytest.raises(ValueError, match="AnimationPlayer / node_targets: cannot delete referenced entity"):
+            stack.push(s.delete_action(h.door_id))
+        assert s.layer is layer and not first.structural_override_count
+        s.check_projection()
+
+
+def test_hidden_local_member_edits_are_projected_on_the_visible_root(local_houses):
+    h, s, stack, first, _ = local_houses
+    stack.push(s.suppression_action(h.window_id, None, True))
+    stack.push(s.move_entity_action(h.window_id, h.light_id))
+    assert first.structural_override_count == 1
+    assert first.get_property_override(h.window_source, "", "transform.position").to_python() == [-3., 0., 0.]
+    stack.push(s.delete_action(h.window_id))
+    rules = first.serialize_data()["structural_overrides"]
+    assert {rule["source_entity_id"] for rule in rules} == {h.window_source, h.pane_source}
+    assert all(rule["kind"] == "suppress_entity" for rule in rules)
+    stack.undo()
+    stack.push(s.suppression_action(h.window_id, None, None))
+    assert first.entity_for_source(h.window_source).parent.uuid == h.light_id
+    s.check_projection()
+
+
+def test_hidden_local_placement_anchor_retains_its_binding_on_restore(local_houses):
+    h, s, stack, first, _ = local_houses
+    local = first.entity.create_child("Local")
+    uid = local.uuid
+    stack.push(s.wrap(AddEntityCommand(s.scene, local)))
+    stack.push(s.move_entity_action(h.window_id, h.local[0], 2))
+    rule, = first.serialize_data()["structural_overrides"]
+    assert rule["before"] == {"kind": "local", "entity": {"uuid": uid}}
+    stack.push(s.suppression_action(uid, None, True))
+    assert first.mapping_valid
+    stack.undo()
+    assert first.mapping_valid and first.serialize_data()["structural_overrides"] == [rule]
+    stack.push(s.delete_action(uid))
+    assert first.serialize_data()["structural_overrides"][0]["before"] == {"kind": "end"}
+    s.check_projection()
 
 
 @pytest.mark.parametrize("route", ["open", "explicit", "notification"])

@@ -46,6 +46,110 @@ def _bake(scene, *args, code=0):
     return json.loads(_run(scene.parents[1], "bake-lighting", "Scenes/Probe.scene", *args, code=code))
 
 
+@pytest.fixture
+def layered_scene(scene):
+    base = scene.rename(scene.with_name("Base.scene"))
+    middle = scene.with_name("Yard.scene")
+    graph = json.loads(base.read_bytes())["scene"]
+    canopy = next(item for item in graph["entities"] if item["name"] == "Canopy")
+    roof = canopy["children"][0]
+
+    def layer(path, uid, parent, parent_uid, edits):
+        path.write_text(json.dumps({
+            "version": "1.0", "derived_scene": {
+                "uuid": uid, "base": {"path": f"Scenes/{parent.name}", "uuid": parent_uid},
+                "overrides": {"entities": edits},
+            },
+        }), encoding="utf-8")
+
+    layer(middle, "yard", base, graph["uuid"], {canopy["uuid"]: {"suppressed": True}})
+    # Rescue only the roof from the suppressed canopy; all four piers stay hidden.
+    layer(scene, "probe", middle, "yard", {roof["uuid"]: {
+        "placement": {"parent": None}, "fields": {"transform.position": [3, 0, 2.6]},
+    }})
+    return base, middle, scene
+
+
+def test_derived_bake_matches_flat_scene_and_tracks_inherited_geometry(layered_scene):
+    base, middle, scene = layered_scene
+    inputs = {path: path.read_bytes() for path in layered_scene}
+    graph = json.loads(inputs[base])["scene"]
+    artifact = scene.with_suffix(".scene.lighting")
+    report = _bake(scene)
+    assert report["scene_uuid"] == "probe" and report["artifact"] == str(artifact)
+    assert report["chain"] == [
+        {"file": str(base), "uuid": graph["uuid"]}, {"file": str(middle), "uuid": "yard"},
+        {"file": str(scene), "uuid": "probe"},
+    ]
+    assert report["static_meshes"] == 2 and report["triangles"] == 24
+    assert _bake(scene, "--check")["status"] == "current"
+    assert {path: path.read_bytes() for path in layered_scene} == inputs
+    assert list(scene.parent.glob("*.lighting")) == [artifact]
+    saved = artifact.read_bytes()
+
+    changed = json.loads(inputs[base])
+    hidden = next(item for item in changed["scene"]["entities"] if item["name"] == "Canopy")
+    hidden["pose"]["position"][0] += 1
+    base.write_text(json.dumps(changed), encoding="utf-8")
+    assert _bake(scene, "--check")["status"] == "current"
+    floor = next(item for item in changed["scene"]["entities"] if item["name"] == "Floor")
+    floor["scale"][0] += 1
+    base.write_text(json.dumps(changed), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert stale["status"] == "stale"
+    assert stale["changed_entities"] == [{"name": "Floor", "uuid": floor["uuid"], "change": "modified"}]
+    assert artifact.read_bytes() == saved and scene.read_bytes() == inputs[scene]
+
+    changed["scene"]["uuid"] = "unrelated"
+    base.write_text(json.dumps(changed), encoding="utf-8")
+    error = _bake(scene, "--force", code=2)
+    assert "base UUID mismatch" in error["diagnostics"][0]["message"]
+    assert artifact.read_bytes() == saved
+
+    # Build the same full graph independently and compare the entire serialized sidecar.
+    graph["uuid"] = "probe"
+    canopy = next(item for item in graph["entities"] if item["name"] == "Canopy")
+    graph["entities"].remove(canopy)
+    roof = canopy["children"][0]
+    roof["pose"]["position"] = [3, 0, 2.6]
+    graph["entities"].append(roof)
+    scene.write_text(json.dumps({"scene": graph}), encoding="utf-8")
+    assert _bake(scene, "--force")["status"] == "baked"
+    assert artifact.read_bytes() == saved
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["base", "intermediate", "top"])
+def test_source_change_during_trace_preserves_previous_lighting(layered_scene, index, monkeypatch):
+    from termin.player import bake_lighting as baker
+
+    scene = layered_scene[-1]
+    changed = layered_scene[index]
+    artifact = baker.lighting_path(scene)
+    assert baker.bake_lighting(scene)["status"] == "baked"
+    before = artifact.read_bytes(), artifact.stat().st_mtime_ns
+    trace = baker.trace_lighting
+
+    def mutate_source(*args):
+        result = trace(*args)
+        if index == 0:
+            data = json.loads(changed.read_bytes())
+            data["scene"]["entities"][0]["pose"]["position"][0] += 1
+            changed.write_text(json.dumps(data), encoding="utf-8")
+        elif index == 1:
+            changed.unlink()
+        else:
+            changed.write_bytes(changed.read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(baker, "trace_lighting", mutate_source)
+    result = baker.bake_lighting(scene, spacing=2)
+    assert not result["ok"] and result["status"] == "error"
+    issue, = result["diagnostics"]
+    assert issue["code"] == "scene_changed" and str(changed) in issue["message"]
+    assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == before
+    assert not list(scene.parent.glob(".lighting-*"))
+
+
 def test_bake_is_reproducible_and_tracks_only_static_inputs(scene):
     artifact = scene.with_suffix(".scene.lighting")
     before = scene.read_bytes()

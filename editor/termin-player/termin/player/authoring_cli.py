@@ -1,5 +1,6 @@
 """Project selection and machine-readable output for standalone SDK commands."""
 
+from collections.abc import Callable
 import os
 import sys
 from pathlib import Path
@@ -27,16 +28,18 @@ def resolve_authoring_project(project: Path | None, source: Path | None = None) 
     raise ValueError(f"could not find a .terminproj file from {directories[0]}; pass --project")
 
 
-def read_scene_sources(path: Path, project_root: Path | None = None) -> tuple[SceneDocument, ...]:
+def read_scene_sources(
+    path: Path, project_root: Path | None = None, *, read_bytes: Callable[[Path], bytes] = Path.read_bytes,
+) -> tuple[SceneDocument, ...]:
     """Only derived documents need a project boundary. Keep external trial scenes readable."""
     if path.suffix.lower() != ".scene":
         raise ValueError(f"{path}: expected a .scene file")
-    document = read_scene_document(path)
+    document = read_scene_document(path, read_bytes=read_bytes)
     if document.scene is not None:
         return (document,)
     if project_root is None:
         project_root = resolve_authoring_project(None, document.path).parent
-    return read_scene_chain(project_root, document)
+    return read_scene_chain(project_root, document, read_bytes=read_bytes)
 
 
 def reserve_json_output() -> TextIO:

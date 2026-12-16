@@ -41,22 +41,39 @@ def _update_additions(document: SceneDocument, trees: dict[str, dict], states: d
     replacements = {}
     for uid, tree in trees.items():
         mapped.update(_mapped_ids(states[uid]))
-        updated = _mapped_ids(prefab_states({"entities": [tree]})[uid])
+        state = prefab_states({"entities": [tree]})[uid]
+        updated = _mapped_ids(state)
+        rules = state.get("structural_overrides", [])
+        placed = {rule["source_entity_id"] for rule in rules if rule["kind"] == "place_entity"}
+        placed_nodes = {
+            runtime_uuid(owner) for sid, owner in zip(state["source_entity_ids"], state["runtime_entities"], strict=True)
+            if sid in placed
+        }
+        placed_components = {rule["source_component_id"] for rule in rules if rule["kind"] == "place_component"}
+        last_child = {}
         records = []
         for record in flatten_addition(tree, original[uid]["parent"]):
             node = record["entity"]
             key = node["uuid"]
+            parent = record["parent"]
+            predecessor = last_child.get(parent)
+            last_child[parent] = key
             if key not in updated:
                 continue
             previous = original.get(key, {})
+            # Native placements name the next sibling. The saved snapshot
+            # names its predecessor, which can change on a new source revision.
             if "after" in previous:
-                record["after"] = previous["after"]
+                record["after"] = predecessor if key in placed_nodes else previous["after"]
             order = {
                 c["source_id"]: c["after"] for c in previous.get("entity", {}).get("components", []) if "after" in c
             }
+            predecessor = None
             for component in node.get("components", []):
-                if component["source_id"] in order:
-                    component["after"] = order[component["source_id"]]
+                sid = component["source_id"]
+                if sid in order:
+                    component["after"] = predecessor if sid in placed_components else order[sid]
+                predecessor = sid
             records.append(record)
         replacements[uid] = records
 

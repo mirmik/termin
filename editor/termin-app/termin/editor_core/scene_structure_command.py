@@ -114,8 +114,11 @@ def _siblings(data, address, parent):
     return _find(data, FieldAddress(parent, None, "")).record["children"]
 
 
-def _plan_mappings(expected: dict, projected: dict) -> list[tuple[str, dict, dict]]:
-    """Patch the guard only for bindings on roots that survive this transition."""
+_PREFAB_FIELDS = (*[key for pair in MAPPING_PAIRS for key in pair], "property_overrides", "structural_overrides")
+
+
+def _plan_prefabs(expected: dict, projected: dict) -> list[tuple[str, dict, dict]]:
+    """Patch the guard only for planned metadata on surviving instance roots."""
     roots = prefab_states(expected)
     changes = []
     for uid, target in prefab_states(projected).items():
@@ -123,7 +126,7 @@ def _plan_mappings(expected: dict, projected: dict) -> list[tuple[str, dict, dic
             continue
         state = roots[uid]
         fields = {
-            key: target[key] for pair in MAPPING_PAIRS for key in pair
+            key: target[key] for key in _PREFAB_FIELDS
             if key in target and target[key] != state.get(key)
         }
         if fields:
@@ -132,14 +135,13 @@ def _plan_mappings(expected: dict, projected: dict) -> list[tuple[str, dict, dic
     return changes
 
 
-def _write_mappings(scene, changes, *, undo=False):
+def _write_prefabs(scene, changes, *, undo=False):
     for uid, before, after in changes:
         root = scene.get_entity(uid)
         ref = root.get_tc_component(PREFAB_STATE) if root is not None else None
         if ref is None:
             raise ValueError(f"Missing prefab state on {uid}")
-        # Deserialization also reads the override lists. Preserve their current
-        # values so the guard can detect any unrelated edits during the command.
+        # Preserve unedited fields so the guard detects unrelated changes.
         data = ref.serialize_data()
         data.update(before if undo else after)
         ref.deserialize_data(data, scene)
@@ -169,10 +171,9 @@ class StructureCommand(UndoCommand):
             return
         previous = _find(session._expected.data, self.address)
         desired = _find(data, self.address)
-        visibility_changed = (previous is None) != (desired is None)
         if previous and desired and self.address.placement_key == "after":
             self._reorder(data, desired.parent)
-        elif visibility_changed or (desired is not None and self.address.field != "suppressed"):
+        else:
             self._transition(previous, desired, data)
         session.layer = layer
 
@@ -186,11 +187,10 @@ class StructureCommand(UndoCommand):
         records = {record[key]: record for record in items}
         original = list(records)
         desired = [r[key] for r in _siblings(data, self.address, parent)]
-        if original == desired:
-            return
         if set(desired) != records.keys():
             raise ValueError(f"Unexpected sibling set during {self.text}")
         items[:] = [records[item] for item in desired]
+        changes = _plan_prefabs(expected, data)
 
         def place(order):
             for index, item in enumerate(order):
@@ -201,28 +201,32 @@ class StructureCommand(UndoCommand):
                     session.scene.get_entity(item).sibling_index = index
 
         try:
-            place(desired)
+            if original != desired:
+                place(desired)
+            _write_prefabs(session.scene, changes)
             if authoring_snapshot(session.scene) != expected:
                 raise ValueError(f"Unexpected scene change during {self.text}")
             session._expected = ResolvedSceneDocument(expected, str(session.document.path))
         except Exception:
             log.exception(f"[SceneOverrides] Cannot apply {self.text}")
-            place(original)
+            if original != desired:
+                place(original)
+            _write_prefabs(session.scene, changes, undo=True)
             raise
 
     def _transition(self, previous, desired, data):
         session = self.session
         expected = deepcopy(session._expected.data)
         _find(expected, self.address, remove=True)
-        mappings = _plan_mappings(expected, data) if previous is None or desired is None else []
+        changes = _plan_prefabs(expected, data)
         try:
-            if desired is None:
+            if previous is not None and desired is None:
                 _remove(session.scene, self.address)
-            elif previous is None:
+            elif previous is None and desired is not None:
                 _restore(session.scene, self.address, desired)
-            else:
+            elif desired is not None and self.address.field != "suppressed":
                 _move(session.scene, self.address, desired)
-            _write_mappings(session.scene, mappings)
+            _write_prefabs(session.scene, changes)
             observed = authoring_snapshot(session.scene)
             # Native restores expand defaults. Only the addressed branch may differ.
             remainder = deepcopy(observed)
@@ -243,13 +247,13 @@ class StructureCommand(UndoCommand):
             session._expected = ResolvedSceneDocument(observed, str(session.document.path))
         except Exception:
             log.exception(f"[SceneOverrides] Cannot apply {self.text}")
-            if previous is None:
+            if previous is None and desired is not None:
                 _remove(session.scene, self.address)
-            elif _find(authoring_snapshot(session.scene), self.address) is None:
+            elif previous is not None and _find(authoring_snapshot(session.scene), self.address) is None:
                 _restore(session.scene, self.address, previous)
-            else:
+            elif previous is not None and self.address.field != "suppressed":
                 _move(session.scene, self.address, previous)
-            _write_mappings(session.scene, mappings, undo=True)
+            _write_prefabs(session.scene, changes, undo=True)
             raise
 
     def do(self):

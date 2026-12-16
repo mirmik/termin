@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -219,7 +220,11 @@ namespace termin::prefab {
 
     private:
         bool validate_mapping(bool require_live_references, std::string& message) const;
-        void reconcile_structure(const PrefabDocument& source, PrefabReconcileResult& result);
+        struct Suppression {
+            std::unordered_set<std::string> entities;
+            std::unordered_set<std::string> components;
+        };
+        void reconcile_structure(const PrefabDocument& source, PrefabReconcileResult& result, Suppression& exclusions);
 
         std::string _prefab_asset_uuid;
         std::string _source_revision;

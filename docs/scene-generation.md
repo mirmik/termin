@@ -324,6 +324,72 @@ termin preview Scenes/Winter.scene --view top -o /tmp/winter.png
 учитывает сохранённые правки и останавливается, если потеряна активная
 правка или обязательная ссылка.
 
+### От генератора до ночного квартала {#city-workflow}
+
+В `examples/scene-overrides` уже сохранены три этапа работы. Можно
+проверить всю цепочку на копии проекта. Команды рассчитаны на Bash
+и запускаются из корня репозитория в одном терминале.
+
+| Файл в `Scenes/` | Что записано в нём |
+|---|---|
+| `City.generated.scene` | Квартал, дерево, фонарь на X = 3 и две витрины из `ShopLight.prefab` |
+| `City.scene` | Позиция фонаря с X = 1,45 и 11 сущностей балкона у `house-mint` |
+| `CityNight.scene` | Подавление `tree-west` и яркость трёх источников света |
+
+```bash
+city=$(mktemp -d)
+cp -R examples/scene-overrides/. "$city/"
+sdk/bin/termin_editor "$city/SceneOverrides.terminproj" &
+sdk/bin/termin bake-lighting "$city/Scenes/CityNight.scene" --quality preview --spacing 1
+```
+
+1. Открой `City.scene`. Передвинь `lamp-east` на X = 2,75 и пока оставь
+   правку в памяти. В терминале выполни
+   `sdk/bin/termin_python "$city/generate_city.py" --tall`.
+2. Выбери **File → Reload Base…**. Дома в дереве теперь идут от жёлтого
+   к коралловому. Балкон остался у мятного дома. У фонаря масштаб 1,4
+   и X = 2,75. **Reset** у Position вернёт X = 4,9. Проверь Undo и Redo.
+   Чтобы продолжить с исходной ручной позицией, верни X = 1,45 и сохрани.
+3. Открой `CityNight.scene`. У скрытого `tree-west` выбери **Reset Suppression**.
+   Дерево вернётся. Отмени сброс, сохрани сцену и открой её снова.
+4. В копии `Prefabs/ShopLight.prefab` измени `intensity` с 1 на 2.
+   После обновления ресурса у `shop-gold` будет 2, а у `shop-coral`
+   останется 3. Яркость `lamp/light` равна 5,5, у `Sun` она равна 0,1.
+
+При ошибочном UUID базы **Reload Base…** покажет путь и несовпадающие
+идентификаторы. Открытая сцена, несохранённые правки и история Undo
+останутся на месте. Верни исходный UUID перед повторной загрузкой.
+
+```bash
+night="$city/Scenes/CityNight.scene"
+sdk/bin/termin inspect "$night" --document
+sdk/bin/termin inspect "$night" --catalog --details
+sdk/bin/termin validate "$night"
+sdk/bin/termin bake-lighting "$night" --check
+sdk/bin/termin bake-lighting "$night" --quality preview --spacing 1
+sdk/bin/termin play --project "$city" --scene Scenes/CityNight.scene --headless --frames 4
+```
+
+В отчёте с `--catalog` будет 56 сущностей. Проверь родителя балкона,
+порядок домов и свет витрин. Проверка освещения после `--tall` вернёт
+`stale` и код 1 из-за изменения `lamp/pole`. Повторное запекание учтёт
+пять статических мешей. Ствол подавленного дерева в их число не входит.
+
+Для проверки игры на Linux x86-64 с Vulkan закрой редактор и перенеси
+собранный каталог целиком.
+
+```bash
+sdk/bin/termin build night-linux --project "$city/SceneOverrides.terminproj"
+game=$(mktemp -d)
+mv "$city/dist/night-linux" "$game/"
+"$game/night-linux/SceneOverrides" --backend vulkan --windowed
+```
+
+В `package/scenes/Scenes/CityNight.scene.json` лежит готовая сцена
+с UUID ночного слоя. В тесте `editor/termin-app/tests/test_city_scene_workflow.py`
+после переноса пакета удаляется временная копия исходников и весь граф
+сравнивается с результатом редактора.
+
 ## Повторная генерация и локальный реестр
 
 `GenerationSession` принимает открытый проект или путь к его корневому каталогу.

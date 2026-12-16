@@ -15,7 +15,7 @@ from termin.player._lighting_lights import light_counts
 from termin.player._lighting_maps import prepare_layout
 from termin.player._lighting_scene import Geometry, probe_grid, trace_lighting
 from termin.player._lighting_surfaces import rasterize
-from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.authoring_cli import read_scene_sources, reserve_json_output, resolve_authoring_project
 from termin.project_modules.runtime_scene import apply_baked_lighting, lighting_path
 
 __all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path"]
@@ -45,22 +45,54 @@ def _changes(geometry: Geometry, lighting: Lighting) -> dict:
     return changes
 
 
-def _source_digest(path: Path) -> bytes:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").digest()
+class _SceneChanged(Exception):
+    pass
+
+
+class _SceneInputs:
+    """Hash the bytes passed to the parser, including each ancestor as it is discovered."""
+
+    def __init__(self) -> None:
+        self._digests: dict[Path, bytes] = {}
+
+    def read_bytes(self, path: Path) -> bytes:
+        data = path.read_bytes()
+        self._digests[path] = hashlib.sha256(data).digest()
+        return data
+
+    def verify(self) -> None:
+        for path, digest in self._digests.items():
+            try:
+                with path.open("rb") as stream:
+                    current = hashlib.file_digest(stream, "sha256").digest()
+            except OSError as error:
+                raise _SceneChanged(f"Cannot recheck scene source {path}: {error}") from error
+            if current != digest:
+                raise _SceneChanged(f"Scene source changed during the operation: {path}. Retry after saving.")
 
 
 @contextmanager
-def _open_scene(project_file: Path, source: Path):
+def _open_scene(project_file: Path, source: Path, inputs: _SceneInputs):
     from termin.engine import SceneKey, SceneRole
     from termin.player.project_authoring import open_authoring_project
+    from termin.project_modules.scene_source import assemble_scene
     from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
+    documents = read_scene_sources(source, project_file.parent, read_bytes=inputs.read_bytes)
+    if not documents[-1].uuid:
+        raise ValueError(f"{source}: expected a saved scene with a stable UUID")
     with without_implicit_asset_metadata_writes(), open_authoring_project(project_file) as catalog:
-        scene = catalog.scene_manager.load_scene(SceneKey(source.as_posix(), SceneRole.AUTHORING), str(source))
-        if scene is None or not scene.uuid:
-            raise ValueError(f"{source}: expected a saved scene with a stable UUID")
-        yield scene
+        assembled = assemble_scene(documents, catalog.resource_manager.get_prefab_by_uuid)
+        data = assembled.checked_data(log_prefix="[BakeLighting]")
+        key = SceneKey(source.as_posix(), SceneRole.AUTHORING)
+        scene = catalog.scene_manager.create_scene(key)
+        if scene is None:
+            raise RuntimeError(f"Could not create scene for {source}")
+        scene.uuid = documents[-1].uuid
+        scene.load_from_data(data, context=None, update_settings=True)
+        catalog.scene_manager.set_scene_path(key, str(source))
+        scene.notify_editor_start()
+        yield scene, assembled.chain
 
 
 def _problem(report: dict, status: str, code: str, message: str) -> dict:
@@ -157,8 +189,10 @@ def bake_lighting(
                 return _problem(report, "error", "invalid_artifact", f"{error}. Use --force to replace it.")
             log.warn(f"[BakeLighting] Replacing invalid lighting data: {error}")
             previous = None
-        before = _source_digest(source)
-        with _open_scene(project_file, source) as live:
+        inputs = _SceneInputs()
+        with _open_scene(project_file, source, inputs) as (live, chain):
+            if len(chain) > 1:
+                report["chain"] = chain
             uid = live.uuid
             defaults = previous.settings if previous and previous.scene_uuid == uid else {}
             density = lightmap_density if lightmap_density is not None else (
@@ -192,12 +226,14 @@ def bake_lighting(
         report["probes"] = [result.sample(point, normals) for point in probes]
         if lightmap_probes:
             report["lightmap_probes"] = [result.lightmap.sample(geometry.objects, *args) for args in lightmap_probes]
-        if _source_digest(source) != before:
-            return _problem(report, "error", "scene_changed", "Scene changed during the operation. Retry after saving.")
         if status == "baked":
-            result.write(path)
+            result.write(path, before_publish=inputs.verify)
+        else:
+            inputs.verify()
         report.update(ok=True, status=status)
         return report
+    except _SceneChanged as error:
+        return _problem(report, "error", "scene_changed", str(error))
     except Exception as error:
         return _problem(report, "error", "bake_failed", f"{type(error).__name__}: {error}")
 

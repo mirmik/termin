@@ -1,0 +1,56 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "fecce7f1-1edb-4ed0-82ce-d0072f67e0f6",
+    "base": {
+      "path": "Scenes/City.scene",
+      "uuid": "8fd405d5-de0c-484b-8806-203fc2eb1ecf"
+    },
+    "overrides": {
+      "entities": {
+        "081680ba-2518-5b74-a876-558d5a9489b8": {
+          "suppressed": true
+        },
+        "fc9398a3-394a-8f76-8e42-e7a7a6f5e4bc": {
+          "components": {
+            "LightComponent": {
+              "fields": {
+                "intensity": {
+                  "kind": "double",
+                  "value": 3.0
+                }
+              },
+              "source_id": "11fcf1c7-6389-5b29-9316-bddbe522cd3a"
+            }
+          }
+        },
+        "fecf4418-21b6-5ac5-80ec-1a90001ebad7": {
+          "components": {
+            "LightComponent": {
+              "fields": {
+                "intensity": {
+                  "kind": "double",
+                  "value": 0.1
+                }
+              },
+              "source_id": "a704c0c8-bfdb-58f5-8f00-73f1496f9be0"
+            }
+          }
+        },
+        "f6d95de8-759f-5d58-8714-0699b1dc90d6": {
+          "components": {
+            "LightComponent": {
+              "fields": {
+                "intensity": {
+                  "kind": "double",
+                  "value": 5.5
+                }
+              },
+              "source_id": "86e62ff8-125b-5259-b4d4-4c7e92782ad2"
+            }
+          }
+        }
+      }
+    }
+  }
+}

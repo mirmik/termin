@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -87,14 +88,13 @@ class SceneDocument:
         return SceneDocument(self.path, deepcopy({**self.data, "derived_scene": layer}), None)
 
 
-def read_scene_document(path: Path) -> SceneDocument:
+def read_scene_document(path: Path, *, read_bytes: Callable[[Path], bytes] = Path.read_bytes) -> SceneDocument:
     """Read one file without following its base or requiring a project for standalone scenes."""
     from .scene_file import extract_scene_data
 
     path = path.resolve()
     try:
-        with path.open(encoding="utf-8") as stream:
-            data = json.load(stream)
+        data = json.loads(read_bytes(path).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"{path}: invalid scene JSON: {error}") from error
     if isinstance(data, dict) and "derived_scene" in data:
@@ -106,8 +106,10 @@ def read_scene_document(path: Path) -> SceneDocument:
     return SceneDocument(path, data, extract_scene_data(data, path))
 
 
-def read_scene_chain(project_root: Path, path: str | Path | SceneDocument) -> tuple[SceneDocument, ...]:
-    """Read from the selected file down to its base and return sources in application order."""
+def read_scene_chain(
+    project_root: Path, path: str | Path | SceneDocument, *, read_bytes: Callable[[Path], bytes] = Path.read_bytes,
+) -> tuple[SceneDocument, ...]:
+    """Return sources in application order. A custom reader can track the exact bytes used for each layer."""
     root = Path(project_root).resolve()
     if isinstance(path, SceneDocument):
         # A file-only reader can discover the project after identifying a
@@ -115,7 +117,7 @@ def read_scene_chain(project_root: Path, path: str | Path | SceneDocument) -> tu
         _scene_path(root, path.path)
         document = path
     else:
-        document = read_scene_document(_scene_path(root, path))
+        document = read_scene_document(_scene_path(root, path), read_bytes=read_bytes)
     documents = [document]
     seen_paths = {document.path}
     seen_ids = {document.uuid}
@@ -127,7 +129,7 @@ def read_scene_chain(project_root: Path, path: str | Path | SceneDocument) -> tu
                 raise ValueError(f"non-canonical base path {base['path']!r} resolves to {target}")
             if target in seen_paths:
                 raise ValueError("cycle in scene inheritance")
-            document = read_scene_document(target)
+            document = read_scene_document(target, read_bytes=read_bytes)
             _require_uuid(document.uuid, "base scene UUID")
             if document.uuid != base["uuid"]:
                 raise ValueError(f"base UUID mismatch, expected {base['uuid']!r}, found {document.uuid!r}")

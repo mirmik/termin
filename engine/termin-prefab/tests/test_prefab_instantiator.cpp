@@ -712,6 +712,32 @@ int main() {
     auto* cloned_structural_state = structural_clone.get_component<termin::prefab::PrefabInstanceState>();
     TEST_ASSERT(cloned_structural_state != nullptr && cloned_structural_state->structural_override_count() == 1,
                 "clone serialization should retain structural override metadata");
+    // The source IDs sort in the opposite order from the placement dependencies.
+    // Moving the grandchild before a local sibling must carry its predecessor.
+    termin::prefab::PrefabStructuralOverride first_in_chain;
+    first_in_chain.kind = termin::prefab::PrefabStructuralOverrideKind::PlaceEntity;
+    first_in_chain.source_entity_id = "prefab-source-child";
+    first_in_chain.parent.kind = termin::prefab::PrefabStructureReferenceKind::Source;
+    first_in_chain.parent.source_id = "prefab-source-root";
+    first_in_chain.before.kind = termin::prefab::PrefabStructureReferenceKind::Source;
+    first_in_chain.before.source_id = "prefab-source-grandchild";
+    auto second_in_chain = first_in_chain;
+    second_in_chain.source_entity_id = "prefab-source-grandchild";
+    second_in_chain.before.kind = termin::prefab::PrefabStructureReferenceKind::Local;
+    second_in_chain.before.source_id.clear();
+    second_in_chain.before.local_entity = surviving_local;
+    TEST_ASSERT(surviving_local.sibling_index() == 0 || surviving_local.set_sibling_index(0),
+                "local anchor should start before the two placed nodes");
+    TEST_ASSERT(structural_state->set_structural_override(std::move(first_in_chain), reconcile_override_error) &&
+                    structural_state->set_structural_override(std::move(second_in_chain), reconcile_override_error) &&
+                    structural_state->reconcile(refreshed_document.document, &reconcile_resource_resolver).ok(),
+                "chained placements should reconcile");
+    TEST_ASSERT(structural_state->entity_for_source("prefab-source-child").sibling_index() == 0 &&
+                    placed_grandchild.sibling_index() == 1 && surviving_local.sibling_index() == 2,
+                "chained placements should resolve the anchor before its predecessor");
+    TEST_ASSERT(structural_state->discard_structural_override(termin::prefab::PrefabStructuralOverrideKind::PlaceEntity,
+                                                              "prefab-source-child"),
+                "temporary chain override should be removable");
     TEST_ASSERT(structural_state->discard_structural_override(termin::prefab::PrefabStructuralOverrideKind::PlaceEntity,
                                                               "prefab-source-grandchild") &&
                     structural_state->reconcile(refreshed_document.document, &reconcile_resource_resolver).ok() &&

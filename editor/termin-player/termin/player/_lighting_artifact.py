@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -147,7 +148,7 @@ class Lighting:
         np.divide(self.sh, self._scale, out=result)
         return result
 
-    def write(self, path: Path) -> None:
+    def write(self, path: Path, *, before_publish: Callable[[], None] | None = None) -> None:
         info = {
             "scene_uuid": self.scene_uuid, "settings": self.settings, "objects": self.objects, "grid": self.grid,
             "sky": self.sky,
@@ -185,6 +186,8 @@ class Lighting:
                     tmp.write(encoder.compress(data))
                 tmp.write(encoder.flush())
             tmp.close()
+            if before_publish is not None:
+                before_publish()
             Path(tmp.name).replace(path)
 
     @classmethod
