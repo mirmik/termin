@@ -87,9 +87,11 @@ class SceneDocument:
         return SceneDocument(self.path, deepcopy({**self.data, "derived_scene": layer}), None)
 
 
-def _read_document(path: Path) -> SceneDocument:
+def read_scene_document(path: Path) -> SceneDocument:
+    """Read one file without following its base or requiring a project for standalone scenes."""
     from .scene_file import extract_scene_data
 
+    path = path.resolve()
     try:
         with path.open(encoding="utf-8") as stream:
             data = json.load(stream)
@@ -104,10 +106,16 @@ def _read_document(path: Path) -> SceneDocument:
     return SceneDocument(path, data, extract_scene_data(data, path))
 
 
-def read_scene_chain(project_root: Path, path: str | Path) -> tuple[SceneDocument, ...]:
+def read_scene_chain(project_root: Path, path: str | Path | SceneDocument) -> tuple[SceneDocument, ...]:
     """Read from the selected file down to its base and return sources in application order."""
     root = Path(project_root).resolve()
-    document = _read_document(_scene_path(root, path))
+    if isinstance(path, SceneDocument):
+        # A file-only reader can discover the project after identifying a
+        # derived document. Apply the same boundary to its original snapshot.
+        _scene_path(root, path.path)
+        document = path
+    else:
+        document = read_scene_document(_scene_path(root, path))
     documents = [document]
     seen_paths = {document.path}
     seen_ids = {document.uuid}
@@ -119,7 +127,7 @@ def read_scene_chain(project_root: Path, path: str | Path) -> tuple[SceneDocumen
                 raise ValueError(f"non-canonical base path {base['path']!r} resolves to {target}")
             if target in seen_paths:
                 raise ValueError("cycle in scene inheritance")
-            document = _read_document(target)
+            document = read_scene_document(target)
             _require_uuid(document.uuid, "base scene UUID")
             if document.uuid != base["uuid"]:
                 raise ValueError(f"base UUID mismatch, expected {base['uuid']!r}, found {document.uuid!r}")

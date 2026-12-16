@@ -4,7 +4,7 @@
 Генератор строит весь квартал в `Scenes/City.generated.scene`.
 Производная `Scenes/City.scene` хранит позицию фонаря у стыка мятного
 и жёлтого домов и балкон с цветочным ящиком у мятного дома.
-В проекте есть обе сцены и три следующих слоя для проверки подавления.
+От города отходят две цепочки примеров для проверки подавления и переноса.
 
 Запусти редактор из корня репозитория с SDK, поддерживающим наследование сцен.
 
@@ -14,6 +14,24 @@
 
 Открой `Scenes/City.scene`, если выбрана другая сцена. В режиме Play камера
 показывает квартал целиком. Для правок вернись в режим редактирования.
+
+## Как проверить слои из командной строки
+
+Выполни команды из корня репозитория. Первая покажет содержимое
+зимнего слоя и файл, в котором подавили дерево. Поиск зимой даст
+ноль совпадений, а весной покажет дерево на X = −3,75 без кроны.
+
+```bash
+sdk/bin/termin inspect examples/scene-overrides/Scenes/Winter.scene --document
+sdk/bin/termin inspect examples/scene-overrides/Scenes/Winter.scene --search tree-west
+sdk/bin/termin inspect examples/scene-overrides/Scenes/Spring.scene --catalog --search tree-west
+sdk/bin/termin validate examples/scene-overrides/Scenes/Winter.scene
+sdk/bin/termin preview examples/scene-overrides/Scenes/Winter.scene --view top -o /tmp/winter.png
+```
+
+Для сравнения с превью добавляй к инспекции `--catalog`. Это подключит
+типы проекта и текущие префабы. Команды читают сохранённые сцены без
+запуска генератора.
 
 ## Унаследованный фонарь
 

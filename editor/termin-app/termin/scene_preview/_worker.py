@@ -19,12 +19,12 @@ from termin.glb_adapters.scene_animation_repair import repair_glb_animation_play
 from termin.graphics.mcp import capture_surface_screenshot
 from termin.player.project_runtime_support import open_source_project_resources
 from termin.player.project_settings import load_project_runtime_settings
+from termin.player.scene_source import assemble_scene, read_scene_sources
 from termin.project_modules.runtime import upgrade_scene_unknown_components
 from termin.render import configure_project_render_phases, debug_geometry_types, scene_render_mount
 from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
 from termin.scene import SceneMode
-from termin.scene.scene_file import read_scene_data
 from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
 from . import PreviewCamera
@@ -44,7 +44,12 @@ def _require(success: bool, message: str) -> None:
 
 def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup: ExitStack):
     source = project / identity
-    data = read_scene_data(source)
+    documents = read_scene_sources(source, project)
+    assembled = assemble_scene(documents, resource_manager)
+    data = assembled.checked_data()
+    if assembled.resolved is not None:
+        for issue in assembled.resolved.diagnostics:
+            log.warn(f"{_LOG_PREFIX} {issue.source} {issue.address}: {issue.reason}")
     repair_glb_animation_player_clip_refs(data, resource_manager)
 
     scene_manager = engine.scene_manager

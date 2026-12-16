@@ -1462,6 +1462,7 @@
       "sdk_profiles": ["full"],
       "executor": "pytest",
       "roots": [
+        "editor/termin-cli/tests/test_derived_scene_tools.py",
         "editor/termin-cli/tests/test_termin_inspect.py",
         "editor/termin-cli/tests/test_termin_validate.py"
       ]

@@ -310,24 +310,26 @@ class ResolvedSceneDocument(SceneStructure):
                 record = _local_record(layer.overrides, address)
                 if record is not None and (not address.component or record["source_id"] == sid):
                     raise ValueError(f"{layer.source}: edit local data directly instead of overriding {address}")
-            reason = self._assign(address, sid, kind, value, kind_of)
-            if reason:
-                self.diagnostics.append(Diagnostic(layer.source, address, reason))
+            issue = self._assign(layer.source, address, sid, kind, value, kind_of)
+            if issue:
+                self.diagnostics.append(issue)
             else:
                 self.origins[address] = layer.source
 
-    def _assign(self, address: FieldAddress, sid: str, kind: str, value: Any, kind_of: FieldKind | None) -> str | None:
+    def _assign(
+        self, source: str, address: FieldAddress, sid: str, kind: str, value: Any, kind_of: FieldKind | None,
+    ) -> Diagnostic | None:
         uid, name, field = address.entity, address.component, address.field
         if not uid:
             if field not in _SETTINGS:
-                return "unsupported scene setting"
+                return Diagnostic(source, address, "unsupported scene setting")
             if not _number(value) or value < 0 or (field == "fixed_timestep" and value == 0):
                 raise ValueError(f"{address}: invalid time setting")
             self.data[field] = value
             return None
         problem = self._target_problem(address, sid)
         if problem:
-            return problem
+            return Diagnostic(source, address, problem)
         if field == "suppressed":
             if value:
                 self.suppressed.add((uid, name))
@@ -336,19 +338,19 @@ class ResolvedSceneDocument(SceneStructure):
             return None
         if name:
             if kind_of is None:
-                return f"field kind unavailable (expected {kind!r})"
+                return Diagnostic(source, address, f"field kind unavailable (expected {kind!r})", missing_kind=True)
             actual = kind_of(name, field)
             if actual is None:
-                return f"unknown component field (expected kind {kind!r})"
+                return Diagnostic(source, address, f"unknown component field (expected kind {kind!r})", missing_kind=True)
             if actual != kind:
-                return f"incompatible kind (expected {kind!r}, actual {actual!r})"
+                return Diagnostic(source, address, f"incompatible kind (expected {kind!r}, actual {actual!r})")
             target = self.components[uid, name].get("data")
             if not isinstance(target, dict) or field not in target:
-                return "missing serialized component field"
+                return Diagnostic(source, address, "missing serialized component field")
             key = field
         else:
             if field not in _ENTITY_DEFAULTS:
-                return "unknown entity field"
+                return Diagnostic(source, address, "unknown entity field")
             _check_entity_value(address, value)
             target, key = _entity_slot(self.entities[uid], field)
         target[key] = deepcopy(value)

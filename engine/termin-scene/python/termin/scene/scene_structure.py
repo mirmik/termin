@@ -47,6 +47,7 @@ class Diagnostic:
     source: str
     address: FieldAddress
     reason: str
+    missing_kind: bool = False
 
 
 def _identifier(value, path: str) -> str:
@@ -328,9 +329,21 @@ def _entity_references(uid: str, record: dict, kind_of: FieldKind) -> Iterator[t
             yield field, target
 
 
-def validate_projection(
+@dataclass(frozen=True)
+class ProjectionIssue:
+    code: str
+    address: FieldAddress
+    reason: str
+
+    def __str__(self) -> str:
+        uid, name, field = self.address.entity, self.address.component, self.address.field
+        location = f"{uid} / {name}" + (f" / {field}" if field else "")
+        return f"{location}: {self.reason}"
+
+
+def projection_issues(
     data: dict, kind_of: FieldKind | None, requirements_of: Requirements | None,
-) -> None:
+) -> Iterator[ProjectionIssue]:
     """Check only the visible graph, after the last operation in the composition."""
     if kind_of is None and requirements_of is None:
         return
@@ -347,8 +360,17 @@ def validate_projection(
             if requirements_of is not None:
                 for required in requirements_of(name):
                     if required not in components:
-                        raise ValueError(f"{uid} / {name}: missing required component {required}")
+                        yield ProjectionIssue("missing_required_component", FieldAddress(uid, name, ""),
+                                              f"missing required component {required}")
             if kind_of is not None:
                 for field, target in _entity_references(uid, record, kind_of):
                     if target not in entities:
-                        raise ValueError(f"{uid} / {name} / {field}: missing referenced entity {target!r}")
+                        yield ProjectionIssue("missing_entity_reference", FieldAddress(uid, name, field),
+                                              f"missing referenced entity {target!r}")
+
+
+def validate_projection(
+    data: dict, kind_of: FieldKind | None, requirements_of: Requirements | None,
+) -> None:
+    for issue in projection_issues(data, kind_of, requirements_of):
+        raise ValueError(str(issue))

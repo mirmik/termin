@@ -19,9 +19,13 @@ PrefabLookup = Callable[[str], PrefabAsset | None]
 
 
 def _placements(document: SceneDocument) -> dict[str, dict]:
-    if document.scene is not None:
-        return prefab_states(document.scene)
-    return local_prefab_states(document.overrides)
+    # This scan precedes structural validation by the layer resolver.
+    try:
+        if document.scene is not None:
+            return prefab_states(document.scene)
+        return local_prefab_states(document.overrides)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"{document.path}: invalid entity or component record: {error}") from error
 
 
 def _mapped_ids(state: dict) -> set[str]:
