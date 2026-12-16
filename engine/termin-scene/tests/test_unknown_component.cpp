@@ -57,6 +57,14 @@ namespace {
     public:
         NeedsBaseComponent()
             : termin::CxxComponent("NeedsBaseComponent") {}
+
+        void on_added_to_entity() override {
+            auto* required = entity().get_component_by_type_name("RequiredBaseComponent");
+            if (required)
+                requirement_at_attach = tc_component_get_source_id(required);
+        }
+
+        std::string requirement_at_attach;
     };
 
     class CycleAComponent : public termin::CxxComponent {
@@ -538,7 +546,7 @@ namespace {
             "name": "entity",
             "components": [
                 { "type": "NeedsBaseComponent", "data": {} },
-                { "type": "RequiredBaseComponent", "data": {} }
+                { "type": "RequiredBaseComponent", "source_id": "serialized-base", "data": {} }
             ]
         }]
     })";
@@ -549,10 +557,11 @@ namespace {
 
         termin::Entity entity = entities.front();
         TEST_ASSERT(entity.component_count() == 2, "serialized required component is not duplicated");
-        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(0))) == "RequiredBaseComponent",
-                    "serialized requirement loads before dependent");
-        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(1))) == "NeedsBaseComponent",
-                    "dependent loads after serialized requirement");
+        auto* dependent = dynamic_cast<NeedsBaseComponent*>(termin::CxxComponent::from_tc(entity.component_at(0)));
+        TEST_ASSERT(dependent, "dependent keeps its first serialized slot");
+        TEST_ASSERT(dependent->requirement_at_attach == "serialized-base", "serialized requirement was ready at attach");
+        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(1))) == "RequiredBaseComponent",
+                    "requirement keeps its second serialized slot");
 
         scene.destroy();
         std::cout << "  Serialized requirement ordering: PASS\n";

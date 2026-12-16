@@ -4,15 +4,60 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
+from dataclasses import dataclass
+
+from .scene_placement import check_parents, ordered_siblings, sibling_groups
 
 FieldKind = Callable[[str, str], str | None]
 Requirements = Callable[[str], Iterable[str]]
+
+
+@dataclass(frozen=True)
+class FieldAddress:
+    entity: str
+    component: str | None
+    field: str
+
+    @classmethod
+    def after(cls, entity: str, component: str | None = None) -> FieldAddress:
+        # Component payloads can have an ordinary field called "after".
+        return cls(entity, component, "placement.after" if component else "after")
+
+    @property
+    def placement_key(self) -> str | None:
+        if self.component:
+            return "after" if self.field == "placement.after" else None
+        return self.field if self.entity and self.field in ("parent", "after") else None
+
+    def keys(self) -> tuple[str, ...]:
+        if not self.entity:
+            return ("settings", self.field)
+        keys = ("entities", self.entity)
+        if self.component:
+            keys += ("components", self.component)
+        if self.placement_key:
+            return (*keys, "after") if self.component else (*keys, "placement", self.field)
+        if self.field == "suppressed":
+            return (*keys, self.field)
+        return (*keys, "fields", self.field)
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    source: str
+    address: FieldAddress
+    reason: str
 
 
 def _identifier(value, path: str) -> str:
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError(f"{path}: expected a nonempty identifier")
     return value
+
+
+def _check_anchor(record: dict, path: str) -> None:
+    if record.get("after") is not None:
+        _identifier(record["after"], f"{path}: after")
 
 
 def _records(value, path: str) -> list[dict]:
@@ -24,6 +69,7 @@ def _records(value, path: str) -> list[dict]:
 def _component_type(uid: str, component: dict, source: str, *, added: bool) -> str:
     name = _identifier(component.get("type"), f"{source} / {uid}: component type")
     if added:
+        _check_anchor(component, f"{source} / {uid} / {name}")
         _identifier(component.get("source_id"), f"{source} / {uid} / {name}: source_id")
         if not isinstance(component.get("data"), dict):
             raise ValueError(f"{source} / {uid} / {name}: expected component data")
@@ -43,11 +89,16 @@ def flatten_addition(entity: dict, parent: str | None) -> Iterator[dict]:
     yield from visit(root, parent)
 
 
-def local_entity(patch: dict, uid: str) -> dict | None:
+def local_addition(patch: dict, uid: str) -> dict | None:
     for item in patch.get("added_entities", []):
         if item["entity"]["uuid"] == uid:
-            return item["entity"]
+            return item
     return None
+
+
+def local_entity(patch: dict, uid: str) -> dict | None:
+    record = local_addition(patch, uid)
+    return record["entity"] if record is not None else None
 
 
 def local_components(patch: dict, uid: str, *, create: bool = False) -> list[dict]:
@@ -68,12 +119,17 @@ class SceneStructure:
         self.components: dict[tuple[str, str], dict] = {}
         self.owners: dict[tuple[str, str | None], str] = {}
 
-        def visit(nodes):
-            for node in _records(nodes, source):
-                self._index_entity(node, source, added=False)
-                visit(node.get("children", []))
+        self.parents: dict[str, str | None] = {}
+        self.origins: dict[FieldAddress, str] = {}
+        self.diagnostics: list[Diagnostic] = []
 
-        visit(self.data.get("entities", []))
+        def visit(nodes, parent):
+            for node in _records(nodes, source):
+                uid = self._index_entity(node, source, added=False)
+                self.parents[uid] = parent
+                visit(node.get("children", []), uid)
+
+        visit(self.data.get("entities", []), None)
 
     def _index_entity(self, node: dict, source: str, *, added: bool) -> str:
         uid = _identifier(node.get("uuid"), f"{source}: entity UUID")
@@ -92,50 +148,140 @@ class SceneStructure:
         self.components[uid, name] = component
         self.owners[uid, name] = source
 
-    def add_objects(self, patch: dict, source: str) -> Iterator[tuple[str, str | None, str]]:
-        """Index all objects before attaching children. Detached branches stay addressable."""
-        parents = {}
+    def _siblings(self, parent: str | None) -> list[dict]:
+        return self.data.get("entities", []) if parent is None else self.entities[parent].get("children", [])
+
+    def predecessor(self, uid: str, name: str | None) -> str | None:
+        if name is None:
+            nodes = self._siblings(self.parents[uid])
+            index = next(i for i, node in enumerate(nodes) if node["uuid"] == uid)
+            return nodes[index - 1]["uuid"] if index else None
+        records = self.entities[uid]["components"]
+        index = next(i for i, record in enumerate(records) if record["type"] == name)
+        return _identifier(records[index - 1].get("source_id"), f"{uid}: predecessor source_id") if index else None
+
+    def apply_structure(self, patch: dict, source: str) -> None:
+        """Index all additions first, including children declared before their parent."""
+        placements = {}
+        component_orders = {}
         for record in _records(patch.get("added_entities", []), f"{source}: added_entities"):
-            if record.keys() != {"parent", "entity"} or not isinstance(record["entity"], dict):
-                raise ValueError(f"{source}: added_entities requires parent and entity")
+            if (record.keys() - {"parent", "entity", "after"} or "parent" not in record
+                    or not isinstance(record.get("entity"), dict)):
+                raise ValueError(f"{source}: added_entities requires parent and entity, optionally after")
             node = deepcopy(record["entity"])
             if "children" in node:
                 raise ValueError(f"{source}: added_entities must be flat, use parent instead of children")
-            parent = record["parent"]
-            if parent is not None:
-                _identifier(parent, f"{source}: parent")
+            if node.keys() & {"parent", "after", "placement"}:
+                raise ValueError(f"{source}: store parent and after beside the added entity")
             uid = self._index_entity(node, source, added=True)
-            parents[uid] = parent
-
-        checked = set()
-        for uid in parents:
-            chain = set()
-            cursor = uid
-            while cursor in parents and cursor not in checked:
-                if cursor in chain:
-                    raise ValueError(f"{source}: cycle in added_entities at {cursor!r}")
-                chain.add(cursor)
-                cursor = parents[cursor]
-            checked.update(chain)
-
-        for uid, parent in parents.items():
-            if parent is None:
-                self.data.setdefault("entities", []).append(self.entities[uid])
-            elif parent in self.entities:
-                self.entities[parent].setdefault("children", []).append(self.entities[uid])
-            else:
-                yield uid, None, f"missing parent {parent!r}"
+            placements[uid] = record
+            for component in node.get("components", []):
+                if "after" in component:
+                    component_orders.setdefault(uid, {})[component["type"]] = component.pop("after")
 
         for uid, changes in patch.get("entities", {}).items():
+            local = uid in placements
+            if "placement" in changes:
+                if local:
+                    raise ValueError(f"{source}: store placement inside added entity {uid!r}")
+                placements[uid] = changes["placement"]
             for component in _records(changes.get("added_components", []), f"{source} / {uid}: added_components"):
-                if uid in parents:
+                if local:
                     raise ValueError(f"{source}: store local components inside added entity {uid!r}")
                 if uid not in self.entities:
-                    yield uid, _component_type(uid, component, source, added=True), "missing entity for added component"
+                    name = _component_type(uid, component, source, added=True)
+                    address = FieldAddress(uid, name, "added_components")
+                    self.diagnostics.append(Diagnostic(source, address, "missing entity for added component"))
                     continue
                 component = deepcopy(component)
                 self._index_component(uid, component, source, added=True)
                 self.entities[uid].setdefault("components", []).append(component)
+                if "after" in component:
+                    component_orders.setdefault(uid, {})[component["type"]] = component.pop("after")
+            for name, change in changes.get("components", {}).items():
+                if "after" not in change:
+                    continue
+                _check_anchor(change, f"{source} / {uid} / {name}")
+                component = self.components.get((uid, name))
+                if component is None or component.get("source_id") != change["source_id"]:
+                    address = FieldAddress.after(uid, name)
+                    self.diagnostics.append(Diagnostic(source, address, "missing component or changed source_id"))
+                elif local or any(c["type"] == name for c in changes.get("added_components", [])):
+                    raise ValueError(f"{source}: store after inside added component {uid} / {name}")
+                else:
+                    component_orders.setdefault(uid, {})[name] = change["after"]
+
+        if placements:
+            self._place_entities(placements, source)
+        for uid, requests in component_orders.items():
+            self._order_components(uid, requests, source)
+
+    def _record_order(self, requests, missing, source: str, *, owner: str | None = None) -> None:
+        for item, anchor in requests.items():
+            address = FieldAddress.after(item) if owner is None else FieldAddress.after(owner, item)
+            if item in missing:
+                reason = f"missing after anchor {anchor!r} in sibling list"
+                self.diagnostics.append(Diagnostic(source, address, reason))
+            else:
+                self.origins[address] = source
+
+    def _place_entities(self, placements: dict, source: str) -> None:
+        parents = self.parents.copy()
+        after = {}
+        for uid, placement in placements.items():
+            _check_anchor(placement, f"{source} / {uid}")
+            if placement.get("parent") is not None:
+                _identifier(placement["parent"], f"{source} / {uid}: parent")
+            if uid not in self.entities:
+                for key in placement:
+                    self.diagnostics.append(Diagnostic(source, FieldAddress(uid, None, key), "missing entity"))
+                continue
+            if "parent" in placement:
+                parent = placement["parent"]
+                address = FieldAddress(uid, None, "parent")
+                if parent is not None and parent not in self.entities:
+                    self.diagnostics.append(Diagnostic(source, address, f"missing parent {parent!r}"))
+                    continue
+                self.origins[address] = source
+                if uid not in parents or parents[uid] != parent:
+                    parents[uid] = parent
+                    self.origins[FieldAddress.after(uid)] = source
+            if "after" in placement:
+                if uid not in parents:
+                    self.diagnostics.append(Diagnostic(source, FieldAddress.after(uid), "missing parent for ordering"))
+                    continue
+                parent = parents[uid]
+                after.setdefault(parent, {})[uid] = placement["after"]
+
+        check_parents(parents, source)
+        groups = sibling_groups(self.parents, parents, after, self._siblings)
+        for parent, siblings in groups.items():
+            requests = after.get(parent, {})
+            ordered, missing = ordered_siblings(siblings, requests, f"{source} / parent {parent!r}")
+            self._record_order(requests, missing, source)
+            nodes = [self.entities[uid] for uid in ordered]
+            if parent is None:
+                self.data["entities"] = nodes
+            elif nodes:
+                self.entities[parent]["children"] = nodes
+            else:
+                self.entities[parent].pop("children", None)
+        self.parents = parents
+
+    def _order_components(self, uid: str, requests: dict, source: str) -> None:
+        records = self.entities[uid]["components"]
+        anchors = {}
+        for record in records:
+            sid = record.get("source_id")
+            if not sid:
+                continue
+            _identifier(sid, f"{source} / {uid}: source_id")
+            if sid in anchors:
+                raise ValueError(f"{source} / {uid}: ambiguous component source_id {sid!r}")
+            anchors[sid] = record["type"]
+        order, missing = ordered_siblings([r["type"] for r in records], requests, f"{source} / {uid}", anchors=anchors)
+        self._record_order(requests, missing, source, owner=uid)
+        records[:] = [self.components[uid, name] for name in order]
 
 
 def validate_projection(

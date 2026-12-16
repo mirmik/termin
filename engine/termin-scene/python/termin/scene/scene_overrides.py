@@ -10,7 +10,8 @@ from typing import Any
 
 from .scene_document import SceneDocument
 from .scene_structure import (
-    FieldKind, Requirements, SceneStructure, flatten_addition, local_components, local_entity, validate_projection,
+    Diagnostic, FieldAddress, FieldKind, Requirements, SceneStructure, flatten_addition, local_addition,
+    local_components, local_entity, validate_projection,
 )
 
 TRANSFORM_DEFAULTS = {
@@ -26,23 +27,6 @@ _SETTINGS = {"time_scale": 1.0, "fixed_timestep": 1 / 60}
 
 
 @dataclass(frozen=True)
-class FieldAddress:
-    entity: str
-    component: str | None
-    field: str
-
-    def keys(self) -> tuple[str, ...]:
-        if not self.entity:
-            return ("settings", self.field)
-        keys = ("entities", self.entity)
-        if self.component:
-            keys += ("components", self.component)
-        if self.field == "suppressed":
-            return (*keys, self.field)
-        return (*keys, "fields", self.field)
-
-
-@dataclass(frozen=True)
 class _Layer:
     source: str
     overrides: dict
@@ -52,6 +36,8 @@ def _local_record(patch: dict, address: FieldAddress) -> dict | None:
     if address.component:
         components = local_components(patch, address.entity)
         return next((item for item in components if item["type"] == address.component), None)
+    if address.placement_key:
+        return local_addition(patch, address.entity)
     return local_entity(patch, address.entity)
 
 
@@ -72,6 +58,10 @@ class SceneOverrides:
 
     def contains(self, address: FieldAddress) -> bool:
         node = self._layers[-1].overrides
+        if address.placement_key:
+            record = _local_record(node, address)
+            if record is not None:
+                return address.placement_key in record
         for key in address.keys():
             if key not in node:
                 return False
@@ -95,9 +85,11 @@ class SceneOverrides:
         patch = self.local
         record = _local_record(patch, address)
         if address.field != "suppressed" and record is not None:
-            if address.component:
-                if record["source_id"] != source_id:
-                    raise ValueError(f"{address}: changed component source_id")
+            if address.component and record["source_id"] != source_id:
+                raise ValueError(f"{address}: changed component source_id")
+            if address.placement_key:
+                record[address.placement_key] = value
+            elif address.component:
                 record["data"][address.field] = deepcopy(value)
             else:
                 _check_entity_value(address, value)
@@ -112,7 +104,7 @@ class SceneOverrides:
             target = patch["entities"][address.entity]["components"][address.component]
             if not source_id or target.setdefault("source_id", source_id) != source_id:
                 raise ValueError(f"{address}: missing or changed component source_id")
-            if address.field != "suppressed":
+            if address.field != "suppressed" and not address.placement_key:
                 if not kind:
                     raise ValueError(f"{address}: component field requires a kind")
                 value = {"kind": kind, "value": value}
@@ -123,6 +115,13 @@ class SceneOverrides:
         if not self.contains(address):
             return self
         patch = self.local
+        if address.placement_key:
+            record = _local_record(patch, address)
+            if record is not None:
+                if address.placement_key == "parent":
+                    raise ValueError(f"{address}: local entity requires parent")
+                del record[address.placement_key]
+                return self._replace_top(patch)
         node = patch
         path = []
         keys = address.keys()
@@ -150,13 +149,6 @@ class SceneOverrides:
         return result
 
 
-@dataclass(frozen=True)
-class Diagnostic:
-    source: str
-    address: FieldAddress
-    reason: str
-
-
 def _object(value: object, path: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected an object")
@@ -178,22 +170,27 @@ def _entries(layer: _Layer) -> Iterator[tuple[FieldAddress, str, str, Any]]:
         path = f"{layer.source} / {uuid}"
         if not uuid:
             raise ValueError(f"{path}: expected an entity UUID")
-        _check_keys(_object(record, path), {"fields", "components", "suppressed", "added_components"}, path)
+        _check_keys(_object(record, path), {"fields", "components", "suppressed", "added_components", "placement"}, path)
+        if "placement" in record:
+            placement = _object(record["placement"], path)
+            _check_keys(placement, {"parent", "after"}, path)
+            if not placement:
+                raise ValueError(f"{path}: placement requires parent or after")
         if "suppressed" in record:
             yield FieldAddress(uuid, None, "suppressed"), "", "", record["suppressed"]
         for field, value in _object(record.get("fields", {}), path).items():
-            if field == "suppressed":
-                raise ValueError(f"{path}: suppressed must be outside fields")
+            if field in ("suppressed", "parent", "after"):
+                raise ValueError(f"{path}: {field} must be outside fields")
             yield FieldAddress(uuid, None, field), "", "", value
         for name, comp in _object(record.get("components", {}), path).items():
-            _check_keys(_object(comp, path), {"fields", "source_id", "suppressed"}, path)
+            _check_keys(_object(comp, path), {"fields", "source_id", "suppressed", "after"}, path)
             sid = comp.get("source_id")
             if not name or not isinstance(sid, str) or not sid:
                 raise ValueError(f"{path}: expected component type and source_id")
             if "suppressed" in comp:
                 yield FieldAddress(uuid, name, "suppressed"), sid, "", comp["suppressed"]
             for field, spec in _object(comp.get("fields", {}), path).items():
-                if field == "suppressed" or "value" not in _object(spec, path) or not spec.get("kind"):
+                if field in ("suppressed", "placement.after") or "value" not in _object(spec, path) or not spec.get("kind"):
                     raise ValueError(f"{path}: invalid component field {field}")
                 yield FieldAddress(uuid, name, field), sid, spec["kind"], spec["value"]
 
@@ -226,8 +223,6 @@ class ResolvedSceneDocument(SceneStructure):
     def __init__(self, scene: dict, source: str):
         super().__init__(scene, source)
         self.source = source
-        self.origins: dict[FieldAddress, str] = {}
-        self.diagnostics: list[Diagnostic] = []
         self.suppressed: set[tuple[str, str | None]] = set()
 
     def origin(self, address: FieldAddress) -> str:
@@ -238,6 +233,10 @@ class ResolvedSceneDocument(SceneStructure):
         uid, name, field = address.entity, address.component, address.field
         if not uid:
             return self.data.get(field, _SETTINGS[field])
+        if address.placement_key == "parent":
+            return self.parents[uid]
+        if address.placement_key == "after":
+            return self.predecessor(uid, name)
         if field == "suppressed":
             return (uid, name) in self.suppressed
         if name:
@@ -250,9 +249,7 @@ class ResolvedSceneDocument(SceneStructure):
 
     def _apply_layer(self, layer: _Layer, kind_of: FieldKind | None) -> None:
         entries = list(_entries(layer))
-        for uid, name, reason in self.add_objects(layer.overrides, layer.source):
-            field = "parent" if name is None else "added_components"
-            self.diagnostics.append(Diagnostic(layer.source, FieldAddress(uid, name, field), reason))
+        self.apply_structure(layer.overrides, layer.source)
         for address, sid, kind, value in entries:
             if address.entity and address.field != "suppressed":
                 record = _local_record(layer.overrides, address)

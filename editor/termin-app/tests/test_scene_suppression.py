@@ -226,6 +226,48 @@ def test_document_selection_edits_hidden_subtree_and_component(city):
         assert not s.dirty
 
 
+def test_placement_survives_restore_undo_and_save(city, tmp_path):
+    b = read_scene_chain(tmp_path, "B.scene")[-1]
+    write_scene_document(b.with_overrides({"entities": {
+        "tree": {"suppressed": True},
+        "lamp": {"placement": {"parent": "tree", "after": "crown"}},
+    }}))
+    with city("B") as (s, stack):
+        assert s.view.suppression("lamp").hidden and s.scene.get_entity("lamp") is None
+
+    c = read_scene_chain(tmp_path, "C.scene")[-1]
+    patch = {"entities": {"lamp": {
+        "placement": {"parent": None, "after": "tree"},
+        "components": {"MeshRenderer": {"source_id": "renderer", "after": None}},
+    }}}
+    write_scene_document(c.with_overrides(patch))
+    with city("C") as (s, stack):
+        tree, inspector = _controllers(s, stack)
+        expected = ["MeshRenderer", "LightComponent", "MeshComponent"]
+
+        def check_order():
+            tree.rebuild()
+            tree.select_id("lamp")
+            assert [r.type_name for r in inspector.refresh().components] == expected
+            assert [r.source_type for r in s.scene.get_entity("lamp").tc_components] == expected
+            assert [r.uuid for r in s.scene.root_entities] == ["before", "lamp"]
+            s.check_projection()
+
+        check_order()
+        tree.execute_context_action("restore", "tree")
+        assert [r.uuid for r in s.scene.root_entities] == ["before", "tree", "lamp"]
+        stack.undo()
+        for component in (None, "MeshRenderer"):
+            stack.push(s.suppression_action("lamp", component, True))
+            stack.undo()
+            check_order()
+            stack.redo()
+            stack.undo()
+            check_order()
+        s.save(s.document.path)
+        assert read_scene_chain(tmp_path, c.path)[-1].overrides == patch
+
+
 def test_component_under_suppressed_owner_keeps_its_own_state(city):
     with city("B") as (s, stack):
         tree, inspector = _controllers(s, stack)

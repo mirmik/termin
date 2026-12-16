@@ -1068,6 +1068,12 @@ namespace termin {
         const std::vector<size_t> component_order = mode == ComponentDeserializationMode::Direct
                                                         ? component_deserialization_order(components_data)
                                                         : std::vector<size_t>();
+        // Dependencies determine attachment order only. Keep the serialized order
+        // for inspection, subsequent edits and round trips through the scene.
+        const size_t first_index = component_count();
+        std::vector<tc_component*> serialized;
+        if (!std::is_sorted(component_order.begin(), component_order.end()))
+            serialized.resize(components.size(), nullptr);
 
         for (size_t ordered_index = 0; ordered_index < components.size(); ++ordered_index) {
             const size_t component_index =
@@ -1088,6 +1094,8 @@ namespace termin {
                     tc_component_discard_unattached(component);
                     throw std::runtime_error("Cannot attach component '" + type_name + "' to entity '" + name() + "'");
                 }
+                if (!serialized.empty())
+                    serialized[component_index] = component;
             };
 
             if (mode == ComponentDeserializationMode::UnknownOnly || !tc_component_registry_has(type_name.c_str())) {
@@ -1137,6 +1145,15 @@ namespace termin {
 
             // Add to entity (triggers on_added with deserialized fields)
             attach(tc);
+        }
+
+        size_t index = first_index;
+        for (auto* component : serialized) {
+            if (!component)
+                continue;
+            if (component_index(component) == SIZE_MAX || !set_component_index(component, index))
+                throw std::runtime_error(std::string("Cannot restore component order on entity '") + name() + "'");
+            ++index;
         }
     }
 
