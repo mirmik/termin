@@ -35,6 +35,24 @@ sdk/bin/termin_python examples/scene-overrides/generate_city.py --tall
 как текст. В `overrides.entities` хранится позиция фонаря. Чтобы закрепить
 и текущий масштаб, нажми **Pin** у Scale.
 
+## Правки из Python
+
+Открой **Python Console** при активной `City.scene`. У следующей команды
+нет записи в истории редактора.
+
+```python
+scene.get_entity("f6d95de8-759f-5d58-8714-0699b1dc90d6").get_tc_component("LightComponent").set_field_checked("intensity", 6.45)
+```
+
+Нажми Ctrl+S. В **Unrecorded Scene Changes** найди строку
+`LightComponent.intensity`. Нажми **Cancel** и снова Ctrl+S. Правка
+осталась в памяти. Выбери **Record Changes**, проверь Undo и Redo.
+После повторного открытия города интенсивность света останется равной 6,45.
+
+Теперь выполни в консоли `scene.create_entity("Temporary")` и нажми Ctrl+S.
+У новой сущности появится пометка **Cannot record**. **Discard All**
+уберёт её, сохранит уже записанную интенсивность и очистит историю Undo.
+
 ## Локальный балкон
 
 В дереве раскрой `house-mint` и выдели `balcony-mint`. Измени его локальную

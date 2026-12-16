@@ -45,9 +45,11 @@ def connect_scene_file_commands(
                 return
             tree = scene_tree.controller
             uid = tree.snapshot().selected_id
-            if scene_file_controller.refresh_base() and uid:
-                if any(node.stable_id == uid for node in tree.snapshot().nodes):
+            def reselect(ok):
+                if ok and uid and any(node.stable_id == uid for node in tree.snapshot().nodes):
                     tree.select_id(uid)
+
+            scene_file_controller.request_refresh_base(reselect)
 
         dialog_service.show_choice(
             "Reload Base", "Keep current overrides and reload the base from disk? This clears Undo history.",

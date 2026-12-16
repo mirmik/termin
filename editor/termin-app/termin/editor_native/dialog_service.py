@@ -16,6 +16,7 @@ from termin.gui_native import (
     Rect,
     SrgbColor,
     Size,
+    TextWrapMode,
 )
 
 from .metrics import EDITOR_UI_METRICS
@@ -148,11 +149,51 @@ class NativeDialogService(DialogService):
         default: str | None = None,
         cancel: str | None = None,
     ) -> None:
+        self._show_choice(title, message, choices, on_result, default, cancel)
+
+    def show_review(
+        self,
+        *,
+        title: str,
+        message: str,
+        details: str,
+        choices: list[str],
+        on_result: Callable[[str | None], None],
+        cancel: str,
+    ) -> None:
+        if cancel not in choices:
+            raise ValueError("native review dialog requires a cancel choice")
+        self._show_choice(title, message, choices, on_result, default=cancel, cancel=cancel, details=details)
+
+    def _show_choice(
+        self,
+        title: str,
+        message: str,
+        choices: list[str],
+        on_result: Callable[[str | None], None],
+        default: str | None,
+        cancel: str | None,
+        *,
+        details: str | None = None,
+    ) -> None:
         if not choices:
             raise ValueError("native choice dialog requires at least one choice")
         dialog = self._document.create_dialog(title)
         label = self._document.create_label(message, "native-choice-message")
-        dialog.set_content(self._document.ref(label.handle))
+        if details is None:
+            dialog.set_content(self._document.ref(label.handle))
+        else:
+            content = self._document.create_vstack("native-review-content")
+            content.preferred_size = Size(760.0, 360.0)
+            content.max_size = content.preferred_size
+            content.set_layout_spacing(EDITOR_UI_METRICS.dialog_spacing)
+            label.set_wrap_mode(TextWrapMode.Word)
+            content.add_preferred_child(label.widget)
+            view = self._document.create_rich_text_view()
+            view.model.set_text(details)
+            view.word_wrap = True
+            content.add_stretch_child(view.widget)
+            dialog.set_content(content)
         action_labels: dict[str, str] = {}
         actions = []
         for index, choice in enumerate(choices):

@@ -26,6 +26,8 @@ from termin.project.scene_paths import (
 )
 from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
 from termin.editor_core.scene_editing_session import SceneEditingSession
+from termin.editor_core.scene_projection import ProjectionReview
+from termin.editor_core.undo_stack import UndoCommand
 
 SceneMode = engine_scene.SceneMode
 SceneSaveCompletion = Callable[[bool], None]
@@ -102,6 +104,7 @@ class SceneFileController:
         on_rendering_changed: Callable[[], None],
         request_viewport_update: Callable[[], None],
         update_window_title: Callable[[], None],
+        push_undo_command: Callable[[UndoCommand], None],
     ) -> None:
         self._editing: SceneEditingSession | None = None
         self._scene_manager = scene_manager
@@ -123,6 +126,7 @@ class SceneFileController:
         self._on_rendering_changed = on_rendering_changed
         self._request_viewport_update = request_viewport_update
         self._update_window_title = update_window_title
+        self._push_undo_command = push_undo_command
 
     @property
     def editing(self) -> SceneEditingSession | None:
@@ -193,6 +197,19 @@ class SceneFileController:
             return False
         return self.load_scene_from_file(str(session.document.path), refreshing=session)
 
+    def request_refresh_base(self, on_complete: SceneSaveCompletion) -> None:
+        session = self.editing
+        try:
+            review = session.review_projection() if session is not None else None
+        except Exception as error:
+            self._error("Cannot review scene changes", str(error))
+            on_complete(False)
+            return
+        if review is None:
+            on_complete(self.refresh_base())
+        else:
+            self._show_review(session, review, on_complete, save_path=None)
+
     def new_scene(self) -> None:
         dialogs = self._get_dialog_service()
         if dialogs is None:
@@ -234,9 +251,7 @@ class SceneFileController:
         scene_name = self._get_editor_scene_name()
         scene_path = self._scene_manager.get_scene_path(_authoring_key(scene_name)) if scene_name else None
         if scene_path is not None:
-            saved = self.save_scene_to_file(scene_path)
-            if on_complete is not None:
-                on_complete(saved)
+            self._request_save(scene_path, on_complete)
         else:
             self.save_scene_as(on_complete)
 
@@ -254,9 +269,10 @@ class SceneFileController:
         directory = project_path or str(Path.home())
 
         def handle_result(path: str | None) -> None:
-            saved = self.save_scene_to_file(path) if path else False
-            if on_complete is not None:
-                on_complete(saved)
+            if path:
+                self._request_save(path, on_complete)
+            elif on_complete is not None:
+                on_complete(False)
 
         dialogs.show_save_file(
             title="Save Scene As",
@@ -291,7 +307,97 @@ class SceneFileController:
         self._observe_scene_events(self._get_scene())
         self._update_window_title()
 
+    def _request_save(self, path: str, on_complete: SceneSaveCompletion | None) -> None:
+        result = self._try_save(path)
+        if isinstance(result, ProjectionReview):
+            self._show_review(self.editing, result, on_complete, save_path=path)
+        elif on_complete is not None:
+            on_complete(result)
+
+    def _show_review(
+        self, session: SceneEditingSession, review: ProjectionReview, on_complete: SceneSaveCompletion | None,
+        *, save_path: str | None,
+    ) -> None:
+        def finish(ok: bool) -> None:
+            if on_complete is not None:
+                on_complete(ok)
+
+        dialogs = self._get_dialog_service()
+        if dialogs is None:
+            log.error(f"Cannot review unrecorded scene changes:\n{review.details}")
+            finish(False)
+            return
+
+        if review.unsupported:
+            choices = ["Keep Fields Only"] if review.edits else []
+            message = (
+                "Some changes cannot be recorded. Continuing rebuilds the scene and clears Undo history. "
+                "Your existing overrides are kept."
+            )
+            if choices:
+                message += " Keep Fields Only records the supported fields and discards all other unrecorded changes."
+        else:
+            choices = ["Record Changes"]
+            message = (
+                "Record these changes before reloading the base, or discard them. Reloading clears Undo history."
+                if save_path is None else
+                "Record these changes as one command, or restore the values from the open document."
+            )
+        choices.extend(["Discard All", "Cancel"])
+
+        def resolve(choice: str | None) -> None:
+            if choice not in choices or choice == "Cancel":
+                finish(False)
+                return
+            try:
+                if session is not self.editing:
+                    raise ValueError("The active scene changed during review.")
+                keep_fields = choice != "Discard All"
+                if save_path is None:
+                    # Reload once, keeping the open scene intact if the new base fails.
+                    staged = session.reproject(review, keep_fields=keep_fields)
+                    ok = self.load_scene_from_file(str(staged.document.path), refreshing=staged)
+                else:
+                    ok = self._resolve_for_save(session, review, keep_fields) and self.save_scene_to_file(save_path)
+            except Exception as error:
+                self._error("Cannot resolve scene changes", str(error))
+                ok = False
+            finish(ok)
+
+        try:
+            dialogs.show_review(
+                title="Unrecorded Scene Changes", message=message, details=review.details,
+                choices=choices, cancel="Cancel", on_result=resolve,
+            )
+        except Exception:
+            log.exception("Failed to open the scene review dialog")
+            finish(False)
+
+    def _resolve_for_save(self, session: SceneEditingSession, review: ProjectionReview, keep_fields: bool) -> bool:
+        if review.unsupported:
+            staged = session.reproject(review, keep_fields=keep_fields)
+            return self.load_scene_from_file(str(staged.document.path), reprojecting=staged, preserve_view=True)
+        if keep_fields:
+            self._push_undo_command(session.record_action(review))
+            if session.layer is review.layer:
+                return False
+        else:
+            session.discard_fields(review)
+            self._sync_scene_tree()
+        inspector = self._get_inspector_controller()
+        if inspector is not None:
+            inspector.refresh()
+        self._request_viewport_update()
+        return True
+
     def save_scene_to_file(self, path: str) -> bool:
+        result = self._try_save(path)
+        if isinstance(result, ProjectionReview):
+            self._error("Failed to save derived scene", f"Unrecorded scene changes:\n{result.details}")
+            return False
+        return result
+
+    def _try_save(self, path: str) -> bool | ProjectionReview:
         if not path:
             return False
         location = self._resolve_scene_location(path)
@@ -322,6 +428,12 @@ class SceneFileController:
                 raise RuntimeError(
                     f"Failed to synchronize scene state before saving '{scene_identity}'"
                 )
+            if editing is not None:
+                if Path(path) in editing.ancestors:
+                    raise ValueError("Cannot overwrite a base scene")
+                review = editing.review_projection()
+                if review is not None:
+                    return review
             state_io = self._get_editor_state_io()
             state_path = scene_editor_state_path(project_root, target_identity)
             saving_state = state_io.stage_save(state_path) if state_io is not None else nullcontext()
@@ -371,6 +483,7 @@ class SceneFileController:
 
     def load_scene_from_file(
         self, path: str, *, refreshing: SceneEditingSession | None = None, preserve_view: bool = False,
+        reprojecting: SceneEditingSession | None = None,
     ) -> bool:
         if not path:
             return False
@@ -385,10 +498,16 @@ class SceneFileController:
         try:
             scene_label = scene_display_label(scene_identity)
             with trace.stage("parse"):
-                documents = read_scene_chain(project_root, path)
-                document = documents[-1]
+                if reprojecting is not None:
+                    document = reprojecting.document
+                    if document.path != Path(path):
+                        raise ValueError("The open document path changed during review.")
+                else:
+                    documents = read_scene_chain(project_root, path)
+                    document = documents[-1]
                 if refreshing is not None:
-                    refreshing.check_projection()
+                    if refreshing.scene is not None:
+                        refreshing.check_projection()
                     if document.data != refreshing.document.data:
                         raise ValueError("The edited layer changed on disk. Reload it separately.")
                 file_data = document.data
@@ -399,7 +518,7 @@ class SceneFileController:
             with trace.stage(stage):
                 editing = None
                 if document.scene is None:
-                    editing = SceneEditingSession(documents)
+                    editing = reprojecting or SceneEditingSession(documents)
                     if refreshing is not None:
                         editing.layer = refreshing.layer
                     scene_data = editing.project()

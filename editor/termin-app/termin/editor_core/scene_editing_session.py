@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,9 @@ from uuid import uuid4
 from termin.base import log
 from termin.editor_core import scene_hierarchy_edits
 from termin.editor_core.scene_document_view import SceneDocumentView
+from termin.editor_core.scene_projection import (
+    ProjectionReview, authoring_snapshot, review_projection, snapshot_difference,
+)
 from termin.editor_core.scene_structure_command import StructureCommand, suppression_action
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
@@ -21,26 +25,6 @@ from termin.scene.scene_overrides import (
 )
 
 _SCALARS = {"bool", "int", "float", "double", "string"}
-
-
-def _difference(expected, actual, path="scene"):
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        for key in expected.keys() | actual.keys():
-            if key not in actual or key not in expected:
-                return f"{path}.{key}"
-            diff = _difference(expected[key], actual[key], f"{path}.{key}")
-            if diff:
-                return diff
-    elif isinstance(expected, list) and isinstance(actual, list):
-        if len(expected) != len(actual):
-            return path
-        for index, (left, right) in enumerate(zip(expected, actual, strict=True)):
-            diff = _difference(left, right, f"{path}[{index}]")
-            if diff:
-                return diff
-    elif expected != actual:
-        return path
-    return None
 
 
 class SceneEditingSession:
@@ -113,18 +97,50 @@ class SceneEditingSession:
         self.scene = scene
         # Native serialization expands defaults. Keep its normalized values for the
         # save guard, never use that comparison to infer which fields are pinned.
-        self._expected = ResolvedSceneDocument(scene.serialize(), str(self.document.path))
+        self._expected = ResolvedSceneDocument(authoring_snapshot(scene), str(self.document.path))
 
     @property
     def dirty(self) -> bool:
         return self.layer.local != self.document.overrides
 
+    def review_projection(self) -> ProjectionReview | None:
+        return review_projection(self._expected, self.scene, self.layer, self.can_edit_scalar)
+
     def check_projection(self) -> None:
-        mismatch = _difference(self._expected.data, self.scene.serialize())
-        if mismatch:
-            raise ValueError(
-                f"Unrecorded scene change at {mismatch}. Undo the unsupported edit before saving or reloading the base."
-            )
+        review = self.review_projection()
+        if review is not None:
+            raise ValueError(f"Unrecorded scene changes:\n{review.details}")
+
+    def record_action(self, review: ProjectionReview) -> UndoCommand:
+        if review.unsupported:
+            raise ValueError("Unsupported changes require an explicit discard.")
+        command = _LayerEdit(self, review.edits, "Record scene changes", recording=review)
+        self._project_layer(command.after)
+        return command
+
+    def discard_fields(self, review: ProjectionReview) -> None:
+        review.verify(self.layer, self.scene)
+        if review.unsupported:
+            raise ValueError("Structural changes require rebuilding the scene.")
+        command = _LayerEdit(self, review.edits, "Discard scene changes")
+        # A failed setter rolls the live scene back to its unrecorded values.
+        # Those values must never become the expected projection.
+        expected = self._expected
+        self._expected = ResolvedSceneDocument(expected.data, str(self.document.path))
+        try:
+            command.undo()
+        finally:
+            self._expected = expected
+        self.check_projection()
+
+    def reproject(self, review: ProjectionReview, *, keep_fields: bool) -> SceneEditingSession:
+        review.verify(self.layer, self.scene)
+        # Share the immutable open base. A file on disk may already have changed.
+        staged = copy(self)
+        staged.scene = staged._expected = staged._view = None
+        if keep_fields:
+            staged.layer = _LayerEdit(self, review.edits, "Record scene changes").after
+        return staged
 
     def save(self, path: Path) -> None:
         if path in self.ancestors:
@@ -299,9 +315,9 @@ class _Addition(UndoCommand):
             self.delta, after = self._capture()
             _, diagnostics = self.session._project_layer(after)
             expected = self.delta.apply(self.session._expected)
-            mismatch = _difference(expected.data, self.session.scene.serialize())
-            if mismatch:
-                raise ValueError(f"Unrecorded scene change at {mismatch} during {self.text}")
+            mismatch = snapshot_difference(expected.data, authoring_snapshot(self.session.scene))
+            if mismatch is not None:
+                raise ValueError(f"Unrecorded scene change at scene{mismatch} during {self.text}")
         except Exception:
             log.exception(f"[SceneOverrides] Cannot record {self.text}")
             if isinstance(self.command, AddComponentCommand):
@@ -319,12 +335,12 @@ class _Addition(UndoCommand):
         self.session.check_projection()
         self.command.undo()
         try:
-            observed = ResolvedSceneDocument(self.session.scene.serialize(), str(self.session.document.path))
+            observed = ResolvedSceneDocument(authoring_snapshot(self.session.scene), str(self.session.document.path))
             # The inverse must remove exactly the captured addition. Never accept
             # unrelated live changes as the new baseline of the save guard.
-            mismatch = _difference(self.delta.apply(observed).data, self.session._expected.data)
-            if mismatch:
-                raise ValueError(f"Unrecorded scene change at {mismatch} during undo of {self.text}")
+            mismatch = snapshot_difference(self.delta.apply(observed).data, self.session._expected.data)
+            if mismatch is not None:
+                raise ValueError(f"Unrecorded scene change at scene{mismatch} during undo of {self.text}")
             _, diagnostics = self.session._project_layer(self.before)
         except Exception:
             log.exception(f"[SceneOverrides] Cannot undo {self.text}")
@@ -338,9 +354,10 @@ class _Addition(UndoCommand):
 class _LayerEdit(UndoCommand):
     """Apply one explicit command to both projections, including merge and undo."""
 
-    def __init__(self, session, changes, text, *, reset=False):
+    def __init__(self, session, changes, text, *, reset=False, recording=None):
         super().__init__(text)
         self.session = session
+        self.recording = recording
         self.before = session.layer
         self.after = self.before
         self.old = {}
@@ -377,6 +394,13 @@ class _LayerEdit(UndoCommand):
             raise
 
     def do(self):
+        if self.recording is not None:
+            # The user already made these edits. Do not run setters twice.
+            self.recording.verify(self.session.layer, self.session.scene)
+            self.session._expected = ResolvedSceneDocument(self.recording.observed, str(self.session.document.path))
+            self.session.layer = self.after
+            self.recording = None
+            return
         self._apply(self.new, self.old, self.after)
 
     def undo(self):

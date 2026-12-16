@@ -1433,6 +1433,7 @@ def _compose_native_editor(
         on_rendering_changed=sync_viewport_list,
         request_viewport_update=request_editor_render,
         update_window_title=update_window_title,
+        push_undo_command=push_undo_command,
     )
 
     connect_scene_file_commands(

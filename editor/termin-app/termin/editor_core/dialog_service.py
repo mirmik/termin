@@ -66,6 +66,26 @@ class DialogService(ABC):
         dismissal — useful for keyboard Esc.
         """
 
+    def show_review(
+        self,
+        *,
+        title: str,
+        message: str,
+        details: str,
+        choices: list[str],
+        on_result: Callable[[str | None], None],
+        cancel: str,
+    ) -> None:
+        """Ask for an explicit choice after reviewing potentially long details."""
+        self.show_choice(
+            title=title,
+            message=f"{message}\n\n{details}",
+            choices=choices,
+            on_result=on_result,
+            default=cancel,
+            cancel=cancel,
+        )
+
     def show_open_file(
         self,
         title: str,

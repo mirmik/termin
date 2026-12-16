@@ -12,6 +12,7 @@ from termin.scene import Entity
 from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS
 
 from .editor_commands import _component_by_source_type, _remove_entity_tree
+from .scene_projection import authoring_snapshot
 from .undo_stack import UndoCommand
 
 
@@ -136,7 +137,7 @@ class StructureCommand(UndoCommand):
                 _restore(session.scene, self.address, desired)
             else:
                 _move(session.scene, self.address, desired)
-            observed = session.scene.serialize()
+            observed = authoring_snapshot(session.scene)
             # Native restores expand defaults. Only the addressed branch may differ.
             expected = deepcopy(session._expected.data)
             _find(expected, self.address, remove=True)
@@ -160,7 +161,7 @@ class StructureCommand(UndoCommand):
             log.exception(f"[SceneOverrides] Cannot apply {self.text}")
             if previous is None:
                 _remove(session.scene, self.address)
-            elif _find(session.scene.serialize(), self.address) is None:
+            elif _find(authoring_snapshot(session.scene), self.address) is None:
                 _restore(session.scene, self.address, previous)
             else:
                 _move(session.scene, self.address, previous)

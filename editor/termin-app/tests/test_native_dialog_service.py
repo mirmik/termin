@@ -7,10 +7,13 @@ from termin.base import MouseButton
 from termin.editor_native.dialog_service import NativeDialogService
 from termin.editor_native.metrics import EDITOR_UI_METRICS
 from termin.gui_native import (
+    DrawCommandType,
+    DrawList,
     KeyCode,
     KeyEvent,
     KeyEventType,
     MessageBoxKind,
+    PaintContext,
     PointerEvent,
     PointerEventType,
     Rect,
@@ -84,6 +87,94 @@ def test_native_dialog_service_maps_choice_cancel_to_none() -> None:
     assert service.active_count == 0
     assert document.live_widget_count == 0
     tc_ui_document_destroy(document)
+
+
+def test_native_dialog_service_scrolls_review_details_and_delivers_explicit_choice() -> None:
+    document = tc_ui_document_create()
+    service = NativeDialogService(
+        document,
+        viewport=lambda: Rect(0.0, 0.0, 640.0, 480.0),
+        request_render=lambda: None,
+    )
+    values: list[str | None] = []
+    message = "Review the changes before continuing."
+    lines = [f"Field {index}  12345678-1234-1234-1234-{index:012d}" for index in range(100)]
+
+    def painted_text() -> list[str]:
+        draw_list = DrawList()
+        document.paint(PaintContext(draw_list))
+        return [command.text for command in draw_list.commands if command.type == DrawCommandType.Text]
+
+    try:
+        service.show_review(
+            title="Review Changes",
+            message=message,
+            details="\n".join(lines),
+            choices=["Record Fields", "Discard All", "Cancel"],
+            on_result=values.append,
+            cancel="Cancel",
+        )
+        dialog = next(iter(service._active.values()))
+        content, record, discard, cancel = dialog.widget.children
+        text = painted_text()
+        assert message in text
+        assert lines[0] in text
+        assert lines[-1] not in text
+        bounds = content.children[1].bounds
+        for button in (record, discard, cancel):
+            assert bounds.y + bounds.height <= button.bounds.y
+            assert button.bounds.y + button.bounds.height <= 480.0
+        event = PointerEvent()
+        event.type = PointerEventType.Wheel
+        event.wheel_y = -100.0
+        event.x = bounds.x + bounds.width * 0.5
+        event.y = bounds.y + bounds.height * 0.5
+        assert document.dispatch_pointer_event(event)
+        text = painted_text()
+        assert message in text
+        assert lines[-1] in text
+        assert lines[0] not in text
+        assert values == []
+
+        event = PointerEvent()
+        event.button = MouseButton.LEFT.value
+        event.x = discard.bounds.x + discard.bounds.width * 0.5
+        event.y = discard.bounds.y + discard.bounds.height * 0.5
+        event.type = PointerEventType.Down
+        assert document.dispatch_pointer_event(event)
+        event.type = PointerEventType.Up
+        assert document.dispatch_pointer_event(event)
+        assert values == ["Discard All"]
+        assert service.active_count == 0
+        assert document.live_widget_count == 0
+    finally:
+        tc_ui_document_destroy(document)
+
+
+@pytest.mark.parametrize("key", [KeyCode.Escape, KeyCode.Enter])
+def test_native_dialog_service_review_cancels_from_keyboard(key: KeyCode) -> None:
+    document = tc_ui_document_create()
+    service = NativeDialogService(
+        document,
+        viewport=lambda: Rect(0.0, 0.0, 640.0, 480.0),
+        request_render=lambda: None,
+    )
+    values: list[str | None] = []
+    try:
+        service.show_review(
+            title="Review Changes",
+            message="Discard changes?",
+            details="One changed field",
+            choices=["Discard All", "Cancel"],
+            on_result=values.append,
+            cancel="Cancel",
+        )
+        assert document.dispatch_key_event(_key(key))
+        assert values == [None]
+        assert service.active_count == 0
+        assert document.live_widget_count == 0
+    finally:
+        tc_ui_document_destroy(document)
 
 
 def test_native_dialog_service_delivers_color_and_releases_dialog() -> None:

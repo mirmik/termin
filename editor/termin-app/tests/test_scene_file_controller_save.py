@@ -67,6 +67,7 @@ def _controller(
         lambda message: calls.append(("log-error", message)),
     )
     return SceneFileController(
+        push_undo_command=lambda command: command.do(),
         scene_manager=scene_manager or _SceneManager(calls),
         get_dialog_service=lambda: dialog_service,
         get_editor_scene_name=lambda: "scene4.scene",

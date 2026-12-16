@@ -86,6 +86,8 @@ def _build_controller(
     project_root,
     manager: SceneManager | None = None,
     state_io: EditorStateIO | None = None,
+    dialogs=None,
+    push_undo_command=None,
 ) -> tuple[SceneFileController, _SceneManager | SceneManager, list[str | None]]:
     if manager is None:
         manager = _SceneManager(calls, _Scene(calls))
@@ -127,7 +129,8 @@ def _build_controller(
 
     controller = SceneFileController(
         scene_manager=manager,
-        get_dialog_service=lambda: None,
+        get_dialog_service=lambda: dialogs,
+        push_undo_command=push_undo_command,
         get_editor_scene_name=lambda: active_name[0],
         set_editor_scene_name=lambda name: (
             calls.append(("active-name", name)),
@@ -633,3 +636,158 @@ def test_derived_scene_open_edit_refresh_save_and_recover(monkeypatch, tmp_path)
         assert controller.editing is None
     finally:
         manager.close_scene(_authoring_key(active[0]))
+
+
+class _ReviewDialogs:
+    def __init__(self):
+        self.review = None
+        self.errors = []
+
+    def show_review(self, **options):
+        assert self.review is None
+        self.review = options
+
+    def choose(self, choice):
+        review, self.review = self.review, None
+        assert choice in review["choices"]
+        review["on_result"](choice)
+
+    def show_error(self, title, message):
+        self.errors.append((title, message))
+
+    def show_save_file(self, **options):
+        self.choose_file = options["on_result"]
+
+
+@pytest.fixture
+def review_scene(monkeypatch, tmp_path):
+    from termin.editor_core.undo_stack import UndoStack
+
+    base = tmp_path / "Base.scene"
+    base.write_text(json.dumps({"scene": {"uuid": "base", "entities": [
+        {"uuid": "lamp", "name": "Lamp"},
+    ]}}), encoding="utf-8")
+    manager = SceneManager()
+    manager.create_scene(_authoring_key("old"))
+    dialogs = _ReviewDialogs()
+    stack = UndoStack()
+    controller, _, active = _build_controller(
+        monkeypatch, [], project_root=tmp_path, manager=manager, dialogs=dialogs, push_undo_command=stack.push,
+    )
+    try:
+        assert controller.load_scene_from_file(str(base))
+        assert controller.create_derived_scene_to_file(str(tmp_path / "City.scene"))
+        yield controller, dialogs, stack
+    finally:
+        manager.close_scene(_authoring_key(active[0]))
+
+
+def test_save_as_cancellation_and_stale_review_keep_file_and_session(review_scene, tmp_path):
+    controller, dialogs, stack = review_scene
+    original = controller.editing
+    path = original.document.path
+    before = path.read_bytes()
+    uid = original.scene.create_entity("Direct").uuid
+    fork = tmp_path / "Fork.scene"
+    done = []
+    controller.save_scene_as(done.append)
+    dialogs.choose_file(str(fork))
+    assert dialogs.review["choices"] == ["Discard All", "Cancel"]
+    assert uid in dialogs.review["details"]
+    assert done == []
+    dialogs.choose("Cancel")
+    assert done == [False]
+    assert controller.editing is original and original.scene.get_entity(uid) is not None
+    assert path.read_bytes() == before and not fork.exists()
+    assert controller._scene_manager.get_scene_path(_authoring_key(path.name)) == str(path)
+    controller.save_scene(done.append)
+    original.scene.get_entity("lamp").name = "Edited during review"
+    dialogs.choose("Discard All")
+    assert done == [False, False] and "changed during review" in dialogs.errors[-1][1]
+    assert controller.editing is original and original.scene.get_entity(uid) is not None
+    assert path.read_bytes() == before and not original.dirty and len(stack) == 0
+
+
+def test_review_before_save_and_reload_keeps_undo_for_field_edits(review_scene):
+    controller, dialogs, stack = review_scene
+    session = controller.editing
+    lamp = session.scene.get_entity("lamp")
+    lamp.name = "Direct"
+    done = []
+    controller.save_scene(done.append)
+    assert done == [] and dialogs.review["cancel"] == "Cancel"
+    assert "lamp.name" in dialogs.review["details"]
+    dialogs.choose("Record Changes")
+    assert done == [True] and not session.dirty and len(stack) == 1
+    stack.undo()
+    assert lamp.name == "Lamp" and session.dirty
+    stack.redo()
+    assert lamp.name == "Direct" and not session.dirty
+    lamp.name = "Discard"
+    controller.save_scene(done.append)
+    dialogs.choose("Discard All")
+    assert controller.editing is session and len(stack) == 1
+    assert lamp.name == "Direct" and not session.dirty
+    lamp.name = "After refresh"
+    controller.request_refresh_base(done.append)
+    dialogs.choose("Record Changes")
+    assert done == [True, True, True] and not dialogs.errors
+    assert controller.editing.scene.get_entity("lamp").name == "After refresh"
+    assert controller.editing.dirty
+    assert controller.load_scene_from_file(str(session.document.path))
+    assert controller.editing.scene.get_entity("lamp").name == "Direct"
+
+
+@pytest.mark.parametrize("choice", ["Keep Fields Only", "Discard All"])
+def test_mixed_review_rebuilds_from_open_base_and_keeps_unsaved_layer(review_scene, choice, monkeypatch):
+    controller, dialogs, stack = review_scene
+    session = controller.editing
+    stack.push(session.field_action("lamp", None, "transform.scale", reset=False))
+    pinned = session.layer
+    session.scene.get_entity("lamp").name = "New"
+    added = session.scene.create_entity("Direct addition").uuid
+    path = session.document.path
+    before = path.read_bytes()
+    base = session.ancestors[0]
+    base.write_text(base.read_text().replace("Lamp", "Changed on disk"), encoding="utf-8")
+    base_on_disk = base.read_bytes()
+    done = []
+    with monkeypatch.context() as patch:
+        patch.setattr(scene_file_controller_module, "create_scene_with_extensions", lambda *args: None)
+        controller.save_scene(done.append)
+        assert dialogs.review["choices"] == ["Keep Fields Only", "Discard All", "Cancel"]
+        assert "clears Undo history" in dialogs.review["message"]
+        dialogs.choose(choice)
+        assert done == [False] and dialogs.errors
+        assert controller.editing is session and session.layer is pinned
+        assert session.scene.get_entity(added) is not None
+        assert path.read_bytes() == before
+    controller.save_scene(done.append)
+    dialogs.choose(choice)
+    assert done == [False, True] and not session.scene.is_alive()
+    edited = controller.editing
+    assert edited.scene.get_entity(added) is None
+    assert edited.scene.get_entity("lamp").name == ("New" if choice == "Keep Fields Only" else "Lamp")
+    assert edited.layer.local["entities"]["lamp"]["fields"]["transform.scale"] == [1, 1, 1]
+    assert base.read_bytes() == base_on_disk
+    assert controller.load_scene_from_file(str(path))
+    assert controller.editing.scene.get_entity("lamp").name == (
+        "New" if choice == "Keep Fields Only" else "Changed on disk"
+    )
+
+
+def test_failed_reload_after_review_preserves_direct_and_recorded_changes(review_scene):
+    controller, dialogs, stack = review_scene
+    session = controller.editing
+    stack.push(session.field_action("lamp", None, "transform.scale", reset=False))
+    layer = session.layer
+    session.scene.get_entity("lamp").name = "Direct"
+    added = session.scene.create_entity("Unrecorded").uuid
+    session.ancestors[0].write_text('{"scene":{"uuid":"wrong","entities":[]}}', encoding="utf-8")
+    done = []
+    controller.request_refresh_base(done.append)
+    dialogs.choose("Keep Fields Only")
+    assert done == [False] and dialogs.errors
+    assert controller.editing is session and session.layer is layer and len(stack) == 1
+    assert session.scene.get_entity("lamp").name == "Direct"
+    assert session.scene.get_entity(added) is not None
