@@ -1008,3 +1008,75 @@ def test_play_copy_retains_unsaved_changes_and_scene_file_provenance(tmp_path, m
         assert engine.scene_manager.get_scene_path(_authoring_key("Editor")) == scene_path
     finally:
         _stop_and_shutdown(engine, model)
+
+
+def test_play_uses_open_layer_but_transitions_read_saved_documents(tmp_path):
+    from termin.editor_core.scene_editing_session import SceneEditingSession
+    from termin.editor_core.undo_stack import UndoStack
+    from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
+    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
+
+    path = tmp_path / "City.generated.scene"
+    path.write_text(json.dumps({"scene": {"uuid": "generated", "entities": [
+        {"uuid": "lamp", "name": "Lamp"}, {"uuid": "tree", "name": "Tree"},
+    ]}}), encoding="utf-8")
+    base = read_scene_document(path)
+    position = FieldAddress("lamp", None, "transform.position")
+    layer = SceneOverrides("City").set(position, [1, 0, 0])
+    city = new_derived_document(tmp_path, "City.scene", base).with_overrides(layer.local)
+    night = new_derived_document(tmp_path, "Night.scene", city)
+    for doc in (city, night):
+        write_scene_document(doc)
+    original = {doc.path: doc.path.read_bytes() for doc in (base, city, night)}
+
+    bootstrap_runtime()
+    engine = EngineCore()
+    model = GameModeModel(
+        engine, _EditorConnector(), _RenderSession(),
+        get_editor_scene_name=lambda: city.path.name, get_project_path=lambda: str(tmp_path),
+    )
+    try:
+        key = _authoring_key(city.path.name)
+        scene = engine.scene_manager.create_scene(key, [])
+        editing = SceneEditingSession((base, city))
+        scene.uuid = city.uuid
+        scene.load_from_data(editing.project(), update_settings=True)
+        engine.scene_manager.set_scene_path(key, str(city.path))
+        engine.scene_manager.set_mode(key, SceneMode.STOP)
+        editing.attach(scene)
+        history = UndoStack()
+        history.push(editing.edit_fields({position: [2, 0, 0]}, "Move lamp"))
+        history.push(editing.suppression_action("tree", None, True))
+        assert editing.dirty
+
+        def activate(identity):
+            engine.tick(0)
+            model.refresh_primary_scene()
+            assert model.is_game_ready and model.game_scene_name == identity
+            return engine.scene_manager.get_scene(_runtime_key(identity))
+
+        assert model.set_game_mode(True)
+        runtime = activate(city.path.name)
+        assert runtime.uuid == city.uuid and runtime.source_path == str(city.path)
+        assert list(runtime.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
+        assert runtime.get_entity("tree") is None
+        runtime.get_entity("lamp").name = "Gameplay"
+        assert model._game_session.context.transition_to(night.path.name)
+        saved = activate(night.path.name)
+        assert saved.uuid == night.uuid
+        assert list(saved.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
+        assert saved.get_entity("tree") is not None
+        assert model._game_session.context.transition_to(city.path.name)
+        assert activate(city.path.name).equal(runtime)
+        assert model.set_game_mode(False)
+        assert not runtime.is_alive() and not saved.is_alive()
+        assert editing.scene.equal(scene) and editing.dirty
+        assert scene.get_entity("lamp").name == "Lamp" and scene.get_entity("tree") is None
+        assert list(scene.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
+        history.undo()
+        history.undo()
+        assert not editing.dirty and scene.get_entity("tree") is not None
+        assert list(scene.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
+        assert {file: file.read_bytes() for file in original} == original
+    finally:
+        _stop_and_shutdown(engine, model)

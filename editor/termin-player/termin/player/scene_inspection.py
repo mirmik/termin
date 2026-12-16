@@ -10,10 +10,10 @@ from pathlib import Path
 import sys
 
 from termin.base import log
-from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.authoring_cli import read_scene_sources, reserve_json_output, resolve_authoring_project
 from termin.player.project_authoring import AuthoringProject, open_authoring_project
 from termin.player.project_runtime_support import iter_project_files
-from termin.player.scene_source import SceneSource, assemble_scene, read_scene_sources
+from termin.project_modules.scene_source import SceneSource, assemble_scene
 from termin.scene import ComponentRegistry
 from termin.scene.scene_overrides import FieldAddress
 from termin_assets.data_asset import without_implicit_asset_metadata_writes
@@ -131,7 +131,7 @@ def _scene_source(path: Path, args: argparse.Namespace) -> SceneSource:
     documents = read_scene_sources(path, project.parent if project else None)
     if args.catalog:
         with without_implicit_asset_metadata_writes(), open_authoring_project(project) as catalog:
-            return assemble_scene(documents, catalog.resource_manager)
+            return assemble_scene(documents, catalog.resource_manager.get_prefab_by_uuid)
     if len(documents) == 1:
         return assemble_scene(documents)
 

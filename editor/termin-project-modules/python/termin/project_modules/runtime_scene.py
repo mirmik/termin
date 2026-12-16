@@ -11,6 +11,7 @@ from termin.base import log
 
 if TYPE_CHECKING:
     from termin.engine import EngineCore
+    from termin.prefab import PrefabAsset
     from termin.scene import TcScene as Scene
 
 
@@ -42,18 +43,26 @@ class RuntimeSceneDocument:
 
     path: Path
     data: dict[str, Any]
+    derived: bool = False
 
 
 def read_runtime_scene_document(project_path: Path, identity: str) -> RuntimeSceneDocument:
-    """Check a canonical project identity and read its graph without consulting a scene registry."""
+    """Assemble a project file without publishing a scene or consulting the active world."""
     from termin.project.scene_paths import project_scene_identity
-    from termin.scene.scene_file import read_scene_data
+    from termin.project_modules.scene_source import assemble_scene
+    from termin.scene.scene_document import read_scene_chain
+    from termin_assets import get_resource_manager
 
     canonical = project_scene_identity(project_path, identity)
     if canonical != identity:
         raise ValueError(f"runtime scene identity {identity!r} resolves as {canonical!r}")
-    path = project_path.resolve() / canonical
-    return RuntimeSceneDocument(path, read_scene_data(path))
+    documents = read_scene_chain(project_path, canonical)
+    # Assets may be registered after the provider is installed. Resolve the
+    # current catalogue only when the load actually needs a layer projection.
+    derived = documents[-1].scene is None
+    manager = get_resource_manager() if derived else None
+    source = assemble_scene(documents, manager.get_prefab_by_uuid if manager is not None else None)
+    return RuntimeSceneDocument(documents[-1].path, source.checked_data(log_prefix="[RuntimeScene]"), derived)
 
 
 def populate_runtime_scene(
@@ -112,28 +121,47 @@ def collect_pipeline_materials(scene: Scene, manager, resources) -> None:
             pipeline.collect_materials(manager, resources)
 
 
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class ProjectSceneProvider:
+    """The engine holds this provider for the session. Prefab projections borrow it weakly."""
+
+    root: Path
+    headless: bool
+    include_render_resources: bool
+
+    def populate(self, identity: str, scene: Scene, cancelled: Callable[[], bool]) -> None:
+        from termin.prefab.asset import bind_prefab_scene_owner
+
+        if cancelled():
+            return
+        document = read_runtime_scene_document(self.root, identity)
+        if cancelled():
+            return
+        if document.derived:
+            bind_prefab_scene_owner(scene, self)
+        populate_runtime_scene(
+            scene, document, headless=self.headless, include_render_resources=self.include_render_resources,
+            cancelled=cancelled,
+        )
+
+    def refresh_prefab(self, asset: PrefabAsset) -> None:
+        # A live game owns its mutations. Reconciliation on a flattened instance
+        # would bypass the upper layers and resurrect suppressed prefab members.
+        log.info(f"[RuntimeScene] Derived scenes will use prefab {asset.uuid} on their next load")
+
+
 def install_project_scene_provider(
     engine: EngineCore, project_path: str | Path, *,
     extensions: Sequence[int] | None = None, headless: bool = False,
     include_render_resources: bool = True, background: bool = False,
-) -> None:
+) -> ProjectSceneProvider:
     """Install a session provider that retains only immutable project configuration."""
     from termin.engine import default_scene_extensions
     from termin.glb_adapters.scene_rigs import plan_scene_rigs
     from termin_assets import get_resource_manager
 
-    root = Path(project_path).resolve()
+    provider = ProjectSceneProvider(Path(project_path).resolve(), headless, include_render_resources)
     selected = default_scene_extensions() if extensions is None else list(extensions)
-
-    def populate(identity: str, scene: Scene, cancelled: Callable[[], bool]) -> None:
-        if cancelled():
-            return
-        document = read_runtime_scene_document(root, identity)
-        if not cancelled():
-            populate_runtime_scene(
-                scene, document, headless=headless, include_render_resources=include_render_resources,
-                cancelled=cancelled,
-            )
 
     def plan_resources(scene, additions):
         manager = get_resource_manager()
@@ -144,14 +172,21 @@ def install_project_scene_provider(
         return plan_scene_rigs(scene, manager)
 
     if not engine.set_scene_load_provider(
-        populate, selected, background=background, plan_resources=plan_resources,
+        provider.populate, selected, background=background, plan_resources=plan_resources,
     ):
         raise RuntimeError("EngineCore refused the project scene provider")
+    return provider
 
 
-def copy_initial_scene(engine: EngineCore, source: Scene, identity: str) -> Scene | None:
+def copy_initial_scene(
+    engine: EngineCore, source: Scene, identity: str, *, provider: ProjectSceneProvider | None = None,
+) -> Scene | None:
     """Start Play from the open document, including edits that have not been saved."""
+    from termin.prefab.asset import bind_prefab_scene_owner, is_prefab_projection
+
     def populate(_identity: str, scene: Scene, _cancelled: Callable[[], bool]) -> None:
+        if provider is not None and is_prefab_projection(source):
+            bind_prefab_scene_owner(scene, provider)
         scene.uuid = source.uuid
         scene.source_path = source.source_path
         scene.load_from_data(source.serialize(), context=None, update_settings=True)

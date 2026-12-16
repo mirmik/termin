@@ -870,6 +870,52 @@ def test_headless_runtime_strips_render_components_but_keeps_gameplay_component(
         runtime.shutdown()
 
 
+@pytest.mark.parametrize("include_render_resources", [False, True])
+def test_headless_filters_the_composed_scene(tmp_path: Path, include_render_resources: bool) -> None:
+    from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
+    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
+
+    base = tmp_path / "City.generated.scene"
+    base.write_text(json.dumps({"scene": {
+        "uuid": "city",
+        "entities": [
+            {"uuid": "lamp", "name": "Lamp", "components": [{"type": "HeadlessCounterComponent", "data": {}}]},
+            {"uuid": "tree", "name": "Tree"},
+        ],
+        "extensions": {"render_mount": {"render_target_configs": [{"name": "Display"}]}, "render_state": {}},
+    }}), encoding="utf-8")
+    night = new_derived_document(tmp_path, "Night.scene", read_scene_document(base))
+    edits = SceneOverrides(str(night.path)).set(FieldAddress("tree", None, "suppressed"), True)
+    edits = edits.set(FieldAddress("lamp", None, "transform.position"), [3, 0, 0])
+    edits = edits.add_component("lamp", {"type": "LightComponent", "source_id": "light", "data": {"intensity": 8.}})
+    write_scene_document(night.with_overrides(edits.local))
+    originals = {path: path.read_bytes() for path in (base, night.path)}
+
+    runtime = HeadlessRuntime(
+        tmp_path, night.path.name, load_modules=False, load_assets=False, register_builtin_resources=False,
+        include_render_resources=include_render_resources, manage_bootstrap=False,
+    )
+    try:
+        runtime.initialize()
+        scene = runtime.scene
+        assert scene.uuid == night.uuid and scene.source_path == str(night.path)
+        assert scene.get_entity("tree") is None
+        lamp = scene.get_entity("lamp")
+        assert list(lamp.transform.local_pose().lin) == [3, 0, 0]
+        counter, = scene.get_components_of_type("HeadlessCounterComponent")
+        assert counter.start_count == 1
+        light = lamp.get_tc_component("LightComponent")
+        if include_render_resources:
+            assert light.require_field("intensity") == 8.
+        else:
+            assert light is None
+        assert "render_state" not in scene_ext_attached_names(scene)
+        assert not list(runtime._engine.render_topology.render_targets(scene))
+    finally:
+        runtime.shutdown()
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
 def test_headless_convex_hull_uses_the_same_mesh_and_offset_as_an_unfiltered_scene(tmp_path: Path) -> None:
     from termin.collision import CollisionWorld
     from termin.geombase import Ray3, Vec3

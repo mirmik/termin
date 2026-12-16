@@ -265,8 +265,7 @@ class GameModeModel:
             )
 
             project_path = self._get_project_path()
-            if project_path:
-                install_project_scene_provider(self._engine, project_path)
+            provider = install_project_scene_provider(self._engine, project_path) if project_path else None
 
             saved_tree_expanded_uuids = None
             if self._scene_tree_controller is not None:
@@ -274,7 +273,7 @@ class GameModeModel:
 
             self._render_scene_session.sync_scene_render_state(editor_scene_key)
             runtime_scene = copy_initial_scene(
-                self._engine, editor_scene, runtime_scene_key.identity
+                self._engine, editor_scene, runtime_scene_key.identity, provider=provider,
             )
             if runtime_scene is None:
                 raise RuntimeError(f"failed to copy editor scene '{editor_scene_name}'")

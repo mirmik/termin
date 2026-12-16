@@ -34,9 +34,14 @@ def bind_prefab_scene_owner(scene: TcScene, owner: PrefabSceneOwner) -> None:
     _owners[_scene_key(scene)] = owner
 
 
+def is_prefab_projection(scene: TcScene) -> bool:
+    """A copy of this scene also needs protection against direct reconciliation."""
+    return _scene_key(scene) in _owners
+
+
 def _check_reconcile_target(scene: TcScene) -> None:
     """Guard both direct calls on PrefabInstanceState and PrefabAsset.apply_to_instance."""
-    if _scene_key(scene) in _owners:
+    if is_prefab_projection(scene):
         message = "Cannot reconcile a scene projection directly. Use apply_to_scenes instead."
         log.error(f"[PrefabAsset] {message}")
         raise ValueError(message)

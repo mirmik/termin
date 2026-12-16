@@ -17,10 +17,11 @@ from termin.editor_core.shader_runtime import configure_shader_runtime
 from termin.engine import EngineCore, SceneKey, SceneRole, default_scene_extensions
 from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 from termin.graphics.mcp import capture_surface_screenshot
+from termin.player.authoring_cli import read_scene_sources
 from termin.player.project_runtime_support import open_source_project_resources
 from termin.player.project_settings import load_project_runtime_settings
-from termin.player.scene_source import assemble_scene, read_scene_sources
 from termin.project_modules.runtime import upgrade_scene_unknown_components
+from termin.project_modules.scene_source import assemble_scene
 from termin.render import configure_project_render_phases, debug_geometry_types, scene_render_mount
 from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
@@ -45,11 +46,9 @@ def _require(success: bool, message: str) -> None:
 def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup: ExitStack):
     source = project / identity
     documents = read_scene_sources(source, project)
-    assembled = assemble_scene(documents, resource_manager)
-    data = assembled.checked_data()
-    if assembled.resolved is not None:
-        for issue in assembled.resolved.diagnostics:
-            log.warn(f"{_LOG_PREFIX} {issue.source} {issue.address}: {issue.reason}")
+    lookup = resource_manager.get_prefab_by_uuid if resource_manager is not None else None
+    assembled = assemble_scene(documents, lookup)
+    data = assembled.checked_data(log_prefix=_LOG_PREFIX)
     repair_glb_animation_player_clip_refs(data, resource_manager)
 
     scene_manager = engine.scene_manager

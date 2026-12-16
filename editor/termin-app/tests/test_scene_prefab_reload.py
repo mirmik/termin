@@ -166,6 +166,54 @@ def test_refresh_then_save_reopen_and_reset_each_layer(houses, route):
     assert [_intensity(h.plain, uid) for uid in (h.a, h.b)] == [15, 11]
 
 
+def test_runtime_keeps_layered_prefabs_until_next_load(houses, monkeypatch):
+    import termin_assets
+    from termin.engine import EngineCore, SceneKey, SceneResourcePolicy, SceneRole, world_context
+    from termin.project_modules.runtime_scene import copy_initial_scene, install_project_scene_provider
+
+    h = houses
+    original = {p: p.read_bytes() for p in (h.base, h.city, h.night)}
+    assert h.controller.load_scene_from_file(str(h.night))
+    editing = h.controller.editing
+    editing.edit_fields({h.address: 50.}, "Unsaved").do()
+    engine = EngineCore()
+    try:
+        assert engine.begin_session()
+        provider = install_project_scene_provider(engine, h.base.parent)
+        play = copy_initial_scene(engine, editing.scene, h.night.name, provider=provider)
+        assert play is not None
+        # The catalogue is populated after provider installation in source Player.
+        assets = SimpleNamespace(get_prefab_by_uuid=lambda uid: h.asset if uid == h.asset.uuid else None)
+        monkeypatch.setattr(termin_assets, "get_resource_manager", lambda: assets)
+        assert world_context(play).preload_scene(h.city.name, resources=SceneResourcePolicy.skip())
+        engine.tick(0)
+        city = engine.scene_manager.get_scene(SceneKey(h.city.name, SceneRole.RUNTIME))
+        assert city is not None
+        h.scope.extend((play, city, h.plain))
+        h.update(11., notify=True, add_child=True)
+        for scene, value in ((play, 50.), (city, 20.)):
+            assert _intensity(scene, h.a) == value and _intensity(scene, h.b) == 10.
+            assert scene.get_entity(h.door) is None
+            assert scene.find_entity_by_name("Balcony") is None
+            with pytest.raises(ValueError, match="scene projection"):
+                h.asset.apply_to_instance(scene.get_entity(h.first))
+        assert _intensity(h.plain, h.b) == 11.
+        assert h.plain.find_entity_by_name("Balcony") is not None
+        h.scope.clear()
+        assert engine.end_session()
+        assert engine.begin_session()
+        install_project_scene_provider(engine, h.base.parent)
+        reopened = engine.load_initial_scene(h.night.name)
+        assert reopened is not None
+        assert _intensity(reopened, h.a) == 40. and _intensity(reopened, h.b) == 11.
+        assert reopened.get_entity(h.door) is None
+        assert reopened.find_entity_by_name("Balcony") is not None
+        assert _intensity(editing.scene, h.a) == 50. and editing.dirty
+        assert {p: p.read_bytes() for p in original} == original
+    finally:
+        engine.shutdown()
+
+
 def test_local_placement_refresh_and_new_child_survive_reopening(houses):
     h = houses
     c = h.controller

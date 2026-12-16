@@ -1,34 +1,17 @@
-"""One read-only source graph for inspection, validation and preview."""
+"""Assemble a saved scene for project tools and gameplay hosts."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
-from typing import TYPE_CHECKING
 
+from termin.base import log
 from termin.inspect import InspectRegistry
-from termin.player.authoring_cli import resolve_authoring_project
-from termin.prefab.scene_layers import reconcile_scene_prefabs
+from termin.prefab.scene_layers import PrefabLookup, reconcile_scene_prefabs
 from termin.scene import ComponentRegistry
-from termin.scene.scene_document import SceneDocument, read_scene_chain, read_scene_document
+from termin.scene.scene_document import SceneDocument
 from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument, resolve_scene_chain
 from termin.scene.scene_structure import ProjectionIssue, projection_issues
-
-if TYPE_CHECKING:
-    from termin.default_assets.resource_manager import DefaultResourceManager
-
-
-def read_scene_sources(path: Path, project_root: Path | None = None) -> tuple[SceneDocument, ...]:
-    """Only derived documents need a project boundary. Keep external trial scenes readable."""
-    if path.suffix.lower() != ".scene":
-        raise ValueError(f"{path}: expected a .scene file")
-    document = read_scene_document(path)
-    if document.scene is not None:
-        return (document,)
-    if project_root is None:
-        project_root = resolve_authoring_project(None, document.path).parent
-    return read_scene_chain(project_root, document)
 
 
 def _location(file: str, address: FieldAddress) -> dict:
@@ -73,7 +56,7 @@ class SceneSource:
                          "message": issue.reason})
         return rows
 
-    def checked_data(self) -> dict:
+    def checked_data(self, *, log_prefix: str | None = None) -> dict:
         """An invalid projection can still be inspected as a document, but cannot be instantiated."""
         if self.issues:
             issue = self.issues[0]
@@ -81,11 +64,14 @@ class SceneSource:
             owner = self.owner(issue.address)
             location = path if path == owner else f"{path} (from {owner})"
             raise ValueError(f"{location}: {issue}")
+        if log_prefix and self.resolved is not None:
+            for issue in self.resolved.diagnostics:
+                log.warn(f"{log_prefix} {issue.source} {issue.address}: {issue.reason}")
         return self.data
 
 
 def assemble_scene(
-    documents: tuple[SceneDocument, ...], resources: DefaultResourceManager | None = None,
+    documents: tuple[SceneDocument, ...], get_prefab_by_uuid: PrefabLookup | None = None,
 ) -> SceneSource:
     """Use the current type registry. Only a project session can refresh prefab revisions."""
     top = documents[-1]
@@ -106,8 +92,8 @@ def assemble_scene(
     try:
         # Keep the original documents for --document, even when a prefab changed.
         sources = documents
-        if resources is not None:
-            sources = reconcile_scene_prefabs(documents, resources.get_prefab_by_uuid, kind_of)
+        if get_prefab_by_uuid is not None:
+            sources = reconcile_scene_prefabs(documents, get_prefab_by_uuid, kind_of)
         graph = resolve_scene_chain(sources, kind_of)
         data = graph.to_scene_data(top.uuid)
         issues = tuple(projection_issues(data, kind_of, registry.requirements_of))
@@ -115,6 +101,6 @@ def assemble_scene(
         raise ValueError(f"{top.path}: {error}") from error
 
     unverified = ()
-    if resources is None:
+    if get_prefab_by_uuid is None:
         unverified = tuple(sorted({name for _, name in graph.components if not registry.has(name)}))
     return SceneSource(documents, data, graph, issues, unverified)

@@ -11,9 +11,9 @@ import sys
 from typing import Any
 
 from termin.base import log
-from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.authoring_cli import read_scene_sources, reserve_json_output, resolve_authoring_project
 from termin.player.project_authoring import open_authoring_project
-from termin.player.scene_source import SceneSource, assemble_scene, read_scene_sources
+from termin.project_modules.scene_source import SceneSource, assemble_scene
 from termin.scene import ComponentRegistry
 from termin.scene.scene_file import DuplicateEntityUuidError, matches_scene_resource_reference
 from termin.scene.scene_overrides import FieldAddress
@@ -123,7 +123,7 @@ def _run_validation(scene: Path, project: Path | None) -> tuple[dict, int]:
     try:
         with without_implicit_asset_metadata_writes(), open_authoring_project(project_file) as catalog:
             try:
-                source = assemble_scene(documents, catalog.resource_manager)
+                source = assemble_scene(documents, catalog.resource_manager.get_prefab_by_uuid)
             except ValueError as error:
                 return report([_fatal_diagnostic("invalid_scene", scene, error)], 1)
             diagnostics = _validate_scene_data(source, catalog.resource_manager)

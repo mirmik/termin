@@ -169,7 +169,27 @@ sdk/bin/termin_python examples/scene-overrides/generate_city.py
 дома и добавь компонент в инспекторе. Проверь Undo и Redo, сохрани сцену
 и посмотри на запись новой сущности в `overrides.added_entities`.
 
-Отдельный Player и сборка игры для производных файлов пока не подключены.
+## Сравнение Play и отдельного Player
+
+Открой исходную `City.scene`, передвинь `lamp-east` по X с 1,45 на 2,75
+и нажми Play до сохранения. В игровой копии фонарь уже на новой позиции.
+Из корня репозитория запусти тот же город с диска.
+
+```bash
+sdk/bin/termin play --project examples/scene-overrides --scene Scenes/City.scene
+```
+
+Отдельный Player покажет сохранённую позицию 1,45. Нажми Stop в редакторе,
+проверь Undo и Redo, сохрани сцену и запусти Player заново. Теперь в обоих
+случаях X = 2,75. Проверить загрузку зимнего слоя без окна можно так.
+
+```bash
+sdk/bin/termin play --project examples/scene-overrides --scene Scenes/Winter.scene --headless --frames 4
+```
+
+Экспорт производных файлов в собранную игру пока не подключён.
+
+## Повторная генерация
 
 Скрипт каждый раз заменяет только `City.generated.scene`. В исходной базе
 X = 3. Устойчивый ключ `lamp-east` даёт один и тот же UUID
