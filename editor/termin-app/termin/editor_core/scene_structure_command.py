@@ -10,6 +10,7 @@ from termin.base import log
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.scene import Entity
 from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS
+from termin.scene.scene_prefab_projection import MAPPING_PAIRS, PREFAB_STATE, prefab_states
 
 from .editor_commands import _component_by_source_type, _remove_entity_tree
 from .scene_projection import authoring_snapshot
@@ -113,6 +114,37 @@ def _siblings(data, address, parent):
     return _find(data, FieldAddress(parent, None, "")).record["children"]
 
 
+def _plan_mappings(expected: dict, projected: dict) -> list[tuple[str, dict, dict]]:
+    """Patch the guard only for bindings on roots that survive this transition."""
+    roots = prefab_states(expected)
+    changes = []
+    for uid, target in prefab_states(projected).items():
+        if uid not in roots:
+            continue
+        state = roots[uid]
+        fields = {
+            key: target[key] for pair in MAPPING_PAIRS for key in pair
+            if key in target and target[key] != state.get(key)
+        }
+        if fields:
+            changes.append((uid, {key: state[key] for key in fields}, fields))
+            state.update(fields)
+    return changes
+
+
+def _write_mappings(scene, changes, *, undo=False):
+    for uid, before, after in changes:
+        root = scene.get_entity(uid)
+        ref = root.get_tc_component(PREFAB_STATE) if root is not None else None
+        if ref is None:
+            raise ValueError(f"Missing prefab state on {uid}")
+        # Deserialization also reads the override lists. Preserve their current
+        # values so the guard can detect any unrelated edits during the command.
+        data = ref.serialize_data()
+        data.update(before if undo else after)
+        ref.deserialize_data(data, scene)
+
+
 class StructureCommand(UndoCommand):
     """Plan once against the full graph. Undo and redo replay the exact layers."""
 
@@ -141,7 +173,7 @@ class StructureCommand(UndoCommand):
         if previous and desired and self.address.placement_key == "after":
             self._reorder(data, desired.parent)
         elif visibility_changed or (desired is not None and self.address.field != "suppressed"):
-            self._transition(previous, desired)
+            self._transition(previous, desired, data)
         session.layer = layer
 
     def _reorder(self, data, parent):
@@ -178,8 +210,11 @@ class StructureCommand(UndoCommand):
             place(original)
             raise
 
-    def _transition(self, previous, desired):
+    def _transition(self, previous, desired, data):
         session = self.session
+        expected = deepcopy(session._expected.data)
+        _find(expected, self.address, remove=True)
+        mappings = _plan_mappings(expected, data) if previous is None or desired is None else []
         try:
             if desired is None:
                 _remove(session.scene, self.address)
@@ -187,10 +222,9 @@ class StructureCommand(UndoCommand):
                 _restore(session.scene, self.address, desired)
             else:
                 _move(session.scene, self.address, desired)
+            _write_mappings(session.scene, mappings)
             observed = authoring_snapshot(session.scene)
             # Native restores expand defaults. Only the addressed branch may differ.
-            expected = deepcopy(session._expected.data)
-            _find(expected, self.address, remove=True)
             remainder = deepcopy(observed)
             actual = _find(remainder, self.address, remove=True)
             if (actual is None) != (desired is None) or remainder != expected:
@@ -215,6 +249,7 @@ class StructureCommand(UndoCommand):
                 _restore(session.scene, self.address, previous)
             else:
                 _move(session.scene, self.address, previous)
+            _write_mappings(session.scene, mappings, undo=True)
             raise
 
     def do(self):

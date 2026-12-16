@@ -19,6 +19,7 @@ from termin.engine import (
     default_scene_extensions,
     scene as engine_scene,
 )
+from termin.prefab.scene_layers import PrefabLookup
 from termin.project.scene_paths import (
     project_scene_identity,
     scene_display_label,
@@ -106,6 +107,7 @@ class SceneFileController:
         request_viewport_update: Callable[[], None],
         update_window_title: Callable[[], None],
         push_undo_command: Callable[[UndoCommand], None],
+        get_prefab_by_uuid: PrefabLookup | None = None,
     ) -> None:
         self._editing: SceneEditingSession | None = None
         self._scene_manager = scene_manager
@@ -128,6 +130,7 @@ class SceneFileController:
         self._request_viewport_update = request_viewport_update
         self._update_window_title = update_window_title
         self._push_undo_command = push_undo_command
+        self._get_prefab_by_uuid = get_prefab_by_uuid
 
     @property
     def editing(self) -> SceneEditingSession | None:
@@ -184,7 +187,7 @@ class SceneFileController:
             chain = read_scene_chain(root, source)
             document = new_derived_document(root, identity, chain[-1])
             # Validate the base before publishing a file that cannot be opened.
-            SceneEditingSession((*chain, document)).project()
+            SceneEditingSession((*chain, document), get_prefab_by_uuid=self._get_prefab_by_uuid).project()
             write_scene_document(document)
         except Exception as error:
             self._error("Cannot create derived scene", str(error))
@@ -212,6 +215,21 @@ class SceneFileController:
             self._error("Reload Base", "Open a derived scene first.")
             return False
         return self.load_scene_from_file(str(session.document.path), refreshing=session)
+
+    def flush_prefab_reloads(self) -> bool:
+        # During Play or prefab isolation, the authoring scene is still registered.
+        # Publish only once the editor and renderer are attached to it again.
+        session = self.editing
+        if session is None:
+            return False
+        try:
+            staged = session.stage_prefab_reloads()
+        except Exception as error:
+            self._error("Cannot update scene prefabs", str(error))
+            return False
+        if staged is None:
+            return True
+        return self.load_scene_from_file(str(staged.document.path), reprojecting=staged, preserve_view=True)
 
     def request_refresh_base(self, on_complete: SceneSaveCompletion) -> None:
         session = self.editing
@@ -534,9 +552,10 @@ class SceneFileController:
             with trace.stage(stage):
                 editing = None
                 if document.scene is None:
-                    editing = reprojecting or SceneEditingSession(documents)
-                    if refreshing is not None:
-                        editing.layer = refreshing.layer
+                    editing = reprojecting or SceneEditingSession(
+                        documents, get_prefab_by_uuid=self._get_prefab_by_uuid,
+                        layer=refreshing.layer if refreshing is not None else None,
+                    )
                     scene_data = editing.project()
                     legacy_state = {}
                 else:
@@ -583,6 +602,10 @@ class SceneFileController:
 
             stage = "editor-state"
             with trace.stage(stage):
+                # The viewport cannot store a selection that exists only in
+                # the document tree, for example a suppressed prefab member.
+                tree = self._get_scene_tree_controller() if refreshing is not None or reprojecting is not None else None
+                selected = tree.snapshot().selected_id if tree is not None else None
                 state_path = scene_editor_state_path(project_root, scene_identity)
                 state_io = self._get_editor_state_io()
                 if (refreshing is not None or preserve_view) and state_io is not None:
@@ -592,7 +615,7 @@ class SceneFileController:
                     if editor_data is None:
                         editor_data = legacy_state
                 if editing is not None:
-                    editing.attach(staged_scene)
+                    editing.attach(staged_scene, flush_prefabs=self.flush_prefab_reloads)
         except Exception as e:
             if staged_scene is not None:
                 try:
@@ -615,6 +638,12 @@ class SceneFileController:
                     trace=trace,
                     editing=editing,
                 )
+            if selected and editing is not None and selected in editing.view.parents:
+                try:
+                    if tree.snapshot().selected_id != selected:
+                        tree.select_id(selected)
+                except Exception:
+                    log.exception(f"Cannot restore selection {selected} after reloading '{path}'")
             trace.complete()
             return True
         except Exception as e:

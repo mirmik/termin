@@ -1,9 +1,12 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 
+#include "prefab_identity.hpp"
+
 #include <algorithm>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_context.h>
@@ -455,8 +458,11 @@ namespace termin::prefab {
             }
         }
 
-        // Allocate all missing entities before any component values are materialized so references
-        // can resolve through the prospective mapping.
+        // A derived scene can reopen the same saved base many times without
+        // writing these additions back. Match fresh keyed placement IDs so that
+        // upper layers can address each new child on every rebuild.
+        std::vector<std::pair<std::string, std::string>> additions;
+        std::unordered_set<std::string> reserved;
         for (const std::string& source_id : index.entity_preorder) {
             if (suppressed_entities.contains(source_id) || entity_for_source(source_id).valid()) {
                 continue;
@@ -468,10 +474,26 @@ namespace termin::prefab {
                             source_id,
                             "",
                             "the mapped prefab root is missing and cannot be replaced in place");
-                continue;
+                return;
             }
+            std::string uuid = detail::child_uuid(entity().uuid(), source.asset_uuid(), source_id);
+            if (!reserved.insert(uuid).second ||
+                tc_entity_id_valid(tc_entity_pool_find_by_uuid(entity().pool_ptr(), uuid.c_str()))) {
+                add_failure(result,
+                            Error::AttachmentFailed,
+                            source_id,
+                            "",
+                            "cannot add prefab source entity '" + source_id + "': UUID '" + uuid + "' is in use");
+                return;
+            }
+            additions.emplace_back(source_id, std::move(uuid));
+        }
+
+        // Allocate all missing entities before materializing any component references.
+        for (const auto& [source_id, uuid] : additions) {
             const nos::trent& source_entity = *index.entities.at(source_id);
-            Entity created = Entity::create(entity().pool_handle(), source_entity["name"].as_string_default("entity"));
+            Entity created = Entity::create_with_uuid(
+                entity().pool_handle(), source_entity["name"].as_string_default("entity"), uuid);
             if (!created.valid()) {
                 add_failure(result,
                             Error::AttachmentFailed,

@@ -330,6 +330,63 @@ def test_prefab_placement_key_reproduces_saved_scene_in_fresh_processes(tmp_path
     )
 
 
+def test_prefab_reconcile_reproduces_new_child_ids_without_overwriting_collisions() -> None:
+    _run_python(
+        """
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.prefab import PrefabAsset, PrefabDocument, PrefabInstanceState
+        from termin.scene import Entity, TcScene
+
+        bootstrap_player()
+        source = TcScene.create("source")
+        base = TcScene.create("base", "city")
+        restored = TcScene.create("restored")
+        fresh = TcScene.create("fresh")
+        try:
+            house = source.create_entity("House")
+            house.create_child("Door")
+            original = PrefabAsset.from_entity(house)
+            first = original.instantiate(scene=base, placement_key="first")
+            second = original.instantiate(scene=base)
+            door_id = first.find_child("Door").uuid
+            restored.load_from_data(base.serialize())
+
+            house.create_child("Lamp")
+            window = house.create_child("Window")
+            data = PrefabDocument.capture(original.uuid, house).data
+            updated = PrefabAsset(data=data, uuid=original.uuid)
+            updated.apply_to_scenes((base,))
+            assert first.find_child("Door").uuid == door_id
+            window_id = first.find_child("Window").uuid
+            assert second.find_child("Window").uuid != window_id
+            fresh.uuid = base.uuid
+            generated = updated.instantiate(scene=fresh, placement_key="first")
+            assert generated.find_child("Window").uuid == window_id
+
+            occupant = restored.add(Entity("Local", uuid=window_id))
+            root = restored.get_entity(first.uuid)
+            state = root.get_component(PrefabInstanceState)
+            before = state.source_revision
+            conflict = updated.apply_to_instance(root)
+            assert not conflict.ok and window_id in conflict.failures[0].message
+            assert restored.get_entity(window_id) == occupant
+            assert state.source_revision == before
+            assert not state.entity_for_source(window.uuid).valid()
+            assert not root.find_child("Lamp").valid()
+
+            restored.remove_entity(occupant)
+            updated.apply_to_scenes((restored,))
+            for placed in (first, second):
+                copy = restored.get_entity(placed.uuid)
+                assert copy.find_child("Window").uuid == placed.find_child("Window").uuid
+        finally:
+            for scene in (fresh, restored, base, source):
+                scene.destroy()
+            shutdown_player()
+        """
+    )
+
+
 def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
     _run_python(
         """

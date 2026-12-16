@@ -5,12 +5,13 @@ from __future__ import annotations
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from termin.base import log
 from termin.editor_core import scene_hierarchy_edits
 from termin.editor_core.scene_document_view import SceneDocumentView
+from termin.editor_core.scene_prefab_edits import capture_local_properties, write_local_properties
 from termin.editor_core.scene_projection import (
     ProjectionReview, authoring_snapshot, review_projection, snapshot_difference,
 )
@@ -18,23 +19,36 @@ from termin.editor_core.scene_structure_command import StructureCommand, suppres
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.inspect import InspectRegistry
+from termin.prefab.asset import PrefabAsset, bind_prefab_scene_owner
+from termin.prefab.scene_layers import PrefabLookup, reconcile_scene_prefabs
 from termin.scene import ComponentRegistry
 from termin.scene.scene_document import SceneDocument, write_scene_document
 from termin.scene.scene_overrides import (
     FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS, resolve_scene_chain,
 )
 from termin.scene.scene_structure import Diagnostic
+from termin.scene.scene_prefab_projection import PREFAB_STATE
 
 _SCALARS = {"bool", "int", "float", "double", "string"}
 
 
 class SceneEditingSession:
-    def __init__(self, documents: tuple[SceneDocument, ...]):
+    def __init__(
+        self, documents: tuple[SceneDocument, ...], *, get_prefab_by_uuid: PrefabLookup | None = None,
+        layer: SceneOverrides | None = None,
+    ):
         self.document = documents[-1]
         self.ancestors = tuple(d.path for d in documents[:-1])
         self._kinds: dict[str, dict[str, str]] = {}
-        self.base = resolve_scene_chain(documents[:-1], self._kind)
-        self.layer = SceneOverrides(str(self.document.path), self.document.overrides)
+        if layer is not None:
+            documents = (*documents[:-1], self.document.with_overrides(layer.local))
+        if get_prefab_by_uuid is not None:
+            documents = reconcile_scene_prefabs(documents, get_prefab_by_uuid, self._kind)
+        self._sources = documents[:-1]
+        self.base = resolve_scene_chain(self._sources, self._kind)
+        self.layer = SceneOverrides(str(self.document.path), documents[-1].overrides)
+        self._pending_prefabs: dict[str, PrefabAsset] = {}
+        self._flush_prefabs: Callable[[], bool] | None = None
         self.scene = None
         self._expected: ResolvedSceneDocument | None = None
         self._view: SceneDocumentView | None = None
@@ -111,11 +125,40 @@ class SceneEditingSession:
             log.warn(f"[SceneOverrides] {issue.source} {issue.address}: {issue.reason}")
         return data
 
-    def attach(self, scene) -> None:
+    def attach(self, scene, *, flush_prefabs: Callable[[], bool] | None = None) -> None:
         self.scene = scene
         # Native serialization expands defaults. Keep its normalized values for the
         # save guard, never use that comparison to infer which fields are pinned.
         self._expected = ResolvedSceneDocument(authoring_snapshot(scene), str(self.document.path))
+        self._flush_prefabs = flush_prefabs
+        bind_prefab_scene_owner(scene, self)
+
+    def refresh_prefab(self, asset: PrefabAsset) -> None:
+        if not any(
+            name == PREFAB_STATE and record["data"].get("prefab_asset_uuid") == asset.uuid
+            for (_, name), record in self.view.document.components.items()
+        ):
+            return
+        self._pending_prefabs[asset.uuid] = asset
+        if self._flush_prefabs is not None:
+            self._flush_prefabs()
+
+    def stage_prefab_reloads(self) -> SceneEditingSession | None:
+        if not self._pending_prefabs:
+            return None
+        # A file on disk may already have changed independently. Start from the
+        # open sources and apply the current layer, including unsaved edits.
+        original = (*self._sources, self.document.with_overrides(self.layer.local))
+        updated = reconcile_scene_prefabs(
+            original, self._pending_prefabs.get, self._kind, changed=set(self._pending_prefabs),
+        )
+        if all(a is b for a, b in zip(original, updated, strict=True)):
+            self._pending_prefabs.clear()
+            return None
+        self.check_projection()
+        staged = SceneEditingSession(updated)
+        staged.document = self.document  # Keep the saved layer as the dirty baseline.
+        return staged
 
     @property
     def dirty(self) -> bool:
@@ -399,6 +442,7 @@ class _LayerEdit(UndoCommand):
                 )
             else:
                 self.after = self.after.set(address, value)
+        self.after, self.prefab_roots = capture_local_properties(session, self.after, changes)
         if any(session._record_for(a) is not session._expected for a in changes):
             # Reject malformed hidden values now, before a later restoration.
             self.after.apply(session.base, session._kind)
@@ -412,6 +456,7 @@ class _LayerEdit(UndoCommand):
                 self.session._check_address(address, rebinding=address in self.replacing)
                 applied.append(address)
                 self.session._write_live(address, value)
+            write_local_properties(self.session.scene, self.session._expected, self.prefab_roots, layer)
             self.session.layer = layer
         except Exception:
             log.exception(f"[SceneOverrides] Cannot apply {self.text}")
@@ -423,7 +468,9 @@ class _LayerEdit(UndoCommand):
         if self.recording is not None:
             # The user already made these edits. Do not run setters twice.
             self.recording.verify(self.session.layer, self.session.scene)
-            self.session._expected = ResolvedSceneDocument(self.recording.observed, str(self.session.document.path))
+            expected = ResolvedSceneDocument(self.recording.observed, str(self.session.document.path))
+            write_local_properties(self.session.scene, expected, self.prefab_roots, self.after)
+            self.session._expected = expected
             self.session.layer = self.after
             self.recording = None
             return

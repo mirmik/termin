@@ -88,6 +88,7 @@ def _build_controller(
     state_io: EditorStateIO | None = None,
     dialogs=None,
     push_undo_command=None,
+    get_prefab_by_uuid=None,
 ) -> tuple[SceneFileController, _SceneManager | SceneManager, list[str | None]]:
     if manager is None:
         manager = _SceneManager(calls, _Scene(calls))
@@ -129,6 +130,7 @@ def _build_controller(
 
     controller = SceneFileController(
         scene_manager=manager,
+        get_prefab_by_uuid=get_prefab_by_uuid,
         get_dialog_service=lambda: dialogs,
         push_undo_command=push_undo_command,
         get_editor_scene_name=lambda: active_name[0],

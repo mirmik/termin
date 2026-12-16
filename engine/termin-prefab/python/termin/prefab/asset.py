@@ -5,13 +5,41 @@ from __future__ import annotations
 import uuid as uuid_module
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
+from weakref import WeakValueDictionary
 
 from termin.base import log
 from termin_assets import DataAsset
 
 if TYPE_CHECKING:
     from termin.scene import Entity, GeneralTransform3, TcScene
+
+
+class PrefabSceneOwner(Protocol):
+    def refresh_prefab(self, asset: PrefabAsset) -> None: ...
+
+
+# TcScene wrappers may differ for the same native scene. Only look up handles
+# supplied by the caller, including their generation, and never keep owners alive.
+_owners: WeakValueDictionary[tuple[int, int], PrefabSceneOwner] = WeakValueDictionary()
+
+
+def _scene_key(scene: TcScene) -> tuple[int, int]:
+    handle = scene.scene_handle()
+    return handle.index, handle.generation
+
+
+def bind_prefab_scene_owner(scene: TcScene, owner: PrefabSceneOwner) -> None:
+    """Route updates of this projection through its source document."""
+    _owners[_scene_key(scene)] = owner
+
+
+def _check_reconcile_target(scene: TcScene) -> None:
+    """Guard both direct calls on PrefabInstanceState and PrefabAsset.apply_to_instance."""
+    if _scene_key(scene) in _owners:
+        message = "Cannot reconcile a scene projection directly. Use apply_to_scenes instead."
+        log.error(f"[PrefabAsset] {message}")
+        raise ValueError(message)
 
 
 class PrefabAsset(DataAsset[dict]):
@@ -107,14 +135,21 @@ class PrefabAsset(DataAsset[dict]):
         # Reconciliation can add or remove instances. Collect every root
         # before running callbacks, including when a scene was supplied twice.
         instances = []
+        owners = []
         seen = set()
         for scene in scenes:
-            handle = scene.scene_handle()
-            key = (handle.index, handle.generation)
+            key = _scene_key(scene)
             if key in seen:
                 continue
             seen.add(key)
-            instances.extend(find_live_instances(scene, self.uuid))
+            owner = _owners.get(key)
+            if owner is None:
+                instances.extend(find_live_instances(scene, self.uuid))
+            else:
+                # Even a fully suppressed branch belongs to the document.
+                owners.append(owner)
+        for owner in owners:
+            owner.refresh_prefab(self)
         for entity in instances:
             if entity.valid():
                 self._reconcile_instance(entity, document)

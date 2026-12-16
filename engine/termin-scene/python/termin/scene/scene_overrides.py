@@ -9,6 +9,7 @@ from math import isfinite
 from typing import Any
 
 from .scene_document import SceneDocument
+from .scene_prefab_projection import project_prefab_mappings
 from .scene_structure import (
     Diagnostic, FieldAddress, FieldKind, Requirements, SceneStructure, flatten_addition, local_addition,
     local_components, local_entity, validate_projection,
@@ -358,10 +359,18 @@ class ResolvedSceneDocument(SceneStructure):
     ) -> dict:
         data = deepcopy(self.data)
         data["uuid"] = uuid
+        if self.suppressed:
+            self._project_visibility(data)
+        validate_projection(data, kind_of, requirements_of)
+        return data
+
+    def _project_visibility(self, data: dict) -> None:
+        hidden_entities = set(self.entities)
 
         def project(nodes):
             nodes[:] = [node for node in nodes if (node["uuid"], None) not in self.suppressed]
             for node in nodes:
+                hidden_entities.remove(node["uuid"])
                 if "components" in node:
                     node["components"] = [
                         comp for comp in node["components"]
@@ -371,8 +380,10 @@ class ResolvedSceneDocument(SceneStructure):
                     project(node["children"])
 
         project(data.get("entities", []))
-        validate_projection(data, kind_of, requirements_of)
-        return data
+        hidden_components = {
+            (uid, self.components[uid, name]["source_id"]) for uid, name in self.suppressed if name is not None
+        }
+        project_prefab_mappings(data, hidden_entities, hidden_components)
 
 
 def resolve_scene_chain(

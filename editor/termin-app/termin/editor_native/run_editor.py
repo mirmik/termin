@@ -57,7 +57,9 @@ from termin.editor_core.scene_settings_model import EntityClassificationControll
 from termin.editor_core.project_settings_model import ProjectSettingsController
 from termin.editor_native.project_session_controller import NativeProjectSessionController
 from termin.editor_core.scene_file_controller import SceneFileController
-from termin.editor_native.scene_file_composition import connect_scene_file_commands, native_editor_state_io
+from termin.editor_native.scene_file_composition import (
+    connect_scene_file_commands, native_editor_state_io, scene_document_label,
+)
 from termin.editor_core.shader_runtime import resolve_slangc, resolve_termin_shaderc
 from termin.editor_core.game_mode_model import GameModeModel
 from termin.editor_core.game_mode_session_connectors import EditorGameModeConnector
@@ -1322,17 +1324,7 @@ def _compose_native_editor(
 
     def update_window_title() -> None:
         lighting_bake.scene_changed()
-        scene_identity = active_scene_name()
-        if scene_identity is None:
-            session_presentation.update(scene_label="No Scene")
-            return
-        from termin.project.scene_paths import scene_display_label
-
-        editing = scene_file_controller.editing if scene_file_controller is not None else None
-        suffix = " *" if editing is not None and editing.dirty else ""
-        if editing is not None and editing.diagnostics:
-            suffix += f" · File > Unapplied Overrides ({len(editing.diagnostics)})"
-        session_presentation.update(scene_label=scene_display_label(scene_identity) + suffix)
+        session_presentation.update(scene_label=scene_document_label(active_scene_name(), scene_file_controller))
 
     pre_prefab_scene_name: str | None = None
 
@@ -1359,6 +1351,7 @@ def _compose_native_editor(
                 attach_editor_scene(authoring_key(previous), restore_state=True)
                 if render_scene_session is not None:
                     render_scene_session.attach(authoring_key(previous))
+                scene_file_controller.flush_prefab_reloads()
             update_window_title()
         request_editor_render()
 
@@ -1409,6 +1402,7 @@ def _compose_native_editor(
     editor_state_io = native_editor_state_io(native_viewport, current_scene, scene_tree, scene_hierarchy_controller)
     scene_file_controller = SceneFileController(
         scene_manager=engine.scene_manager,
+        get_prefab_by_uuid=resource_manager.get_prefab_by_uuid,
         get_dialog_service=lambda: dialog_service,
         get_editor_scene_name=active_scene_name,
         set_editor_scene_name=lambda _name: None,
@@ -1730,6 +1724,7 @@ def _compose_native_editor(
             if not playing:
                 # The editor switches back before EngineCore releases the Play copy.
                 undo_history_controller.discard_closed_scenes()
+                scene_file_controller.flush_prefab_reloads()
             session_presentation.update(playing=playing)
 
         game_mode_controller = NativeGameModeController(

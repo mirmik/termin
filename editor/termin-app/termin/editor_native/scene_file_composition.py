@@ -2,6 +2,20 @@
 
 from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.scene_file_controller import SceneFileController
+from termin.project.scene_paths import scene_display_label
+
+
+def scene_document_label(identity: str | None, controller: SceneFileController | None) -> str:
+    if identity is None:
+        return "No Scene"
+    label = scene_display_label(identity)
+    editing = controller.editing if controller is not None else None
+    if editing is not None:
+        if editing.dirty:
+            label += " *"
+        if editing.diagnostics:
+            label += f" · File > Unapplied Overrides ({len(editing.diagnostics)})"
+    return label
 
 
 def native_editor_state_io(native_viewport, current_scene, scene_tree, scene_hierarchy_controller):
@@ -41,15 +55,8 @@ def connect_scene_file_commands(
 
     def reload_base():
         def accept(choice):
-            if choice != "Reload":
-                return
-            tree = scene_tree.controller
-            uid = tree.snapshot().selected_id
-            def reselect(ok):
-                if ok and uid and any(node.stable_id == uid for node in tree.snapshot().nodes):
-                    tree.select_id(uid)
-
-            scene_file_controller.request_refresh_base(reselect)
+            if choice == "Reload":
+                scene_file_controller.request_refresh_base(lambda _ok: None)
 
         dialog_service.show_choice(
             "Reload Base", "Keep current overrides and reload the base from disk? This clears Undo history.",

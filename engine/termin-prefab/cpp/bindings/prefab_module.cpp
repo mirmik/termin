@@ -269,6 +269,13 @@ namespace {
         return parse_override_data(envelope);
     }
 
+    void check_reconcile_target(termin::prefab::PrefabInstanceState& state) {
+        const auto entity = state.entity();
+        if (entity.valid() && entity.scene().is_alive()) {
+            nb::module_::import_("termin.prefab.asset").attr("_check_reconcile_target")(entity.scene());
+        }
+    }
+
     class PythonBindingResourceResolver final : public termin::prefab::PrefabOverrideResourceResolver {
     public:
         bool resolve(std::string_view resource_type,
@@ -534,6 +541,7 @@ NB_MODULE(_prefab_native, m) {
         .def(
             "reconcile_properties",
             [](termin::prefab::PrefabInstanceState& self, const termin::prefab::PrefabDocument& source) {
+                check_reconcile_target(self);
                 const PythonBindingResourceResolver resource_resolver;
                 return self.reconcile_properties(source, &resource_resolver);
             },
@@ -541,6 +549,7 @@ NB_MODULE(_prefab_native, m) {
         .def(
             "reconcile",
             [](termin::prefab::PrefabInstanceState& self, const termin::prefab::PrefabDocument& source) {
+                check_reconcile_target(self);
                 const PythonBindingResourceResolver resource_resolver;
                 return self.reconcile(source, &resource_resolver);
             },
