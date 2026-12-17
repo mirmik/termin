@@ -77,6 +77,40 @@ TEST_CASE("shadow cascade fitting accepts a finite contained depth range") {
     CHECK(termin::try_fit_shadow_frustum_for_cascade(valid_request()).has_value());
 }
 
+TEST_CASE("long cascades cover all receivers and the full upstream caster distance") {
+    using namespace termin;
+    ShadowCascadeFitRequest request;
+    request.camera_near = 0.1f;
+    request.camera_far = 360;
+    request.view_matrix = Mat44::identity();
+    request.projection_matrix = Mat44::perspective(0.57, 1.6, request.camera_near, request.camera_far);
+    const auto splits = compute_cascade_splits(request.camera_near, 200, 3, 0.5f);
+    request.cascade_near = splits[2];
+    request.cascade_far = splits[3];
+    request.caster_offset = 50;
+    const auto corners = compute_frustum_corners(request.view_matrix, request.projection_matrix);
+    REQUIRE(corners.has_value());
+    // At grazing angles and with the light behind the viewer, the extrema
+    // along the light direction need not be symmetric about the slice center.
+    for (Vec3 direction : {Vec3::unit_y(), Vec3{0, -1, 0}, Vec3{0.6, 0.1, -0.8}}) {
+        request.light_direction = direction.normalized();
+        const auto fit = try_fit_shadow_frustum_for_cascade(request);
+        REQUIRE(fit.has_value());
+        const auto clip = compute_light_space_matrix(*fit);
+        for (int i = 0; i < 4; ++i) {
+            const auto ray = (*corners)[i + 4];
+            for (float depth : {request.cascade_near, request.cascade_far}) {
+                const Vec3 receiver = ray * (depth / ray.y);
+                const Vec3 caster = receiver - request.light_direction * request.caster_offset;
+                const auto a = clip.transform_point(receiver.to_float());
+                const auto b = clip.transform_point(caster.to_float());
+                CHECK(std::abs(a.x) <= 1 && std::abs(a.y) <= 1);
+                CHECK(b.z >= 0 && b.z < a.z && a.z <= 1);
+            }
+        }
+    }
+}
+
 TEST_CASE("shadow cascade fitting rejects non-finite parameters") {
     const float nan = std::numeric_limits<float>::quiet_NaN();
 

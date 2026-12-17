@@ -525,6 +525,12 @@ struct VertexInput {
                 fit_request.camera_far = camera_far;
                 fit_request.light_direction = light->direction;
                 fit_request.cascade_near = splits[c];
+                // The shader samples this map before its nominal split while
+                // blending from the previous cascade. Expand only the fit,
+                // keeping the split distances used for cascade selection intact.
+                if (c > 0 && light->shadows.cascade_blend && light->shadows.blend_distance > 0.0f) {
+                    fit_request.cascade_near = std::max(splits[c - 1], splits[c] - light->shadows.blend_distance);
+                }
                 fit_request.cascade_far = splits[c + 1];
                 fit_request.shadow_map_resolution = light->shadows.map_resolution;
                 fit_request.caster_offset = caster_offset;

@@ -154,7 +154,10 @@ namespace {
         TcSceneRef scene = TcSceneRef::create("shadow-culling-pixels");
         require(scene.valid(), "Failed to create shadow scene");
         add_quad(scene, "UpstreamCaster", mesh, material, {0, -3, 0}, 1);
-        add_quad(scene, "VisibleReceiver", mesh, material, {0, 12, 0}, 2);
+        // Keep the receiver inside the first split even with four cascades.
+        // Beyond its far plane the receiver is legitimately culled.
+        const Vec3 receiver_position{0, 6, 0};
+        add_quad(scene, "VisibleReceiver", mesh, material, receiver_position, 2);
         add_quad(scene, "DistantCaster", mesh, material, {10000, 12, 0}, 1);
         TcSceneRenderItemSource source(scene.handle());
         RenderItemSnapshot snapshot;
@@ -182,11 +185,21 @@ namespace {
 
         for (int cascade_count : {2, 4}) {
             light.shadows.cascade_count = cascade_count;
+            const auto splits = compute_cascade_splits(
+                request.camera_near, light.shadows.max_distance, cascade_count, light.shadows.split_lambda);
             for (double camera_y : {0.0, 4.0}) {
                 request.camera_view = Mat44::look_at({0.25, camera_y, 0}, {0.25, camera_y + 1, 0});
                 const auto unculled = render(pass, context, request, false);
                 const auto culled = render(pass, context, request, true);
                 for (size_t c = 0; c < culled.size(); ++c) {
+                    if (c > 0) {
+                        // The next map is sampled before its own split. Even at
+                        // the start of the blend it must retain upstream casters.
+                        const float start = std::max(splits[c - 1], splits[c] - light.shadows.blend_distance);
+                        const Vec3f upstream{0.25f, float(camera_y) + start - pass.caster_offset, 0};
+                        const float z = culled[c].matrix.transform_point(upstream).z;
+                        require(z >= 0 && z <= 1, "Blend region clipped an upstream caster");
+                    }
                     for (int i = 0; i < 16; ++i) {
                         require(culled[c].matrix.data[i] == unculled[c].matrix.data[i],
                                 "Culling changed the fitted shadow volume");
@@ -197,7 +210,7 @@ namespace {
                                 "Culling changed shadow depth pixels");
                     }
                     const Vec3f caster = culled[c].matrix.transform_point({0, -3, 0});
-                    const Vec3f receiver = culled[c].matrix.transform_point({0, 12, 0});
+                    const Vec3f receiver = culled[c].matrix.transform_point(receiver_position.to_float());
                     const int x = int((receiver.x * 0.5f + 0.5f) * resolution);
                     const int y = int((receiver.y * 0.5f + 0.5f) * resolution);
                     require(x >= 0 && x < resolution && y >= 0 && y < resolution,
