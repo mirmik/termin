@@ -51,9 +51,22 @@ exports are not implicitly tonemapped into SDR targets.
 
 The default pipeline ends in a `PipelineColorExport`. The executor derives
 the physical operation from the export semantic and the caller-owned
-target. It has no separate output-transform pass. Explicit graphs can also
-write a caller-owned attachment such as `OUTPUT`. `PresentToScreenPass` remains only as an explicitly authored fullscreen
-copy for pipelines that need such an internal operation.
+target. It has no separate output-transform pass.
+
+`DebugTrianglePass()` writes `triangle_color`. `PresentToScreenPass()` copies
+`color` into `present_color`. Both names refer to ordinary graph resources.
+When migrating a graph that relied on a no-argument pass to write `OUTPUT`,
+connect its output to `PipelineOutput` or declare a color export. Serialized
+graphs with an explicit destination keep that destination.
+
+```python
+triangle = DebugTrianglePass()
+pipeline = RenderPipeline(name="Triangle", _init_passes=[triangle])
+pipeline.set_color_export(triangle.output_res, "display_linear")
+```
+
+For an internal copy, choose an explicit destination with
+`PresentToScreenPass(input_res="triangle_color", output_res="preview")`.
 
 Scene UI is composited before the pipeline export so scene and UI receive
 exactly one encoding step at the eventual display target. UI color literals

@@ -8,18 +8,20 @@ namespace termin {
 
     // PresentToScreenPass - copies input FBO to output FBO via blit.
     // Does NOT use inplace aliases, so breaks inplace chains.
-    // Use this to copy rendered content to OUTPUT/DISPLAY.
+    // Export the result explicitly to present it to a viewport.
     class TERMIN_RENDER_PASSES_API PresentToScreenPass : public CxxFramePass {
     public:
         std::string input_res = "color";
-        std::string output_res = "OUTPUT";
+        static constexpr const char* default_output = "present_color";
+        std::string output_res;
         static void register_type();
 
         INSPECT_FIELD(PresentToScreenPass, input_res, "Input Resource", "string")
         INSPECT_FIELD(PresentToScreenPass, output_res, "Output Resource", "string")
-        INSPECT_TYPE_METADATA(PresentToScreenPass, graph, make_pass_graph_metadata({{"input_res", "fbo"}}, {}, {}))
+        INSPECT_TYPE_METADATA(PresentToScreenPass, graph,
+                              make_pass_graph_metadata({{"input_res", "fbo"}}, {{"output_res", "fbo"}}, {}))
 
-        PresentToScreenPass(const std::string& input = "color", const std::string& output = "OUTPUT");
+        PresentToScreenPass(const std::string& input = "color", const std::string& output = default_output);
 
         std::set<const char*> compute_reads() const override;
         std::set<const char*> compute_writes() const override;

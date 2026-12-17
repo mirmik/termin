@@ -6,6 +6,13 @@ internal static class SwigLifetimeChecks
 {
     internal static void Run()
     {
+        using (var present = new PresentToScreenPass())
+        using (var copy = new PresentToScreenPass("source", "preview"))
+        {
+            if (present.input_res != "color" || present.output_res != "present_color" ||
+                copy.input_res != "source" || copy.output_res != "preview")
+                throw new InvalidOperationException("PresentToScreenPass resource names changed.");
+        }
         CheckCollected(CreateDetached(dispose: true), "cancelled creation");
         CheckCollected(CreateDetached(dispose: false), "unattached finalization");
         CheckCollected(RemoveDuringEvent(), "removal in structure event");
