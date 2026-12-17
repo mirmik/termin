@@ -20,28 +20,25 @@ def test_unified_gizmo_pass_resolves_a_neutral_draw_source() -> None:
 
 
 def test_named_pass_outputs_survive_factory_creation_and_serialization() -> None:
-    import termin.bootstrap
+    from termin.bootstrap import bootstrap_player
     from termin.render_framework import RenderPipeline
     from termin.render_passes import DebugTrianglePass, PresentToScreenPass
 
-    termin.bootstrap.bootstrap_runtime()
-    try:
-        for cls, output in ((DebugTrianglePass, "triangle_color"), (PresentToScreenPass, "present_color")):
-            assert cls.node_outputs == (("output_res", "fbo"),)
-            pipeline = RenderPipeline(name="named-output", _init_passes=[cls()])
-            try:
-                data = pipeline.serialize()
-                assert data["targets"] == []
-                assert data["passes"][0]["data"]["output_res"] == output
-                for fields, expected in (({}, output), ({"output_res": "preview"}, "preview")):
-                    data["passes"][0]["data"] = fields
-                    restored = RenderPipeline.deserialize(data, object())
-                    try:
-                        assert restored.get_pass_at(0).serialize_data()["output_res"] == expected
-                        assert restored.serialize()["passes"][0]["data"]["output_res"] == expected
-                    finally:
-                        restored.destroy()
-            finally:
-                pipeline.destroy()
-    finally:
-        termin.bootstrap.shutdown_runtime()
+    bootstrap_player()
+    for cls, output in ((DebugTrianglePass, "triangle_color"), (PresentToScreenPass, "present_color")):
+        assert cls.node_outputs == (("output_res", "fbo"),)
+        pipeline = RenderPipeline(name="named-output", _init_passes=[cls()])
+        try:
+            data = pipeline.serialize()
+            assert data["targets"] == []
+            assert data["passes"][0]["data"]["output_res"] == output
+            for fields, expected in (({}, output), ({"output_res": "preview"}, "preview")):
+                data["passes"][0]["data"] = fields
+                restored = RenderPipeline.deserialize(data, object())
+                try:
+                    assert restored.get_pass_at(0).serialize_data()["output_res"] == expected
+                    assert restored.serialize()["passes"][0]["data"]["output_res"] == expected
+                finally:
+                    restored.destroy()
+        finally:
+            pipeline.destroy()
