@@ -105,6 +105,7 @@ def test_builtin_shader_compiler_writes_versioned_artifact_manifest(
             }
         ],
     }
+    catalog["shaders"].append(dict(catalog["shaders"][0], uuid="desktop-only", targets=["vulkan"]))
     (source_root / "engine-shader-catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
     compiler = tmp_path / "fake_shaderc.py"
     compiler.write_text(
@@ -138,6 +139,7 @@ def test_builtin_shader_compiler_writes_versioned_artifact_manifest(
 
     assert completed.returncode == 0, completed.stderr
     manifest = json.loads((output_root / "builtin-shader-artifacts.json").read_text(encoding="utf-8"))
+    assert len(manifest["artifacts"]) == 1
     artifact = output_root / manifest["artifacts"][0]["path"]
     assert manifest["schema_version"] == 1
     assert manifest["targets"] == ["webgl2"]

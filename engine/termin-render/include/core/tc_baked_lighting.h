@@ -11,6 +11,15 @@ extern "C" {
 TC_DEFINE_HANDLE(tc_baked_lighting_handle)
 typedef struct tc_baked_lighting tc_baked_lighting;
 
+// In local unit-cell coordinates the negative child is selected when
+// dot(plane.xyz, p) + plane.w < 0. A reference below 256 is a corner mask
+// (bit x + 2*y + 4*z), otherwise it selects node (reference - 256).
+// Child nodes precede their parent. A traversal visits at most 16 nodes.
+typedef struct tc_probe_bsp_node {
+    float plane[4];
+    uint32_t negative, positive;
+} tc_probe_bsp_node;
+
 // Sky visibility is UNORM8, x contiguous, then y, then z. Origin is the first probe.
 // Optional diffuse light, including Lambertian 1/pi before receiver albedo and
 // AO, is either a linear RGB triplet (indirect) or four linear RGB triplets
@@ -27,6 +36,11 @@ typedef struct tc_sky_visibility {
     // Optional [height, width, 4] float32. Visibility, then full linear diffuse RGB.
     const float* lightmap;
     uint32_t lightmap_width, lightmap_height;
+    // Optional SH visibility masks. Roots use the same indexing as values.
+    // Uncut cells and unused boundary entries have all eight bits set.
+    const uint32_t* bsp_roots;
+    const tc_probe_bsp_node* bsp_nodes;
+    uint32_t bsp_node_count;
 } tc_sky_visibility;
 
 // Manual creation copies the UUID and float2 UVs in draw order of nonempty sections.

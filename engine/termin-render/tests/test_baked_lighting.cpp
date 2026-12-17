@@ -4,6 +4,7 @@
 #include <core/tc_scene_render_state.h>
 #include <tcbase/sha256.hpp>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
+#include <zlib.h>
 
 #include <array>
 #include <barrier>
@@ -11,6 +12,7 @@
 #include <cassert>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -78,7 +80,19 @@ namespace {
         std::ofstream out(path, std::ios::binary);
         out << "TERMIN-LIGHTING " << version << '\n';
         out.write(reinterpret_cast<const char*>(digest.data()), digest.size());
-        out << payload;
+        if (version >= 5) {
+            const auto begin = payload.find('\n') + 1;
+            const auto size = static_cast<uLong>(payload.size() - begin);
+            uLongf compressed = compressBound(size);
+            std::vector<Bytef> bytes(compressed);
+            const auto* data = reinterpret_cast<const Bytef*>(payload.data() + begin);
+            const auto status = compress(bytes.data(), &compressed, data, size);
+            assert(status == Z_OK);
+            out.write(payload.data(), begin);
+            out.write(reinterpret_cast<const char*>(bytes.data()), compressed);
+        } else {
+            out << payload;
+        }
         out.close();
         assert(out);
     }
@@ -90,12 +104,77 @@ namespace {
         write_file(path, 1, payload);
     }
 
-    void check_atlas(const std::string& path) {
+    void append_word(std::string& bytes, uint32_t word) {
+        for (int shift = 0; shift < 32; shift += 8)
+            bytes.push_back(static_cast<char>(word >> shift));
+    }
+
+    void check_bsp(const std::string& path) {
+        std::string bytes =
+            R"({"grid":{"size":[2,2,2],"origin":[0,0,0],"spacing":1,"probes":8},"scale":[1,1,1],"bsp_nodes":1})";
+        bytes += '\n';
+        bytes.append(8 * (1 + 12 * 2), '\0');
+        append_word(bytes, 256);
+        for (int i = 1; i < 8; ++i)
+            append_word(bytes, 255);
+        for (float v : {1.f, 0.f, 0.f, -0.5f})
+            append_word(bytes, std::bit_cast<uint32_t>(v));
+        append_word(bytes, 0x55);
+        append_word(bytes, 0xaa);
+        auto load = [&] {
+            write_file(path, 6, bytes);
+            return BakedLighting::adopt(tc_baked_lighting_load_file(path.c_str(), nullptr));
+        };
+        auto owner = load();
+        auto read = owner.read();
+        assert(read && read.field()->bsp_node_count == 1 && !read.field()->lightmap);
+        const auto& node = read.field()->bsp_nodes[0];
+        assert(read.field()->bsp_roots[0] == 256 && node.plane[3] == -0.5f);
+        assert(node.negative == 0x55 && node.positive == 0xaa);
+
+        bytes.resize(bytes.size() - 4);
+        assert(!load().valid()); // Truncated node with a matching checksum.
+        append_word(bytes, 256);
+        assert(!load().valid()); // Self-reference.
+        auto current = owner.read();
+        assert(current.get() == read.get());
+
+        tc_sky_visibility field = *read.field();
+        uint32_t roots[] = {271, 255, 255, 255, 255, 255, 255, 255};
+        tc_probe_bsp_node nodes[17];
+        for (uint32_t i = 0; i < 17; ++i)
+            nodes[i] = {{1, 0, 0, -0.5f}, 255 + i, 0xaa};
+        field.bsp_roots = roots;
+        field.bsp_nodes = nodes;
+        field.bsp_node_count = 16;
+        auto create = [&] {
+            return BakedLighting::adopt(tc_baked_lighting_create(&field, nullptr, 0));
+        };
+        auto copy = create().read();
+        assert(copy);
+        roots[0] = 272;
+        assert(!create().valid()); // Out-of-range root.
+        field.bsp_node_count = 17;
+        assert(!create().valid()); // Too deep.
+        field.bsp_node_count = 16;
+        roots[0] = 271;
+        roots[1] = 0;
+        assert(!create().valid()); // Unused boundary.
+        roots[1] = 255;
+        nodes[0].plane[0] = std::numeric_limits<float>::infinity();
+        assert(!create().valid());
+        roots[0] = 0;
+        assert(copy.field()->bsp_roots[0] == 271 && copy.field()->bsp_nodes[0].plane[0] == 1);
+    }
+
+    void check_atlas(const std::string& path, unsigned version) {
         // JSON order is deliberately opposite to the UV stream's UUID order.
         std::string bytes =
             R"({"grid":{"size":[1,1,1],"origin":[-3,2,1],"spacing":0.5,"probes":1},"scale":[2,4,8],)"
             R"("lightmap":{"size":[1,1],"charts":2,"texels":1,"scale":[1,8,4,2]},)"
             R"("objects":{"z":{"triangles":1,"sections":[[3,0,1]]},"a":{"triangles":1,"sections":[[0,0,1]]}}})";
+        if (version == 6)
+            bytes.insert(1, R"("bsp_nodes":0,)");
         bytes += "\n@"; // One probe, 64/255 sky visibility. SH starts unaligned.
         auto half = [&](uint16_t bits) {
             bytes.push_back(static_cast<char>(bits));
@@ -103,20 +182,22 @@ namespace {
         };
         for (int i = 0; i < 12; ++i)
             half(i < 3 ? 0x3c00 : 0xbc00); // +1 DC, -1 directional
+        if (version == 6)
+            append_word(bytes, 255);
         for (float uv : {0.25f, 0.75f}) {
-            const auto bits = std::bit_cast<uint32_t>(uv);
             for (int i = 0; i < 6; ++i)
-                for (int shift = 0; shift < 32; shift += 8)
-                    bytes.push_back(static_cast<char>(bits >> shift));
+                append_word(bytes, std::bit_cast<uint32_t>(uv));
         }
         for (int i = 0; i < 4; ++i)
             half(0x3800); // 0.5
-        write_file(path, 4, bytes);
+        write_file(path, version, bytes);
         auto owner = BakedLighting::adopt(tc_baked_lighting_load_file(path.c_str(), nullptr));
         auto read = owner.read();
         assert(read);
         owner = {};
         const auto* field = read.field();
+        assert(!field->bsp_node_count && !field->bsp_nodes);
+        assert(version == 6 ? field->bsp_roots && field->bsp_roots[0] == 255 : !field->bsp_roots);
         assert(field->values[0] == 64 && field->spacing == 0.5f && field->origin[0] == -3);
         assert(field->sh[0] == 2 && field->sh[1] == 4 && field->sh[11] == -8);
         assert(field->lightmap[0] == 0.5f && field->lightmap[1] == 4 && field->lightmap[3] == 1);
@@ -130,7 +211,9 @@ namespace {
         char uuid[TC_UUID_SIZE];
         assert(tc_generate_uuid(uuid));
         const auto path = std::string(uuid) + ".scene.lighting";
-        check_atlas(path);
+        for (unsigned version : {4u, 5u, 6u})
+            check_atlas(path, version);
+        check_bsp(path);
         write_probes(path, 42);
         std::array<BakedLighting, 4> owners;
         std::barrier start(static_cast<ptrdiff_t>(owners.size()));

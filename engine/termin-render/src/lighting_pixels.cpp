@@ -62,10 +62,24 @@ namespace termin {
         }
         const uint32_t layers = nz * planes;
         const uint32_t rows = (layers + limit / nx - 1) / (limit / nx);
-        const uint32_t columns = (layers + rows - 1) / rows;
+        uint32_t columns = (layers + rows - 1) / rows;
+        const bool bsp = field && field->bsp_roots;
+        const size_t node_texels = bsp ? size_t(field->bsp_node_count) * 3 : 0;
+        // Keep the existing XY tiles. Append three RGBA16F texels per node,
+        // widening a narrow atlas only if the extra rows would not fit.
+        const uint32_t base_height = ny * rows;
+        if (node_texels) {
+            const size_t capacity = size_t(limit - base_height) * nx;
+            if (node_texels > capacity * (limit / nx)) {
+                tc::Log::error(
+                    "[SkyVisibility] %u BSP nodes exceed the %u x %u atlas", field->bsp_node_count, limit, limit);
+                return false;
+            }
+            columns = std::max(columns, uint32_t((node_texels + capacity - 1) / capacity));
+        }
         const float* samples = field ? (field->sh ? field->sh : field->indirect) : nullptr;
         out.sky_width = nx * columns;
-        out.sky_height = ny * rows;
+        out.sky_height = base_height + uint32_t((node_texels + out.sky_width - 1) / out.sky_width);
         const size_t stride = samples ? 4 * sizeof(uint16_t) : 1;
         auto& pixels = out.sky;
         pixels.assign(out.sky_width * out.sky_height * stride, samples ? 0 : 255);
@@ -78,7 +92,7 @@ namespace termin {
             params.size[1] = static_cast<float>(ny);
             params.size[2] = static_cast<float>(nz);
             params.columns = static_cast<float>(columns);
-            params.indirect_scale[3] = field->sh ? 1.0f : 0.0f;
+            params.indirect_scale[3] = bsp ? float(out.sky_height + 1) : (field->sh ? 1.0f : 0.0f);
             if (samples) {
                 // Keep ordinary HDR data unscaled. For a very bright channel,
                 // map its absolute peak across all planes to a finite binary16 value.
@@ -91,6 +105,17 @@ namespace termin {
                 }
                 for (uint32_t c = 0; c < 3; ++c)
                     params.indirect_scale[c] = std::max(1.0f, peak[c] / 32768.0f);
+            }
+            // A probe shared with any masked cell must have zero normal
+            // bias on *both* sides of the boundary. Mark it during DC
+            // packing, then gather the eight flags when packing X.
+            std::vector<uint8_t> boundary;
+            uint32_t offsets[8]{};
+            if (bsp) {
+                const uint32_t dx = nx > 1 ? 1 : 0, dy = ny > 1 ? nx : 0, dz = nz > 1 ? nx * ny : 0;
+                for (uint32_t i = 0; i < 8; ++i)
+                    offsets[i] = (i & 1) * dx + ((i >> 1) & 1) * dy + (i >> 2) * dz;
+                boundary.resize(size_t(nx) * ny * nz);
             }
             // Host data is probe-major. Each atlas plane contains the full
             // Z range of one coefficient, in DC, X, Y, Z order.
@@ -109,14 +134,53 @@ namespace termin {
                     }
                     for (uint32_t x = 0; x < nx; ++x) {
                         const auto* rgb = samples + 3 * ((first + x) * planes + plane);
+                        float metadata = plane == 0 ? field->values[first + x] / 255.0f : 0.0f;
+                        if (bsp && plane < 3 && (nx == 1 || x + 1 < nx) && (ny == 1 || y + 1 < ny) &&
+                            (nz == 1 || z + 1 < nz)) {
+                            // All integers through 2048 are exact in binary16.
+                            const auto root = field->bsp_roots[first + x];
+                            if (plane == 0) {
+                                if (root != 255)
+                                    for (auto offset : offsets)
+                                        boundary[first + x + offset] = 1;
+                            } else if (plane == 1 && root == 255) {
+                                uint32_t mask = 0;
+                                for (uint32_t i = 0; i < 8; ++i)
+                                    mask |= uint32_t(boundary[first + x + offsets[i]]) << i;
+                                metadata = float(255 + mask);
+                            } else if (plane == 1)
+                                metadata = root < 256 ? float(root) : -float((root & 2047u) + 1);
+                            else
+                                metadata = float(root >> 11);
+                        }
                         const uint16_t rgba[] = {
-                            tgfx::float_to_half(plane == 0 ? field->values[first + x] / 255.0f : 0.0f),
+                            tgfx::float_to_half(metadata),
                             tgfx::float_to_half(rgb[0] / params.indirect_scale[0]),
                             tgfx::float_to_half(rgb[1] / params.indirect_scale[1]),
                             tgfx::float_to_half(rgb[2] / params.indirect_scale[2]),
                         };
                         std::memcpy(row + x * stride, rgba, sizeof(rgba));
                     }
+                }
+            }
+            if (bsp) {
+                auto* dst = pixels.data() + size_t(base_height) * out.sky_width * stride;
+                for (uint32_t i = 0; i < field->bsp_node_count; ++i) {
+                    if ((i & 0x3fff) == 0 && stop.stop_requested())
+                        return false;
+                    const auto& node = field->bsp_nodes[i];
+                    uint16_t record[12];
+                    for (int k = 0; k < 4; ++k) {
+                        record[k] = tgfx::float_to_half(node.plane[k]);
+                        const float residual = node.plane[k] - tgfx::half_to_float(record[k]);
+                        record[4 + k] = tgfx::float_to_half(residual * 2048.0f);
+                    }
+                    record[8] = tgfx::float_to_half(float(node.negative & 2047u));
+                    record[9] = tgfx::float_to_half(float(node.negative >> 11));
+                    record[10] = tgfx::float_to_half(float(node.positive & 2047u));
+                    record[11] = tgfx::float_to_half(float(node.positive >> 11));
+                    std::memcpy(dst, record, sizeof(record));
+                    dst += sizeof(record);
                 }
             }
         }

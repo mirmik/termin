@@ -53,10 +53,6 @@ namespace termin {
         tc_shader_handle blur_vertical_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle upsample_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle composite_shader_handle_ = tc_shader_handle_invalid();
-        tgfx::BufferHandle bright_ubo_;
-        tgfx::BufferHandle downsample_ubo_;
-        tgfx::BufferHandle upsample_ubo_;
-        tgfx::BufferHandle composite_ubo_;
 
         int last_tgfx2_width_ = 0;
         int last_tgfx2_height_ = 0;

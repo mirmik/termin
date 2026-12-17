@@ -1,5 +1,6 @@
 #include <termin/framegraph_remote_client/client.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -19,6 +20,7 @@ using namespace termin::framegraph_remote;
 using namespace termin::framegraph_remote_client;
 
 namespace {
+    constexpr char smoke_color[] = "remote_smoke_color";
 
     struct BurstProgress {
         std::uint16_t requested;
@@ -78,7 +80,7 @@ namespace {
         command.target_id = topology.selected_target_id;
         command.graph_revision = topology.graph_revision;
         command.selector_kind = CaptureSelectorKind::resource;
-        command.resource = topology.resources.front();
+        command.resource = smoke_color;
         return command;
     }
 
@@ -190,7 +192,10 @@ namespace {
             std::lock_guard lock(observed.mutex);
             topology = *observed.topology;
         }
-        if (topology.targets.empty() || topology.passes.empty() || topology.resources.empty() ||
+        const auto clear = std::ranges::find(topology.passes, "RemoteSmokeClear", &WirePass::name);
+        if (topology.targets.empty() || clear == topology.passes.end() ||
+            std::ranges::find(clear->writes, smoke_color) == clear->writes.end() ||
+            std::ranges::find(topology.resources, smoke_color) == topology.resources.end() ||
             topology.selected_target_id == 0) {
             std::cerr << "Target returned an incomplete topology\n";
             client.stop();

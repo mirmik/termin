@@ -295,8 +295,7 @@ void bind_tc_render_target(nb::module_& m) {
         .def(
             "output_resource_info",
             [](tc_render_target_handle& h, const std::string& resource_name) -> nb::object {
-                const bool fbo_resource =
-                    resource_name == "OUTPUT" || resource_name == "DISPLAY" || resource_name == "RT_COLOR";
+                const bool fbo_resource = resource_name == "DISPLAY" || resource_name == "RT_COLOR";
                 const bool color_texture_resource = resource_name == "RT_COLOR.color";
                 const bool depth_texture_resource = resource_name == "RT_DEPTH" || resource_name == "RT_COLOR.depth";
                 if (!fbo_resource && !color_texture_resource && !depth_texture_resource) {

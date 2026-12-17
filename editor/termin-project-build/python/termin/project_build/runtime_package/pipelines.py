@@ -13,6 +13,10 @@ from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
     project_relative_path,
 )
+from termin.project_build.runtime_package.shaders import (
+    ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID,
+    ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
+)
 from termin.stdlib import stdlib_root
 
 
@@ -71,7 +75,33 @@ class CompiledPipelineExport:
     name: str
     resource_path: str
     asset: Any
-    pass_types: frozenset[str]
+    builtin_shader_uuids: frozenset[str]
+
+
+def _pipeline_builtin_shaders(template: Any) -> frozenset[str]:
+    """Match the lighting pass's runtime choice, including graph attachment views."""
+    samples = {resource["name"]: resource["samples"] for resource in template.resources}
+    views = template.resource_views
+    shaders = set()
+
+    def sample_count(name: str) -> int:
+        return samples.get(views[name]["parent"] if name in views else name, 1)
+
+    for item in template.passes:
+        if item["type"] != "StandardDeferredLightingPass":
+            continue
+        params = json.loads(item["parameters"] or "{}")
+        count = sample_count(params["output_res"])
+        if count not in (1, 4) or sample_count(params["background_res"]) != 1 or any(
+            sample_count(params[field]) != count
+            for field in ("base_ao_res", "normal_rough_res", "metal_emit_res", "depth_res")
+        ):
+            raise ValueError(f"{item['name']} requires matching 1x or 4x G-buffer and HDR samples and a 1x background")
+        shaders.add(
+            ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID
+            if count == 4 else ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID
+        )
+    return frozenset(shaders)
 
 
 def write_pipelines(
@@ -125,6 +155,7 @@ def write_pipelines(
                 raise ValueError(
                     "pipeline contains unsupported pass contracts: " + ", ".join(unsupported)
                 )
+            builtin_shader_uuids = _pipeline_builtin_shaders(pipeline_template)
             payload = bytes(pipeline_template.serialize())
             if not payload:
                 raise ValueError("compiled pipeline template descriptor is empty")
@@ -156,7 +187,7 @@ def write_pipelines(
                 name=name,
                 resource_path=resource_path,
                 asset=asset,
-                pass_types=frozenset(item["type"] for item in passes),
+                builtin_shader_uuids=builtin_shader_uuids,
             )
         )
     return compiled

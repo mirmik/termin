@@ -9,7 +9,7 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from termin.editor_core.foliage_layer_editor_extension import FoliageLayerEditorExtension, _color
+from termin.editor_core.foliage_layer_editor_extension import FoliageLayerEditorExtension, _StampSurface, _color
 from termin.editor_native.component_extensions import NativeComponentExtensionContext
 from termin.editor_native.foliage_extension import project_native_foliage_extension
 from termin.editor_native.metrics import EDITOR_UI_METRICS
@@ -84,6 +84,29 @@ def ledge():
         yield entity
     finally:
         scene.destroy()
+
+
+def test_dense_stamp_matches_simple_surface_on_transformed_ledge(ledge):
+    ledge.transform.set_local_rotation(Quat.from_axis_angle(Vec3.unit_y(), 0.3))
+    normal = ledge.transform.global_rotation.rotate(Vec3.up())
+    simple = _StampSurface.from_entity(ledge, normal)
+    # Subdivide the same piecewise planar ledge into many index blocks.
+    x, y = np.meshgrid(np.linspace(-2, 2, 33), np.linspace(0, 4, 33))
+    positions = np.stack((x, y, np.maximum(x, 0)), axis=-1).astype(np.float32)
+    starts = np.arange(x.size, dtype=np.uint32).reshape(x.shape)[:-1, :-1]
+    triangles = starts.ravel()[:, None] + np.array([0, 1, 34, 0, 34, 33], dtype=np.uint32)
+    data = Mesh3(vertices=positions.reshape(-1, 3), triangles=triangles.reshape(-1, 3), name="dense-ledge")
+    ledge.get_component(MeshComponent).mesh = TcMesh.from_mesh3(data, f"dense-ledge-{uuid4()}")
+    dense = _StampSurface.from_entity(ledge, normal)
+    for x in (-1.75, -0.75, 0.125, 0.23):
+        for y in (-0.001, 0, 0.001, 1.42, 4, 4.001):
+            point = simple.to_world.transform_point(Vec3(x, y, 0))
+            expected = simple.project(point, 0.5)
+            actual = dense.project(point, 0.5)
+            assert (actual is None) == (expected is None)
+            if expected is not None:
+                assert tuple(actual.world_point) == pytest.approx(tuple(expected.world_point), abs=1e-6)
+                assert tuple(actual.world_normal) == pytest.approx(tuple(expected.world_normal), abs=1e-6)
 
 
 def test_paint_density_caps_repeated_stamps_and_count_bounds_attempts(brush, ledge):

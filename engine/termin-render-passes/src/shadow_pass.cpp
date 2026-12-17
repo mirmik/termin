@@ -1,4 +1,6 @@
 #include "termin/render/shadow_pass.hpp"
+#include <termin/lighting/lighting_ubo.hpp>
+#include <termin/lighting/lighting_upload.hpp>
 #include <termin/render/render_item_culling.hpp>
 #include "termin/camera/camera_component.hpp"
 #include <tcbase/tc_log.hpp>
@@ -462,15 +464,19 @@ struct VertexInput {
 
         auto& device = ctx.ctx2->device();
 
-        // Find directional lights that cast shadows.
+        const auto caps = device.capabilities();
+        const size_t budget = std::min<size_t>(MAX_SHADOW_MAPS, caps.max_shadow_maps);
+        const size_t light_count = std::min<size_t>(UBO_MAX_LIGHTS, request.lights.size());
         std::vector<std::pair<int, const Light*>> shadow_lights;
-        for (size_t i = 0; i < request.lights.size(); ++i) {
-            const Light& light = request.lights[i];
-            if (light.type == LightType::Directional && light.shadows.enabled) {
-                shadow_lights.push_back({static_cast<int>(i), &light});
+        for (const auto type : {LightType::Directional, LightType::Spot, LightType::Point}) {
+            for (size_t i = 0; i < light_count; ++i) {
+                const Light& light = request.lights[i];
+                if (light.type == type && light.shadows.enabled)
+                    shadow_lights.emplace_back(static_cast<int>(i), &light);
             }
         }
         if (shadow_lights.empty()) {
+            skipped_light_mask_ = 0;
             return results;
         }
 
@@ -495,19 +501,61 @@ struct VertexInput {
             return results;
         }
 
-        struct CascadePlan {
+        struct ShadowView {
             int light_index;
             const Light* light;
             int cascade_index;
             float near_plane, far_plane;
-            ShadowCameraParams params;
+            Vec3 eye;
             Mat44f view, projection;
             std::vector<uint8_t> visible_items;
             RenderItemCullingCounters counters{};
         };
-        std::vector<CascadePlan> cascade_plans;
+        std::vector<ShadowView> views;
+        views.reserve(budget);
         std::vector<uint8_t> visible_to_any(scene_items->item_count(), 0);
+        uint32_t skipped = 0;
         for (auto [light_index, light] : shadow_lights) {
+            const int resolution = light->shadows.map_resolution;
+            if (resolution <= 0 || static_cast<uint32_t>(resolution) > caps.max_texture_dimension_2d) {
+                tc::Log::error("[ShadowPass] invalid map resolution %d for light %d", resolution, light_index);
+                continue;
+            }
+            const size_t available = budget - views.size();
+            if (available < (light->type == LightType::Point ? 6u : 1u)) {
+                skipped |= 1u << light_index;
+                continue;
+            }
+            if (light->type != LightType::Directional) {
+                const float far_plane = light->range && *light->range > 0
+                    ? static_cast<float>(*light->range) : light->shadows.max_distance;
+                const float near_plane = std::min(0.05f, far_plane * 0.01f);
+                const bool point = light->type == LightType::Point;
+                Vec3 direction;
+                if (!std::isfinite(far_plane) || !(near_plane > 0) ||
+                    !std::isfinite(light->position.x) || !std::isfinite(light->position.y) ||
+                    !std::isfinite(light->position.z) ||
+                    (!point && (!light->direction.try_normalized(direction, 1e-6) ||
+                                !(light->outer_angle > 0 && light->outer_angle < M_PI / 2)))) {
+                    tc::Log::error("[ShadowPass] invalid local shadow volume for light %d", light_index);
+                    continue;
+                }
+                // Match compute_point_shadow's +X,-X,+Y,-Y,+Z,-Z order. An
+                // overlapping border leaves room for PCF even on a face seam.
+                const std::array<Vec3, 6> axes{Vec3::unit_x(), -Vec3::unit_x(), Vec3::unit_y(),
+                                               -Vec3::unit_y(), Vec3::unit_z(), -Vec3::unit_z()};
+                const float fov = point ? 2.0f * std::atan(1.0f + 16.0f / resolution)
+                                        : static_cast<float>(2.0 * light->outer_angle);
+                const auto projection = Mat44f::perspective(fov, 1, near_plane, far_plane);
+                for (int face = 0; face < (point ? 6 : 1); ++face) {
+                    const auto& axis = point ? axes[face] : direction;
+                    const Vec3 up = std::abs(axis.z) > 0.99 ? Vec3::unit_y() : Vec3::unit_z();
+                    const auto view = Mat44f::look_at(light->position, light->position + axis, up);
+                    views.push_back({light_index, light, face, near_plane, far_plane, light->position,
+                                     view, projection, {}});
+                }
+                continue;
+            }
             const int cascade_count = std::clamp(light->shadows.cascade_count, 1, 4);
             const float max_distance = std::min(light->shadows.max_distance, camera_far);
             if (!std::isfinite(max_distance) || max_distance <= camera_near) {
@@ -517,7 +565,9 @@ struct VertexInput {
             }
             const auto splits = compute_cascade_splits(camera_near, max_distance, cascade_count,
                                                        light->shadows.split_lambda);
-            for (int c = 0; c < cascade_count; ++c) {
+            if (available < static_cast<size_t>(cascade_count))
+                skipped |= 1u << light_index;
+            for (int c = 0; c < cascade_count && views.size() < budget; ++c) {
                 ShadowCascadeFitRequest fit_request;
                 fit_request.view_matrix = request.camera_view;
                 fit_request.projection_matrix = request.camera_projection;
@@ -539,20 +589,24 @@ struct VertexInput {
                     tc::Log::error("ShadowPass/tgfx2: cannot fit shadow camera for cascade %d", c);
                     continue;
                 }
-                CascadePlan plan{light_index, light, c, splits[c], splits[c + 1], *params,
-                                 build_shadow_view_matrix(*params), build_shadow_projection_matrix(*params),
-                                 std::vector<uint8_t>(scene_items->item_count(), 0)};
-                const RenderItemCullingView culling(plan.view, plan.projection);
-                RenderItemCullingCounters counters{};
-                for (const auto& dc : cached_draw_calls_) {
-                    const auto& item = *scene_items->item(dc.item_index);
-                    if (culling.visible(item, counters)) {
-                        plan.visible_items[dc.item_index] = 1;
-                        visible_to_any[dc.item_index] = 1;
-                    }
+                views.push_back({light_index, light, c, splits[c], splits[c + 1], shadow_camera_position(*params),
+                                 build_shadow_view_matrix(*params), build_shadow_projection_matrix(*params), {}});
+            }
+        }
+        if (skipped && skipped != skipped_light_mask_) {
+            tc::Log::warn("[ShadowPass] budget %zu maps, skipped faces/cascades for light mask 0x%x", budget, skipped);
+        }
+        skipped_light_mask_ = skipped;
+        if (views.empty()) return results;
+        for (auto& plan : views) {
+            plan.visible_items.resize(scene_items->item_count());
+            const RenderItemCullingView culling(plan.view, plan.projection);
+            for (const auto& dc : cached_draw_calls_) {
+                const auto& item = *scene_items->item(dc.item_index);
+                if (culling.visible(item, plan.counters)) {
+                    plan.visible_items[dc.item_index] = 1;
+                    visible_to_any[dc.item_index] = 1;
                 }
-                plan.counters = counters;
-                cascade_plans.push_back(std::move(plan));
             }
         }
 
@@ -631,7 +685,7 @@ struct VertexInput {
         }
 
         int fbo_index = 0;
-        for (CascadePlan& cascade : cascade_plans) {
+        for (ShadowView& cascade : views) {
             const int light_index = cascade.light_index;
             const Light* light = cascade.light;
             const int resolution = light->shadows.map_resolution;
@@ -639,7 +693,6 @@ struct VertexInput {
             const float cascade_near = cascade.near_plane;
             const float cascade_far = cascade.far_plane;
             const float depth_bias_slope = static_cast<float>(light->shadows.normal_bias);
-            const ShadowCameraParams& params = cascade.params;
 
             tgfx::TextureHandle depth_tex2 = get_or_create_depth_tex2(ctx.ctx2->device(), resolution, fbo_index);
             fbo_index++;
@@ -650,7 +703,7 @@ struct VertexInput {
 
             const Mat44f& view_matrix = cascade.view;
             const Mat44f& proj_matrix = cascade.projection;
-            Mat44f light_space_matrix = compute_light_space_matrix(params);
+            const Mat44f light_space_matrix = proj_matrix * view_matrix;
 
             ctx.ctx2->begin_pass(tgfx::TextureHandle{}, // depth-only
                                  depth_tex2,
@@ -702,7 +755,7 @@ struct VertexInput {
             std::memcpy(per_frame.u_projection, proj_matrix.data, sizeof(float) * 16);
             EnginePerFrameStd140 typed_per_frame = make_engine_per_frame_uniforms(view_matrix,
                                                                                   proj_matrix,
-                                                                                  shadow_camera_position(params),
+                                                                                  cascade.eye,
                                                                                   static_cast<float>(resolution),
                                                                                   static_cast<float>(resolution),
                                                                                   cascade_near,
@@ -722,7 +775,7 @@ struct VertexInput {
 
             if (render_tasks.empty()) {
                 publish_render_item_culling_counters(ctx.render_target_name.c_str(), get_pass_name().c_str(),
-                                                     light_index * 4 + c, cascade.counters);
+                                                     light_index * 6 + c, cascade.counters);
                 end_shadow_pass();
                 results.emplace_back(depth_tex2,
                                      resolution,
@@ -757,7 +810,7 @@ struct VertexInput {
                 RenderTask& task = *task_ptr;
                 task.draw_context.view = view_matrix;
                 task.draw_context.projection = proj_matrix;
-                task.draw_context.camera_position = shadow_camera_position(params);
+                task.draw_context.camera_position = cascade.eye;
                 task.draw_context.viewport_width = resolution;
                 task.draw_context.viewport_height = resolution;
                 auto& extension = *static_cast<ShadowTaskExtension*>(task.extension);
@@ -811,11 +864,17 @@ struct VertexInput {
             end_shadow_pass();
 
             publish_render_item_culling_counters(ctx.render_target_name.c_str(), get_pass_name().c_str(),
-                                                 light_index * 4 + c, cascade.counters);
+                                                 light_index * 6 + c, cascade.counters);
             results.emplace_back(
                 depth_tex2, resolution, resolution, light_space_matrix, light_index, c, cascade_near, cascade_far);
         }
 
+        // A failed face allocation/encode must not expose an incomplete cube.
+        std::array<int, UBO_MAX_LIGHTS> counts{};
+        for (const auto& result : results) ++counts[result.light_index];
+        std::erase_if(results, [&](const auto& result) {
+            return request.lights[result.light_index].type == LightType::Point && counts[result.light_index] != 6;
+        });
         return results;
     }
 

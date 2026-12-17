@@ -57,6 +57,11 @@ namespace {
         tc_render_target_handle capture_target = TC_RENDER_TARGET_HANDLE_INVALID;
         termin::FrameGraphCaptureRequest* capture = nullptr;
         size_t finished_captures = 0;
+        tc_render_target_handle material_consumer = TC_RENDER_TARGET_HANDLE_INVALID;
+        tc_material_handle observed = tc_material_handle_invalid();
+        const char* before_capture = nullptr;
+        const char* after_capture = nullptr;
+        bool rejected_material = false;
     };
 
     class TestPass final : public termin::CxxFramePass {
@@ -267,6 +272,23 @@ namespace {
 
     bool record_job(void* user_data, const OffscreenRenderJob* job, const OffscreenRenderExecution& execution) {
         Recorder* recorder = static_cast<Recorder*>(user_data);
+        if (tc_render_target_handle_valid(recorder->material_consumer) &&
+            tc_render_target_handle_eq(job->render_target, recorder->material_consumer)) {
+            if (recorder->before_capture && !change_target(recorder->observed, recorder->before_capture))
+                return false;
+            termin::RenderItemCollection captured;
+            tc_render_item item{};
+            item.material = recorder->observed;
+            item.material_phase_index = 0;
+            if (!captured.retain_material(item))
+                return false;
+            if (recorder->after_capture && !change_target(recorder->observed, recorder->after_capture))
+                return false;
+            if (!execution.materials.validate(job->scene, captured)) {
+                recorder->rejected_material = true;
+                return false;
+            }
+        }
         if (recorder->job_count < 16)
             recorder->jobs[recorder->job_count++] = *job;
         for (auto* capture : execution.captures)
@@ -731,15 +753,26 @@ int main() {
     set_params(consumer, material_only_params, 1);
     const auto pending = tc_material_declare("planner-pending-source", "pending");
     dependency_producer.materials[0] = pending;
-    if (!execute_plan(planner, topology, recorder) || recorder.job_count != 1 ||
+    planner.invalidate_outputs();
+    if (!cached_plan() || recorder.job_count != 1 ||
         !find_target_job(recorder, consumer) || recorder.diagnostic_count != 0) {
         std::fprintf(stderr, "cold material rejected a valid render job or introduced a speculative edge\n");
         return 1;
     }
     if (!tc_material_replace_content(pending, 0, g_dependency_material) ||
-        !execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
+        !cached_plan() || recorder.job_count != 0) {
+        std::fprintf(stderr, "expected the cold frame to be cached until publication is consumed\n");
+        return 1;
+    }
+    cache.force = true;
+    if (!cached_plan() || recorder.job_count != 2 ||
         target_job_index(recorder, producer) >= target_job_index(recorder, consumer)) {
         std::fprintf(stderr, "next plan did not observe the newly resident material's dependency\n");
+        return 1;
+    }
+    cache.force = false;
+    if (!cached_plan() || recorder.job_count != 0) {
+        std::fprintf(stderr, "refreshed producer and consumer did not return to idle\n");
         return 1;
     }
     dependency_producer.materials[0] = g_dependency_material;
@@ -753,6 +786,42 @@ int main() {
         std::fprintf(stderr, "material dependency planning did not use only lightweight enumeration\n");
         return 1;
     }
+
+    // Change the symbolic source after lightweight enumeration, but before
+    // the consumer captures its geometry. A first target appearing on a
+    // previously target-free material must invalidate the plan as well.
+    recorder.material_consumer = consumer;
+    recorder.observed = g_dependency_material;
+    for (bool initially_bound : {true, false}) {
+        if (!initially_bound) {
+            auto* draft = tc_material_edit_begin(g_dependency_material);
+            if (!draft || !tc_material_clear_texture_source(draft, "u_input") || !tc_material_edit_commit(draft)) {
+                tc_material_edit_discard(draft);
+                return 1;
+            }
+        }
+        tc_scene_consume_render_request(scene);
+        recorder.before_capture = "UnusedHiddenTarget";
+        recorder.rejected_material = false;
+        cache.force = true;
+        if (cached_plan() || !recorder.rejected_material || find_target_job(recorder, consumer) ||
+            find_target_job(recorder, unused) || !tc_scene_consume_render_request(scene)) {
+            std::fprintf(stderr, "stale material dependency executed or failed to request a retry\n");
+            return 1;
+        }
+        cache.force = false;
+        recorder.before_capture = nullptr;
+        recorder.after_capture = "FovTarget";
+        // The next capture sees B. A later change back to A must not affect
+        // validation of B against the matching plan.
+        if (!cached_plan() || recorder.job_count != 2 || find_target_job(recorder, producer) ||
+            target_job_index(recorder, unused) >= target_job_index(recorder, consumer)) {
+            std::fprintf(stderr, "material retry did not execute the captured target dependency\n");
+            return 1;
+        }
+        recorder.after_capture = nullptr;
+    }
+    recorder.material_consumer = TC_RENDER_TARGET_HANDLE_INVALID;
 
     // Texture-source edits and material replacement must take effect on the
     // next plan, rather than retaining the dependency closure of a prior frame.

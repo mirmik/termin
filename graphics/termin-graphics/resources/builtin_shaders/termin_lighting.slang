@@ -47,6 +47,7 @@ public float4 get_sky_origin_spacing() { return lighting.u_sky_origin_spacing; }
 public float4 get_sky_size_columns() { return lighting.u_sky_size_columns; }
 public float3 get_indirect_scale() { return lighting.u_indirect_scale.rgb; }
 public bool has_directional_baked_lighting() { return lighting.u_indirect_scale.w > 0.5; }
+public float get_probe_bsp_height() { return lighting.u_indirect_scale.w - 1.0; }
 public int get_light_cascade_count(int i) { return int(lighting.u_lights[i].outer_cascade.y); }
 public bool get_light_cascade_blend(int i) { return lighting.u_lights[i].outer_cascade.z > 0.5; }
 public float get_light_blend_distance(int i) { return lighting.u_lights[i].outer_cascade.w; }

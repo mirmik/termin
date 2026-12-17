@@ -96,6 +96,77 @@ def test_entity_clone_preserves_python_component_data_and_parent():
     )
 
 
+def test_nullable_entity_references_roundtrip_and_clone():
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.inspect import InspectField
+        from termin.inspect.kind import KindRegistry
+        from termin.scene import PythonComponent, TcScene, publish_python_component
+
+        termin.bootstrap.bootstrap_player()
+
+        class NullableLinks(PythonComponent):
+            inspect_fields = {
+                "target": InspectField(path="target", kind="entity"),
+                "targets": InspectField(path="targets", kind="list[entity]"),
+            }
+
+            def __init__(self):
+                super().__init__()
+                self.target = None
+                self.targets = []
+
+        publish_python_component(NullableLinks, owner="termin-scene-test")
+        scene = TcScene.create("nullable-links")
+        root = scene.create_entity("root")
+        links = NullableLinks()
+        root.add_component(links)
+        assert root.serialize()["components"][0]["data"]["target"] == {}
+
+        links.target = root
+        links.targets = [None, root]
+        ref = {"uuid": root.uuid, "name": root.name}
+        data = scene.serialize()["entities"][0]["components"][0]["data"]
+        assert data["target"] == ref
+        assert data["targets"] == [{}, ref]
+
+        links.deserialize_data({"target": {}})
+        assert links.target is None
+        saved = scene.serialize()
+        fields = saved["entities"][0]["components"][0]["data"]
+        assert fields["target"] == {}
+        clone = root.clone("_copy")
+        copied = clone.get_python_component("NullableLinks")
+        assert copied.target is None
+        assert copied.targets == [None, clone]
+
+        # Also accept bare UUIDs and null list entries in older data.
+        fields["target"] = root.uuid
+        fields["targets"] = [None, {"uuid": root.uuid}]
+        restored = TcScene.create("restored")
+        restored.load_from_data(saved)
+        owner = restored.get_entity(root.uuid)
+        loaded = owner.get_python_component("NullableLinks")
+        assert loaded.target == owner
+        assert loaded.targets == [None, owner]
+
+        assert KindRegistry.serialize("entity", None) == {}
+        assert KindRegistry.deserialize("entity", {}) is None
+        assert KindRegistry.deserialize("entity", None) is None
+        try:
+            KindRegistry.serialize("entity", 42)
+        except TypeError as error:
+            assert "Entity" in str(error)
+        else:
+            raise AssertionError("Invalid entity reference accepted")
+        restored.destroy()
+        scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
 def test_migration_checks_the_whole_branch_before_transferring_ownership():
     _run_python(
         """

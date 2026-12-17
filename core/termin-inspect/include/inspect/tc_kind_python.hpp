@@ -163,14 +163,14 @@ namespace tc {
                 nb::arg("type"),
                 nb::arg("kind_name"))
             .def("kind_for_object", &KindRegistry::kind_for_object, nb::arg("obj"))
-            .def("serialize", &KindRegistry::serialize_python, nb::arg("kind"), nb::arg("obj"))
+            .def("serialize", &KindRegistry::serialize_python, nb::arg("kind"), nb::arg("obj").none())
             .def(
                 "deserialize",
                 [](KindRegistry& self, const std::string& kind, nb::object data) {
                     return self.deserialize_python(kind, data);
                 },
                 nb::arg("kind"),
-                nb::arg("data"));
+                nb::arg("data").none());
     }
 
     // Initialize Python language vtable in C dispatcher

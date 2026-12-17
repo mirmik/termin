@@ -483,6 +483,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         """Keep the previous declarations and import settings on a failed reload."""
         previous = self._build_spec_data()
         previous_keys = self._child_keys()
+        previous_spec_changed = self._mesh_spec_changed
         success = False
         try:
             spec_data = spec_data or {}
@@ -499,16 +500,19 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 self._retire_except(previous_keys)
                 self._parse_settings(previous)
                 self._mesh_aliases = previous.get("resources", {}).get("mesh_aliases", {})
+                self._mesh_spec_changed = previous_spec_changed
 
     def _on_loaded(self) -> None:
         """Prepare the entire model before changing any existing scene payload."""
-        from termin.glb.native import NativeGLBSceneData
+        from termin.glb.native import NativeGLBSceneData, PreparedMesh
 
         scene = self._data
         native = isinstance(scene, NativeGLBSceneData)
         previous = self._child_keys()
         active = {kind: set() for kind in previous}
-        prepared = []
+        mesh_assets = []
+        mesh_candidates = []
+        rigs = []
 
         def prepare(kind, key, asset, build, *args, **kwargs):
             if key in active[kind]:
@@ -516,27 +520,28 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             active[kind].add(key)
             current = asset.cached_data
             with self._load_stage(f"prepare-{kind}", child=key):
-                if kind == "mesh" and native:
-                    candidate = build(*args, asset.uuid, existing=current, **kwargs)
-                    prepared.append((asset, candidate.publish))
+                if kind == "mesh":
+                    if native:
+                        candidate = build(*args, asset.uuid, existing=current, **kwargs)
+                    else:
+                        from termin.mesh import TcMesh, TcMeshDraft
+
+                        target = current if current is not None else TcMesh.get_or_create(asset.uuid)
+                        if not target.is_valid or target.uuid != asset.uuid:
+                            raise RuntimeError(f"Invalid mesh target for '{key}' in '{self.name}'")
+                        expected = target.version
+                        draft = TcMeshDraft.from_interleaved(*build(*args))
+                        candidate = PreparedMesh(target, expected, draft, key)
+                    mesh_assets.append(asset)
+                    mesh_candidates.append(candidate)
                     return
 
                 target = str(uuid4()) if current is not None else asset.uuid
-                expected = current.version if kind == "mesh" and current is not None else None
                 handle = build(*args, target, **kwargs)
                 if handle is None or not handle.is_valid or handle.uuid != target:
                     raise RuntimeError(f"Failed to build {kind} '{key}' in '{self.name}'")
 
-                def publish():
-                    if current is None:
-                        return handle
-                    if kind == "mesh":
-                        current._replace_content(handle, expected)
-                    else:
-                        current._exchange_payload(handle)
-                    return current
-
-                prepared.append((asset, publish))
+                rigs.append((asset, current, handle))
 
         try:
             if native:
@@ -548,7 +553,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 )
             else:
                 from termin.animation import clip_from_glb
-                from termin.glb_adapters.instantiator import _glb_mesh_to_tc_mesh, _glb_skin_to_tc_skeleton
+                from termin.glb_adapters.instantiator import _glb_mesh_geometry, _glb_skin_to_tc_skeleton
 
             for mesh in scene.meshes:
                 key = mesh.resource_key if native else mesh.name
@@ -557,7 +562,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                     prepare("mesh", key, asset, document.prepare_mesh, mesh.native_index,
                             name=asset.name, convert_to_z_up=self._convert_to_z_up)
                 else:
-                    prepare("mesh", key, asset, _glb_mesh_to_tc_mesh, mesh)
+                    prepare("mesh", key, asset, _glb_mesh_geometry, mesh)
 
             for index, skin in enumerate(scene.skins):
                 key = "skeleton" if index == 0 else f"skeleton_{index}"
@@ -575,14 +580,23 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                             clip.native_index, name=clip.name, **rig_options)
                 else:
                     prepare("animation_clip", key, asset, clip_from_glb, clip)
+
+            with self._load_stage("publish-children"):
+                # Check all mesh versions in the same store transaction. Rig
+                # exchange and catalog callbacks run only after it succeeds.
+                meshes = PreparedMesh.publish_batch(mesh_candidates)
+                for asset, handle in zip(mesh_assets, meshes, strict=True):
+                    asset.set_runtime_data(handle, loaded=True)
+                for asset, current, handle in rigs:
+                    if current is not None:
+                        current._exchange_payload(handle)
+                        handle = current
+                    asset.set_runtime_data(handle, loaded=True)
+                self._retire_except(active)
         except Exception:
             self._retire_except(previous)
             raise
 
-        with self._load_stage("publish-children"):
-            for asset, publish in prepared:
-                asset.set_runtime_data(publish(), loaded=True)
-            self._retire_except(active)
         with self._child_source_lock:
             self._child_source = self._child_source_stamp = None
 

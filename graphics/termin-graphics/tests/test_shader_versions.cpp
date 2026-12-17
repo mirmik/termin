@@ -74,7 +74,7 @@ namespace {
         desc.features = id;
         desc.phases = phases;
         desc.phase_count = 2;
-        TcShaderProgramEdit edit(program, program.version(), desc, {"opaque", "shadow"});
+        TcShaderProgramEdit edit(program, program.version(), desc);
         if (edit && (!configure(edit.phase(0), id) || !configure(edit.phase(1), id))) {
             throw std::runtime_error("test shader configuration failed");
         }

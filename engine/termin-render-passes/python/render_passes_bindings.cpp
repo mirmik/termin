@@ -223,7 +223,7 @@ namespace termin {
                     new (self) DebugTrianglePass(output_res, pass_name);
                     init_pass_from_python(self, "DebugTrianglePass");
                 },
-                nb::arg("output_res") = "OUTPUT",
+                nb::arg("output_res") = DebugTrianglePass::default_output,
                 nb::arg("pass_name") = "DebugTriangle")
             .def_rw("output_res", &DebugTrianglePass::output_res)
             .def("compute_reads", &DebugTrianglePass::compute_reads)
@@ -281,7 +281,7 @@ namespace termin {
                     init_pass_from_python(self, "PresentToScreenPass");
                 },
                 nb::arg("input_res") = "color",
-                nb::arg("output_res") = "OUTPUT",
+                nb::arg("output_res") = PresentToScreenPass::default_output,
                 nb::arg("pass_name") = "PresentToScreen")
             .def_rw("input_res", &PresentToScreenPass::input_res)
             .def_rw("output_res", &PresentToScreenPass::output_res)
@@ -294,7 +294,7 @@ namespace termin {
 
         m.attr("PresentToScreenPass").attr("category") = "Output";
         m.attr("PresentToScreenPass").attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", "fbo"));
-        m.attr("PresentToScreenPass").attr("node_outputs") = nb::make_tuple();
+        m.attr("PresentToScreenPass").attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
 
         nb::class_<BlitPass, CxxFramePass>(m, "BlitPass")
             .def(

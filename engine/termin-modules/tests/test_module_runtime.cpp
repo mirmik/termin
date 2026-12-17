@@ -352,6 +352,9 @@ namespace {
                         "  output:\n"
                         "    linux: build/lib${name}.so\n"
                         "    windows: build/Release/${name}.dll\n"
+                        "  runtime_files:\n"
+                        "    linux: [libaux.so]\n"
+                        "    windows: [aux.dll]\n"
                         "  additional_outputs:\n"
                         "    linux: [\"python/_${name}.so\"]\n"
                         "    windows: [\"python/_${name}.pyd\"]\n");
@@ -377,12 +380,15 @@ namespace {
         expect(alpha_config != nullptr, "alpha config type");
         expect(alpha_config->build_command.find("alpha") != std::string::npos, "alpha command template resolved");
         REQUIRE(alpha_config->additional_outputs.size() == 1);
+        REQUIRE(alpha_config->runtime_files.size() == 1);
 #ifdef _WIN32
         expect(alpha_config->artifact_path.filename().string() == "alpha.dll", "alpha windows artifact path");
         CHECK(alpha_config->additional_outputs.front() == tmp.path / "python" / "_alpha.pyd");
+        CHECK(alpha_config->runtime_files.front() == "aux.dll");
 #else
         expect(alpha_config->artifact_path.filename().string() == "libalpha.so", "alpha linux artifact path");
         CHECK(alpha_config->additional_outputs.front() == tmp.path / "python" / "_alpha.so");
+        CHECK(alpha_config->runtime_files.front() == "libaux.so");
 #endif
 
         const ModuleRecord* beta = runtime.find("beta");

@@ -28,6 +28,7 @@ from termin.bootstrap import bootstrap_player, shutdown_player
 from termin.render import scene_render_state
 from termin.prefab import (
     PrefabAsset,
+    PrefabDocument,
     PrefabInstanceState,
     PrefabStructuralOverrideKind,
 )
@@ -502,6 +503,75 @@ class TestEditorUndoCommands(unittest.TestCase):
         source_ids = (source_child.uuid, source_probe.source_id)
         instance = asset.instantiate(scene=self.scene)
         return source_scene, asset, instance, source_ids
+
+    def test_prefab_move_inherits_rotation_and_scale_across_refresh_and_undo(self) -> None:
+        source, asset, instance, (uid, _) = self._create_prefab_instance()
+        self.addCleanup(source.destroy)
+        state = instance.get_component(PrefabInstanceState)
+        child = state.entity_for_source(uid)
+        original = child.transform.local_pose().copy()
+        moved = original.copy()
+        moved.lin = Vec3(4, 5, 6)
+        stack = UndoStack()
+        stack.push(TransformEditCommand(child.transform, original, moved))
+        self.assertEqual(state.property_override_count, 1)
+
+        updated = original.copy()
+        updated.ang = _rotation_z(0.7)
+        updated.scale = Vec3(2, 3, 4)
+        source.find_entity_by_name("SourceChild").transform.relocate(updated)
+        document = PrefabDocument.capture(asset.uuid, source.find_entity_by_name("PrefabRoot"))
+        asset.update_from(PrefabAsset(data=document.data, name=asset.name, uuid=asset.uuid))
+        self.assertTrue(asset.apply_to_instance(instance).ok)
+
+        def check(position, count):
+            actual = state.entity_for_source(uid).transform.local_pose()
+            self.assertEqual(state.property_override_count, count)
+            np.testing.assert_allclose(list(actual.lin), list(position))
+            np.testing.assert_allclose(list(actual.ang), list(updated.ang))
+            np.testing.assert_allclose(list(actual.scale), list(updated.scale))
+
+        check(moved.lin, 1)
+        stack.undo()
+        check(original.lin, 0)
+        stack.redo()
+        check(moved.lin, 1)
+
+    def test_prefab_merged_transform_preserves_prior_scale_override(self) -> None:
+        source, asset, instance, (uid, _) = self._create_prefab_instance()
+        self.addCleanup(source.destroy)
+        state = instance.get_component(PrefabInstanceState)
+        child = state.entity_for_source(uid)
+        original = child.transform.local_pose().copy()
+        scaled = original.copy()
+        scaled.scale = Vec3(2, 3, 4)
+        rotated = scaled.copy()
+        rotated.ang = _rotation_z(0.7)
+        moved = rotated.copy()
+        moved.lin = Vec3(4, 5, 6)
+        final = moved.copy()
+        final.ang = _rotation_z(1.2)
+        stack = UndoStack()
+        stack.push(TransformEditCommand(child.transform, original, scaled))
+        self.assertEqual(state.property_override_count, 1)
+        stack.push(TransformEditCommand(child.transform, scaled, rotated))
+        self.assertEqual(state.property_override_count, 2)
+        stack.push(TransformEditCommand(child.transform, rotated, moved), merge=True)
+        stack.push(TransformEditCommand(child.transform, moved, final), merge=True)
+
+        def check(expected, count):
+            self.assertEqual(state.property_override_count, count)
+            self.assertTrue(asset.apply_to_instance(instance).ok)
+            actual = state.entity_for_source(uid).transform.local_pose()
+            np.testing.assert_allclose(list(actual.lin), list(expected.lin))
+            np.testing.assert_allclose(list(actual.ang), list(expected.ang))
+            np.testing.assert_allclose(list(actual.scale), list(expected.scale))
+
+        check(final, 3)
+        stack.undo()
+        check(scaled, 1)
+        stack.redo()
+        check(final, 3)
 
     def test_prefab_transform_override_roundtrips_pose_refresh_and_undo(self) -> None:
         source_scene, asset, instance, (child_source_id, _) = self._create_prefab_instance()

@@ -154,6 +154,15 @@ task test:python -- graphics/termin-glb/tests/test_glb_loader.py::test_load_gltf
 task test:python -- --full editor/termin-cli/tests editor/termin-app/tests/test_scene_preview.py
 ```
 
+Повторные запекания в `test_bake_lighting.py` используют отдельные процессы
+`sdk/bin/termin python -I`. Фикстура запускает `compileall` для установленного
+Python и его пакетов один раз на модуль тестов. Ключ `-X pycache_prefix`
+направляет байткод во временный каталог pytest. В режиме `checked-hash`
+интерпретатор сверяет содержимое исходных файлов, даже когда совпадают
+размер и время изменения. При следующем запуске тестов каталог новый.
+Проверки ошибок вызывают `termin bake-lighting` напрямую. Отдельный тест
+сравнивает вывод и код возврата обоих способов запуска.
+
 ## Сколько раз запускается интерпретатор
 
 У каждого набора свой процесс. Так что регистрация нативного класса

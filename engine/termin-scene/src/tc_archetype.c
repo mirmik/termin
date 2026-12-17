@@ -78,19 +78,40 @@ static int archetype_find_type_index(const tc_archetype* arch, tc_soa_type_id ty
     return -1;
 }
 
-static void archetype_grow(tc_archetype* arch, const tc_soa_type_registry* reg) {
-    size_t new_cap = arch->capacity == 0 ? ARCHETYPE_INITIAL_CAPACITY : arch->capacity * 2;
-
-    arch->entities = (tc_entity_id*)realloc(arch->entities, new_cap * sizeof(tc_entity_id));
-
-    for (size_t i = 0; i < arch->type_count; i++) {
-        const tc_soa_type_desc* desc = tc_soa_get_type(reg, arch->type_ids[i]);
-        size_t elem_size = desc->element_size;
-
-        arch->data[i] = realloc(arch->data[i], new_cap * elem_size);
+bool tc_archetype_reserve_rows(tc_archetype* arch, size_t required, const tc_soa_type_registry* reg,
+                               tc_calloc_fn allocate) {
+    if (required <= arch->capacity)
+        return true;
+    size_t capacity = arch->capacity ? arch->capacity : ARCHETYPE_INITIAL_CAPACITY;
+    while (capacity < required) {
+        if (capacity > SIZE_MAX / 2)
+            return false;
+        capacity *= 2;
     }
-
-    arch->capacity = new_cap;
+    tc_entity_id* entities = allocate(capacity, sizeof(*entities));
+    if (!entities)
+        return false;
+    void* columns[TC_SOA_MAX_TYPES];
+    for (size_t i = 0; i < arch->type_count; ++i) {
+        size_t size = tc_soa_get_type(reg, arch->type_ids[i])->element_size;
+        columns[i] = allocate(capacity, size);
+        if (!columns[i]) {
+            while (i)
+                free(columns[--i]);
+            free(entities);
+            return false;
+        }
+        memcpy(columns[i], arch->data[i], arch->count * size);
+    }
+    memcpy(entities, arch->entities, arch->count * sizeof(*entities));
+    free(arch->entities);
+    arch->entities = entities;
+    for (size_t i = 0; i < arch->type_count; ++i) {
+        free(arch->data[i]);
+        arch->data[i] = columns[i];
+    }
+    arch->capacity = capacity;
+    return true;
 }
 
 // ============================================================================
@@ -178,8 +199,9 @@ void tc_archetype_destroy(tc_archetype* arch, const tc_soa_type_registry* reg) {
 }
 
 static uint32_t reserve_row(tc_archetype* arch, tc_entity_id entity, const tc_soa_type_registry* reg) {
-    if (arch->count >= arch->capacity) {
-        archetype_grow(arch, reg);
+    if (!tc_archetype_reserve_rows(arch, arch->count + 1, reg, calloc)) {
+        tc_log_error("[tc_archetype] cannot grow row storage");
+        return UINT32_MAX;
     }
 
     uint32_t row = (uint32_t)arch->count;
@@ -197,6 +219,8 @@ static void init_element(const tc_soa_type_desc* desc, void* ptr) {
 
 uint32_t tc_archetype_alloc_row(tc_archetype* arch, tc_entity_id entity, const tc_soa_type_registry* reg) {
     uint32_t row = reserve_row(arch, entity, reg);
+    if (row == UINT32_MAX)
+        return row;
     for (size_t i = 0; i < arch->type_count; i++) {
         const tc_soa_type_desc* desc = tc_soa_get_type(reg, arch->type_ids[i]);
         void* ptr = (char*)arch->data[i] + row * desc->element_size;
@@ -236,6 +260,8 @@ tc_entity_id tc_archetype_move_row(tc_archetype* src,
                                    uint32_t* dst_row,
                                    const tc_soa_type_registry* reg) {
     *dst_row = reserve_row(dst, dst_id, reg);
+    if (*dst_row == UINT32_MAX)
+        return TC_ENTITY_ID_INVALID;
 
     // Merge the sorted columns. Common values transfer ownership by relocation.
     size_t i = 0, j = 0;

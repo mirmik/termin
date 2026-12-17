@@ -13,12 +13,15 @@ GUARD_TEST_MAIN();
 #include <termin/materials/surface_contract_registry.h>
 #include <termin/render/color_pass.hpp>
 #include <termin/render/material_pipeline.hpp>
+#include <termin/render/shader_contract.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 
 namespace {
 
     constexpr const char* STANDARD_EVALUATOR = R"slang(
+import termin_prelude;
+
 struct FragmentInput {
     float4 screen_pos : SV_Position;
     float3 world_pos : TEXCOORD0;
@@ -194,18 +197,20 @@ float4 fs_main() : SV_Target0 { return float4(1.0, 0.0, 0.0, 1.0); }
         return termin::TcShader::from_sources(create_info);
     }
 
-    void require_vulkan_compilation(const termin::TcShader& shader) {
+    void require_compilation(const termin::TcShader& shader, tgfx::BackendType backend) {
         const auto read = shader.read();
         std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(read.get()), tc_shader_free_clone);
         REQUIRE(copy != nullptr);
         std::vector<uint8_t> vertex_artifact;
         std::vector<uint8_t> fragment_artifact;
         REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, vertex_artifact));
+            copy.get(), backend, tgfx::ShaderStage::Vertex, vertex_artifact));
         REQUIRE_FALSE(vertex_artifact.empty());
         REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Fragment, fragment_artifact));
+            copy.get(), backend, tgfx::ShaderStage::Fragment, fragment_artifact));
         REQUIRE_FALSE(fragment_artifact.empty());
+        REQUIRE(tc_shader_has_resource_layout(copy.get()));
+        REQUIRE(termin::validate_shader_contract(copy.get(), {.require_contract = true}));
     }
 
 } // namespace
@@ -261,7 +266,12 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
         CHECK(contract_resource(contract, "lightmap") == nullptr);
         CHECK(contract_resource(contract, "lightmap_params") == nullptr);
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::BackendType::Vulkan);
+        if (transform == termin::VertexTransformKind::StaticMesh) {
+            // Validate both freshly compiled and cached sidecars on independent clones.
+            require_compilation(variant, tgfx::BackendType::OpenGL);
+            require_compilation(variant, tgfx::BackendType::OpenGL);
+        }
     }
 
     for (bool forward : {true, false}) {
@@ -294,7 +304,7 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(params != nullptr);
         CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
         CHECK(params->size == sizeof(termin::LightmapParams));
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::BackendType::Vulkan);
     }
 
     tc_surface_contract_registry_clear();
@@ -419,7 +429,7 @@ TEST_CASE("standard G-buffer consumer composes static skinned and foliage varian
         CHECK(contract_resource(contract, "ibl_prefiltered_specular") == nullptr);
         CHECK(contract_resource(contract, "ibl_brdf_lut") == nullptr);
         CHECK(contract_resource(contract, "sky_visibility") == nullptr);
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::BackendType::Vulkan);
     }
 
     tc_surface_contract_registry_clear();

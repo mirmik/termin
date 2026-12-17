@@ -58,6 +58,8 @@ namespace tgfx {
         bool supports_multisample_resolve = true;
         // RGBA16F color with a D32F depth attachment, both at four samples.
         bool supports_hdr_msaa4 = false;
+        // Fragment sample ID, sample interpolation and multisampled texture loads.
+        bool supports_sample_shading = false;
         bool supports_dynamic_uniform_offsets = false;
         bool supports_storage_textures = false;
         bool supports_texture_arrays = false;

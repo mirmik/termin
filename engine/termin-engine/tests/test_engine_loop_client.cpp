@@ -1,5 +1,11 @@
 #include "guard_main.h"
 
+#include <atomic>
+#include <cstring>
+#include <thread>
+#include <tgfx/tgfx_material_handle.hpp>
+#include <tgfx/tgfx_mesh_handle.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 #include <stdexcept>
 #include <utility>
 #include <cmath>
@@ -366,6 +372,209 @@ TEST_CASE("A service timer preempts frame waiting without creating an early fram
     engine.run();
     CHECK_EQ(frames, 2);
     CHECK_EQ(waits, 2);
+}
+
+namespace {
+    enum class Cold { Mesh, Material, Texture, SharedTexture };
+
+    // Hold the submitted job until the host actually goes to sleep. Warm
+    // dependencies use the same providers through a synchronous ensure.
+    struct FrameResources {
+        tc_resource_load_job* queued = nullptr;
+        int submissions = 0;
+        bool fail = false;
+        tc_mesh_handle mesh;
+        tc_texture_handle texture;
+        tc_material_handle first, second;
+        uint64_t mesh_token, material_token, texture_token;
+
+        static bool submit(tc_resource_load_job* job, void* user) {
+            auto& self = *static_cast<FrameResources*>(user);
+            ++self.submissions;
+            if (self.queued) return false;
+            self.queued = job;
+            return true;
+        }
+
+        FrameResources() {
+            tc_mesh_init();
+            tc_shader_init();
+            tc_texture_init();
+            tc_material_init();
+            mesh = tc_mesh_declare("frame-mesh", "triangle");
+            texture = tc_texture_declare("frame-tex", "albedo");
+            first = tc_material_declare("frame-first", nullptr);
+            second = tc_material_declare("frame-second", nullptr);
+            mesh_token = tc_mesh_register_loader({
+                [](const tc_resource_load_context*, tc_mesh_data_builder* builder, void* user) {
+                    const auto layout = tc_vertex_layout_pos();
+                    if (static_cast<FrameResources*>(user)->fail ||
+                        !tc_mesh_data_builder_allocate(builder, 3, &layout, 3, 0))
+                        return false;
+                    const float triangle[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+                    std::memcpy(builder->vertices, triangle, sizeof(triangle));
+                    builder->indices[0] = 0;
+                    builder->indices[1] = 1;
+                    builder->indices[2] = 2;
+                    return true;
+                }, submit, nullptr, this});
+            tc_resource_load_provider material{};
+            material.user = this;
+            material.submit = submit;
+            material.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+                auto* draft = tc_material_edit_empty(context->handle, 0);
+                if (!draft) return nullptr;
+                if (!tc_material_add_phase(draft, tc_shader_handle_invalid(), "opaque", 0) ||
+                    !tc_material_set_texture(draft, "albedo", static_cast<FrameResources*>(user)->texture)) {
+                    tc_material_edit_discard(draft);
+                    return nullptr;
+                }
+                return draft;
+            };
+            material.discard = [](void* draft, void*) { tc_material_edit_discard(static_cast<tc_material*>(draft)); };
+            material.commit = [](const tc_resource_load_context*, void* draft, void*) {
+                return tc_material_edit_commit(static_cast<tc_material*>(draft));
+            };
+            material_token = tc_material_register_loader(material);
+            tc_resource_load_provider pixels{};
+            pixels.user = this;
+            pixels.submit = submit;
+            pixels.prepare = [](const tc_resource_load_context*, void*) -> void* {
+                return new uint8_t[3]{7, 8, 9};
+            };
+            pixels.discard = [](void* data, void*) { delete[] static_cast<uint8_t*>(data); };
+            pixels.commit = [](const tc_resource_load_context* context, void* data, void*) {
+                tc_texture_desc desc{};
+                desc.pixels = {data, 3, 1, 1, 3};
+                desc.sampler = tc_sampler_desc_default();
+                if (!tc_texture_publish(context->handle, 0, &desc)) return false;
+                delete[] static_cast<uint8_t*>(data);
+                return true;
+            };
+            texture_token = tc_texture_register_loader(pixels);
+        }
+
+        ~FrameResources() {
+            if (queued) tc_resource_load_cancel(queued);
+            tc_material_release(first);
+            tc_material_release(second);
+            tc_texture_release_handle(texture);
+            tc_mesh_release(mesh);
+            tc_material_shutdown();
+            tc_texture_shutdown();
+            tc_shader_shutdown();
+            tc_mesh_shutdown();
+        }
+
+        bool ready(tc_material_handle handle) const {
+            auto geometry = termin::TcMeshRead::for_frame(mesh);
+            if (!geometry || geometry->index_count != 3) return false;
+            auto material = termin::TcMaterialRead::read_for_frame(handle);
+            if (!material || material->phase_count != 1) return false;
+            const auto* binding = tc_material_phase_find_texture(material.get_phase(0), "albedo");
+            if (!binding || !tc_texture_handle_eq(binding->texture, texture)) return false;
+            auto image = termin::TcTextureRead::read_for_frame(binding->texture);
+            return image && image->data && static_cast<const uint8_t*>(image->data)[0] == 7;
+        }
+    };
+} // namespace
+
+TEST_CASE("A cold frame dependency wakes the sleeping owner once and invalidates all outputs") {
+    for (Cold cold : {Cold::Mesh, Cold::Material, Cold::Texture, Cold::SharedTexture}) {
+        FrameResources resources;
+        REQUIRE(resources.mesh_token && resources.material_token && resources.texture_token);
+        if (cold != Cold::Mesh) REQUIRE(tc_mesh_ensure_loaded(resources.mesh));
+        if (cold != Cold::Material) REQUIRE(tc_material_ensure_loaded(resources.first));
+        if (cold == Cold::SharedTexture) REQUIRE(tc_material_ensure_loaded(resources.second));
+        if (cold == Cold::Mesh || cold == Cold::Material) REQUIRE(tc_texture_ensure_loaded(resources.texture));
+        termin::EngineCore engine;
+        engine.set_target_fps(0);
+        int renders = 0, waits = 0, polls = 0;
+        std::atomic<int> wakes{0};
+        engine.scene_manager.set_on_after_render([&] {
+            ++renders;
+            CHECK_EQ(engine.scene_manager.render_all_requested_this_tick(), renders == 2);
+            CHECK_EQ(resources.ready(resources.first), renders == 2);
+            const auto other = cold == Cold::SharedTexture ? resources.second : resources.first;
+            CHECK_EQ(resources.ready(other), renders == 2);
+        });
+        engine.scene_manager.request_frame();
+        auto connection = engine.attach_loop_client(termin::EngineLoopClient{
+            .poll_events = [&] { if (++polls > 6) engine.stop(); },
+            .should_continue = [] { return true; }, .on_shutdown = [] {},
+            .plan_work = [](double) { return termin::EngineLoopPlan{}; },
+            .wait_until = [&](std::optional<double> deadline) {
+                CHECK_FALSE(deadline.has_value());
+                if (++waits > 1) {
+                    engine.stop();
+                    return;
+                }
+                REQUIRE(renders == 1);
+                REQUIRE(resources.queued);
+                wakes = 0;
+                std::thread(tc_resource_load_run, std::exchange(resources.queued, nullptr)).join();
+                CHECK_EQ(wakes.load(), 1);
+            },
+            .wake = [&] { ++wakes; },
+        });
+        engine.run();
+        CHECK_EQ(resources.submissions, 1);
+        CHECK_EQ(renders, 2);
+        CHECK_EQ(waits, 2);
+    }
+}
+
+TEST_CASE("A frame does not subscribe to another thread's demand reads") {
+    FrameResources resources;
+    termin::EngineCore engine;
+    engine.scene_manager.set_on_after_render([&] {
+        std::thread([&] { tc_mesh_read_release(tc_mesh_read_for_frame(resources.mesh)); }).join();
+    });
+    engine.scene_manager.request_frame();
+    REQUIRE(engine.tick_and_render(0));
+    REQUIRE(resources.queued);
+    tc_resource_load_run(std::exchange(resources.queued, nullptr));
+    CHECK_FALSE(engine.tick_and_render(0));
+}
+
+TEST_CASE("Failed and cancelled frame loads leave the owner idle and late publication is safe") {
+    enum class Result { Failed, Cancelled, AfterSession, AfterDestruction };
+    for (Result result : {Result::Failed, Result::Cancelled, Result::AfterSession, Result::AfterDestruction}) {
+        FrameResources resources;
+        resources.fail = result == Result::Failed;
+        std::atomic<int> wakes{0};
+        {
+            termin::EngineCore engine;
+            int polls = 0, checks = 0, shutdowns = 0;
+            auto client = make_client(polls, checks, shutdowns);
+            client.plan_work = [](double) { return termin::EngineLoopPlan{}; };
+            client.wait_until = [](std::optional<double>) {};
+            client.wake = [&] { ++wakes; };
+            auto connection = engine.attach_loop_client(std::move(client));
+            if (result == Result::AfterSession) REQUIRE(engine.begin_session());
+            engine.scene_manager.set_on_after_render([&] { CHECK_FALSE(resources.ready(resources.first)); });
+            engine.scene_manager.request_frame();
+            REQUIRE(engine.tick_and_render(0));
+            REQUIRE(resources.queued);
+            if (result != Result::AfterDestruction) {
+                if (result == Result::AfterSession) {
+                    REQUIRE(engine.end_session());
+                    REQUIRE(engine.begin_session());
+                }
+                wakes = 0;
+                auto* job = std::exchange(resources.queued, nullptr);
+                if (result == Result::Cancelled) tc_resource_load_cancel(job);
+                else tc_resource_load_run(job);
+                CHECK_EQ(wakes.load(), 0);
+                CHECK_FALSE(engine.tick_and_render(0));
+            }
+        }
+        if (result == Result::AfterDestruction) {
+            wakes = 0;
+            std::thread(tc_resource_load_run, std::exchange(resources.queued, nullptr)).join();
+            CHECK_EQ(wakes.load(), 0);
+        }
+    }
 }
 
 GUARD_TEST_MAIN();

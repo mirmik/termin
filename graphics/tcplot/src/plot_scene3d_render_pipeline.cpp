@@ -30,7 +30,6 @@ namespace tcplot {
         constexpr const char* kGeometryResource = "PlotScene3DGeometry";
         constexpr const char* kResolvedResource = "PlotScene3DResolved";
         constexpr const char* kCompositedResource = "PlotScene3DComposited";
-        constexpr const char* kOutputResource = "OUTPUT";
         constexpr const char* kGeometryPassName = "RetainedChart3D/Geometry";
         constexpr const char* kChromePassName = "RetainedChart3D/Chrome";
 
@@ -336,6 +335,7 @@ namespace tcplot {
                     return;
                 }
                 context.ctx2->blit(source->second, target->second);
+                services->report->resolve_executed = true;
             }
         };
 
@@ -405,7 +405,16 @@ namespace tcplot {
                 if (!draw_grid_labels && !draw_colorbar) {
                     return;
                 }
-                context.ctx2->begin_pass(output->second, {}, nullptr, 1.0f, false);
+                tgfx::RenderPassDesc chrome;
+                tgfx::ColorAttachmentDesc attachment;
+                attachment.texture = output->second;
+                attachment.load = tgfx::LoadOp::Load;
+                chrome.colors.push_back(attachment);
+                if (!context.ctx2->begin_pass(chrome)) {
+                    tc::Log::error("[%s] failed to begin annotation pass", kChromePassName);
+                    report.success = false;
+                    return;
+                }
 
                 context.ctx2->set_viewport(0, 0, context.render_rect.width, context.render_rect.height);
                 if (draw_grid_labels) {
@@ -441,44 +450,6 @@ namespace tcplot {
             PlotScene3DChartChromeRenderer chrome_renderer_;
         };
 
-        class PlotScene3DPublishPass final : public termin::CxxFramePass {
-        public:
-            PlotScene3DPublishPass() {
-                pass_name_set("RetainedChart3D/Publish");
-            }
-
-            std::set<const char*> compute_reads() const override {
-                return {kCompositedResource};
-            }
-
-            std::set<const char*> compute_writes() const override {
-                return {kOutputResource};
-            }
-
-            void execute(termin::ExecuteContext& context) override {
-                const PlotScene3DRenderServices* services =
-                    require_plot_services(context, "RetainedChart3D/Publish");
-                if (!services) {
-                    return;
-                }
-                if (!context.ctx2) {
-                    tc::Log::error("[RetainedChart3D/Publish] render context is missing");
-                    services->report->success = false;
-                    return;
-                }
-                const auto source = context.tex2_reads.find(kCompositedResource);
-                const auto target = context.tex2_writes.find(kOutputResource);
-                if (source == context.tex2_reads.end() || !source->second || target == context.tex2_writes.end() ||
-                    !target->second) {
-                    tc::Log::error("[RetainedChart3D/Publish] source or output texture is missing");
-                    services->report->success = false;
-                    return;
-                }
-                context.ctx2->blit(source->second, target->second);
-                services->report->resolve_executed = true;
-            }
-        };
-
     } // namespace
 
     class PlotScene3DRenderPipeline::Impl {
@@ -496,8 +467,7 @@ namespace tcplot {
             pipeline_.add_pass(resolve_pass->tc_pass_ptr());
             chrome_pass_ = new PlotScene3DChromePass();
             pipeline_.add_pass(chrome_pass_->tc_pass_ptr());
-            auto* publish_pass = new PlotScene3DPublishPass();
-            pipeline_.add_pass(publish_pass->tc_pass_ptr());
+            pipeline_.set_color_export(kCompositedResource, termin::ColorContent::DisplayLinear);
         }
 
         ~Impl() {
@@ -553,13 +523,12 @@ namespace tcplot {
                                           .render_items = &snapshot,
                                           .capabilities = &capabilities,
                                       });
-            engine_.execute_pipeline(execution);
-
-            PlotScene3DRenderResult result;
-            result.success =
-                report.success && report.geometry_executed && report.chrome_executed && report.resolve_executed;
-            result.rendered_items = std::move(report.rendered_items);
-            return result;
+            if (!engine_.execute_pipeline(execution) || !report.success || !report.geometry_executed ||
+                !report.resolve_executed || !report.chrome_executed) {
+                tc::Log::error("[RetainedChart3D] failed to render chart output");
+                return {};
+            }
+            return {true, std::move(report.rendered_items)};
         }
 
         void release_gpu() {

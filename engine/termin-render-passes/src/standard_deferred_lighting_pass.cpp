@@ -27,7 +27,7 @@ namespace termin {
     namespace {
 
         constexpr const char* DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting";
-
+        constexpr const char* DEFERRED_LIGHTING_MSAA4_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4";
     } // namespace
 
     StandardDeferredLightingPass::StandardDeferredLightingPass() {
@@ -72,8 +72,14 @@ namespace termin {
             return;
         }
         const auto extent = device.texture_desc(output->second);
-        if (extent.width == 0 || extent.height == 0 || extent.sample_count != 1 || extent.array_layers != 1) {
-            tc::Log::error("[StandardDeferredLightingPass] output '%s' must be a single-sample 2D texture", output_res.c_str());
+        if (extent.width == 0 || extent.height == 0 || extent.array_layers != 1 ||
+            (extent.sample_count != 1 && extent.sample_count != 4)) {
+            tc::Log::error("[StandardDeferredLightingPass] output '%s' must be a 1x or 4x 2D texture", output_res.c_str());
+            return;
+        }
+        const bool msaa = extent.sample_count == 4;
+        if (msaa && !device.capabilities().supports_sample_shading) {
+            tc::Log::error("[StandardDeferredLightingPass] MSAA 4x requires sample shading and multisample loads");
             return;
         }
 
@@ -81,6 +87,7 @@ namespace termin {
             const char* uniform;
             const std::string& resource;
             bool depth = false;
+            bool background = false;
             tgfx::TextureHandle texture{};
         };
         Input inputs[] = {
@@ -88,7 +95,7 @@ namespace termin {
             {"u_normal_rough", normal_rough_res},
             {"u_metal_emit", metal_emit_res},
             {"u_scene_depth", depth_res, true},
-            {"u_background", background_res},
+            {"u_background", background_res, false, true},
         };
         for (auto& input : inputs) {
             const auto& textures = input.depth ? ctx.tex2_depth_reads : ctx.tex2_reads;
@@ -100,10 +107,11 @@ namespace termin {
             }
             input.texture = found->second;
             const auto desc = device.texture_desc(input.texture);
-            if (desc.width != extent.width || desc.height != extent.height || desc.sample_count != 1 ||
+            const auto samples = input.background ? 1u : extent.sample_count;
+            if (desc.width != extent.width || desc.height != extent.height || desc.sample_count != samples ||
                 desc.array_layers != 1) {
-                tc::Log::error("[StandardDeferredLightingPass] input '%s' must match the single-sample output extent",
-                               input.resource.c_str());
+                tc::Log::error("[StandardDeferredLightingPass] input '%s' must be a matching %ux 2D texture",
+                               input.resource.c_str(), samples);
                 return;
             }
         }
@@ -186,10 +194,11 @@ namespace termin {
         lighting.update_from_lights(services->lights, ambient_color, ambient_intensity, camera->get_position(),
                                     shadow_settings, false, sky_visibility_.params());
 
-        auto shader_handle = tgfx::register_builtin_shader_from_catalog(DEFERRED_LIGHTING_SHADER_UUID);
+        const auto* uuid = msaa ? DEFERRED_LIGHTING_MSAA4_SHADER_UUID : DEFERRED_LIGHTING_SHADER_UUID;
+        auto shader_handle = tgfx::register_builtin_shader_from_catalog(uuid);
         Tgfx2ShaderView shader;
         const auto vertex = render.fsq_vertex_shader();
-        if (!vertex || !builtin_shader_resolve_tgfx2(DEFERRED_LIGHTING_SHADER_UUID, &shader_handle, &device, &shader) ||
+        if (!vertex || !builtin_shader_resolve_tgfx2(uuid, &shader_handle, &device, &shader) ||
             !shader.fragment_shader) {
             tc::Log::error("[StandardDeferredLightingPass] fullscreen shader is unavailable");
             return;

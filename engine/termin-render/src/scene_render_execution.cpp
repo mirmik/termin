@@ -4,8 +4,55 @@
 #include <tcbase/profiler_scope.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
+#include <cstring>
 
 namespace termin {
+    namespace {
+        uint64_t material_key(tc_material_handle handle) {
+            return (uint64_t(handle.generation) << 32) | handle.index;
+        }
+
+        bool uses_target(const tc_material& material) {
+            for (size_t i = 0; i < material.texture_source_count; ++i)
+                if (std::strcmp(material.texture_sources[i].kind, "render_target") == 0)
+                    return true;
+            return false;
+        }
+
+        bool changed_material(tc_scene_handle scene, tc_material_handle handle) {
+            tc::Log::error("[SceneMaterialPlan] material (%u,%u) changed while planning render targets, retrying",
+                           handle.index, handle.generation);
+            tc_scene_request_render(scene);
+            return false;
+        }
+    }
+
+    bool SceneMaterialPlan::record(tc_scene_handle scene, tc_material_handle handle, const tc_material* material) {
+        const Stamp stamp{material ? material->header.version : 0, material && uses_target(*material)};
+        const auto [it, inserted] = versions_.try_emplace(material_key(handle), stamp);
+        if (!inserted && it->second.version != stamp.version && (stamp.uses_target || it->second.uses_target))
+            return changed_material(scene, handle);
+        return true;
+    }
+
+    bool SceneMaterialPlan::validate(tc_scene_handle scene, const RenderItemCollection& items) const {
+        // Compare only the immutable publications selected at emission. A later
+        // change to the live handle cannot invalidate an already captured draw.
+        for (const auto& material : items.material_versions()) {
+            const auto handle = material->self_handle;
+            const auto it = versions_.find(material_key(handle));
+            if (it == versions_.end()) {
+                if (!uses_target(*material))
+                    continue;
+                tc::Log::error("[SceneMaterialPlan] undeclared render-target material (%u,%u)",
+                               handle.index, handle.generation);
+                return false;
+            }
+            if (material->header.version != it->second.version && (it->second.uses_target || uses_target(*material)))
+                return changed_material(scene, handle);
+        }
+        return true;
+    }
 
     bool
     render_scene_pipeline_offscreen(RenderEngine& engine,
@@ -18,7 +65,8 @@ namespace termin {
                                     const std::vector<FrameGraphCaptureRequest*>& debug_capture_requests,
                                     StaticMeshBatchCache* batches,
                                     const FrameGraphSchedule* schedule,
-                                    tgfx::RenderContextFrameScope* backend_frame) {
+                                    tgfx::RenderContextFrameScope* backend_frame,
+                                    const SceneMaterialPlan* materials) {
         const tc::ProfilerScope scope("Scene render execution");
         if (!tc_scene_handle_valid(scene)) {
             tc::Log::error("render_scene_pipeline_offscreen: invalid scene handle");
@@ -68,6 +116,9 @@ namespace termin {
                                name.c_str());
                 return false;
             }
+
+            if (materials && !materials->validate(scene, snapshots[target_index].storage()))
+                return false;
 
             capabilities.emplace_back();
             capabilities.back().add(scene_services.back());

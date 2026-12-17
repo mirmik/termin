@@ -145,6 +145,7 @@ static tc_mesh_query_cache* make_cache(void) {
 static void release_cache(tc_mesh_query_cache* cache) {
     if (cache && atomic_fetch_sub_explicit(&cache->refs, 1, memory_order_acq_rel) == 1) {
         free(cache->entries);
+        free(cache->ray_blocks);
         mesh_mutex_destroy(&cache->mutex);
         free(cache);
     }
@@ -369,7 +370,7 @@ const tc_mesh* tc_mesh_read_for_frame(tc_mesh_handle h) {
     const tc_mesh* mesh = tc_mesh_read(h);
     if (mesh || !store || tc_mesh_handle_is_invalid(h))
         return mesh;
-    return tc_mesh_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
+    return tc_resource_load_enqueue_observed(store, h) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
 }
 
 const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h) {
@@ -611,10 +612,11 @@ make_version(tc_mesh_handle h, const tc_resource_record_info* info, const char* 
     return version;
 }
 
-bool tc_mesh_data_builder_commit(tc_mesh_handle h,
-                                 uint32_t expected_version,
-                                 tc_mesh_data_builder* builder,
-                                 const char* name) {
+static bool prepare_publication(const tc_mesh_publication* item, tc_resource_publication* out) {
+    const tc_mesh_handle h = item->handle;
+    const uint32_t expected_version = item->expected_version;
+    tc_mesh_data_builder* builder = item->builder;
+    const char* name = item->name;
     tc_resource_record_info info;
     if (!store || !builder || !tc_resource_store_info(store, h, &info)) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_commit: mesh and builder are required");
@@ -696,15 +698,75 @@ bool tc_mesh_data_builder_commit(tc_mesh_handle h,
     mesh->submesh_count = builder->submesh_count;
     mesh->layout = builder->layout;
     mesh->draw_mode = builder->draw_mode;
-    if (!tc_resource_store_publish_named(store, h, expected_version, version, name, &mesh->_snapshot)) {
-        // Ownership of all three arrays stays with the builder on failure.
-        release_cache(mesh->_cache);
-        free(version->buffers);
-        free(version);
+    *out = (tc_resource_publication){store, h, expected_version, version, name, &mesh->_snapshot, NULL};
+    return true;
+}
+
+static int builder_order(const void* lhs, const void* rhs) {
+    uintptr_t a = (uintptr_t)*(tc_mesh_data_builder* const*)lhs;
+    uintptr_t b = (uintptr_t)*(tc_mesh_data_builder* const*)rhs;
+    return (a > b) - (a < b);
+}
+
+bool tc_mesh_data_builder_commit_batch(const tc_mesh_publication* items, size_t count) {
+    if (!items || count == 0) {
+        tc_log_error("tc_mesh_data_builder_commit_batch: missing publications");
         return false;
     }
-    memset(builder, 0, sizeof(*builder));
-    return true;
+    // The store checks duplicate handles, but two distinct handles must
+    // never take ownership of the same builder's buffers either.
+    if (count > 1) {
+        tc_mesh_data_builder** builders = calloc(count, sizeof(*builders));
+        if (!builders) {
+            tc_log_error("tc_mesh_data_builder_commit_batch: builder list allocation failed");
+            return false;
+        }
+        for (size_t i = 0; i < count; ++i)
+            builders[i] = items[i].builder;
+        qsort(builders, count, sizeof(*builders), builder_order);
+        for (size_t i = 1; i < count; ++i) {
+            if (builders[i - 1] == builders[i]) {
+                free(builders);
+                tc_log_error("tc_mesh_data_builder_commit_batch: duplicate builder");
+                return false;
+            }
+        }
+        free(builders);
+    }
+    tc_resource_publication single;
+    tc_resource_publication* batch = count == 1 ? &single : calloc(count, sizeof(*batch));
+    if (!batch) {
+        tc_log_error("tc_mesh_data_builder_commit_batch: allocation failed");
+        return false;
+    }
+    size_t prepared = 0;
+    for (; prepared < count; ++prepared) {
+        if (!prepare_publication(&items[prepared], &batch[prepared]))
+            break;
+    }
+    const bool success = prepared == count && tc_resource_store_publish_batch(batch, count);
+    for (size_t i = 0; i < prepared; ++i) {
+        if (success) {
+            memset(items[i].builder, 0, sizeof(*items[i].builder));
+        } else {
+            // These wrappers only borrowed the three arrays until commit.
+            mesh_version* version = batch[i].payload;
+            release_cache(version->data._cache);
+            free(version->buffers);
+            free(version);
+        }
+    }
+    if (count > 1)
+        free(batch);
+    return success;
+}
+
+bool tc_mesh_data_builder_commit(tc_mesh_handle h,
+                                 uint32_t expected_version,
+                                 tc_mesh_data_builder* builder,
+                                 const char* name) {
+    const tc_mesh_publication item = {h, expected_version, builder, name};
+    return tc_mesh_data_builder_commit_batch(&item, 1);
 }
 
 size_t tc_mesh_get_submesh_count(const tc_mesh* mesh) {

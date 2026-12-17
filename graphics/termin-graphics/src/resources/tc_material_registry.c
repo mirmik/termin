@@ -251,7 +251,7 @@ const tc_material* tc_material_read_for_frame(tc_material_handle h) {
     const tc_material* held = tc_material_read(h);
     if (held || !store || tc_handle_is_invalid(h))
         return held;
-    return tc_material_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_material_read(h) : NULL;
+    return tc_resource_load_enqueue_observed(store, h) == TC_LOAD_LOADED ? tc_material_read(h) : NULL;
 }
 
 bool tc_material_ensure_loaded(tc_material_handle h) {

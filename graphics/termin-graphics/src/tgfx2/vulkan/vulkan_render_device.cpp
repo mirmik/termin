@@ -248,6 +248,7 @@ namespace tgfx {
         caps_.supports_timestamp_queries = props.limits.timestampComputeAndGraphics != 0 &&
                                            gpu_timestamp_period_ns_ > 0.0 && gpu_timestamp_valid_bits_ > 0;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = enabled_features_.sampleRateShading != VK_FALSE;
         caps_.supports_dynamic_uniform_offsets = true;
         caps_.supports_storage_textures = false;
         caps_.supports_texture_arrays = props.limits.maxImageArrayLayers > 1;
@@ -605,6 +606,7 @@ namespace tgfx {
 
         auto& features = enabled_features_;
         features.geometryShader = supported_features.geometryShader;
+        features.sampleRateShading = supported_features.sampleRateShading;
         features.samplerAnisotropy = supported_features.samplerAnisotropy;
         features.depthBiasClamp = supported_features.depthBiasClamp;
         if (supported_features.fillModeNonSolid) {
@@ -718,7 +720,7 @@ namespace tgfx {
         ci.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
         ci.ppEnabledExtensionNames = extensions.data();
 
-        VkResult result = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
+        VkResult result = device_ops_.create_device(physical_device_, &ci, nullptr, &device_);
         if (result != VK_SUCCESS) {
             throw std::runtime_error("Failed to create Vulkan logical device: vkCreateDevice result=" +
                                      std::to_string(static_cast<int>(result)));
@@ -1040,12 +1042,11 @@ namespace tgfx {
     }
 
     void VulkanRenderDevice::flush_pending_host_writes(uint32_t slot) {
-        std::vector<VmaAllocation> allocations;
-        std::vector<VkDeviceSize> offsets;
-        std::vector<VkDeviceSize> sizes;
-        allocations.reserve(2 + pending_mapped_buffer_writes_.size());
-        offsets.reserve(allocations.capacity());
-        sizes.reserve(allocations.capacity());
+        // Only the two fence-protected frame rings receive direct host writes.
+        std::array<VmaAllocation, 2> allocations{};
+        std::array<VkDeviceSize, 2> offsets{};
+        std::array<VkDeviceSize, 2> sizes{};
+        uint32_t count = 0;
 
         const auto append_range =
             [&](VmaAllocation allocation, uint64_t allocation_size, const vulkan_detail::NonCoherentDirtyRange& dirty) {
@@ -1053,9 +1054,9 @@ namespace tgfx {
                     return;
                 }
                 const auto aligned = dirty.aligned(non_coherent_atom_size_, allocation_size);
-                allocations.push_back(allocation);
-                offsets.push_back(static_cast<VkDeviceSize>(aligned.begin));
-                sizes.push_back(static_cast<VkDeviceSize>(aligned.end - aligned.begin));
+                allocations[count] = allocation;
+                offsets[count] = aligned.begin;
+                sizes[count++] = aligned.end - aligned.begin;
             };
 
         if (!ring_ubo_coherent_) {
@@ -1064,40 +1065,16 @@ namespace tgfx {
         if (!transient_vb_coherent_) {
             append_range(transient_vb_allocation_, transient_vb_size_, transient_vb_dirty_ranges_[slot]);
         }
-        for (BufferHandle handle : pending_mapped_buffer_writes_) {
-            VkBufferResource* resource = buffers_.get(handle.id);
-            if (!resource || resource->host_coherent || resource->host_dirty_range.empty()) {
-                continue;
-            }
-            append_range(resource->allocation, resource->desc.size, resource->host_dirty_range);
-        }
-
-        if (allocations.empty()) {
-            for (BufferHandle handle : pending_mapped_buffer_writes_) {
-                if (VkBufferResource* resource = buffers_.get(handle.id)) {
-                    resource->host_dirty_range.clear();
-                    resource->host_write_pending = false;
-                }
-            }
-            pending_mapped_buffer_writes_.clear();
+        if (count == 0)
             return;
-        }
 
-        const VkResult result = vmaFlushAllocations(
-            allocator_, static_cast<uint32_t>(allocations.size()), allocations.data(), offsets.data(), sizes.data());
+        const VkResult result = vmaFlushAllocations(allocator_, count, allocations.data(), offsets.data(), sizes.data());
         if (result != VK_SUCCESS) {
             device_failure_.fail("mapped host-write flush before submit", result);
         }
 
         ring_ubo_dirty_ranges_[slot].clear();
         transient_vb_dirty_ranges_[slot].clear();
-        for (BufferHandle handle : pending_mapped_buffer_writes_) {
-            if (VkBufferResource* resource = buffers_.get(handle.id)) {
-                resource->host_dirty_range.clear();
-                resource->host_write_pending = false;
-            }
-        }
-        pending_mapped_buffer_writes_.clear();
     }
 
 

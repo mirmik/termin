@@ -42,8 +42,63 @@ def scene(tmp_path, canopy_template):
     return project / "Scenes/Probe.scene"
 
 
-def _bake(scene, *args, code=0):
-    return json.loads(_run(scene.parents[1], "bake-lighting", "Scenes/Probe.scene", *args, code=code))
+def _compile_bytecode(source: Path, cache: Path):
+    # Keep the host read-only. Only this explicit compilation writes pyc files.
+    python = ("python", "-I", "-X", f"pycache_prefix={cache}")
+    _run(cache, *python, "-m", "compileall", "-q", "--invalidation-mode", "checked-hash", source)
+    return python
+
+
+@pytest.fixture(scope="module")
+def cached_python(tmp_path_factory):
+    cache = tmp_path_factory.mktemp("cli-bytecode")
+    layout = json.loads(_run(cache, "python", "--termin-info"))
+    return _compile_bytecode(Path(layout["stdlib"]), cache)
+
+
+@pytest.fixture
+def _bake(cached_python):
+    def run(scene, *args, code=0):
+        # Match the installed dispatcher's isolated module invocation. Keep
+        # argument/diagnostic cases on the public subcommand itself.
+        command = ("bake-lighting",) if code == 2 else (*cached_python, "-m", "termin.player.bake_lighting")
+        return json.loads(_run(scene.parents[1], *command, "Scenes/Probe.scene", *args, code=code))
+
+    return run
+
+
+def test_cached_bake_matches_installed_command_without_cache(scene, cached_python):
+    args = ("Scenes/Probe.scene", "--check")
+    direct = _run(scene.parents[1], "bake-lighting", *args, code=1)
+    cached = _run(scene.parents[1], *cached_python, "-m", "termin.player.bake_lighting", *args, code=1)
+    assert cached == direct
+
+
+def test_cli_bytecode_is_isolated_and_checks_source_content(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    source = tmp_path / "source"
+    source.mkdir()
+    probe = source / "probe.py"
+    probe.write_bytes(b"print('first')\n")
+    stamp = probe.stat().st_mtime_ns
+    (tmp_path / "sitecustomize.py").write_text("print('unexpected site')", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "unwanted"))
+    python = _compile_bytecode(source, cache)
+    bytecode, = cache.rglob("probe.*.pyc")
+    original = bytecode.read_bytes()
+    assert int.from_bytes(original[4:8], "little") == 3  # PEP 552 checked hash.
+    command = (*python, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import probe", source)
+    assert _run(tmp_path, *command).strip() == "first"
+    replacement = source / "new.py"
+    replacement.write_bytes(b"print('other')\n")
+    os.utime(replacement, ns=(stamp, stamp))
+    replacement.replace(probe)
+    assert _run(tmp_path, *command).strip() == "other"
+    assert bytecode.read_bytes() == original
+    assert not (source / "__pycache__").exists()
+    assert not (tmp_path / "unwanted").exists()
 
 
 @pytest.fixture
@@ -70,7 +125,7 @@ def layered_scene(scene):
     return base, middle, scene
 
 
-def test_derived_bake_matches_flat_scene_and_tracks_inherited_geometry(layered_scene):
+def test_derived_bake_matches_flat_scene_and_tracks_inherited_geometry(layered_scene, _bake):
     base, middle, scene = layered_scene
     inputs = {path: path.read_bytes() for path in layered_scene}
     graph = json.loads(inputs[base])["scene"]
@@ -150,7 +205,7 @@ def test_source_change_during_trace_preserves_previous_lighting(layered_scene, i
     assert not list(scene.parent.glob(".lighting-*"))
 
 
-def test_bake_is_reproducible_and_tracks_only_static_inputs(scene):
+def test_bake_is_reproducible_and_tracks_only_static_inputs(scene, _bake):
     artifact = scene.with_suffix(".scene.lighting")
     before = scene.read_bytes()
     assert _bake(scene, "--check", code=1)["status"] == "missing"
@@ -196,7 +251,7 @@ def test_bake_is_reproducible_and_tracks_only_static_inputs(scene):
     assert _bake(scene, "--check")["settings"] == new["settings"]
 
 
-def test_bad_bake_inputs_and_corrupt_data_never_replace_the_last_good_result(scene):
+def test_bad_bake_inputs_and_corrupt_data_never_replace_the_last_good_result(scene, _bake):
     artifact = scene.with_suffix(".scene.lighting")
     _bake(scene)
     original = artifact.read_bytes()
@@ -220,7 +275,7 @@ def test_bad_bake_inputs_and_corrupt_data_never_replace_the_last_good_result(sce
     assert artifact.read_bytes() == original
 
 
-def test_scene_reopen_keeps_saved_probes_until_the_file_is_missing_or_invalid(scene):
+def test_scene_reopen_keeps_saved_probes_until_the_file_is_missing_or_invalid(scene, _bake):
     _bake(scene)
     _run(scene.parents[1], "python", "-c", """
 from pathlib import Path
@@ -331,7 +386,7 @@ def _require_surface_bake():
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_rgb_bake_reuses_surfaces_and_tracks_actual_lighting_inputs(scene):
+def test_rgb_bake_reuses_surfaces_and_tracks_actual_lighting_inputs(scene, _bake):
     _require_surface_bake()
     project = scene.parents[1]
     cache = project / ".termin" / "lighting-cache"
@@ -401,7 +456,7 @@ with open_authoring_project("Probe.terminproj") as project:
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_sun_modes_normals_and_live_edits(scene):
+def test_sun_modes_normals_and_live_edits(scene, _bake):
     _require_surface_bake()
     data = json.loads(scene.read_bytes())
     data["scene"]["extensions"]["render_state"]["lighting"]["ambient_intensity"] = 0.0
@@ -502,7 +557,7 @@ with open_authoring_project("Demo.terminproj") as project:
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
+def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene, _bake):
     artifact = scene.with_suffix(".scene.lighting")
     _bake(scene)
     raw = artifact.read_bytes()
@@ -526,7 +581,7 @@ def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path):
+def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path, _bake):
     _require_surface_bake()
     (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
     _run(tmp_path, "python", "-c", """
@@ -553,7 +608,7 @@ with open_authoring_project("Demo.terminproj") as project:
 
     # A revision-1 atlas can reuse its layout, but must not be a bake cache hit.
     saved = artifact.read_bytes()
-    magic = b"TERMIN-LIGHTING 5\n"
+    magic = b"TERMIN-LIGHTING 6\n"
     header, data = saved[len(magic) + 32:].split(b"\n", 1)
     info = json.loads(header)
     del info["lightmap"]["sampling"]
@@ -571,7 +626,7 @@ with open_authoring_project("Demo.terminproj") as project:
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_static_lightmaps_separate_instances_and_preserve_dynamic_probes(tmp_path):
+def test_static_lightmaps_separate_instances_and_preserve_dynamic_probes(tmp_path, _bake):
     _require_surface_bake()
     project = tmp_path / "Demo.terminproj"
     project.write_text('{"name":"Demo","version":1}', encoding="utf-8")
@@ -612,14 +667,20 @@ with open_authoring_project("Demo.terminproj") as project:
     assert left["sky_visibility"] < right["sky_visibility"]
     assert scene.read_bytes() == original
     saved = artifact.read_bytes()
-    magic = b"TERMIN-LIGHTING 5\n"
+    magic = b"TERMIN-LIGHTING 6\n"
     assert saved.startswith(magic)
     offset = saved.index(b"\n", len(magic) + 32) + 1
     raw = zlib.decompress(saved[offset:])
     assert len(raw) > len(saved) - offset
-    # Version 4 used the same checksum and header with uncompressed arrays.
-    artifact.write_bytes(b"TERMIN-LIGHTING 4\n" + saved[len(magic):offset] + raw)
-    assert _bake(scene, "--check", *args)["lightmap_probes"] == [left, right]
+    # Version 4 had no BSP and used uncompressed arrays. It can still
+    # supply a layout, but must be rebaked to enable visibility masking.
+    info = json.loads(saved[len(magic) + 32:offset])
+    count = info["grid"]["probes"]
+    legacy = raw[:25 * count] + raw[29 * count + 24 * info.pop("bsp_nodes"):]
+    content = json.dumps(info).encode() + b"\n" + legacy
+    artifact.write_bytes(b"TERMIN-LIGHTING 4\n" + hashlib.sha256(content).digest() + content)
+    stale = _bake(scene, "--check", *args, code=1)
+    assert stale["lightmap_layout_reused"] and "probe visibility" in stale["diagnostics"][0]["message"]
     for invalid in (saved[:-1], saved + b"trailing", saved[:offset] + b"bad", saved[:offset] + zlib.compress(raw[:-1])):
         artifact.write_bytes(invalid)
         assert not _bake(scene, "--check", code=2)["ok"]
@@ -677,7 +738,7 @@ with open_authoring_project("Demo.terminproj") as project:
     assert not _bake(scene, "--lightmap-density", "4", "--check", code=1)["lightmap_layout_reused"]
     probes_only = _bake(scene, "--lightmap-density", "0")
     assert probes_only["representation"] == "sh1" and "lightmap" not in probes_only
-    assert artifact.read_bytes().startswith(b"TERMIN-LIGHTING 3\n")
+    assert artifact.read_bytes().startswith(b"TERMIN-LIGHTING 6\n")
 
 
 def test_surface_inputs_track_pixels_and_sampler_changes_without_a_device(scene):

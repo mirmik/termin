@@ -211,8 +211,10 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
                 points, surfaces, geometry.sky, samples=samples, radius=radius, bias=bias, bounces=settings["bounces"],
                 mixed=geometry.lights.mixed, baked=geometry.lights.baked,
             )
+    bsp = None
     if sh is not None:
         sh = visibility.filter_indirect(sh.reshape(nz, ny, nx, 4, 3), grid["origin"], spacing, bias=bias)
+        bsp = visibility.probe_bsp(grid["size"], grid["origin"], spacing, bias=bias)
     lightmap = None
     if layout is not None:
         pixels, texels, sampling = trace_lightmap(
@@ -223,4 +225,4 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
             return_diagnostics=True,
         )
         lightmap = Lightmap(layout, pixels, texels, sampling=dict(sampling, revision=SAMPLING_REVISION))
-    return values.reshape(nz, ny, nx), sh, lightmap
+    return values.reshape(nz, ny, nx), sh, lightmap, bsp

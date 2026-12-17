@@ -894,6 +894,8 @@ namespace {
                                                                                             color_,
                                                                                             width,
                                                                                             height);
+            if (!render_result.success)
+                return 0;
             for (const tcplot::PlotScene3DRenderedItem& rendered_item : render_result.rendered_items) {
                 if (rendered_item.object_id >= slots_.size()) {
                     continue;
@@ -903,7 +905,7 @@ namespace {
                     slot.gpu_revision = slot.render_revision;
                 }
             }
-            return render_result.success ? color_.id : 0;
+            return color_.id;
         }
 
         void release_gpu() {

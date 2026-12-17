@@ -317,7 +317,7 @@ namespace termin {
             return desc;
         };
         std::vector<const tc_pass*> group;
-        const std::array viewport_colors{canonical("RT_COLOR"), canonical("DISPLAY"), canonical("OUTPUT")};
+        const std::array viewport_colors{canonical("RT_COLOR"), canonical("DISPLAY")};
         std::string current;
         auto depth = initial_depth;
         for (size_t i = 0; i < tc_frame_graph_schedule_count(fg); ++i) {
@@ -688,9 +688,7 @@ namespace termin {
         const auto allocate_begin = RenderTimingClock::now();
         FBOMap resources;
         pipeline_cache.texture_alias_to_canonical.clear();
-        // OUTPUT/DISPLAY no longer travel through the FBOMap — they're
-        // native tgfx2 textures owned by the caller (ViewportRenderState)
-        // and plumbed straight into tex2_writes below.
+        // Caller-owned attachments go directly into tex2_writes, bypassing the FBOMap.
 
         for (size_t i = 0; i < canon_count; i++) {
             const char* canon = canonical_names[i];
@@ -700,7 +698,7 @@ namespace termin {
             }
 
             if (viewport_owns_storage(canon)) {
-                // OUTPUT/DISPLAY/RT_* are viewport-owned native textures, and
+                // DISPLAY, RT_COLOR and RT_DEPTH are viewport-owned native textures, and
                 // External RT resources are supplied through RenderTargetContext.
                 // Never allocate an internal FBO/texture for these names: doing
                 // so makes debuggers and fallback resolvers see a viewport-sized

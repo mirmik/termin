@@ -90,7 +90,7 @@ namespace termin {
     };
 
     /**
-     * Shadow pass - renders shadow maps for directional lights.
+     * Shadow pass for directional cascades, spot cones and point light faces.
      *
      * For each light with shadows enabled:
      * 1. Creates/gets shadow FBO from pool
@@ -121,6 +121,7 @@ namespace termin {
         // Native shadow-map pool: index -> depth texture.
         std::unordered_map<int, ShadowDepthSlot> depth_pool_;
         tgfx::IRenderDevice* depth_pool_device_ = nullptr;
+        uint32_t skipped_light_mask_ = 0;
         // Cached draw calls (reused between frames).
         std::vector<ShadowDrawCall> cached_draw_calls_;
 

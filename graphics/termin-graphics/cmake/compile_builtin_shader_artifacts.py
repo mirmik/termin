@@ -69,6 +69,12 @@ def validate_catalog(catalog: object, source_dir: pathlib.Path) -> list[str]:
         if uuid in seen_uuids:
             errors.append(f"duplicate shader uuid: {uuid}")
         seen_uuids.add(uuid)
+        if "targets" in shader:
+            targets = shader["targets"]
+            if not isinstance(targets, list) or not targets or not all(
+                isinstance(target, str) and target in TARGET_EXTENSIONS for target in targets
+            ):
+                errors.append(f"shader '{uuid}' has invalid targets: {targets!r}")
         if not isinstance(name, str) or not name:
             errors.append(f"shader '{uuid}' has no non-empty name")
         if language == "shader":
@@ -401,7 +407,8 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
         })
         for stage, spec in stages.items():
             for target in targets:
-                jobs.append((shader["uuid"], stage, spec, stage_paths, target, program_inputs))
+                if target in shader.get("targets", targets):
+                    jobs.append((shader["uuid"], stage, spec, stage_paths, target, program_inputs))
 
     output_root.mkdir(parents=True, exist_ok=True)
     pending = output_root / ".builtin-shaders-pending"

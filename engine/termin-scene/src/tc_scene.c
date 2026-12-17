@@ -630,6 +630,42 @@ tc_entity_pool_handle tc_scene_entity_pool_handle(tc_scene_handle h) {
 // Component Registration
 // ============================================================================
 
+static bool reserve_migration_list(ComponentList* list, size_t extra, tc_calloc_fn allocate) {
+    if (extra > UINT32_MAX - list->count)
+        return false;
+    if (list->count + extra <= list->capacity)
+        return true;
+    size_t capacity = list->capacity ? list->capacity * 2 : INITIAL_CAPACITY;
+    if (capacity < list->count + extra)
+        capacity = list->count + extra;
+    tc_component** items = allocate(capacity, sizeof(*items));
+    if (!items)
+        return false;
+    if (list->count)
+        memcpy(items, list->items, list->count * sizeof(*items));
+    free(list->items);
+    list->items = items;
+    list->capacity = capacity;
+    return true;
+}
+
+bool tc_scene_prepare_migration(tc_scene_handle scene, tc_component* c,
+                                tc_migration_members* extra, tc_calloc_fn allocate) {
+    if (!handle_alive(scene))
+        return false;
+    tc_scene_slot* slot = SCENE_SLOT(scene.index);
+    const char* type = tc_component_type_name(c);
+    // Reserve the key itself. A NULL head represents an empty type list.
+    if (type && !tc_resource_map_get(slot->type_heads, type) &&
+        !tc_resource_map_replace(slot->type_heads, type, NULL))
+        return false;
+    return reserve_migration_list(&slot->members, ++extra->members, allocate) &&
+           (c->_started || reserve_migration_list(&slot->pending_starts, ++extra->pending, allocate)) &&
+           (!c->has_update || reserve_migration_list(&slot->update_list, ++extra->update, allocate)) &&
+           (!c->has_fixed_update || reserve_migration_list(&slot->fixed_update_list, ++extra->fixed, allocate)) &&
+           (!c->has_late_update || reserve_migration_list(&slot->late_update_list, ++extra->late, allocate));
+}
+
 static bool register_component_indices(tc_scene_handle h, tc_component* c) {
     if (!handle_alive(h) || !c)
         return false;
@@ -678,14 +714,12 @@ static bool register_component_indices(tc_scene_handle h, tc_component* c) {
     const char* type_name = tc_component_type_name(c);
     if (type_name && c->type_prev == NULL && c->type_next == NULL) {
         tc_component* head = (tc_component*)tc_resource_map_get(g_pool->slots[idx].type_heads, type_name);
-        if (head == NULL) {
-            tc_resource_map_add(g_pool->slots[idx].type_heads, type_name, c);
-        } else if (head != c) {
+        if (head && head != c) {
             c->type_next = head;
             head->type_prev = c;
-            tc_resource_map_remove(g_pool->slots[idx].type_heads, type_name);
-            tc_resource_map_add(g_pool->slots[idx].type_heads, type_name, c);
         }
+        if (!tc_resource_map_replace(g_pool->slots[idx].type_heads, type_name, c))
+            tc_log_error("[tc_scene] failed to index component type %s", type_name);
     }
     tc_scene_notify_work_changed(h);
     tc_scene_ext_on_component_registered(h, c);
@@ -817,10 +851,11 @@ void tc_scene_unregister_component(tc_scene_handle h, tc_component* c) {
     if (type_name) {
         tc_component* head = (tc_component*)tc_resource_map_get(g_pool->slots[idx].type_heads, type_name);
         if (head == c) {
-            tc_resource_map_remove(g_pool->slots[idx].type_heads, type_name);
             if (c->type_next) {
                 c->type_next->type_prev = NULL;
-                tc_resource_map_add(g_pool->slots[idx].type_heads, type_name, c->type_next);
+                tc_resource_map_replace(g_pool->slots[idx].type_heads, type_name, c->type_next);
+            } else {
+                tc_resource_map_remove(g_pool->slots[idx].type_heads, type_name);
             }
         } else {
             if (c->type_prev)

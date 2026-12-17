@@ -72,7 +72,7 @@ jobs:
 
   # ── 0a. C/C++ lint ─────────────────────────────────────────────
   lint-cpp:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Setup Task
         uses: go-task/setup-task@70f2430ad412f838533de8c0515c749ffb2b8bd3
@@ -98,7 +98,8 @@ jobs:
       - name: Install Linux build dependencies
         uses: ./.github/actions/setup-linux-build
         with:
-          extra-packages: clang-tidy libclang-18-dev llvm-18-dev
+          # clang-18 supplies ClangConfig.cmake alongside the LibTooling headers.
+          extra-packages: clang-tidy clang-18 libclang-18-dev llvm-18-dev
 
       - name: Run C/C++ lint
         run: task lint:cpp --

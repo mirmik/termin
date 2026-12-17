@@ -30,6 +30,37 @@ from windows_d3d11_smoke_common import (
 )
 
 
+def editor_target_index(framegraph: dict) -> int:
+    # The fixture also exposes a renderable game viewport with its own UI.
+    matches = [
+        target["index"]
+        for target in framegraph.get("targets", [])
+        if target.get("renderable") and target["label"].startswith("Editor / ")
+    ]
+    if not framegraph.get("ok") or len(matches) != 1:
+        raise SmokeError(f"expected a single editor viewport: {framegraph.get('targets')}")
+    return matches[0]
+
+
+def editor_color_capture(framegraph: dict) -> tuple[int, str]:
+    """Require the scheduled scene pass and the editor's exported display color."""
+    index = framegraph.get("current_target_index")
+    if index != editor_target_index(framegraph):
+        raise SmokeError(f"no renderable editor target selected: {index}")
+    schedule = framegraph.get("schedule", [])
+    output = "color+widgets"
+    if not any(
+        item.get("name") == "Color" and "color_scene" in item.get("writes", [])
+        for item in schedule
+    ):
+        raise SmokeError("editor framegraph does not schedule scene color")
+    if output not in framegraph.get("resources", []) or not any(
+        output in item.get("writes", []) for item in schedule
+    ):
+        raise SmokeError(f"editor framegraph lacks the final color output {output}")
+    return index, output
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keep-temp", action="store_true")
@@ -175,10 +206,8 @@ def main() -> int:
                 raise SmokeError("editor framegraph response is not JSON") from error
             if not framegraph.get("ok") or not framegraph.get("targets"):
                 raise SmokeError(f"editor has no renderable framegraph: {framegraph}")
-            if not framegraph.get("passes"):
-                selected_index = framegraph.get("current_target_index")
-                if selected_index is None:
-                    selected_index = framegraph["targets"][0]["index"]
+            selected_index = editor_target_index(framegraph)
+            if framegraph.get("current_target_index") != selected_index or not framegraph.get("passes"):
                 framegraph_text, _result = tool_call(
                     session,
                     "inspect_framegraph",
@@ -194,13 +223,7 @@ def main() -> int:
                     raise SmokeError(
                         "selected editor framegraph response is not JSON"
                     ) from error
-            pass_names = {
-                item.get("name")
-                for item in framegraph.get("passes", [])
-                if isinstance(item, dict)
-            }
-            if not {"Color", "Present"}.issubset(pass_names):
-                raise SmokeError(f"editor framegraph lacks scene presentation: {pass_names}")
+            target_index, capture_resource = editor_color_capture(framegraph)
             print(
                 "[windows-d3d11-editor-smoke] framegraph "
                 f"target={framegraph.get('current_target_label')} "
@@ -208,25 +231,11 @@ def main() -> int:
                 f"stats={framegraph.get('render_stats')}",
                 flush=True,
             )
-            resources = set(framegraph.get("resources", []))
-            capture_resource = next(
-                (
-                    resource
-                    for resource in ("color_scene", "color_opaque", "color", "OUTPUT")
-                    if resource in resources
-                ),
-                None,
-            )
-            if capture_resource is None:
-                raise SmokeError(
-                    f"editor framegraph has no capturable color output: {resources}"
-                )
-
             capture_text, _result = tool_call(
                 session,
                 "capture_framegraph_resource",
                 {
-                    "target_index": int(framegraph["current_target_index"]),
+                    "target_index": target_index,
                     "resource": capture_resource,
                     "path": str(capture_file),
                     "include_image": False,

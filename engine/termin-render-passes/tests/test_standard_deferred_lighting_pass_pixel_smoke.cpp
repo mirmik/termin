@@ -5,6 +5,8 @@
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/tc_scene.hpp>
 
+#include "thin_wall_probes.hpp"
+
 #include <tgfx/resources/tc_shader_registry.h>
 #include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -138,11 +140,13 @@ namespace {
                                        tgfx::PixelFormat format,
                                        tgfx::TextureUsage usage,
                                        uint32_t width = WIDTH,
-                                       uint32_t height = HEIGHT) {
+                                       uint32_t height = HEIGHT,
+                                       uint32_t samples = 1) {
         tgfx::TextureDesc desc;
         desc.width = width;
         desc.height = height;
         desc.format = format;
+        desc.sample_count = samples;
         desc.usage = usage;
         const auto texture = device.create_texture(desc);
         require(bool(texture), "Failed to create a deferred lighting smoke texture");
@@ -360,6 +364,71 @@ namespace {
         }
         check_shader_contract(*device);
 
+        // Only -Z sees the blocker. Other faces project the receiver beyond
+        // the far plane, so choosing face zero unconditionally fails this test.
+        const auto sun_map = shadows[0];
+        auto empty_face = light_matrix;
+        empty_face(3, 2) = 2.0f;
+        for (auto type : {termin::LightType::Point, termin::LightType::Spot}) {
+            lights[1].type = type;
+            lights[1].shadows.enabled = true;
+            lights[1].direction = {0, 0, -1};
+            lights[1].inner_angle = 1.0;
+            lights[1].outer_angle = 1.2;
+            shadows.clear();
+            const int faces = type == termin::LightType::Point ? 6 : 1;
+            for (int face = 0; face < faces; ++face) {
+                shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE,
+                                   face == faces - 1 ? light_matrix : empty_face, 1, face, 0.05f, 10.0f});
+            }
+            render_lighting(0.0f);
+            const auto blocked = pixel_at(pixels, 13, 7);
+            require(near(blocked[1], EMISSION[1]) && blocked[0] > EMISSION[0] + 0.1f &&
+                        pixel_at(pixels, 22, 7)[1] > EMISSION[1] + 0.025f,
+                    "Deferred local shadow did not isolate the owning light and projected region");
+        }
+        shadows.clear();
+        shadows.add_entry(sun_map);
+        lights = create_lights();
+
+        // Keep the receiver fixed while translating the camera along view Y.
+        // Rows 6..10 cover the final four pixel intervals before the cutoff.
+        const auto single_map = shadows[0];
+        auto& cascades = lights[0].shadows;
+        cascades.cascade_count = 2;
+        cascades.blend_distance = 4.0f * 2.0f / HEIGHT;
+        for (const float distance : {1.0f, 2.0f}) {
+            const float shift = distance + 0.125f;
+            auto camera = create_camera();
+            camera.position.y = -shift;
+            camera.view(3, 1) = shift;
+            camera.projection(3, 1) = -shift * camera.projection(1, 1);
+            context.view.primary = camera;
+            shadows.clear();
+            render_lighting(0.0f);
+            const auto lit = pixels;
+            shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE, light_matrix, 0, 0, 0.0f, distance - 0.5f});
+            shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE, light_matrix, 0, 1, distance - 0.5f, distance});
+            cascades.cascade_blend = true;
+            render_lighting(0.0f);
+            constexpr std::array expected{0.0f, 0.0f, 0.15625f, 0.5f, 0.84375f, 1.0f, 1.0f};
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const float direct = pixel_at(lit, 13, i + 5)[0] - EMISSION[0];
+                require(direct > 0.1f, "Missing directional light reference for cascade fade");
+                const float visibility = (pixel_at(pixels, 13, i + 5)[0] - EMISSION[0]) / direct;
+                require(near(visibility, expected[i]), "Unexpected visibility across the last shadow cascade");
+            }
+            cascades.cascade_blend = false;
+            render_lighting(0.0f);
+            require(near(pixel_at(pixels, 13, 9)[0], EMISSION[0]) &&
+                        near(pixel_at(pixels, 13, 11)[0], pixel_at(lit, 13, 11)[0]),
+                    "Disabling cascade blending did not retain the hard cutoff");
+        }
+        shadows.clear();
+        shadows.add_entry(single_map);
+        context.view.primary = create_camera();
+        lights = create_lights();
+
         // The first map belongs to the directional light, even when it is
         // second in the light array. Depth 0.2 with a split length of 2
         // needs a total receiver bias of at least 0.4 scene units.
@@ -452,7 +521,8 @@ namespace {
         grid[9] = 255;
         tc_sky_visibility field{grid.data(), 2, 3, 2, {0.375f, -1, 0}, 1.0f, 0, nullptr, nullptr};
         require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to replace the probe volume");
-        const float x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f - field.origin[0];
+        const float world_x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f;
+        const float x = world_x - field.origin[0];
         const float y = 11.5f / HEIGHT * 2;
         const float visibility = x * y * 0.65f;
         for (int frame = 0; frame < 2; ++frame) {
@@ -550,10 +620,96 @@ namespace {
         for (size_t c = 0; c < 3; ++c)
             require(near(restored[c], EMISSION[c] + albedo[c] * ambient_weight * visibility),
                     "Replacing an RGBA16F grid with R8 retained indirect light");
+        ThinWallProbes wall;
+        const float local_x = (world_x + 1.0f) * 0.5f;
+        const std::array diffuse{0.5f * local_x, 0.25f, 0.0f};
+        for (bool lit : {false, true}) {
+            const auto probes = wall.field(0.65f, lit ? 0.52f : 0.48f);
+            require(tc_scene_set_sky_visibility(scene.handle(), &probes), "Failed to attach thin-wall probes");
+            render_lighting(0.0f);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            print_pixel(lit ? "deferred lit side" : "deferred dark side", sampled);
+            for (size_t c = 0; c < 3; ++c) {
+                const float light = lit ? (AMBIENT_INTENSITY + diffuse[c]) * BASE_AO.a : 0.0f;
+                require(near(sampled[c], EMISSION[c] + albedo[c] * light),
+                        lit ? "BSP filtering dimmed the lit side" : "BSP filtering leaked through a thin wall");
+            }
+        }
+        BiasRampProbes ramp;
+        for (float z : {0.498f, 0.502f}) {
+            const auto probes = ramp.field(0.65f, z);
+            require(tc_scene_set_sky_visibility(scene.handle(), &probes), "Failed to attach bias ramp");
+            render_lighting(0.0f);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            for (size_t c = 0; c < 2; ++c)
+                require(near(sampled[c], EMISSION[c] + albedo[c] * BASE_AO.a * 0.6f),
+                        "Discontinuous bias at masked cell boundary");
+        }
         require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to detach the probe volume");
         render_lighting(0.0f);
         require(near(pixel_at(pixels, 26, 11)[0], ambient[0]), "Detached probes continued to shade the scene");
 
+        if (device->capabilities().supports_sample_shading) {
+            // Cover half the viewport with a triangle. Its diagonal cuts across
+            // pixels, so a sample-zero fetch or a pre-lighting depth resolve
+            // would produce only pure emission and pure sky.
+            const auto depth4 = create_texture(*device, tgfx::PixelFormat::D32F, depth_usage, WIDTH, HEIGHT, 4);
+            const auto hdr4 = create_texture(*device, tgfx::PixelFormat::RGBA16F,
+                                             tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc,
+                                             WIDTH, HEIGHT, 4);
+            context.tex2_depth_reads["scene_depth"] = depth4;
+            context.tex2_writes["color_hdr"] = hdr4;
+            render_context.begin_frame();
+            tgfx::RenderPassDesc geometry;
+            geometry.has_depth = true;
+            geometry.depth.texture = depth4;
+            geometry.depth.clear_depth = 1.0f;
+            const std::array colors{BASE_AO, NORMAL_ROUGH, termin::LinearColor{0, EMISSION[0], EMISSION[1], EMISSION[2]}};
+            for (size_t i = 0; i < colors.size(); ++i) {
+                auto& handle = context.tex2_reads.at(COLOR_INPUT_NAMES[i]);
+                device->destroy(handle);
+                handle = create_texture(*device, tgfx::PixelFormat::RGBA16F, color_input_usage, WIDTH, HEIGHT, 4);
+                tgfx::ColorAttachmentDesc attachment;
+                attachment.texture = handle;
+                attachment.clear_color = colors[i];
+                geometry.colors.push_back(attachment);
+            }
+            require(render_context.begin_pass(geometry), "Failed to clear MSAA G-buffer");
+            render_context.end_pass();
+            geometry.colors.clear();
+            require(render_context.begin_pass(geometry), "Failed to begin MSAA depth pass");
+            render_context.set_viewport(0, 0, WIDTH, HEIGHT);
+            render_context.set_depth_test(true);
+            render_context.set_depth_write(true);
+            render_context.set_depth_func(tgfx::CompareOp::Less);
+            render_context.set_cull(tgfx::CullMode::None);
+            render_context.clear_resource_bindings();
+            render_context.bind_shader(render_context.fsq_vertex_shader(), depth_fragment);
+            constexpr float triangle[] = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1};
+            render_context.draw_transient_arrays(triangle, sizeof(triangle), 3,
+                                                 tgfx::RenderContext2::fullscreen_quad_vertex_layout_desc(),
+                                                 tgfx::PrimitiveTopology::TriangleList);
+            render_context.end_pass();
+            pass.execute(context);
+            render_context.blit(hdr4, hdr);
+            render_context.end_frame();
+            device->wait_idle();
+            require(device->read_texture_rgba_float(hdr, pixels.data()), "Failed to read resolved lighting");
+            require(near(pixel_at(pixels, 4, 4)[3], 1.0f) && near(pixel_at(pixels, 4, HEIGHT - 2)[3], BACKGROUND.a),
+                    "Deferred MSAA reads vertically flipped texels");
+            std::array<int, 5> coverage{};
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                const float alpha = pixels[i + 3];
+                const int count = static_cast<int>(std::round(4 * (alpha - BACKGROUND.a) / (1 - BACKGROUND.a)));
+                require(count >= 0 && count <= 4 && near(alpha, BACKGROUND.a + count * (1 - BACKGROUND.a) / 4),
+                        "Resolved alpha is not a four-sample coverage");
+                ++coverage[count];
+            }
+            require(coverage[0] && coverage[4] && coverage[1] + coverage[2] + coverage[3] > 0,
+                    "Deferred MSAA lost partial coverage at a triangle edge");
+            device->destroy(depth4);
+            device->destroy(hdr4);
+        }
         pass.destroy();
         scene.destroy();
         device->destroy(hdr);

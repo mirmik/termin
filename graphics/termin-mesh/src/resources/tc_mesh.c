@@ -831,6 +831,51 @@ static bool tc_mesh_hit_is_finite(const tc_mesh_hit* hit) {
            tc_vec3f_is_finite(hit->barycentric);
 }
 
+// Keep source order (including the last-hit tie break on shared edges).
+// Contiguous blocks exploit index locality without sorting or copying triangles.
+enum { RAY_BLOCK_TRIANGLES = 32 };
+
+static const tc_aabbf* ray_blocks(const tc_mesh* mesh, size_t triangles) {
+    tc_mesh_query_cache* cache = mesh->_cache;
+    if (!cache || triangles <= RAY_BLOCK_TRIANGLES)
+        return NULL;
+    mesh_lock(&cache->mutex);
+    const tc_aabbf* ready = cache->ray_blocks;
+    mesh_unlock(&cache->mutex);
+    if (ready)
+        return ready;
+
+    const size_t count = (triangles + RAY_BLOCK_TRIANGLES - 1) / RAY_BLOCK_TRIANGLES;
+    tc_aabbf* blocks = malloc(count * sizeof(*blocks));
+    if (!blocks) {
+        tc_log_error("tc_mesh_raycast: cannot allocate block bounds for %zu triangles", triangles);
+        return NULL;
+    }
+    // Build outside the lock. Other readers can still query submesh bounds.
+    for (size_t block = 0; block < count; ++block) {
+        const size_t first = block * RAY_BLOCK_TRIANGLES;
+        const size_t end = first + RAY_BLOCK_TRIANGLES < triangles ? first + RAY_BLOCK_TRIANGLES : triangles;
+        tc_aabbf bounds = tc_aabbf_new(TC_VEC3F(FLT_MAX, FLT_MAX, FLT_MAX),
+                                       TC_VEC3F(-FLT_MAX, -FLT_MAX, -FLT_MAX));
+        for (size_t i = first * 3; i < end * 3; ++i) {
+            tc_vec3f point;
+            if (tc_mesh_get_position3f(mesh, mesh->indices[i], &point) && tc_vec3f_is_finite(point))
+                tc_aabbf_extend(&bounds, point);
+        }
+        const tc_vec3f extent = tc_vec3f_max(tc_vec3f_abs(bounds.min_point), tc_vec3f_abs(bounds.max_point));
+        blocks[block] = tc_aabbf_expanded(bounds, 8.0f * FLT_EPSILON * tc_vec3f_max_component(extent));
+    }
+    mesh_lock(&cache->mutex);
+    if (!cache->ray_blocks) {
+        cache->ray_blocks = blocks;
+        blocks = NULL;
+    }
+    ready = cache->ray_blocks;
+    mesh_unlock(&cache->mutex);
+    free(blocks);
+    return ready;
+}
+
 bool tc_mesh_raycast(const tc_mesh* mesh, const tc_mesh_ray* ray, tc_mesh_hit* out_hit) {
     if (!mesh || !ray || !out_hit) {
         tc_log(TC_LOG_ERROR, "tc_mesh_raycast: mesh, ray, and out_hit are required");
@@ -890,7 +935,28 @@ bool tc_mesh_raycast(const tc_mesh* mesh, const tc_mesh_ray* ray, tc_mesh_hit* o
     const size_t triangle_count = mesh->index_count / 3;
     const float epsilon = 1e-7f;
 
+    const tc_aabbf* blocks = ray_blocks(mesh, triangle_count);
+    tc_aabbf segment = tc_aabbf_zero();
+    if (blocks) {
+        const tc_vec3f start = tc_vec3f_add(ray->origin, tc_vec3f_scale(dir, t_min));
+        const tc_vec3f end = tc_vec3f_add(ray->origin, tc_vec3f_scale(dir, t_max));
+        // Include roundoff at both ends of a signed, closed interval. An
+        // overflowing endpoint cannot safely reject any block.
+        if (tc_vec3f_is_finite(start) && tc_vec3f_is_finite(end)) {
+            segment = tc_aabbf_new(tc_vec3f_min(start, end), tc_vec3f_max(start, end));
+            const float scale =
+                fmaxf(tc_vec3f_max_component(tc_vec3f_abs(ray->origin)), fmaxf(fabsf(t_min), fabsf(t_max)));
+            segment = tc_aabbf_expanded(segment, 8.0f * FLT_EPSILON * fmaxf(1.0f, scale));
+        } else {
+            blocks = NULL;
+        }
+    }
     for (size_t tri = 0; tri < triangle_count; ++tri) {
+        if (blocks && tri % RAY_BLOCK_TRIANGLES == 0 &&
+            !tc_aabbf_intersects(segment, blocks[tri / RAY_BLOCK_TRIANGLES])) {
+            tri += RAY_BLOCK_TRIANGLES - 1;
+            continue;
+        }
         const size_t base_index = tri * 3;
         const uint32_t i0 = mesh->indices[base_index];
         const uint32_t i1 = mesh->indices[base_index + 1];

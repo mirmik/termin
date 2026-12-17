@@ -17,7 +17,8 @@ namespace termin {
 
     class TERMIN_RENDER_PASSES_API DebugTrianglePass : public CxxFramePass {
     public:
-        std::string output_res = "OUTPUT";
+        static constexpr const char* default_output = "triangle_color";
+        std::string output_res;
 
     private:
         tgfx::IRenderDevice* device2_ = nullptr;
@@ -28,7 +29,7 @@ namespace termin {
         INSPECT_FIELD(DebugTrianglePass, output_res, "Output Resource", "string")
         INSPECT_TYPE_METADATA(DebugTrianglePass, graph, make_pass_graph_metadata({}, {{"output_res", "fbo"}}, {}))
 
-        explicit DebugTrianglePass(const std::string& output = "OUTPUT",
+        explicit DebugTrianglePass(const std::string& output = default_output,
                                    const std::string& pass_name = "DebugTriangle");
 
         std::set<const char*> compute_reads() const override;

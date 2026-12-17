@@ -42,6 +42,7 @@ using namespace std::chrono_literals;
 namespace {
 
     constexpr int smoke_extent = 256;
+    constexpr char smoke_color[] = "remote_smoke_color";
 
     class SmokeClearPass final : public termin::CxxFramePass {
     public:
@@ -50,13 +51,13 @@ namespace {
         }
 
         std::set<const char*> compute_writes() const override {
-            return {"OUTPUT"};
+            return {smoke_color};
         }
 
         void execute(termin::ExecuteContext& context) override {
-            const auto output = context.tex2_writes.find("OUTPUT");
+            const auto output = context.tex2_writes.find(smoke_color);
             if (!context.ctx2 || output == context.tex2_writes.end() || !output->second) {
-                tc_log_error("remote framegraph smoke: OUTPUT texture is unavailable");
+                tc_log_error("remote framegraph smoke: color texture is unavailable");
                 return;
             }
             constexpr termin::LinearColor clear{0.125F, 0.5F, 0.75F, 1.0F};
@@ -117,6 +118,7 @@ namespace {
             pipeline_handle_ = tc_pipeline_create("RemoteSmokePipeline");
             pipeline_.emplace(pipeline_handle_);
             pipeline_->add_pass((new SmokeClearPass())->tc_pass_ptr());
+            pipeline_->set_color_export(smoke_color, termin::ColorContent::DisplayLinear);
             tc_render_target_set_pipeline(render_target_, pipeline_handle_);
             manager_.register_managed_render_target(render_target_);
         }

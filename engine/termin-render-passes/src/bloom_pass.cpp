@@ -20,7 +20,6 @@ extern "C" {
 }
 
 #include <algorithm>
-#include <span>
 #include <tcbase/tc_log.hpp>
 
 namespace termin {
@@ -162,22 +161,6 @@ namespace termin {
         if (tc_shader_handle_is_invalid(composite_shader_handle_)) {
             composite_shader_handle_ = tgfx::register_builtin_shader_from_catalog(BLOOM_COMPOSITE_SHADER_UUID);
         }
-
-        auto make_ubo = [&](uint64_t size) -> tgfx::BufferHandle {
-            tgfx::BufferDesc desc;
-            desc.size = size;
-            desc.usage = tgfx::BufferUsage::Uniform | tgfx::BufferUsage::CopyDst;
-            return device2_->create_buffer(desc);
-        };
-
-        if (!bright_ubo_)
-            bright_ubo_ = make_ubo(sizeof(BloomBrightParamsStd140));
-        if (!downsample_ubo_)
-            downsample_ubo_ = make_ubo(sizeof(BloomDownsampleParamsStd140));
-        if (!upsample_ubo_)
-            upsample_ubo_ = make_ubo(sizeof(BloomUpsampleParamsStd140));
-        if (!composite_ubo_)
-            composite_ubo_ = make_ubo(sizeof(BloomCompositeParamsStd140));
     }
 
     void BloomPass::destroy_tgfx2_mip_textures() {
@@ -246,19 +229,20 @@ namespace termin {
         resolve_texture_ = device2_->create_texture(resolve_desc);
     }
 
-    // Helper — common FSQ draw setup for tgfx2 sub-passes. Sets render state,
-    // binds the built-in FSQ VS + the provided FS, sets vertex layout. Caller
-    // is responsible for begin_pass / set_viewport / bind_uniform_buffer /
-    // reflected texture binding / draw_fullscreen_quad / end_pass around this.
-    static void setup_fsq_state(tgfx::RenderContext2& ctx, tgfx::ShaderHandle fs) {
+    // All mip levels are recorded before submit. Bind a frame-owned snapshot
+    // so later levels can change their sampling step without changing earlier draws.
+    template <class Params>
+    static void setup_fsq_state(tgfx::RenderContext2& ctx, const Tgfx2ShaderView& shader, const Params& params) {
         ctx.set_depth_test(false);
         ctx.set_depth_write(false);
         ctx.set_blend(false);
         ctx.set_cull(tgfx::CullMode::None);
 
-        ctx.bind_shader(ctx.fsq_vertex_shader(), fs);
+        ctx.bind_shader(ctx.fsq_vertex_shader(), shader.fragment_shader);
 
         ctx.set_vertex_layout(tgfx::RenderContext2::fullscreen_quad_vertex_layout_desc());
+        ctx.use_shader_resource_layout(shader.resolved_shader);
+        ctx.bind_uniform_data("u_params", &params, sizeof(params));
     }
 
     void BloomPass::execute(ExecuteContext& ctx) {
@@ -319,14 +303,10 @@ namespace termin {
             p.texel_y = 1.0f / static_cast<float>(h);
             p.threshold = threshold;
             p.soft_threshold = soft_threshold;
-            device2_->upload_buffer(bright_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(mip_textures_[0]);
             c2.set_viewport(0, 0, std::max(1, w >> 1), std::max(1, h >> 1));
-            setup_fsq_state(c2, bright.fragment_shader);
-            c2.use_shader_resource_layout(bright.resolved_shader);
-            c2.bind_uniform("u_params", bright_ubo_);
+            setup_fsq_state(c2, bright, p);
             c2.bind_texture("u_texture", input_tex2);
             c2.draw_fullscreen_quad();
             c2.end_pass();
@@ -346,28 +326,20 @@ namespace termin {
             BloomDownsampleParamsStd140 p{};
             p.texel_x = 2.0f / static_cast<float>(src_w);
             p.texel_y = 2.0f / static_cast<float>(src_h);
-            device2_->upload_buffer(downsample_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(reconstruction_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, downsample.fragment_shader);
-            c2.use_shader_resource_layout(downsample.resolved_shader);
-            c2.bind_uniform("u_params", downsample_ubo_);
+            setup_fsq_state(c2, downsample, p);
             c2.bind_texture("u_texture", mip_textures_[i - 1]);
             c2.draw_fullscreen_quad();
             c2.end_pass();
 
             p.texel_x = 1.0f / static_cast<float>(dst_w);
             p.texel_y = 1.0f / static_cast<float>(dst_h);
-            device2_->upload_buffer(downsample_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(mip_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, blur_vertical.fragment_shader);
-            c2.use_shader_resource_layout(blur_vertical.resolved_shader);
-            c2.bind_uniform("u_params", downsample_ubo_);
+            setup_fsq_state(c2, blur_vertical, p);
             c2.bind_texture("u_texture", reconstruction_textures_[i]);
             c2.draw_fullscreen_quad();
             c2.end_pass();
@@ -395,14 +367,10 @@ namespace termin {
             // Match Unity's public Scatter control: keep a small contribution
             // from both sides even at the inspector endpoints.
             p.scatter = 0.05f + 0.90f * std::clamp(scatter, 0.0f, 1.0f);
-            device2_->upload_buffer(upsample_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(reconstruction_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, upsample.fragment_shader);
-            c2.use_shader_resource_layout(upsample.resolved_shader);
-            c2.bind_uniform("u_params", upsample_ubo_);
+            setup_fsq_state(c2, upsample, p);
             c2.bind_texture("u_high", mip_textures_[i]);
             c2.bind_texture("u_low", low_res);
             c2.draw_fullscreen_quad();
@@ -422,23 +390,17 @@ namespace termin {
             BloomDownsampleParamsStd140 p{};
             p.texel_x = 1.0f / static_cast<float>(bloom_w);
             p.texel_y = 1.0f / static_cast<float>(bloom_h);
-            device2_->upload_buffer(downsample_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(horizontal_target);
             c2.set_viewport(0, 0, bloom_w, bloom_h);
-            setup_fsq_state(c2, downsample.fragment_shader);
-            c2.use_shader_resource_layout(downsample.resolved_shader);
-            c2.bind_uniform("u_params", downsample_ubo_);
+            setup_fsq_state(c2, downsample, p);
             c2.bind_texture("u_texture", bloom_texture);
             c2.draw_fullscreen_quad();
             c2.end_pass();
 
             c2.begin_pass(resolve_texture_);
             c2.set_viewport(0, 0, bloom_w, bloom_h);
-            setup_fsq_state(c2, blur_vertical.fragment_shader);
-            c2.use_shader_resource_layout(blur_vertical.resolved_shader);
-            c2.bind_uniform("u_params", downsample_ubo_);
+            setup_fsq_state(c2, blur_vertical, p);
             c2.bind_texture("u_texture", horizontal_target);
             c2.draw_fullscreen_quad();
             c2.end_pass();
@@ -449,14 +411,10 @@ namespace termin {
         {
             BloomCompositeParamsStd140 p{};
             p.intensity = intensity;
-            device2_->upload_buffer(composite_ubo_,
-                                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
 
             c2.begin_pass(output_tex2);
             c2.set_viewport(0, 0, w, h);
-            setup_fsq_state(c2, composite.fragment_shader);
-            c2.use_shader_resource_layout(composite.resolved_shader);
-            c2.bind_uniform("u_params", composite_ubo_);
+            setup_fsq_state(c2, composite, p);
             c2.bind_texture("u_original", input_tex2);
             c2.bind_texture("u_bloom", bloom_texture);
             c2.draw_fullscreen_quad();
@@ -469,18 +427,6 @@ namespace termin {
             destroy_tgfx2_mip_textures();
             // FS shaders live on the tc_shader registry (`*_shader_handle_`),
             // shared across pass re-creations — not owned here.
-            if (bright_ubo_)
-                device2_->destroy(bright_ubo_);
-            if (downsample_ubo_)
-                device2_->destroy(downsample_ubo_);
-            if (upsample_ubo_)
-                device2_->destroy(upsample_ubo_);
-            if (composite_ubo_)
-                device2_->destroy(composite_ubo_);
-            bright_ubo_ = {};
-            downsample_ubo_ = {};
-            upsample_ubo_ = {};
-            composite_ubo_ = {};
             device2_ = nullptr;
         }
         last_tgfx2_width_ = 0;
