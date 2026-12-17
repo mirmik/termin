@@ -68,6 +68,9 @@ Termin scene and render engine when an asset root is present. The packaged path
 uses the common native component/pass bootstrap. Its stereo fallback pipeline
 composites `UIComponent` documents through `UIWidgetPass` after tonemapping and
 before presentation, then submits the projection layer through `xrEndFrame`.
+If `xrReleaseSwapchainImage` fails, the worker ends the frame with no layers
+and tears down the session. It does not retry the release or count the frame
+as rendered.
 
 The canonical Android SDK build owns `libopenxr_loader.so`. Gradle copies that
 installed loader with the other SDK shared libraries and deliberately does not

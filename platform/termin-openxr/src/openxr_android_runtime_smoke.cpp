@@ -2,6 +2,7 @@
 
 #if defined(TERMIN_OPENXR_HAS_HEADERS)
 #if defined(__ANDROID__)
+#include "openxr_frame_submission.hpp"
 #include "openxr_startup.hpp"
 #include "openxr_tracking.hpp"
 #include <dlfcn.h>
@@ -1452,7 +1453,6 @@ namespace termin::openxr {
                 double frame_wait_frame_ms = 0.0;
                 double frame_swapchain_wait_ms = 0.0;
                 double frame_render_ms = 0.0;
-                bool frame_rendered = false;
 
                 XrEventDataBuffer event{};
                 event.type = XR_TYPE_EVENT_DATA_BUFFER;
@@ -1547,8 +1547,7 @@ namespace termin::openxr {
                     continue;
                 }
 
-                XrCompositionLayerBaseHeader* layers[1] = {};
-                uint32_t layer_count = 0;
+                FrameSubmission submission;
                 XrCompositionLayerProjection projection_layer{};
                 projection_layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
                 projection_layer.space = app_space;
@@ -1704,48 +1703,25 @@ namespace termin::openxr {
                                     image_ready = false;
                                 }
                             }
-                            XrSwapchainImageReleaseInfo release_info{};
-                            release_info.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
-                            {
-                                ProfilerSectionScope section("OpenXR Release Swapchain");
-                                result = xr.release_swapchain_image(color_swapchain, &release_info);
-                            }
-                            if (XR_FAILED(result)) {
-                                __android_log_print(
-                                    ANDROID_LOG_ERROR, kLogTag, "xrReleaseSwapchainImage failed: %d", result);
-                            }
-                        }
-
-                        if (image_ready) {
-                            layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&projection_layer);
-                            layer_count = 1;
+                            submission.acquired = color_swapchain;
+                            if (image_ready)
+                                submission.projection = &projection_layer;
                         }
                         ++frame_index;
-                        frame_rendered = image_ready;
                     }
                 } else {
                     ++fps_window_should_skip_frames;
                 }
 
-                XrFrameEndInfo end_info{};
-                end_info.type = XR_TYPE_FRAME_END_INFO;
-                end_info.displayTime = frame_state.predictedDisplayTime;
-                end_info.environmentBlendMode = blend_mode;
-                end_info.layerCount = layer_count;
-                end_info.layers = layer_count ? layers : nullptr;
-                {
-                    ProfilerSectionScope section("OpenXR End Frame");
-                    result = xr.end_frame(session, &end_info);
-                }
-                if (XR_FAILED(result)) {
-                    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrEndFrame failed: %d", result);
+                if (!submission.finish(xr, session, frame_state.predictedDisplayTime, blend_mode,
+                                       fps_window_rendered_frames)) {
+                    // This is a forced teardown, not an XR_SESSION_STATE_STOPPING event.
+                    session_running = false;
+                    break;
                 }
 
                 const auto frame_cpu_end = FrameClock::now();
                 ++fps_window_frames;
-                if (frame_rendered) {
-                    ++fps_window_rendered_frames;
-                }
                 if (fps_window_first_display_time == 0) {
                     fps_window_first_display_time = frame_state.predictedDisplayTime;
                 }
