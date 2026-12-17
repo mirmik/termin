@@ -416,6 +416,8 @@ if(TERMIN_BUILD_TESTS)
             termin_framegraph_remote_client::termin_framegraph_remote_client
         )
         termin_set_rpath_test(termin_framegraph_remote_smoke_client)
+        # task test builds the CTest dependency graph, not the default ALL target.
+        add_dependencies(termin_tests termin_framegraph_remote_smoke_target termin_framegraph_remote_smoke_client)
     endif()
 endif()
 
