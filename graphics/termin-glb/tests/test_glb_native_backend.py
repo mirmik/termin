@@ -111,7 +111,7 @@ def _write_column_major_skin_glb(path: Path) -> Path:
 
 def _write_production_native_glb(
     path: Path, *, duplicate_animation_name: bool = False, mesh_name: str = "Body", ensure_ascii: bool = True,
-    width: float = 1.0, with_skin: bool = False,
+    width: float = 1.0, with_skin: bool = False, extra_meshes: tuple[str, ...] = (),
 ) -> Path:
     positions = struct.pack(
         "<9f", 0.0, 0.0, 0.0, width, 0.0, 0.0, 0.0, 1.0, 0.0
@@ -180,7 +180,7 @@ def _write_production_native_glb(
             ],
             "meshes": [
                 {
-                    "name": mesh_name,
+                    "name": name,
                     "primitives": [
                         {
                             "attributes": {"POSITION": 0},
@@ -189,11 +189,13 @@ def _write_production_native_glb(
                         }
                     ],
                 }
+                for name in (mesh_name, *extra_meshes)
             ],
             "nodes": [
                 {"name": "Root", "scale": [2.0, 2.0, 2.0], "children": [1]},
                 {"name": "Animated", "translation": [1.0, 0.0, 0.0]},
                 {"name": "MeshResource", "mesh": 0},
+                *({"name": name, "mesh": i} for i, name in enumerate(extra_meshes, 1)),
             ],
             "animations": animations,
             "skins": [{"name": "Skin", "joints": [1]}] if with_skin else [],
@@ -1848,6 +1850,73 @@ def test_native_prepared_mesh_rejects_stale_publication(tmp_path):
     gc.collect()
     assert held.ref_count == 0
     assert held.vertices[1, 0] == 2.
+
+
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_glb_reimport_rejects_all_meshes_on_second_version_conflict(tmp_path, monkeypatch, backend):
+    from termin.glb.native import NativeGLBDocument
+    from termin.glb_adapters import instantiator
+    from termin_assets import read_spec_file, write_spec_file
+
+    manager, loader = _glb_project()
+    path = _write_production_native_glb(tmp_path / "Ship.glb", with_skin=True, extra_meshes=("Tail",))
+    alias, canonical = str(uuid.uuid4()), str(uuid.uuid4())
+    assert write_spec_file(str(path), {
+        "uuid": str(uuid.uuid4()), "import_backend": backend,
+        "resources": {"meshes": {"Body": canonical}, "mesh_aliases": {alias: canonical}},
+    })
+    asset = _register_model(manager, loader, path)
+    spec = read_spec_file(str(path))
+    body, rig, clip = _model_children(asset)
+    tail = asset.get_mesh_assets()["Tail"]
+    held = [body.data.mesh, tail.data.mesh]
+    refs = [mesh.ref_count for mesh in held]
+    _write_production_native_glb(path, width=7., extra_meshes=("Tail", "Wing"))
+
+    def competing_writer():
+        existing = tail.cached_data
+        existing._replace_content(existing, existing.version)
+
+    with monkeypatch.context() as patch:
+        if backend == "cgltf":
+            prepare = NativeGLBDocument.prepare_mesh
+
+            def prepare_mesh(document, index, *args, **kwargs):
+                prepared = prepare(document, index, *args, **kwargs)
+                if index == 1:
+                    competing_writer()
+                return prepared
+
+            patch.setattr(NativeGLBDocument, "prepare_mesh", prepare_mesh)
+        else:
+            geometry = instantiator._glb_mesh_geometry
+
+            def prepare_geometry(mesh):
+                result = geometry(mesh)
+                if mesh.name == "Tail":
+                    competing_writer()
+                return result
+
+            patch.setattr(instantiator, "_glb_mesh_geometry", prepare_geometry)
+        assert not manager.reload_file(loader.preload(str(path)))
+
+    gc.collect()
+    assert [mesh.ref_count for mesh in held] == refs
+    assert body.data.version == held[0].version
+    assert tail.data.version == held[1].version + 1
+    assert [_mesh_width(body), _mesh_width(tail)] == [1., 1.]
+    assert asset.get_mesh_assets() == {"Body": body, "Tail": tail}
+    assert _model_children(asset) == (body, rig, clip)
+    assert read_spec_file(str(path)) == spec
+    assert manager.get_asset_by_uuid(alias) is body and tc_mesh_get(alias).uuid == canonical
+
+    assert manager.reload_file(loader.preload(str(path)))
+    assert [_mesh_width(body), _mesh_width(tail), _mesh_width(asset.get_mesh_assets()["Wing"])] == [7., 7., 7.]
+    assert body.data.version == held[0].version + 1
+    assert tail.data.version == held[1].version + 2
+    assert [mesh.vertices[1, 0] for mesh in held] == [1., 1.]
+    assert manager.get_asset_by_uuid(rig.uuid) is None
+    assert manager.get_asset_by_uuid(alias) is body and tc_mesh_get(alias).uuid == canonical
 
 
 def test_failed_glb_reimport_keeps_previous_children_and_payloads(tmp_path, monkeypatch):

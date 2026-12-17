@@ -89,6 +89,45 @@ TEST_CASE("record acquisition, adoption, aliases and version ownership are indep
     tc_mesh_shutdown();
 }
 
+TEST_CASE("mesh batch retains every builder on rejection and transfers all buffers together") {
+    tc_mesh_init();
+    auto body = TcMesh::get_or_create("batch-body");
+    auto tail = TcMesh::get_or_create("batch-tail");
+    REQUIRE(publish(body.handle, 0, 1));
+    REQUIRE(publish(tail.handle, 0, 2));
+    auto held = body.read();
+    const auto layout = tc_vertex_layout_pos();
+    const float vertices[] = {7, 0, 0, 8, 0, 0, 7, 1, 0};
+    const uint32_t indices[] = {0, 1, 2};
+    termin::TcMeshCreateInfo info;
+    info.data = {vertices, 3, indices, 3, &layout};
+    auto a = termin::TcMeshDraft::from_interleaved(info);
+    auto b = termin::TcMeshDraft::from_interleaved(info);
+    tc_mesh_publication items[] = {{body.handle, 1, &a.data, "new-body"}, {tail.handle, 1, &b.data, "new-tail"}};
+    const auto first = a.data.vertices;
+    const auto second = b.data.vertices;
+    REQUIRE(first && second);
+    items[1].builder = &a.data;
+    REQUIRE_FALSE(tc_mesh_data_builder_commit_batch(items, 2));
+    CHECK(a.data.vertices == first);
+    items[1].builder = &b.data;
+    REQUIRE(publish(tail.handle, 1, 3));
+    CHECK_FALSE(tc_mesh_data_builder_commit_batch(items, 2));
+    CHECK(matches(body.read(), 1, 1));
+    CHECK(matches(tail.read(), 2, 3));
+    CHECK(a.data.vertices == first && b.data.vertices == second);
+    items[1].expected_version = 2;
+    REQUIRE(tc_mesh_data_builder_commit_batch(items, 2));
+    CHECK(!a.data.vertices && !b.data.vertices);
+    const auto new_body = body.read();
+    const auto new_tail = tail.read();
+    REQUIRE(new_body && new_tail);
+    CHECK(new_body->vertices == first && new_tail->vertices == second);
+    CHECK(matches(new_body, 2, 7));
+    CHECK(matches(new_tail, 3, 7));
+    CHECK(matches(held, 1, 1));
+}
+
 TEST_CASE("mesh restart distinguishes stale owner release from a stale read") {
     auto old = TcMesh::get_or_create("restart");
     const auto stale = old.handle;

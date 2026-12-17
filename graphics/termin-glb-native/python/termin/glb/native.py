@@ -16,6 +16,8 @@ preload_sdk_libs("termin_glb")
 
 from termin.glb import _glb_native  # noqa: E402
 
+PreparedMesh = _glb_native.PreparedMesh
+
 
 def _mesh_resource_keys(names: tuple[str, ...]) -> tuple[str, ...]:
     counts = Counter(names)
