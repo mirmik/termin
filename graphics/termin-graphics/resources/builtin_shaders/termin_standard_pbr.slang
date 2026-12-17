@@ -120,7 +120,7 @@ public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 w
         float3 diffuse = diffuse_weight * surface.base_color / TERMIN_STANDARD_PBR_PI;
 
         float shadow = 1.0;
-        if (light_type == LIGHT_TYPE_DIRECTIONAL) {
+        if (attenuation > 0.0 && normal_dot_light > 0.0) {
             shadow = compute_shadow_auto(light_index, world_pos);
         }
 

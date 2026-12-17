@@ -110,8 +110,36 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
     return lerp(primary, secondary, blend);
 }
 
+// ShadowPass publishes each point light as six consecutive views in
+// +X,-X,+Y,-Y,+Z,-Z order. Only sample neighbours inside the PCF border.
+float compute_point_shadow(int light_index, float3 world_pos) {
+    int first = find_shadow_map_for_cascade(light_index, 0);
+    if (first < 0 || first + 5 >= shadow_block.u_shadow_map_count) return 1.0;
+    if (shadow_block.u_shadow_light_index[first + 5] != light_index) return 1.0;
+    float3 offset = world_pos - get_light_position(light_index);
+    float3 dist = abs(offset);
+    float major = max(dist.x, max(dist.y, dist.z));
+    if (major < 1e-6) return 1.0;
+    float width = min(0.25, 4.0 * shadow_block.u_shadow_texel_size[first].x);
+    float visibility = 0.0;
+    float total = 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        float weight = smoothstep(1.0 - width, 1.0, dist[axis] / major);
+        if (weight <= 0.0) continue;
+        int sm = first + 2 * axis + (offset[axis] < 0.0 ? 1 : 0);
+        float candidate = compute_shadow_candidate(sm, light_index, world_pos);
+        if (candidate < 0.0) continue;
+        visibility += weight * candidate;
+        total += weight;
+    }
+    return total > 0.0 ? visibility / total : 1.0;
+}
+
 public float compute_shadow_auto(int light_index, float3 world_pos) {
     if (shadow_block.u_shadow_map_count <= 0) return 1.0;
+    int type = get_light_type(light_index);
+    if (type == LIGHT_TYPE_POINT) return compute_point_shadow(light_index, world_pos);
+    if (type == LIGHT_TYPE_SPOT) return compute_single_shadow(light_index, world_pos);
     int cascade_count = max(get_light_cascade_count(light_index), 1);
     float result = 1.0;
     if (cascade_count == 1) {

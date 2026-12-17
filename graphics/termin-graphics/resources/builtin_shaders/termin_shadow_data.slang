@@ -48,10 +48,16 @@ public static const float2 POISSON_DISK[POISSON_SAMPLE_COUNT] = {
     float2( 0.14383161, -0.14100790),
 };
 
-public float shadow_bias_depth(int sm) {
+public float shadow_bias_depth(int sm, int light_index, float w) {
     float depth_range = max(
         shadow_block.u_shadow_split_far[sm] - shadow_block.u_shadow_split_near[sm],
         0.0001);
     float light_bias = shadow_block.u_shadow_texel_size[sm].z;
-    return (max(get_shadow_bias(), 0.0) + max(light_bias, 0.0)) / depth_range;
+    float bias = max(get_shadow_bias(), 0.0) + max(light_bias, 0.0);
+    if (get_light_type(light_index) == LIGHT_TYPE_DIRECTIONAL) return bias / depth_range;
+    // Convert a world-space offset to the difference of two perspective depths.
+    float near_plane = shadow_block.u_shadow_split_near[sm];
+    float far_plane = shadow_block.u_shadow_split_far[sm];
+    float biased_w = max(near_plane, w - bias);
+    return near_plane * far_plane * (w - biased_w) / (depth_range * w * biased_w);
 }

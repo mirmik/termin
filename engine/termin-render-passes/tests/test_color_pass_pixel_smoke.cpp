@@ -493,6 +493,21 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                              check_bias(0, 0.15f, true) && check_bias(0.15f, 0, true) &&
                              check_bias(0.15f, 0.15f, false);
         tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
+        lights[0].position = {0, 0, 10};
+        lights[0].attenuation = {1, 0, 0};
+        lights[0].shadows.bias = 0;
+        lights[0].type = termin::LightType::Spot;
+        maps.clear();
+        maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.1f, 20.0f});
+        const bool spot_ok = render_scene("forward spot blocked", true, 0.25f) &&
+                             render_scene("forward spot lit", false, 0.75f);
+        lights[0].type = termin::LightType::Point;
+        const bool incomplete_lit = render_scene("forward incomplete point", false, 0.25f);
+        for (int face = 1; face < 6; ++face)
+            maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, face, 0.1f, 20.0f});
+        const bool point_ok = render_scene("forward point blocked", true, 0.25f) &&
+                              render_scene("forward point lit", false, 0.75f);
+        lights[0] = light;
         maps.clear();
         services.lights = {};
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
@@ -588,7 +603,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && bias_ok && wall_ok && ramp_ok && sky_ok && indirect_ok &&
+        return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_lit && point_ok &&
+               wall_ok && ramp_ok && sky_ok && indirect_ok &&
                directional_ok && lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 

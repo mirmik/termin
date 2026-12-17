@@ -17,6 +17,7 @@
 #include <tgfx2/tc_shader_bridge.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -70,8 +71,8 @@ namespace {
         return TcMesh::from_interleaved(info);
     }
 
-    void add_quad(TcSceneRef& scene, const char* name, const TcMesh& mesh, const TcMaterial& material,
-                  const Vec3& position, double scale) {
+    Entity add_quad(TcSceneRef& scene, const char* name, const TcMesh& mesh, const TcMaterial& material,
+                    const Vec3& position, double scale) {
         Entity entity = scene.create_entity(name);
         require(entity.valid(), "Failed to create quad entity");
         entity.transform().set_local_position(position);
@@ -82,6 +83,7 @@ namespace {
         auto* renderer = new MeshRenderer();
         renderer->set_material(material);
         entity.add_component(renderer);
+        return entity;
     }
 
     struct RenderedCascade {
@@ -205,6 +207,93 @@ namespace {
                     const float depth = culled[c].depth[size_t(y) * resolution + x];
                     require(std::abs(depth - caster.z) < 1e-4f && depth < receiver.z - 0.01f,
                             "Behind-camera caster does not shadow the visible receiver");
+                }
+            }
+        }
+        const auto render_local = [&] {
+            clear_render_item_culling_diagnostics();
+            render_context.begin_frame();
+            auto maps = pass.execute_shadow_pass_tgfx2(context, request);
+            render_context.end_frame();
+            render_context.device().wait_idle();
+            return maps;
+        };
+        const auto center_depth = [&](const auto& map) {
+            std::vector<float> depth(resolution * resolution);
+            require(render_context.device().read_texture_depth_float(map.depth_tex2, depth.data()),
+                    "Failed to read local shadow depth");
+            return depth[(resolution / 2) * resolution + resolution / 2];
+        };
+        Light spot = light;
+        spot.type = LightType::Spot;
+        spot.direction = -Vec3::unit_y();
+        spot.position = {0, 0, 0};
+        spot.range = 9;
+        request.lights = std::span<const Light>(&spot, 1);
+        auto maps = render_local();
+        require(maps.size() == 1 && center_depth(maps[0]) < 0.99f, "Spot missed the upstream caster");
+        spot.direction = Vec3::unit_y();
+        require(center_depth(render_local().at(0)) == 1.0f, "Spot included a caster beyond its range");
+        spot.range = 20;
+        require(center_depth(render_local().at(0)) < 1.0f, "Spot ignored the extended range");
+        spot.position.x = 20;
+        require(center_depth(render_local().at(0)) == 1.0f, "Moving the spot left stale depth");
+        spot.position.x = 0;
+        spot.shadows.enabled = false;
+        require(render_local().empty(), "Disabled spot still allocated a map");
+        spot.shadows.enabled = true;
+        Light point = spot;
+        point.type = LightType::Point;
+        request.lights = std::span<const Light>(&point, 1);
+        maps = render_local();
+        require(maps.size() == 6, "Point shadow must contain six faces");
+        const std::array<Vec3f, 6> axes{{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
+        for (int face = 0; face < 6; ++face) {
+            const auto projected = maps[face].light_space_matrix.transform_point(axes[face]);
+            require(maps[face].cascade_index == face && std::abs(projected.x) < 1e-5f &&
+                    std::abs(projected.y) < 1e-5f && projected.z > 0.9f && projected.z < 1.0f,
+                    "Point shadow face order or projection is wrong");
+            const float distance = face == 2 ? 12.0f : (face == 3 ? 3.0f : 20.0f);
+            const float expected = 20.0f * (distance - 0.05f) / (distance * (20.0f - 0.05f));
+            require(std::abs(center_depth(maps[face]) - expected) < 1e-4f, "Wrong point face depth");
+        }
+        light.shadows.cascade_count = 3;
+        std::array mixed{point, spot, light, point, point};
+        request.lights = mixed;
+        maps = render_local();
+        require(maps.size() == 16 && maps[0].light_index == 2 && maps[2].light_index == 2 &&
+                    maps[3].light_index == 1 && maps[4].light_index == 0 && maps[9].light_index == 0 &&
+                    maps[10].light_index == 3 && maps[15].light_index == 3,
+                "Shadow budget lost a cascade, changed light indices or published a partial cube");
+
+        // Two wall panels leave an opening between x = -0.5 and +0.5.
+        // A receiver in the second room sees the light through this opening
+        // until a moving caster crosses the ray in the first room.
+        add_quad(scene, "LeftWall", mesh, material, {-2.5, 3, 0}, 1);
+        add_quad(scene, "RightWall", mesh, material, {2.5, 3, 0}, 1);
+        auto moving = add_quad(scene, "MovingCaster", mesh, material, {4, 2, 0}, 0.2);
+        const auto blocked = [&](const ShadowMapResult& map, const Vec3f& receiver) {
+            std::vector<float> depth(resolution * resolution);
+            require(render_context.device().read_texture_depth_float(map.depth_tex2, depth.data()),
+                    "Failed to read door test depth");
+            const auto clip = map.light_space_matrix.transform_point(receiver);
+            const int x = int((clip.x * 0.5f + 0.5f) * resolution);
+            const int y = int((clip.y * 0.5f + 0.5f) * resolution);
+            require(x >= 0 && x < resolution && y >= 0 && y < resolution, "Door test outside shadow map");
+            return depth[y * resolution + x] < clip.z - 1e-4f;
+        };
+        for (auto* lamp : {&spot, &point}) {
+            request.lights = std::span<const Light>(lamp, 1);
+            for (double offset : {4.0, 0.0, -4.0}) {
+                moving.transform().set_local_position({offset, 2, 0});
+                require(source.publish(snapshot, {}), "Failed to update moving caster");
+                maps = render_local();
+                const auto& front = maps.at(lamp == &point ? 2 : 0);
+                require(blocked(front, {2, 6, 0}) && blocked(front, {-2, 6, 0}), "Light leaked through a wall");
+                require(blocked(front, {0, 6, 0}) == (offset == 0.0), "Door shadow did not follow moving caster");
+                if (lamp == &point) {
+                    require(blocked(front, {6, 6, 0}) && blocked(maps[0], {6, 6, 0}),
+                            "Point shadow has a gap between +X and +Y");
                 }
             }
         }

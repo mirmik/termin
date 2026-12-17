@@ -364,6 +364,33 @@ namespace {
         }
         check_shader_contract(*device);
 
+        // Only -Z sees the blocker. Other faces project the receiver beyond
+        // the far plane, so choosing face zero unconditionally fails this test.
+        const auto sun_map = shadows[0];
+        auto empty_face = light_matrix;
+        empty_face(3, 2) = 2.0f;
+        for (auto type : {termin::LightType::Point, termin::LightType::Spot}) {
+            lights[1].type = type;
+            lights[1].shadows.enabled = true;
+            lights[1].direction = {0, 0, -1};
+            lights[1].inner_angle = 1.0;
+            lights[1].outer_angle = 1.2;
+            shadows.clear();
+            const int faces = type == termin::LightType::Point ? 6 : 1;
+            for (int face = 0; face < faces; ++face) {
+                shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE,
+                                   face == faces - 1 ? light_matrix : empty_face, 1, face, 0.05f, 10.0f});
+            }
+            render_lighting(0.0f);
+            const auto blocked = pixel_at(pixels, 13, 7);
+            require(near(blocked[1], EMISSION[1]) && blocked[0] > EMISSION[0] + 0.1f &&
+                        pixel_at(pixels, 22, 7)[1] > EMISSION[1] + 0.025f,
+                    "Deferred local shadow did not isolate the owning light and projected region");
+        }
+        shadows.clear();
+        shadows.add_entry(sun_map);
+        lights = create_lights();
+
         // Keep the receiver fixed while translating the camera along view Y.
         // Rows 6..10 cover the final four pixel intervals before the cutoff.
         const auto single_map = shadows[0];
