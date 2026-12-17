@@ -1126,7 +1126,7 @@ namespace termin {
                 RenderPipeline pipeline(job->pipeline);
                 return termin::render_scene_pipeline_offscreen(*manager->render_engine(), pipeline, job->scene, contexts,
                     internal_entities, lights, default_context, execution.captures, &manager->static_mesh_batches_,
-                    &execution.schedule, &planned->backend_frame);
+                    &execution.schedule, &planned->backend_frame, &execution.materials);
             },
             &planned_context,
             nullptr,
