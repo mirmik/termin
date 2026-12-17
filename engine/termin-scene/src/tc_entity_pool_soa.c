@@ -41,9 +41,14 @@ tc_archetype* tc_entity_pool_ensure_archetype(tc_entity_pool* pool, uint64_t mas
         pool->archetype_capacity = new_capacity;
     }
 
-    size_t index = pool->archetype_count++;
-    pool->archetypes[index] = archetype;
+    size_t index = pool->archetype_count;
     tc_u64_map_set(pool->archetype_by_mask, mask, (uint64_t)index);
+    if (!tc_u64_map_get(pool->archetype_by_mask, mask, &arch_idx) || arch_idx != index) {
+        tc_log_error("[tc_entity_pool] failed to index archetype");
+        tc_archetype_destroy(archetype, tc_soa_global_registry());
+        return NULL;
+    }
+    pool->archetypes[pool->archetype_count++] = archetype;
     return archetype;
 }
 
@@ -58,6 +63,8 @@ void tc_entity_pool_move_soa(
         tc_archetype* old = src->archetypes[old_index];
         tc_entity_id swapped = target ? tc_archetype_move_row(old, old_row, target, dst_id, &new_row, reg)
                                       : tc_archetype_free_row(old, old_row, reg);
+        if (new_row == UINT32_MAX)
+            return;
         if (tc_entity_id_valid(swapped))
             src->soa_archetype_rows[swapped.index] = old_row;
         src->soa_archetype_ids[src_id.index] = UINT32_MAX;
@@ -65,6 +72,8 @@ void tc_entity_pool_move_soa(
         src->soa_type_masks[src_id.index] = 0;
     } else if (target) {
         new_row = tc_archetype_alloc_row(target, dst_id, reg);
+        if (new_row == UINT32_MAX)
+            return;
     }
 
     if (target) {

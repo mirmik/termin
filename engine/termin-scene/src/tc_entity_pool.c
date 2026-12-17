@@ -1701,38 +1701,112 @@ bool tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, t
 // Migration between pools
 // ============================================================================
 
-static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst) {
+static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst,
+                                      size_t* count) {
     const char* uuid = src->uuids[id.index];
     if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(dst, uuid))) {
         tc_log_error("[tc_entity_pool_migrate] destination already contains UUID: %s", uuid);
         return false;
     }
+    ++*count;
     const EntityIdArray* children = &src->children[id.index];
     for (size_t i = 0; i < children->count; ++i) {
         tc_entity_id child = children->items[i];
-        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst))
+        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst, count))
             return false;
     }
     return true;
 }
 
-static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
+typedef struct {
+    tc_entity_id source, destination;
+    tc_archetype* target;
+} MigrationNode;
+
+typedef struct {
+    MigrationNode* nodes;
+    size_t prepared, published;
+    size_t* rows_by_source_archetype;
+    tc_migration_members members;
+} MigrationPlan;
+
+static bool prepare_subtree(tc_entity_pool* src, tc_entity_id id, tc_entity_pool* dst, MigrationPlan* plan) {
+    const uint32_t i = id.index;
+    tc_entity_id reserved = allocate_entity_slot(dst, src->names[i], src->uuids[i]);
+    if (!tc_entity_id_valid(reserved))
+        return false;
+    // Keep the slot and its index entries reserved. Public lookups verify
+    // liveness, so callbacks cannot see uninitialized descendants.
+    dst->alive[reserved.index] = false;
+    --dst->count;
+    --dst->roots.count;
+    MigrationNode* node = &plan->nodes[plan->prepared++];
+    node->source = id;
+    node->destination = reserved;
+
+    const EntityIdArray* children = &src->children[i];
+    if (!entity_id_array_reserve(&dst->children[reserved.index], children->count, dst->allocate))
+        return false;
+    const ComponentArray* components = &src->components[i];
+    if (components->count) {
+        ComponentArray* staged = &dst->components[reserved.index];
+        staged->items = dst->allocate(components->count, sizeof(*staged->items));
+        if (!staged->items)
+            return false;
+        staged->capacity = components->count;
+        if (tc_scene_handle_valid(dst->scene)) {
+            for (size_t j = 0; j < components->count; ++j) {
+                if (!tc_scene_prepare_migration(dst->scene, components->items[j], &plan->members, dst->allocate))
+                    return false;
+            }
+        }
+    }
+    if (src->soa_type_masks[i]) {
+        node->target = tc_entity_pool_ensure_archetype(dst, src->soa_type_masks[i]);
+        size_t rows = ++plan->rows_by_source_archetype[src->soa_archetype_ids[i]];
+        if (!node->target || !tc_archetype_reserve_rows(node->target, node->target->count + rows,
+                                                       tc_soa_global_registry(), dst->allocate))
+            return false;
+    }
+    for (size_t j = 0; j < children->count; ++j) {
+        tc_entity_id child = children->items[j];
+        if (tc_entity_pool_alive(src, child) && !prepare_subtree(src, child, dst, plan))
+            return false;
+    }
+    return true;
+}
+
+static void discard_reserved_slots(tc_entity_pool* dst, MigrationPlan* plan) {
+    while (plan->prepared > plan->published) {
+        uint32_t i = plan->nodes[--plan->prepared].destination.index;
+        tc_str_map_remove(dst->by_uuid, dst->uuids[i]);
+        tc_u32_map_remove(dst->by_pick_id, dst->pick_ids[i]);
+        free(dst->uuids[i]);
+        free(dst->names[i]);
+        dst->uuids[i] = dst->names[i] = NULL;
+        entity_id_array_free(&dst->children[i]);
+        component_array_free(&dst->components[i]);
+        dst->free_stack[dst->free_count++] = i;
+    }
+}
+
+static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool,
+                                    MigrationPlan* plan) {
     uint32_t src_idx = src_id.index;
-    uint64_t mask = src_pool->soa_type_masks[src_idx];
-    tc_archetype* target = mask ? tc_entity_pool_ensure_archetype(dst_pool, mask) : NULL;
-    if (mask && !target) {
-        tc_log_error("[tc_entity_pool_migrate] cannot prepare destination archetype for %s", src_pool->uuids[src_idx]);
+    MigrationNode* node = &plan->nodes[plan->published];
+    if (plan->published == plan->prepared || !tc_entity_id_eq(node->source, src_id) ||
+        src_pool->soa_type_masks[src_idx] != (node->target ? node->target->type_mask : 0) ||
+        !entity_id_array_reserve(&dst_pool->roots, dst_pool->count + 1, dst_pool->allocate)) {
+        tc_log_error("[tc_entity_pool_migrate] branch changed while publishing migration");
         return TC_ENTITY_ID_INVALID;
     }
-
-    // Allocation still checks for conflicts introduced by lifecycle callbacks.
-    const char* src_uuid = src_pool->uuids[src_idx];
-    tc_entity_id dst_id = allocate_entity_slot(dst_pool, src_pool->names[src_idx], src_uuid);
-    if (!tc_entity_id_valid(dst_id)) {
-        return TC_ENTITY_ID_INVALID;
-    }
-
+    tc_archetype* target = node->target;
+    tc_entity_id dst_id = node->destination;
     uint32_t dst_idx = dst_id.index;
+    ++plan->published;
+    dst_pool->alive[dst_idx] = true;
+    ++dst_pool->count;
+    dst_pool->roots.items[dst_pool->roots.count++] = dst_id;
 
     // Copy flags
     dst_pool->visible[dst_idx] = src_pool->visible[src_idx];
@@ -1799,18 +1873,19 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
         EntityIdArray* src_children = &src_pool->children[src_idx];
         tc_entity_id child_src_id = src_children->items[0];
         if (tc_entity_pool_alive(src_pool, child_src_id)) {
-            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool);
+            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool, plan);
             if (!entity_survived_callback(dst_pool, dst_owner))
                 return TC_ENTITY_ID_INVALID;
             if (!entity_survived_callback(src_pool, src_owner))
                 return dst_id;
-            if (tc_entity_id_valid(child_dst_id)) {
-                // Set parent in destination pool
-                tc_entity_pool_set_parent(dst_pool, child_dst_id, dst_id);
-            } else {
+            if (!tc_entity_id_valid(child_dst_id) || !tc_entity_pool_set_parent_checked(dst_pool, child_dst_id, dst_id)) {
                 tc_log_error("[tc_entity_pool_migrate] failed to migrate child hierarchy");
                 return TC_ENTITY_ID_INVALID;
             }
+            if (!entity_survived_callback(dst_pool, dst_owner))
+                return TC_ENTITY_ID_INVALID;
+            if (!entity_survived_callback(src_pool, src_owner))
+                return dst_id;
         } else {
             entity_id_array_remove(src_children, child_src_id);
         }
@@ -1845,9 +1920,42 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
 tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
     if (!dst_pool || src_pool == dst_pool || !tc_entity_pool_alive(src_pool, src_id))
         return TC_ENTITY_ID_INVALID;
-    if (!migration_uuids_available(src_pool, src_id, dst_pool))
+    size_t count = 0;
+    if (!migration_uuids_available(src_pool, src_id, dst_pool, &count))
         return TC_ENTITY_ID_INVALID;
-    return migrate_subtree(src_pool, src_id, dst_pool);
+    if (count > UINT32_MAX - dst_pool->count) {
+        tc_log_error("[tc_entity_pool_migrate] destination slot limit exceeded");
+        return TC_ENTITY_ID_INVALID;
+    }
+    const size_t required = dst_pool->count + count;
+    if (count > dst_pool->free_count) {
+        size_t capacity = dst_pool->capacity > UINT32_MAX / 2 ? UINT32_MAX : 2 * dst_pool->capacity;
+        if (!reserve_slots(dst_pool, capacity < required ? required : capacity))
+            return TC_ENTITY_ID_INVALID;
+    }
+
+    const uint64_t runtime_id = dst_pool->next_runtime_id;
+    const uint32_t pick_id = dst_pool->next_pick_id;
+    const tc_entity_pool_handle handle = tc_entity_pool_registry_find(dst_pool);
+    MigrationPlan plan = {0};
+    plan.nodes = dst_pool->allocate(count, sizeof(*plan.nodes));
+    if (src_pool->archetype_count)
+        plan.rows_by_source_archetype = dst_pool->allocate(src_pool->archetype_count, sizeof(size_t));
+    tc_entity_id result = TC_ENTITY_ID_INVALID;
+    if (!plan.nodes || (src_pool->archetype_count && !plan.rows_by_source_archetype) ||
+        !entity_id_array_reserve(&dst_pool->roots, required, dst_pool->allocate) ||
+        !prepare_subtree(src_pool, src_id, dst_pool, &plan)) {
+        tc_log_error("[tc_entity_pool_migrate] failed to prepare branch at slot %u", src_id.index);
+        dst_pool->next_runtime_id = runtime_id;
+        dst_pool->next_pick_id = pick_id;
+    } else {
+        result = migrate_subtree(src_pool, src_id, dst_pool, &plan);
+    }
+    if (!tc_entity_pool_handle_valid(handle) || tc_entity_pool_registry_get(handle) == dst_pool)
+        discard_reserved_slots(dst_pool, &plan);
+    free(plan.rows_by_source_archetype);
+    free(plan.nodes);
+    return result;
 }
 
 // ============================================================================
