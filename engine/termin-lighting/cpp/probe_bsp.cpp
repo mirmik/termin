@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
 
@@ -55,60 +56,126 @@ namespace termin::bake {
             return true;
         }
 
-        // A convex region needs only its vertices and their incident faces.
-        // Two vertices on at least two common faces delimit an edge.
-        struct Vertex {
-            Vec3 p;
-            uint32_t faces;
+        // Clip the actual edge graph. Near a degenerate cut,
+        // shared face labels alone cannot establish adjacency.
+        // Euler's bounds for a convex polyhedron with F <= 6 + max_depth
+        // are V <= 2F - 4 and E <= 3F - 6, including a cut through a corner
+        // treated as the limit of cuts just past that corner.
+        constexpr int max_faces = 6 + max_depth;
+        constexpr int max_vertices = 2 * max_faces - 4;
+        constexpr int max_edges = 3 * max_faces - 6;
+
+        struct Region {
+            struct Segment {
+                int a, b;
+                int face0, face1;
+            };
+            std::array<Vec3, max_vertices> points;
+            std::array<Segment, max_edges> edges;
+            int vertices = 0, segments = 0;
+
+            int vertex(Vec3 p) {
+                if (vertices == max_vertices)
+                    throw std::logic_error("probe BSP vertex capacity exceeded");
+                points[vertices] = p;
+                return vertices++;
+            }
+
+            void edge(int a, int b, int face0, int face1) {
+                if (segments == max_edges)
+                    throw std::logic_error("probe BSP edge capacity exceeded");
+                edges[segments++] = {a, b, face0, face1};
+            }
         };
-        using Region = std::vector<Vertex>;
 
         Region unit_cube() {
-            Region box;
+            Region box{};
+            for (int i = 0; i < 8; ++i)
+                box.vertex({double(i & 1), double((i >> 1) & 1), double(i >> 2)});
             for (int i = 0; i < 8; ++i) {
-                Vertex v{};
                 for (int k = 0; k < 3; ++k) {
-                    int bit = (i >> k) & 1;
-                    v.p[k] = bit;
-                    v.faces |= 1u << (2 * k + bit);
+                    if (i & (1 << k))
+                        continue;
+                    const auto face = [i](int axis) { return 2 * axis + ((i >> axis) & 1); };
+                    box.edge(i, i | (1 << k), face((k + 1) % 3), face((k + 2) % 3));
                 }
-                box.push_back(v);
             }
             return box;
         }
 
-        bool split(const Region& input, Plane plane, uint32_t face, Region& negative, Region& positive) {
+        using Distances = std::array<double, max_vertices>;
+
+        bool straddles(const Region& input, Plane plane, Distances& distances) {
             bool below = false, above = false;
-            for (const auto& v : input) {
-                double d = plane.distance(v.p);
+            for (int i = 0; i < input.vertices; ++i) {
+                const double d = plane.distance(input.points[i]);
+                distances[i] = d;
                 below |= d < -eps;
                 above |= d > eps;
             }
-            if (!below || !above)
-                return false;
-            for (auto v : input) {
-                const double d = plane.distance(v.p);
-                if (std::abs(d) <= eps)
-                    v.faces |= face;
-                if (d <= eps)
-                    negative.push_back(v);
-                if (d >= -eps)
-                    positive.push_back(v);
-                if (d >= -eps)
-                    continue;
-                for (const auto& u : input) {
-                    const auto common = v.faces & u.faces;
-                    if (std::popcount(common) < 2)
-                        continue;
-                    const double other = plane.distance(u.p);
-                    if (other <= eps)
-                        continue;
-                    Vertex cut{v.p + (u.p - v.p) * (d / (d - other)), common | face};
-                    negative.push_back(cut);
-                    positive.push_back(cut);
+            return below && above;
+        }
+
+        // Keep the cut in general position. A plane through an existing
+        // vertex creates zero-length edges. Later cuts can classify their
+        // endpoints differently due to roundoff. Pick an empty interval
+        // within the same tolerance used to reject tangential splits.
+        void separate_vertices(Plane& plane, Distances& d, int count) {
+            constexpr double clearance = eps / (4 * max_vertices);
+            // Each shift clears one more vertex permanently and moves by
+            // at most 3 * clearance, so the total shift stays below eps.
+            double offset = 0;
+            for (int i = 0; i < count; ++i) {
+                if (std::abs(d[i] - offset) < clearance) {
+                    offset = d[i] + 2 * clearance;
+                    i = -1; // Recheck earlier vertices against the new offset.
                 }
             }
-            return true;
+            if (offset == 0)
+                return;
+            plane.w -= offset;
+            for (int i = 0; i < count; ++i)
+                d[i] -= offset;
+        }
+
+        void split(const Region& input, const Distances& d, int face, Region& negative, Region& positive) {
+            std::array<int, max_vertices> index;
+            for (int i = 0; i < input.vertices; ++i)
+                index[i] = (d[i] <= 0 ? negative : positive).vertex(input.points[i]);
+
+            // The intersection with each old convex face is a segment.
+            // Connect its two endpoints to close both halves of the cut.
+            struct Endpoint {
+                int neg, pos;
+            };
+            std::array<Endpoint, max_faces> first;
+            first.fill({-1, -1});
+            for (int i = 0; i < input.segments; ++i) {
+                auto [a, b, f0, f1] = input.edges[i];
+                if (d[a] > d[b])
+                    std::swap(a, b);
+                if (d[b] <= 0 || d[a] > 0) {
+                    (d[b] <= 0 ? negative : positive).edge(index[a], index[b], f0, f1);
+                    continue;
+                }
+                const Vec3 p = input.points[a] + (input.points[b] - input.points[a]) * (d[a] / (d[a] - d[b]));
+                const int neg = negative.vertex(p);
+                const int pos = positive.vertex(p);
+                negative.edge(index[a], neg, f0, f1);
+                positive.edge(pos, index[b], f0, f1);
+                for (int f : {f0, f1}) {
+                    auto& start = first[f];
+                    if (start.neg == -1) {
+                        start = {neg, pos};
+                    } else {
+                        if (start.neg == -2)
+                            throw std::logic_error("probe BSP face crossed more than twice");
+                        negative.edge(start.neg, neg, f, face);
+                        positive.edge(start.pos, pos, f, face);
+                        start = {-2, -2};
+                    }
+                }
+            }
         }
 
         void put(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
@@ -153,6 +220,20 @@ namespace termin::bake {
             }
         };
 
+        // The entire construction queue is bounded by the split budget.
+        // Reuse it across cells. Children are always consecutive and have
+        // larger indices than their parent, so reverse order is child-first.
+        struct Branch {
+            Region region;
+            std::array<Plane, max_depth> path;
+            unsigned depth = 0;
+            size_t next_plane = 0;
+            Plane divider;
+            size_t first_child = 0;
+            uint32_t ref = 0;
+        };
+        using Tree = std::array<Branch, 2 * max_splits + 1>;
+
         struct Cell {
             const StaticVisibility& field;
             Vec3 base;
@@ -162,8 +243,6 @@ namespace termin::bake {
             std::vector<Plane> planes;
             std::vector<Edge> edges;
             std::vector<Polygon> shadows;
-            std::array<Plane, max_depth> path{};
-            int splits = 0;
             bool limited = false;
 
             Vec3 local(Vec3 p) const {
@@ -255,13 +334,13 @@ namespace termin::bake {
                 }
             }
 
-            bool crosses_shadow(size_t index, unsigned depth) const {
+            bool crosses_shadow(size_t index, const Branch& branch) const {
                 const size_t first = planes.size() - shadows.size();
                 if (index < first)
                     return true;
                 Polygon polygon = shadows[index - first], next;
-                for (unsigned i = 0; i < depth; ++i)
-                    if (!clip(polygon, next, path[i]))
+                for (unsigned i = 0; i < branch.depth; ++i)
+                    if (!clip(polygon, next, branch.path[i]))
                         return false;
                 // Contact along an edge or vertex cannot split the interior.
                 for (size_t i = 2; i < polygon.size(); ++i)
@@ -270,30 +349,57 @@ namespace termin::bake {
                 return false;
             }
 
-            uint32_t build(const Region& region, size_t index = 0, unsigned depth = 0) {
-                for (; index < planes.size(); ++index) {
-                    Region negative, positive;
-                    const Plane plane = planes[index];
-                    if (!split(region, plane, 1u << (6 + depth), negative, positive) || !crosses_shadow(index, depth))
-                        continue;
-                    if (depth == max_depth || splits == max_splits) {
-                        limited = true;
+            uint32_t build(Tree& tree) {
+                // Visit the shallower regions first. Depth-first subdivision
+                // can spend all 256 splits on one side of the very first cut.
+                size_t count = 1;
+                for (size_t i = 0; i < count; ++i) {
+                    Branch& node = tree[i];
+                    node.first_child = 0;
+                    for (size_t j = node.next_plane; j < planes.size(); ++j) {
+                        Plane plane = planes[j];
+                        Distances distances;
+                        if (!straddles(node.region, plane, distances) || !crosses_shadow(j, node))
+                            continue;
+                        if (node.depth == max_depth || count == tree.size()) {
+                            limited = true;
+                            break;
+                        }
+                        separate_vertices(plane, distances, node.region.vertices);
+                        node.divider = plane;
+                        node.first_child = count;
+                        for (int side = 0; side < 2; ++side) {
+                            Branch& child = tree[count++];
+                            child.region.vertices = child.region.segments = 0;
+                            child.depth = node.depth + 1;
+                            child.next_plane = j + 1;
+                            std::copy_n(node.path.begin(), node.depth, child.path.begin());
+                            child.path[node.depth] = side == 0 ? plane : Plane{-plane.n, -plane.w};
+                        }
+                        split(node.region, distances, 6 + node.depth,
+                              tree[node.first_child].region, tree[node.first_child + 1].region);
                         break;
                     }
-                    ++splits;
-                    path[depth] = plane;
-                    auto left = build(negative, index + 1, depth + 1);
-                    path[depth] = {-plane.n, -plane.w};
-                    auto right = build(positive, index + 1, depth + 1);
-                    return writer.append(plane, left, right);
+                    if (!node.first_child)
+                        node.ref = visibility(node.region);
                 }
-                // Within one convex leaf no triangle or projected edge crosses
-                // the interior, so one interior point suffices for all eight rays.
+                while (count > 0) {
+                    Branch& node = tree[--count];
+                    const size_t child = node.first_child;
+                    if (child)
+                        node.ref = writer.append(node.divider, tree[child].ref, tree[child + 1].ref);
+                }
+                return tree[0].ref;
+            }
+
+            uint32_t visibility(const Region& region) const {
+                // Without a budget cutoff the visibility mask is constant
+                // inside a leaf. At the cutoff the centroid is an estimate.
                 Vec3 center = Vec3::zero();
-                for (const auto& v : region)
-                    center += v.p;
+                for (int i = 0; i < region.vertices; ++i)
+                    center += region.points[i];
                 for (int k = 0; k < 3; ++k)
-                    center[k] *= extent[k] / region.size();
+                    center[k] *= extent[k] / region.vertices;
                 const Vec3 start = base + center;
                 uint32_t mask = 0;
                 for (unsigned i = 0; i < 8; ++i)
@@ -318,7 +424,8 @@ namespace termin::bake {
         NodeWriter writer{bytes, roots, {}};
         for (size_t i = 0; i < roots; i += 4)
             put(bytes, i, 255);
-        const auto box = unit_cube();
+        auto tree = std::make_unique<Tree>();
+        (*tree)[0].region = unit_cube();
         // Use the very same float32 lattice as the ray tracer. Even
         // sub-ulp gaps would skip a wall coincident with a grid plane.
         const auto axes = probe_axes(shape, origin, spacing, 0);
@@ -358,7 +465,7 @@ namespace termin::bake {
                                           axes[2][std::min(shape.z - 1, z + int(i >> 2))] + bias};
                     }
                     cell.silhouettes();
-                    const uint32_t ref = cell.build(box);
+                    const uint32_t ref = cell.build(*tree);
                     put(bytes, 4 * ((size_t(z) * shape.y + y) * shape.x + x), ref);
                     limited += cell.limited;
                 }

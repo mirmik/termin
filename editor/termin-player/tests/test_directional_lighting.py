@@ -231,6 +231,42 @@ def test_receiver_sees_around_finite_wall_edge():
     assert _surface(data, [0.55, 0.56, 0.5], up) == pytest.approx([0.45, 0, 0.55])
 
 
+def _first_cell_masks(data, points):
+    refs = np.full(len(points), data._roots[0, 0, 0])
+    for _depth in range(16):
+        active = refs >= 256
+        if not active.any():
+            break
+        nodes = data._nodes[refs[active] - 256]
+        plane = nodes["plane"]
+        side = (plane[:, :3] * points[active]).sum(1) + plane[:, 3]
+        refs[active] = np.where(side >= 0, nodes["positive"], nodes["negative"])
+    return refs
+
+
+def test_bridge_cuts_preserve_probe_visibility():
+    # Reduced from ColdRelay's first bridge span. Inferring adjacency from
+    # shared faces produced 1120 vertices at depth 12 on these three triangles
+    # and incorrectly exposed the +X probe through the bridge.
+    vertices = np.array([
+        [71.88429, 56.53393, -6.7266436],
+        [72.03749, 56.73107, -6.69236],
+        [72.20451, 55.49385, -0.32432508],
+        [72.051315, 55.29671, -0.35860825],
+        [72.24464, 55.373436, -1.689],
+        [72.51105, 55.49926, -1.5519999],
+        [72.317276, 55.245, -1.5519999],
+    ], np.float32)
+    triangles = vertices[[[0, 1, 2], [0, 2, 3], [4, 5, 6]]]
+    grid = dict(size=[2, 2, 2], spacing=1, origin=[72, 55, -2], probes=8)
+    data = _colored_planes(grid, triangles[:, :, [1, 2, 0]])
+    # Include both sides of the first cut. Depth-first subdivision spent
+    # the whole budget in one subtree and left the other side unpartitioned.
+    points = np.array([[0.025, 0.475, 0.475], [0.25, 0.25, 0.25], [0.5, 0.5, 0.5], [0.5, 0.75, 0.9]])
+    # Reference masks from the eight receiver-to-probe segment tests.
+    np.testing.assert_array_equal(_first_cell_masks(data, points), [0xb9, 0x3b, 0xfe, 0xff])
+
+
 def test_oblique_triangle_masks_match_segment_intersections():
     rng = np.random.default_rng(42)
     grid = dict(size=[2, 2, 2], spacing=1, origin=[0, 0, 0], probes=8)
@@ -248,13 +284,4 @@ def test_oblique_triangle_masks_match_segment_intersections():
         u, v, t = np.linalg.solve(system, (points[:, None] - a)[..., None])[..., 0].transpose(2, 0, 1)
         blocked = (u >= 0) & (v >= 0) & (u + v <= 1) & (t >= 0) & (t <= 1)
         expected = (~blocked) @ (1 << np.arange(8))
-        refs = np.full(len(points), data._roots[0, 0, 0])
-        for _depth in range(16):
-            active = refs >= 256
-            if not active.any():
-                break
-            nodes = data._nodes[refs[active] - 256]
-            plane = nodes["plane"]
-            side = (plane[:, :3] * points[active]).sum(1) + plane[:, 3]
-            refs[active] = np.where(side >= 0, nodes["positive"], nodes["negative"])
-        np.testing.assert_array_equal(refs, expected)
+        np.testing.assert_array_equal(_first_cell_masks(data, points), expected)
