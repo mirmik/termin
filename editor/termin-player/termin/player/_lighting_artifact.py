@@ -357,10 +357,18 @@ class Lighting:
         cell = np.minimum(q.astype(int), maximum)
         ref = int(self._roots[tuple(cell[::-1])])
         if ref == 255:
-            target = np.minimum(biased.astype(int), maximum)
-            if self._roots[tuple(target[::-1])] == 255:
-                return self._interpolate(biased, last)
-            return self._interpolate(q, last)
+            # Match the atlas's boundary flags. The same vertex always
+            # gets the same weight, whichever side we approach it from.
+            delta = q - cell
+            boundary = 0.0
+            for bits in np.ndindex(2, 2, 2):
+                vertex = np.minimum(cell + bits, last)
+                incident = tuple(slice(max(0, v - 1), v + 1) for v in vertex[::-1])
+                if np.any(self._roots[incident] != 255):
+                    boundary += np.prod(np.where(bits, delta, 1 - delta))
+            t = np.clip(1 - boundary, 0, 1)
+            bias = 1e-5 + (0.5 - 1e-5) * t * t * (3 - 2 * t)
+            return self._interpolate(np.clip(p + bias * n, 0, last), last)
         while ref >= 256:
             node = self._nodes[ref - 256]
             plane = node["plane"]

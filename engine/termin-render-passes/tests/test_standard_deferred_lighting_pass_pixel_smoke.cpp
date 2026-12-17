@@ -606,6 +606,16 @@ namespace {
                         lit ? "BSP filtering dimmed the lit side" : "BSP filtering leaked through a thin wall");
             }
         }
+        BiasRampProbes ramp;
+        for (float z : {0.498f, 0.502f}) {
+            const auto probes = ramp.field(0.65f, z);
+            require(tc_scene_set_sky_visibility(scene.handle(), &probes), "Failed to attach bias ramp");
+            render_lighting(0.0f);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            for (size_t c = 0; c < 2; ++c)
+                require(near(sampled[c], EMISSION[c] + albedo[c] * BASE_AO.a * 0.6f),
+                        "Discontinuous bias at masked cell boundary");
+        }
         require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to detach the probe volume");
         render_lighting(0.0f);
         require(near(pixel_at(pixels, 26, 11)[0], ambient[0]), "Detached probes continued to shade the scene");

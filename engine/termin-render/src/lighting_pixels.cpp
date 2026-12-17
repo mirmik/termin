@@ -106,6 +106,17 @@ namespace termin {
                 for (uint32_t c = 0; c < 3; ++c)
                     params.indirect_scale[c] = std::max(1.0f, peak[c] / 32768.0f);
             }
+            // A probe shared with any masked cell must have zero normal
+            // bias on *both* sides of the boundary. Mark it during DC
+            // packing, then gather the eight flags when packing X.
+            std::vector<uint8_t> boundary;
+            uint32_t offsets[8]{};
+            if (bsp) {
+                const uint32_t dx = nx > 1 ? 1 : 0, dy = ny > 1 ? nx : 0, dz = nz > 1 ? nx * ny : 0;
+                for (uint32_t i = 0; i < 8; ++i)
+                    offsets[i] = (i & 1) * dx + ((i >> 1) & 1) * dy + (i >> 2) * dz;
+                boundary.resize(size_t(nx) * ny * nz);
+            }
             // Host data is probe-major. Each atlas plane contains the full
             // Z range of one coefficient, in DC, X, Y, Z order.
             for (uint32_t layer = 0; layer < layers; ++layer) {
@@ -124,12 +135,20 @@ namespace termin {
                     for (uint32_t x = 0; x < nx; ++x) {
                         const auto* rgb = samples + 3 * ((first + x) * planes + plane);
                         float metadata = plane == 0 ? field->values[first + x] / 255.0f : 0.0f;
-                        if (bsp && (plane == 1 || plane == 2)) {
+                        if (bsp && plane < 3 && (nx == 1 || x + 1 < nx) && (ny == 1 || y + 1 < ny) &&
+                            (nz == 1 || z + 1 < nz)) {
                             // All integers through 2048 are exact in binary16.
                             const auto root = field->bsp_roots[first + x];
-                            // A non-negative first word is already a leaf.
-                            // Only internal nodes need the second load.
-                            if (plane == 1)
+                            if (plane == 0) {
+                                if (root != 255)
+                                    for (auto offset : offsets)
+                                        boundary[first + x + offset] = 1;
+                            } else if (plane == 1 && root == 255) {
+                                uint32_t mask = 0;
+                                for (uint32_t i = 0; i < 8; ++i)
+                                    mask |= uint32_t(boundary[first + x + offsets[i]]) << i;
+                                metadata = float(255 + mask);
+                            } else if (plane == 1)
                                 metadata = root < 256 ? float(root) : -float((root & 2047u) + 1);
                             else
                                 metadata = float(root >> 11);

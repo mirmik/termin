@@ -506,6 +506,13 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         constexpr float left_x = (kWidth / 4 + 0.5f) / kWidth;
         const bool wall_ok = check_wall("forward dark side", 0.48f, 0, 0) &&
                              check_wall("forward lit side", 0.52f, 0.5f * (0.5f + 0.5f * left_x), 0.75f);
+        BiasRampProbes ramp;
+        bool ramp_ok = true;
+        for (float z : {0.498f, 0.502f}) {
+            const auto probes = ramp.field(0.5f, z);
+            ramp_ok = ramp_ok && tc_scene_set_sky_visibility(scene.handle(), &probes) &&
+                      source.publish(snapshot, {}) && render_scene("forward bias ramp", false, 1.0f, 0.30f, 0.60f);
+        }
 
         // The sky is closed at x <= 0 and opens linearly towards x = 1.
         constexpr float green_sky = (kWidth * 3 / 4 + 0.5f) / kWidth - 0.5f;
@@ -581,7 +588,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && bias_ok && wall_ok && sky_ok && indirect_ok &&
+        return no_maps && one_map_lit && one_map_shadowed && bias_ok && wall_ok && ramp_ok && sky_ok && indirect_ok &&
                directional_ok && lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 

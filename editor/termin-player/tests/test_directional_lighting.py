@@ -159,6 +159,49 @@ def test_open_space_retains_directional_interpolation():
         assert current.sample(point, normals) == previous.sample(point, normals)
 
 
+def test_smooth_bias_on_sphere_next_to_wall():
+    # Prism at 40 cm spacing. On the right sphere, the old half-step
+    # crossed x=0.4 at receiver x=0.46299... and jumped along Y as well.
+    grid = dict(size=[5, 5, 3], spacing=0.4, origin=[0, -2.8, 0], probes=75)
+    roots = np.full((3, 5, 5), 255, dtype="<u4")
+    roots[:-1, :-1, 0] = 0xaa
+    sh = np.zeros((*roots.shape, 4, 3), np.float32)
+    sh[..., 0, 0] = np.arange(5)[:, None]
+    sh[:, :, 0, 0, 2] = 1
+    sky = (sh[..., 0, 0] * 60).astype(np.uint8)
+    data = Lighting("sphere", settings_for("preview", 0.4, 1), {}, grid, sky, (0, 0, 0),
+                    sh=sh, bsp=roots.tobytes())
+
+    def sample(x):
+        nx = (x - 0.6) / 0.435
+        n = np.array([nx, -math.sqrt(1 - nx * nx), 0])
+        point = np.array([0.6, -1.56, 0.68]) + 0.435 * n
+        result = data.sample(point, [n])["directions"][0]
+        assert result["surface_rgb"][2] == 0
+        return result["surface_rgb"][0], result["surface_sky_visibility"]
+
+    for x in (0.4, 0.463, 0.8):
+        assert sample(x - 1e-5) == pytest.approx(sample(x + 1e-5), abs=2e-4)
+    # Midway through the adjacent cell, half the normal bias is restored.
+    assert sample(0.6)[0] == pytest.approx((-1.56 - 0.435 - 0.1 + 2.8) / 0.4, abs=1e-5)
+    assert _surface(data, [1.01, -1.6, 0.5], [0, -1, 0])[0] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize("axes", [1, 2, 3])
+def test_bias_cannot_reach_through_masked_face_edge_or_corner(axes):
+    grid = dict(size=[3, 3, 3], spacing=1, origin=[0, 0, 0], probes=27)
+    roots = np.full((3, 3, 3), 255, dtype="<u4")
+    roots[1, 1, 1] = 0
+    sh = np.zeros((*roots.shape, 4, 3), np.float32)
+    sh[2, 2, 2, 0] = 1
+    data = Lighting("corner", settings_for("preview", 1, 1), {}, grid, np.zeros(roots.shape, np.uint8),
+                    (0, 0, 0), sh=sh, bsp=roots.tobytes())
+    normal = np.array([1] * axes + [0] * (3 - axes))
+    for d in (0.001, 0.1, 0.25, 0.45):
+        point = np.where(normal, 1 - d, 1.5)
+        assert _surface(data, point, normal) == [0, 0, 0]
+
+
 def _colored_planes(grid, faces):
     field = StaticVisibility(np.ascontiguousarray(np.array(faces, np.float32)[:, :, [2, 0, 1]]))
     shape = grid["size"][::-1]

@@ -33,10 +33,14 @@ int probe_ref(float2 halves) {
     return int(halves.x) + 2048 * int(halves.y);
 }
 
-int probe_root(int3 cell, int3 size, int columns) {
-    int low = int(probe_texel(cell, 1, size, columns).r);
-    if (low >= 0) return low;
-    return -low - 1 + 2048 * int(probe_texel(cell, 2, size, columns).r);
+// Adjacent cells share these corner values. The bias vanishes on every
+// face, edge or vertex touching a masked cell, even for grazing normals.
+float probe_bias_weight(int mask, float3 local) {
+    float4 xy = float4(1.0 - local.x, local.x, 1.0 - local.x, local.x)
+              * float4(1.0 - local.y, 1.0 - local.y, local.y, local.y);
+    int4 bits = int4(mask) >> int4(0, 1, 2, 3);
+    float4 z = lerp(float4(bits & 1), float4((bits >> 4) & 1), local.z);
+    return smoothstep(0.0, 1.0, 1.0 - dot(xy, z));
 }
 
 float4 probe_node_texel(int i, int width, int first_row) {
@@ -101,13 +105,16 @@ public float4 sample_baked_lighting(float3 world_pos, float3 normal_world) {
             float3 local = p - float3(base) + 0.00001 * normal_world;
             int3 cell = clamp(base + int3(floor(local)), int3(0), last);
             local = clamp(local + float3(base - cell), 0.0, min(1.0, size - 1.0));
-            int root = probe_root(cell, int3(size), int(columns));
-            if (root != 255)
+            int root = int(probe_texel(cell, 1, int3(size), int(columns)).r);
+            if (root < 255) {
+                if (root < 0)
+                    root = -root - 1 + 2048 * int(probe_texel(cell, 2, int3(size), int(columns)).r);
                 return sample_visible_probes(root, cell, local, normal_world, int3(size), int(columns));
-            // Preserve hardware interpolation and the old bias in open space.
-            int3 target = min(int3(biased), last);
-            if (any(target != cell) && probe_root(target, int3(size), int(columns)) != 255)
-                biased = float3(cell) + local;
+            }
+            if (root > 255) {
+                float bias = lerp(0.00001, 0.5, probe_bias_weight(root - 255, local));
+                biased = clamp(p + bias * normal_world, 0.0, size - 1.0);
+            }
         }
         p = biased;
     }
