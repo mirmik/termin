@@ -32,6 +32,7 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -63,8 +64,20 @@ namespace termin {
         };
         static_assert(sizeof(ShadowPushStd140) == 64, "ShadowPushStd140 must be mat4");
 
+        struct ShadowView {
+            int light_index;
+            const Light* light;
+            int cascade_index;
+            float near_plane, far_plane;
+            Vec3 eye;
+            Mat44f view, projection;
+            std::vector<uint8_t> visible_items;
+            RenderItemCullingCounters counters{};
+        };
+
         struct ShadowTaskExtension final : RenderTaskExtension {
             ShadowPushStd140 draw_data{};
+            bool cacheable = false;
         };
 
         RenderItemTaskPlanningContract
@@ -198,6 +211,103 @@ struct VertexInput {
 
     } // anonymous namespace
 
+    // Compare the values actually sent to the depth pass. Never retain a
+    // snapshot pointer or rely on a scene-wide revision (poses change it).
+    struct ShadowPass::StaticCache {
+        struct Projection {
+            ShadowTile tile;
+            float view[16], projection[16], slope;
+            bool operator==(const Projection&) const = default;
+        };
+        struct Caster {
+            uint32_t mesh, generation, version, buffer_version;
+            size_t section;
+            uint32_t shader, shader_generation, shader_version;
+            float model[16];
+            std::bitset<shadow_projection_limit> visible;
+            bool operator==(const Caster&) const = default;
+        };
+        struct Key {
+            tc_scene_handle scene{};
+            int width = 0, height = 0;
+            std::vector<Projection> projections;
+            std::vector<Caster> casters;
+            bool operator==(const Key& other) const {
+                return tc_scene_handle_eq(scene, other.scene) && width == other.width && height == other.height &&
+                       projections == other.projections && casters == other.casters;
+            }
+        };
+        Key previous, current;
+        size_t eligible_draws = 0;
+        bool has_dynamic = false;
+
+        bool prepare(tc_scene_handle scene,
+                     const ShadowAtlas& atlas,
+                     std::span<const ShadowView> locals,
+                     std::span<RenderTask* const> sorted_render_tasks,
+                     const ExecuteContext& ctx) {
+            eligible_draws = 0;
+            has_dynamic = false;
+            auto& key = current;
+            key.scene = scene;
+            key.width = atlas.width;
+            key.height = atlas.height;
+            key.projections.clear();
+            key.casters.clear();
+            for (const auto& view : locals) {
+                const auto* tile = atlas.find(view.light->stable_id, view.cascade_index);
+                if (!tile) {
+                    tc::Log::error("[ShadowPass] missing atlas face %d for light %d", view.cascade_index, view.light_index);
+                    return false;
+                }
+                auto& projection = key.projections.emplace_back();
+                projection.tile = *tile;
+                std::copy_n(view.view.data, 16, projection.view);
+                std::copy_n(view.projection.data, 16, projection.projection);
+                projection.slope = float(view.light->shadows.normal_bias);
+            }
+            for (const auto* task : sorted_render_tasks) {
+                if (ctx.should_capture_internal(task->debug_name.c_str())) return false;
+                std::bitset<shadow_projection_limit> visible;
+                for (size_t j = 0; j < locals.size(); ++j)
+                    visible[j] = locals[j].visible_items[task->item_index];
+                if (visible.none()) continue;
+                const auto& item = *task->item;
+                if (item.kind != TC_RENDER_ITEM_KIND_MESH ||
+                    !(item.flags & TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER) ||
+                    (item.flags & TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES) ||
+                    task->vertex_transform_kind != VertexTransformKind::StaticMesh || !item.payload.mesh.geometry) {
+                    has_dynamic = true;
+                    continue;
+                }
+                const auto& mesh = *item.payload.mesh.geometry;
+                const auto buffer_version = tc_mesh_buffer_version(&mesh);
+                // Standalone meshes have no retained publication identity.
+                if (!buffer_version) {
+                    has_dynamic = true;
+                    continue;
+                }
+                auto& extension = *static_cast<ShadowTaskExtension*>(task->extension);
+                extension.cacheable = true;
+                auto& caster = key.casters.emplace_back();
+                caster.mesh = mesh.handle.index;
+                caster.generation = mesh.handle.generation;
+                caster.version = mesh.header.version;
+                caster.buffer_version = buffer_version;
+                caster.section = item.payload.mesh.submesh_index;
+                caster.shader = task->final_shader.index;
+                caster.shader_generation = task->final_shader.generation;
+                caster.shader_version = tc_shader_version(task->final_shader);
+                std::copy_n(extension.draw_data.u_model, 16, caster.model);
+                caster.visible = visible;
+                eligible_draws += visible.count();
+            }
+            return eligible_draws > 0;
+        }
+    };
+
+    ShadowPass::~ShadowPass() = default;
+
     ShadowPass::ShadowPass(const std::string& output_res, const std::string& pass_name, float caster_offset)
         : output_res(output_res),
           caster_offset(caster_offset) {
@@ -205,6 +315,7 @@ struct VertexInput {
     }
 
     void ShadowPass::destroy() {
+        static_cache_.reset();
         if (depth_pool_device_) {
             for (auto& [_, slot] : depth_pool_) {
                 if (slot.tex)
@@ -232,10 +343,13 @@ struct VertexInput {
         return {ResourceSpec{output_res, "shadow_map_array", std::nullopt, std::nullopt, std::nullopt}};
     }
 
-    void ShadowPass::trim_depth_pool(int standalone_count, bool keep_atlas) {
+    void ShadowPass::trim_depth_pool(int standalone_count, bool keep_atlas, bool keep_overlay) {
+        if (!keep_atlas) static_cache_.reset();
         // Vulkan queues framebuffer and texture destruction behind the submission fence.
         const auto removed = std::erase_if(depth_pool_, [&](const auto& entry) {
-            if (entry.first < 0 ? keep_atlas : entry.first < standalone_count) return false;
+            if (entry.first == -2 && keep_overlay) return false;
+            if (entry.first == -1 && keep_atlas) return false;
+            if (entry.first >= 0 && entry.first < standalone_count) return false;
             depth_pool_device_->destroy(entry.second.tex);
             return true;
         });
@@ -245,6 +359,7 @@ struct VertexInput {
     tgfx::TextureHandle ShadowPass::get_or_create_depth_tex2(tgfx::IRenderDevice& device, int width, int height, int index) {
         if (depth_pool_device_ && depth_pool_device_ != &device) {
             // Device changed — throw the whole pool away.
+            static_cache_.reset();
             for (auto& [_, slot] : depth_pool_) {
                 if (slot.tex)
                     depth_pool_device_->destroy(slot.tex);
@@ -281,6 +396,7 @@ struct VertexInput {
         desc.sample_count = 1;
         desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::DepthStencilAttachment |
                      tgfx::TextureUsage::CopySrc; // needed for Frame Debugger blit
+        if (index == -2) desc.usage = desc.usage | tgfx::TextureUsage::CopyDst;
 
         tgfx::TextureHandle tex = device.create_texture(desc);
         if (!tex) {
@@ -466,6 +582,7 @@ struct VertexInput {
     // RenderItems and pass-specific encoders.
     std::vector<ShadowMapResult> ShadowPass::execute_shadow_pass_tgfx2(ExecuteContext& ctx,
                                                                        const ShadowPassExecuteRequest& request) {
+        cache_stats_ = {};
         std::vector<ShadowMapResult> results;
 
         if (!ctx.ctx2) {
@@ -517,16 +634,6 @@ struct VertexInput {
             return results;
         }
 
-        struct ShadowView {
-            int light_index;
-            const Light* light;
-            int cascade_index;
-            float near_plane, far_plane;
-            Vec3 eye;
-            Mat44f view, projection;
-            std::vector<uint8_t> visible_items;
-            RenderItemCullingCounters counters{};
-        };
         std::vector<ShadowView> views;
         views.reserve(budget);
         std::vector<uint8_t> visible_to_any(scene_items->item_count(), 0);
@@ -621,7 +728,10 @@ struct VertexInput {
                           static_cast<unsigned long long>(skipped));
         }
         skipped_light_mask_ = skipped;
-        if (views.empty()) return results;
+        if (views.empty()) {
+            trim_depth_pool(0, false);
+            return results;
+        }
         for (auto& plan : views) {
             plan.visible_items.resize(scene_items->item_count());
             const RenderItemCullingView culling(plan.view, plan.projection);
@@ -708,64 +818,55 @@ struct VertexInput {
             }
         }
 
-        // Directional cascades are emitted first. All subsequent local tiles
-        // share one depth-only pass, cleared once per view (including guards).
-        int fbo_index = 0;
-        const auto atlas_texture = atlas ? get_or_create_depth_tex2(device, atlas->width, atlas->height, -1) : tgfx::TextureHandle{};
-        bool atlas_open = false;
-        for (ShadowView& cascade : views) {
-            const int light_index = cascade.light_index;
-            const Light* light = cascade.light;
-            const int c = cascade.cascade_index;
-            const bool tiled = atlas && light->type != LightType::Directional;
-            const auto* tile = tiled ? atlas->find(light->stable_id, c) : nullptr;
-            if (tiled && (!tile || !atlas_texture)) {
-                tc::Log::error("[ShadowPass] unavailable tile for light %d face %d", light_index, c);
-                continue;
-            }
+        const auto atlas_texture = atlas ? get_or_create_depth_tex2(device, atlas->width, atlas->height, -1)
+                                         : tgfx::TextureHandle{};
+        const auto first_local = std::find_if(views.begin(), views.end(), [](const ShadowView& view) {
+            return view.light->type != LightType::Directional;
+        });
+        auto locals = std::span(views).subspan(first_local - views.begin());
+        bool cache = atlas_texture && !locals.empty() && request.cache_static_shadows &&
+                     device.backend_type() == tgfx::BackendType::Vulkan;
+        if (cache) {
+            if (!static_cache_) static_cache_ = std::make_unique<StaticCache>();
+            cache = static_cache_->prepare(request.scene, *atlas, locals, sorted_render_tasks, ctx);
+        }
+
+        // Slot -1 stays immutable on hits. Only a mixed frame needs another
+        // image. With no movers we can sample the static atlas directly.
+        tgfx::TextureHandle overlay;
+        if (cache && static_cache_->has_dynamic) {
+            overlay = get_or_create_depth_tex2(device, atlas->width, atlas->height, -2);
+            if (!overlay) cache = false;
+        }
+        if (!cache) static_cache_.reset();
+        const bool hit = cache && static_cache_->current == static_cache_->previous;
+
+        enum class Layer { Full, Static, Dynamic };
+        auto draw_view = [&](ShadowView& cascade, const ShadowTile* tile, tgfx::TextureHandle depth_tex2, Layer layer) {
+            const bool tiled = tile != nullptr;
+            const auto* light = cascade.light;
             const int resolution = tile ? tile->resolution : light->shadows.map_resolution;
             const float cascade_near = cascade.near_plane;
             const float cascade_far = cascade.far_plane;
             const float depth_bias_slope = static_cast<float>(light->shadows.normal_bias);
-
-            const auto depth_tex2 = tiled ? atlas_texture : get_or_create_depth_tex2(device, resolution, resolution, fbo_index++);
-            if (!depth_tex2) {
-                tc::Log::error("ShadowPass/tgfx2: depth tex is null for cascade %d", c);
-                continue;
-            }
-
             const Mat44f& view_matrix = cascade.view;
             const Mat44f& proj_matrix = cascade.projection;
-            const Mat44f light_space_matrix = proj_matrix * view_matrix;
-
-            if (!atlas_open) {
-                tgfx::RenderPassDesc pass;
-                pass.has_depth = true;
-                pass.depth.texture = depth_tex2;
-                pass.depth.load = tgfx::LoadOp::Clear;
-                pass.depth.clear_depth = 1.f;
-                if (!ctx.ctx2->begin_pass(pass)) {
-                    tc::Log::error("[ShadowPass] cannot begin depth pass for light %d", light_index);
-                    continue;
-                }
-                atlas_open = tiled;
-            }
+            auto included = [&](const RenderTask* task) {
+                if (!cascade.visible_items[task->item_index]) return false;
+                const bool stationary = static_cast<const ShadowTaskExtension*>(task->extension)->cacheable;
+                return layer == Layer::Full || stationary == (layer == Layer::Static);
+            };
+            if (std::none_of(sorted_render_tasks.begin(), sorted_render_tasks.end(), included)) return true;
             auto set_region = [&] {
                 const int x = tile ? tile->x : 0, y = tile ? tile->y : 0;
                 ctx.ctx2->set_viewport(x, y, resolution, resolution);
                 ctx.ctx2->set_scissor(x, y, resolution, resolution);
             };
             set_region();
-            ctx.ctx2->set_depth_test(true);
-            ctx.ctx2->set_depth_write(true);
-            ctx.ctx2->set_blend(false);
             // Render back faces into the shadow map. For closed meshes this
             // avoids front-face self-shadow acne without moving caster geometry
             // in light space; receiver bias remains a pure compare-depth offset
             // in the shader shadow helper.
-            ctx.ctx2->set_cull(tgfx::CullMode::Front);
-            ctx.ctx2->set_depth_bias(depth_bias_slope != 0.0f, 0.0f, depth_bias_slope, 0.0f);
-
             auto restore_shadow_raster_state = [&]() {
                 ctx.ctx2->set_depth_test(true);
                 ctx.ctx2->set_depth_write(true);
@@ -774,22 +875,7 @@ struct VertexInput {
                 ctx.ctx2->set_depth_bias(depth_bias_slope != 0.0f, 0.0f, depth_bias_slope, 0.0f);
             };
 
-            auto end_shadow_pass = [&]() {
-                if (!tiled) ctx.ctx2->end_pass();
-                ctx.ctx2->set_depth_bias(false);
-            };
-            auto publish = [&] {
-                publish_render_item_culling_counters(ctx.render_target_name.c_str(), get_pass_name().c_str(),
-                                                     light_index * 6 + c, cascade.counters);
-                auto& map = results.emplace_back(depth_tex2, resolution, resolution, light_space_matrix,
-                                                 light_index, c, cascade_near, cascade_far);
-                if (tile) {
-                    map.atlas_x = tile->x;
-                    map.atlas_y = tile->y;
-                    map.atlas_width = atlas->width;
-                    map.atlas_height = atlas->height;
-                }
-            };
+            restore_shadow_raster_state();
 
             // Fetch cached VkShaderModule handles from the tc_shader slot.
             // First call on a fresh device compiles via shaderc; every
@@ -797,8 +883,7 @@ struct VertexInput {
             MaterialPipelineShaderBinding shadow_shader{};
             if (!ensure_material_pipeline_shader(
                     *ctx.ctx2, device, shadow_shader_handle_, "ShadowPass", shadow_shader)) {
-                end_shadow_pass();
-                continue;
+                return false;
             }
 
             // PerFrame UBO through the ring: a fresh offset per cascade,
@@ -829,12 +914,6 @@ struct VertexInput {
             shadow_resources.uniform_count = static_cast<uint32_t>(per_frame_uniforms.size());
             prepare_material_pipeline_resources(*ctx.ctx2, device, shadow_shader.shader, nullptr, shadow_resources);
 
-            if (render_tasks.empty()) {
-                end_shadow_pass();
-                publish();
-                continue;
-            }
-
             auto capture_debug_symbol = [&](const char* entity_name) {
                 if (!ctx.should_capture_internal(entity_name)) {
                     return;
@@ -854,7 +933,7 @@ struct VertexInput {
             MaterialPipelineResourceView draw_material_resources{};
             draw_material_resources.material_texture_sources = ctx.material_texture_sources;
             for (RenderTask* task_ptr : sorted_render_tasks) {
-                if (!cascade.visible_items[task_ptr->item_index]) continue;
+                if (!included(task_ptr)) continue;
                 RenderTask& task = *task_ptr;
                 task.draw_context.view = view_matrix;
                 task.draw_context.projection = proj_matrix;
@@ -882,8 +961,9 @@ struct VertexInput {
                 task.set_resources(&draw_material_resources, uniforms);
             }
 
+            bool success = true;
             for (const RenderTask* task_ptr : sorted_render_tasks) {
-                if (!cascade.visible_items[task_ptr->item_index]) continue;
+                if (!included(task_ptr)) continue;
                 const RenderTask& task = *task_ptr;
                 RenderItemDrawSubmitRequest encode_request{};
                 const auto final_shader = task.final_shader_read();
@@ -898,7 +978,12 @@ struct VertexInput {
                 encode_request.debug_entity_name = task.debug_name.c_str();
                 encode_request.resources = &task.resources;
                 if (!submit_render_item_draw(*ctx.ctx2, *task.item, encode_request)) {
+                    success = false;
                     continue;
+                }
+                if (tiled) {
+                    if (task.item->flags & TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER) ++cache_stats_.static_draws;
+                    else ++cache_stats_.dynamic_draws;
                 }
                 if (task.item->kind == TC_RENDER_ITEM_KIND_MESH) ++cascade.counters.mesh_draws;
                 capture_debug_symbol(task.debug_name.c_str());
@@ -909,12 +994,90 @@ struct VertexInput {
                     *ctx.ctx2, device, shadow_shader.shader, nullptr, shadow_resources);
             }
 
-            end_shadow_pass();
+            return success;
+        };
 
-            publish();
+        auto publish = [&](const ShadowView& view, const ShadowTile* tile, tgfx::TextureHandle texture) {
+            publish_render_item_culling_counters(ctx.render_target_name.c_str(), get_pass_name().c_str(),
+                                                 view.light_index * 6 + view.cascade_index, view.counters);
+            const int resolution = tile ? tile->resolution : view.light->shadows.map_resolution;
+            auto& map = results.emplace_back(texture, resolution, resolution, view.projection * view.view,
+                                             view.light_index, view.cascade_index, view.near_plane, view.far_plane);
+            if (tile) {
+                map.atlas_x = tile->x;
+                map.atlas_y = tile->y;
+                map.atlas_width = atlas->width;
+                map.atlas_height = atlas->height;
+            }
+        };
+        auto begin_depth = [&](tgfx::TextureHandle texture, tgfx::LoadOp load) {
+            tgfx::RenderPassDesc pass;
+            pass.has_depth = true;
+            pass.depth.texture = texture;
+            pass.depth.load = load;
+            pass.depth.clear_depth = 1.f;
+            if (ctx.ctx2->begin_pass(pass)) return true;
+            tc::Log::error("[ShadowPass] cannot begin depth pass for texture %u", texture.id);
+            return false;
+        };
+        auto end_depth = [&] {
+            ctx.ctx2->set_depth_bias(false);
+            ctx.ctx2->end_pass();
+        };
+
+        int fbo_index = 0;
+        for (auto& view : views) {
+            if (atlas && view.light->type != LightType::Directional) break;
+            const int resolution = view.light->shadows.map_resolution;
+            const auto texture = get_or_create_depth_tex2(device, resolution, resolution, fbo_index++);
+            if (!texture || !begin_depth(texture, tgfx::LoadOp::Clear)) continue;
+            const bool ok = draw_view(view, nullptr, texture, Layer::Full);
+            end_depth();
+            if (ok) publish(view, nullptr, texture);
         }
-        if (atlas_open) ctx.ctx2->end_pass();
-        trim_depth_pool(fbo_index, atlas != nullptr);
+
+        if (atlas_texture && !locals.empty()) {
+            auto render_layer = [&](tgfx::TextureHandle texture, Layer layer) {
+                if (!begin_depth(texture, layer == Layer::Dynamic ? tgfx::LoadOp::Load : tgfx::LoadOp::Clear))
+                    return false;
+                bool success = true;
+                for (auto& view : locals) {
+                    const auto* tile = atlas->find(view.light->stable_id, view.cascade_index);
+                    if (!tile || !draw_view(view, tile, texture, layer)) success = false;
+                }
+                end_depth();
+                return success;
+            };
+            bool ready = true;
+            if (hit) {
+                cache_stats_.reused_tiles = locals.size();
+                cache_stats_.saved_draws = static_cache_->eligible_draws;
+            } else {
+                ready = render_layer(atlas_texture, cache ? Layer::Static : Layer::Full);
+                if (cache && ready) {
+                    cache_stats_.rebuilt_tiles = locals.size();
+                    std::swap(static_cache_->current, static_cache_->previous);
+                } else {
+                    static_cache_.reset();
+                }
+            }
+            if (ready && overlay) {
+                cache_stats_.extra_bytes = size_t(atlas->width) * atlas->height * sizeof(float);
+                ctx.ctx2->blit(atlas_texture, overlay);
+                ready = render_layer(overlay, Layer::Dynamic);
+            }
+            if (ready) {
+                for (const auto& view : locals)
+                    publish(view, atlas->find(view.light->stable_id, view.cascade_index), overlay ? overlay : atlas_texture);
+            }
+            if (std::getenv("TERMIN_TRACE_SHADOW_CACHE")) {
+                tc::Log::debug("[ShadowCache] %s reused=%zu rebuilt=%zu static=%zu dynamic=%zu saved=%zu extra=%zu",
+                               ctx.render_target_name.c_str(), cache_stats_.reused_tiles, cache_stats_.rebuilt_tiles,
+                               cache_stats_.static_draws, cache_stats_.dynamic_draws, cache_stats_.saved_draws,
+                               cache_stats_.extra_bytes);
+            }
+        }
+        trim_depth_pool(fbo_index, atlas != nullptr, bool(overlay));
 
         // A failed face allocation/encode must not expose an incomplete cube.
         std::array<int, UBO_MAX_LIGHTS> counts{};
@@ -950,6 +1113,7 @@ struct VertexInput {
         }
 
         if (services->lights.empty()) {
+            cache_stats_ = {};
             trim_depth_pool(0, false);
             if (profile)
                 tc_profiler_end_section();
@@ -979,6 +1143,7 @@ struct VertexInput {
 
         ShadowPassExecuteRequest request;
         request.scene = services->scene.handle();
+        request.cache_static_shadows = !std::getenv("TERMIN_DISABLE_SHADOW_CACHE");
         request.lights = services->lights;
         request.atlas = services->view_lighting ? &services->view_lighting->atlas : nullptr;
         request.camera_view = camera_view;

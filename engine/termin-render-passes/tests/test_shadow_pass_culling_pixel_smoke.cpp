@@ -75,7 +75,7 @@ namespace {
     }
 
     Entity add_quad(TcSceneRef& scene, const char* name, const TcMesh& mesh, const TcMaterial& material,
-                    const Vec3& position, double scale) {
+                    const Vec3& position, double scale, bool stationary = false) {
         Entity entity = scene.create_entity(name);
         require(entity.valid(), "Failed to create quad entity");
         entity.transform().set_local_position(position);
@@ -85,6 +85,8 @@ namespace {
         entity.add_component(component);
         auto* renderer = new MeshRenderer();
         renderer->set_material(material);
+        renderer->bake_static = stationary;
+        renderer->visible_in_camera = !stationary;
         entity.add_component(renderer);
         return entity;
     }
@@ -291,8 +293,8 @@ namespace {
         // Two wall panels leave an opening between x = -0.5 and +0.5.
         // A receiver in the second room sees the light through this opening
         // until a moving caster crosses the ray in the first room.
-        add_quad(scene, "LeftWall", mesh, material, {-2.5, 3, 0}, 1);
-        add_quad(scene, "RightWall", mesh, material, {2.5, 3, 0}, 1);
+        auto wall = add_quad(scene, "LeftWall", mesh, material, {-2.5, 3, 0}, 1, true);
+        add_quad(scene, "RightWall", mesh, material, {2.5, 3, 0}, 1, true);
         auto moving = add_quad(scene, "MovingCaster", mesh, material, {4, 2, 0}, 0.2);
         const auto blocked = [&](const ShadowMapResult& map, const Vec3f& receiver) {
             const int extent = map.atlas_width ? map.atlas_width : map.width;
@@ -385,6 +387,89 @@ namespace {
         }
         std::printf("Atlas vs standalone depth at %d px, %zu differences above 1e-5\n", tiled[0].width, differences);
         require(differences == 0, "Point shadow depth changed when packed into atlas");
+        // A camera-hidden wall still contributes static depth. Replay movement
+        // in both directions and close the door behind the nearer caster.
+        auto door = add_quad(scene, "SlidingDoor", mesh, material, {5, 3, 0}, 0.26);
+        ShadowPass reference;
+        spot.stable_id = 43;
+        std::array pair{spot, point};
+        auto plan = plan_view_lighting(pair, {}, true, 16, history, {1920, 1080, 4096});
+        request.atlas = &plan.atlas;
+        request.lights = plan.lights;
+        const size_t pixels = size_t(plan.atlas.width) * plan.atlas.height;
+        std::vector<float> actual(pixels), expected(pixels);
+        auto compare_depth = [&](bool hit) {
+            require(source.publish(snapshot, {}), "Failed to snapshot doorway");
+            maps = render_local();
+            const auto stats = pass.cache_stats();
+            require(maps.size() == 7 && stats.extra_bytes == pixels * sizeof(float), "Missing mixed atlas");
+            require(hit ? stats.reused_tiles == 7 && !stats.static_draws && stats.saved_draws >= 4
+                        : stats.rebuilt_tiles == 7 && stats.static_draws >= 4 && !stats.reused_tiles,
+                    "Unexpected shadow reuse or rebuild");
+            require(device->read_texture_depth_float(maps.front().depth_tex2, actual.data()), "Cache readback");
+            auto full = request;
+            full.cache_static_shadows = false;
+            render_context.begin_frame();
+            const auto rebuilt = reference.execute_shadow_pass_tgfx2(context, full);
+            render_context.end_frame();
+            device->wait_idle();
+            require(rebuilt.size() == maps.size() &&
+                    device->read_texture_depth_float(rebuilt.front().depth_tex2, expected.data()), "Reference depth");
+            require(actual == expected, "Static + dynamic depth differs from a full rebuild");
+            require(reference.cache_stats().static_draws == stats.saved_draws + stats.static_draws &&
+                    reference.cache_stats().dynamic_draws == stats.dynamic_draws, "Unexpected draw count");
+        };
+        bool warm = false;
+        for (const auto [actor_x, door_x] : std::array<std::array<int, 2>, 7>{
+                {{4, 5}, {0, 5}, {0, 0}, {-4, 0}, {0, 0}, {0, 5}, {4, 5}}}) {
+            moving.transform().set_local_position({double(actor_x), 2, 0});
+            door.transform().set_local_position({double(door_x), 3, 0});
+            compare_depth(warm);
+            warm = true;
+            for (const auto& map : maps) {
+                if (plan.lights[map.light_index].type == LightType::Point && map.cascade_index != 2) continue;
+                require(blocked(map, {0, 6, 0}) == (!actor_x || !door_x), "Door movement left stale depth");
+                require(blocked(map, {-2, 6, 0}), "Camera-hidden wall leaked light");
+            }
+        }
+        wall.transform().set_local_position({-10, 3, 0});
+        compare_depth(false);
+        require(!blocked(maps.front(), {-2, 6, 0}), "Moved wall remained in the cache");
+        wall.transform().set_local_position({-2.5, 3, 0});
+        compare_depth(false);
+        plan.lights[0].position.x += 0.2;
+        compare_depth(false);
+        plan.lights[0].shadows.normal_bias += 0.1f;
+        compare_depth(false);
+        auto& first = plan.atlas.tiles.front();
+        --first.resolution;
+        compare_depth(false);
+        ++first.x;
+        compare_depth(false);
+        compare_depth(true);
+        reference.destroy();
+
+        // When the last mover leaves, the immutable image is itself the result.
+        // Destroying and recreating an otherwise identical scene must not hit.
+        for (int iteration = 0; iteration < 2; ++iteration) {
+            TcSceneRef quiet = TcSceneRef::create("static-only");
+            add_quad(quiet, "StaticWall", mesh, material, {0, 3, 0}, 1, true);
+            TcSceneRenderItemSource quiet_source(quiet.handle());
+            request.scene = quiet.handle();
+            require(quiet_source.publish(snapshot, {}), "Failed to snapshot static wall");
+            maps = render_local();
+            require(maps.size() == 7 && pass.cache_stats().rebuilt_tiles == 7 &&
+                    !pass.cache_stats().extra_bytes && blocked(maps.front(), {0, 6, 0}),
+                    "A new scene must get fresh static depth without an overlay");
+            const auto reused = render_local();
+            require(pass.cache_stats().reused_tiles == 7 && !pass.cache_stats().static_draws &&
+                    !pass.cache_stats().extra_bytes && reused.front().depth_tex2 == maps.front().depth_tex2,
+                    "Static-only scene must reuse the depth image directly");
+            require(source.publish(snapshot, {}), "Failed to restore main scene snapshot");
+            quiet.destroy();
+        }
+        request.scene = scene.handle();
+
         // Submit without waiting for retirement between layouts.
         for (int i = 0; i < 10; ++i) {
             request.lights = i % 2 ? std::span<const Light>(cube.lights) : std::span<const Light>(&point, 1);
@@ -399,41 +484,60 @@ namespace {
         // Opt-in comparison of depth rendering alone on a timestamp-capable GPU.
         if (std::getenv("TERMIN_BENCH_SHADOW_ATLAS")) {
             tc_profiler_set_enabled(true);
-            for (int count : {4, 16, 24}) {
+            auto benchmark = [&](int count, int edge, bool cached, int panels, int size = 512) {
                 std::vector<Light> lamps(count, spot);
                 for (int i = 0; i < count; ++i) {
                     lamps[i].stable_id = i + 1;
-                    lamps[i].shadows.map_resolution = 512;
+                    lamps[i].shadows.map_resolution = size;
                     lamps[i].position.x = 0.1 * (i % 5);
                 }
-                for (int edge : {0, 4096}) {
-                    if (edge == 0 && count > 16) continue;
-                    auto plan = plan_view_lighting(lamps, {}, true, 16, history, {1920, 1080, edge});
-                    request.atlas = &plan.atlas;
-                    request.lights = plan.lights;
-                    // The profiler keeps the most recent 120 frames, including outstanding timestamps.
-                    for (int i = 0; i < 144; ++i) {
-                        tc_profiler_begin_frame();
-                        render_context.begin_frame();
-                        maps = pass.execute_shadow_pass_tgfx2(context, request);
-                        render_context.end_frame();
-                        tc_profiler_end_frame();
-                        require(int(maps.size()) == count, "Benchmark failed to render all maps");
-                    }
-                    device->wait_idle();
-                    std::vector<double> timings;
-                    for (int i = 0; i < tc_profiler_history_count(); ++i) {
-                        const auto* frame = tc_profiler_history_at(i);
-                        if (frame && frame->has_gpu_duration) timings.push_back(frame->gpu_duration_ms);
-                    }
-                    require(timings.size() >= 16, "No GPU timestamp samples");
-                    std::sort(timings.begin(), timings.end());
-                    const int pixels = edge ? plan.atlas.width * plan.atlas.height : count * 512 * 512;
-                    std::printf("Shadow depth %d Spot, %zu textures, %d px, %.2f MiB, %zu samples, median %.4f ms\n",
-                                count, plan.textures, maps[0].width, pixels / 262144., timings.size(),
-                                timings[timings.size() / 2]);
+                request.cache_static_shadows = cached;
+                std::vector<double> cpu;
+                auto plan = plan_view_lighting(lamps, {}, true, 16, history, {1920, 1080, edge});
+                request.atlas = &plan.atlas;
+                request.lights = plan.lights;
+                // The profiler keeps the most recent 120 frames, including outstanding timestamps.
+                for (int i = 0; i < 144; ++i) {
+                    moving.transform().set_local_position({0.02 * (i % 40) - 0.4, 2, 0});
+                    require(source.publish(snapshot, {}), "Failed to update benchmark caster");
+                    tc_profiler_begin_frame();
+                    render_context.begin_frame();
+                    const auto start = std::chrono::steady_clock::now();
+                    maps = pass.execute_shadow_pass_tgfx2(context, request);
+                    const auto elapsed = std::chrono::steady_clock::now() - start;
+                    if (i >= 24) cpu.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
+                    render_context.end_frame();
+                    tc_profiler_end_frame();
+                    require(int(maps.size()) == count, "Benchmark failed to render all maps");
                 }
+                device->wait_idle();
+                std::vector<double> timings;
+                for (int i = 0; i < tc_profiler_history_count(); ++i) {
+                    const auto* frame = tc_profiler_history_at(i);
+                    if (frame && frame->has_gpu_duration) timings.push_back(frame->gpu_duration_ms);
+                }
+                require(timings.size() >= 16, "No GPU timestamp samples");
+                std::sort(timings.begin(), timings.end());
+                std::sort(cpu.begin(), cpu.end());
+                const int pixels = edge ? plan.atlas.width * plan.atlas.height : count * size * size;
+                const auto stats = pass.cache_stats();
+                std::printf("Shadow depth %d Spot, %d panels, %zu textures, %d px, %.2f + %.2f MiB, "
+                            "%zu static + %zu dynamic, %zu saved, %zu samples, median GPU %.4f ms CPU %.4f ms\n",
+                            count, panels, plan.textures, maps[0].width, pixels / 262144.,
+                            stats.extra_bytes / 1048576., stats.static_draws, stats.dynamic_draws,
+                            stats.saved_draws, timings.size(), timings[timings.size() / 2], cpu[cpu.size() / 2]);
+            };
+            for (const int count : {4, 16, 24}) {
+                if (count <= 16) benchmark(count, 0, false, 2);
+                benchmark(count, 4096, false, 2);
+                benchmark(count, 4096, true, 2);
             }
+            for (int i = 0; i < 64; ++i)
+                add_quad(scene, "Facade", mesh, material, {0.6 * (i % 8) - 2.1, 5, 0.6 * (i / 8) - 2.1}, 0.15, true);
+            benchmark(16, 4096, false, 66);
+            benchmark(16, 4096, true, 66);
+            benchmark(16, 4096, false, 66, 256);
+            benchmark(16, 4096, true, 66, 256);
             tc_profiler_set_enabled(false);
         }
         pass.destroy();

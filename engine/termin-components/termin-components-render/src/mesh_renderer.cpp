@@ -647,6 +647,8 @@ namespace termin {
         // Only this undeformed producer opts in. SkinnedMeshRenderer overrides
         // this hook, including when its bone matrices are not available yet.
         item.flags |= TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
+        if (bake_static || static_batching)
+            item.flags |= TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER;
         const bool opaque = item.material_phase && item.material_phase->phase == TC_PHASE_OPAQUE;
         if (bake_static && (opaque || static_batching)) {
             auto& payload = item.payload.mesh;

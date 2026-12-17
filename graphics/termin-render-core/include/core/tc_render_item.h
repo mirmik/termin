@@ -48,6 +48,9 @@ typedef enum tc_render_item_flags {
     /* Mesh and foliage producers can derive pass eligibility from the
        layout of the captured version. Other producers use their live mask. */
     TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES = 1u << 10,
+    /* Undeformed geometry whose shadow depends only on the captured mesh,
+       model matrix and shadow camera. Independent of camera visibility. */
+    TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER = 1u << 11,
 } tc_render_item_flags;
 
 typedef enum tc_render_item_bounds_state {

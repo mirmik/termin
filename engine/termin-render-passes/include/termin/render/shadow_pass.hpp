@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -90,6 +91,13 @@ namespace termin {
         uint64_t layer_mask = 0;
         uint64_t render_category_mask = UINT64_MAX;
         const ShadowAtlas* atlas = nullptr;
+        bool cache_static_shadows = true;
+    };
+
+    struct ShadowCacheStats {
+        size_t reused_tiles = 0, rebuilt_tiles = 0;
+        size_t static_draws = 0, dynamic_draws = 0, saved_draws = 0;
+        size_t extra_bytes = 0;
     };
 
     /**
@@ -123,6 +131,9 @@ namespace termin {
         };
         // Native shadow-map pool: index -> depth texture.
         std::unordered_map<int, ShadowDepthSlot> depth_pool_;
+        struct StaticCache;
+        std::unique_ptr<StaticCache> static_cache_;
+        ShadowCacheStats cache_stats_;
         tgfx::IRenderDevice* depth_pool_device_ = nullptr;
         uint64_t skipped_light_mask_ = 0;
         // Cached draw calls (reused between frames).
@@ -140,7 +151,8 @@ namespace termin {
                    const std::string& pass_name = "Shadow",
                    float caster_offset = 50.0f);
 
-        virtual ~ShadowPass() = default;
+        ~ShadowPass() override;
+        const ShadowCacheStats& cache_stats() const { return cache_stats_; }
 
         // Dynamic resource computation
         std::set<const char*> compute_reads() const override {
@@ -194,9 +206,10 @@ namespace termin {
         void ensure_tgfx2_resources(tgfx::IRenderDevice& device);
         void release_tgfx2_resources();
 
-        // Slot -1 holds the shared local atlas, nonnegative slots hold standalone maps.
+        // Slot -1 holds the local atlas, -2 its dynamic overlay (including
+        // restored static depth). Nonnegative slots hold standalone maps.
         tgfx::TextureHandle get_or_create_depth_tex2(tgfx::IRenderDevice& device, int width, int height, int index);
-        void trim_depth_pool(int standalone_count, bool keep_atlas);
+        void trim_depth_pool(int standalone_count, bool keep_atlas, bool keep_overlay = false);
 
         // Collect shadow caster draw calls
         void collect_shadow_casters(tc_scene_handle scene,
