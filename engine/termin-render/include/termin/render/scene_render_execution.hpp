@@ -32,6 +32,7 @@ namespace termin {
         bool validate(tc_scene_handle scene, const RenderItemCollection& items) const;
     };
 
+    class ViewLightCache;
     using SceneInternalEntityMap = std::unordered_map<std::string, tc_entity_handle>;
 
     // tc_scene adapter for the scene-neutral RenderEngine::execute_pipeline().
@@ -49,6 +50,7 @@ namespace termin {
                                     StaticMeshBatchCache* batches = nullptr,
                                     const FrameGraphSchedule* schedule = nullptr,
                                     tgfx::RenderContextFrameScope* backend_frame = nullptr,
-                                    const SceneMaterialPlan* materials = nullptr);
+                                    const SceneMaterialPlan* materials = nullptr,
+                                    ViewLightCache* light_cache = nullptr);
 
 } // namespace termin

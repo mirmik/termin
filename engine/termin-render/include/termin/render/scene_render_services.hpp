@@ -15,6 +15,7 @@ extern "C" {
 namespace termin {
 
     struct ExecuteContext;
+    struct ViewLighting;
     class RenderPipeline;
 
     // Capabilities supplied only by the tc_scene adapter. The service borrows
@@ -23,6 +24,7 @@ namespace termin {
         TcSceneRef scene;
         tc_entity_handle internal_entities = TC_ENTITY_HANDLE_INVALID;
         std::span<const Light> lights;
+        const ViewLighting* view_lighting = nullptr;
         uint64_t layer_mask = UINT64_MAX;
         uint64_t render_category_mask = UINT64_MAX;
         const RenderPipeline* pipeline = nullptr;

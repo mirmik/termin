@@ -514,7 +514,7 @@ struct VertexInput {
         std::vector<ShadowView> views;
         views.reserve(budget);
         std::vector<uint8_t> visible_to_any(scene_items->item_count(), 0);
-        uint32_t skipped = 0;
+        uint64_t skipped = 0;
         for (auto [light_index, light] : shadow_lights) {
             const int resolution = light->shadows.map_resolution;
             if (resolution <= 0 || static_cast<uint32_t>(resolution) > caps.max_texture_dimension_2d) {
@@ -523,7 +523,7 @@ struct VertexInput {
             }
             const size_t available = budget - views.size();
             if (available < (light->type == LightType::Point ? 6u : 1u)) {
-                skipped |= 1u << light_index;
+                skipped |= uint64_t{1} << light_index;
                 continue;
             }
             if (light->type != LightType::Directional) {
@@ -566,7 +566,7 @@ struct VertexInput {
             const auto splits = compute_cascade_splits(camera_near, max_distance, cascade_count,
                                                        light->shadows.split_lambda);
             if (available < static_cast<size_t>(cascade_count))
-                skipped |= 1u << light_index;
+                skipped |= uint64_t{1} << light_index;
             for (int c = 0; c < cascade_count && views.size() < budget; ++c) {
                 ShadowCascadeFitRequest fit_request;
                 fit_request.view_matrix = request.camera_view;
@@ -594,7 +594,8 @@ struct VertexInput {
             }
         }
         if (skipped && skipped != skipped_light_mask_) {
-            tc::Log::warn("[ShadowPass] budget %zu maps, skipped faces/cascades for light mask 0x%x", budget, skipped);
+            tc::Log::warn("[ShadowPass] budget %zu maps, skipped faces/cascades for light mask 0x%llx", budget,
+                          static_cast<unsigned long long>(skipped));
         }
         skipped_light_mask_ = skipped;
         if (views.empty()) return results;

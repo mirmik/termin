@@ -2,6 +2,7 @@
 #include <termin/render/execute_context.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
+#include <termin/render/view_lighting.hpp>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/tc_scene.hpp>
 
@@ -386,6 +387,12 @@ namespace {
             require(near(blocked[1], EMISSION[1]) && blocked[0] > EMISSION[0] + 0.1f &&
                         pixel_at(pixels, 22, 7)[1] > EMISSION[1] + 0.025f,
                     "Deferred local shadow did not isolate the owning light and projected region");
+            shadows.clear();
+            render_lighting(0.0f);
+            require(near(pixel_at(pixels, 22, 7)[1], EMISSION[1]), "Missing map leaked direct light");
+            lights[1].shadows.enabled = false;
+            render_lighting(0.0f);
+            require(pixel_at(pixels, 13, 7)[1] > EMISSION[1] + 0.025f, "Explicitly unshadowed lamp disappeared");
         }
         shadows.clear();
         shadows.add_entry(sun_map);
@@ -707,6 +714,35 @@ namespace {
             }
             require(coverage[0] && coverage[4] && coverage[1] + coverage[2] + coverage[3] > 0,
                     "Deferred MSAA lost partial coverage at a triangle edge");
+            // Compare the same four samples against an equivalent unsplit lamp.
+            auto point = create_lights()[1];
+            point.range = 4;
+            auto draw_msaa = [&] {
+                render_context.begin_frame();
+                pass.execute(context);
+                render_context.blit(hdr4, hdr);
+                render_context.end_frame();
+                device->wait_idle();
+                require(device->read_texture_rgba_float(hdr, pixels.data()), "Failed to read MSAA light sum");
+                return pixel_at(pixels, 4, 4)[1];
+            };
+            scene_services.lights = {&point, 1};
+            const float reference = draw_msaa();
+            point.intensity /= 40;
+            std::vector<termin::Light> lamps(40, point);
+            for (size_t i = 0; i < lamps.size(); ++i) lamps[i].stable_id = i + 1;
+            termin::ViewLightHistory history;
+            auto plan = termin::plan_view_lighting(lamps, context.view, true, 16, history);
+            scene_services.lights = plan.lights;
+            scene_services.view_lighting = &plan;
+            require(plan.clusters.enabled && reference > ambient[1] + 0.025f && near(draw_msaa(), reference),
+                    "Deferred MSAA clustered lighting differs from the reference");
+            if (backend == tgfx::BackendType::Vulkan) {
+                plan.clusters.words.fill(0);
+                require(near(draw_msaa(), ambient[1]), "Deferred MSAA ignored the cluster mask");
+            }
+            scene_services.view_lighting = nullptr;
+            scene_services.lights = {};
             device->destroy(depth4);
             device->destroy(hdr4);
         }

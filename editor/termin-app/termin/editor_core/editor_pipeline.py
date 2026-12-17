@@ -26,7 +26,7 @@ def _scene_passes():
         ColorPass(
             input_res="color_scene",
             output_res="color_transparent",
-            shadow_res=None,
+            shadow_res="shadow_maps",
             pass_name="Transparent",
             phase_mark="transparent",
             sort_mode="far_to_near",

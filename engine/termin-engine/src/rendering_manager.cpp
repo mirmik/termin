@@ -1126,7 +1126,7 @@ namespace termin {
                 RenderPipeline pipeline(job->pipeline);
                 return termin::render_scene_pipeline_offscreen(*manager->render_engine(), pipeline, job->scene, contexts,
                     internal_entities, lights, default_context, execution.captures, &manager->static_mesh_batches_,
-                    &execution.schedule, &planned->backend_frame, &execution.materials);
+                    &execution.schedule, &planned->backend_frame, &execution.materials, &manager->view_lights_);
             },
             &planned_context,
             nullptr,
@@ -1341,7 +1341,8 @@ namespace termin {
                                                 internal_entities_by_context,
                                                 lights,
                                                 first_viewport_name,
-                                                capture_requests, &static_mesh_batches_);
+                                                capture_requests, &static_mesh_batches_,
+                                                nullptr, nullptr, nullptr, &view_lights_);
         finish_render_execution(execution, capture_requests);
     }
 
@@ -1450,7 +1451,8 @@ namespace termin {
                                                 internal_entities_by_context,
                                                 lights,
                                                 default_context,
-                                                capture_requests, &static_mesh_batches_);
+                                                capture_requests, &static_mesh_batches_,
+                                                nullptr, nullptr, nullptr, &view_lights_);
         finish_render_execution(execution, capture_requests);
     }
 
@@ -1525,7 +1527,7 @@ namespace termin {
             tgfx::RenderContextFrameScope backend_frame;
             termin::render_scene_pipeline_offscreen(*engine, render_pipeline, scene, contexts,
                 internal_entities_by_context, lights, default_context, capture_requests, &static_mesh_batches_,
-                &schedule, &backend_frame);
+                &schedule, &backend_frame, nullptr, &view_lights_);
             backend_frame.finish();
         }
         finish_render_execution(execution, capture_requests);
@@ -1555,6 +1557,7 @@ namespace termin {
 
     void RenderingManager::detach_scene(tc_scene_handle scene) {
         static_mesh_batches_.clear_scene(scene);
+        view_lights_.clear_scene((uint64_t(scene.index) << 32) | scene.generation);
         if (!tc_scene_handle_valid(scene))
             return;
         topology_.detach_scene(scene);

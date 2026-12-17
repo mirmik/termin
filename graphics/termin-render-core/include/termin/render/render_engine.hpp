@@ -79,6 +79,8 @@ namespace termin {
         // A context borrows GPU handles from the device. Retain the versions
         // selected for its outputs and named inputs until execution finishes.
         std::vector<TcTextureRead> texture_versions;
+        // Distinguishes cameras sharing a logical target name across frames.
+        uint64_t view_id = 0;
     };
 
     // One immutable input bundle for a logical render target. Every pointer is

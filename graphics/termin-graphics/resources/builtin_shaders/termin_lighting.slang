@@ -3,7 +3,7 @@ import termin_prelude;
 public static const int LIGHT_TYPE_DIRECTIONAL = 0;
 public static const int LIGHT_TYPE_POINT = 1;
 public static const int LIGHT_TYPE_SPOT = 2;
-public static const int MAX_LIGHTS = 8;
+public static const int MAX_LIGHTS = 64;
 
 public struct LightData {
     float4 color_intensity;
@@ -21,12 +21,32 @@ public struct LightingBlock {
     float4 u_sky_origin_spacing;
     float4 u_sky_size_columns;
     float4 u_indirect_scale;
+    float4 u_cluster_clip[4];
+    float4 u_cluster_depth;
+    uint4 u_cluster_masks[576];
 };
 
 [[TerminScope("pass")]]
 public ConstantBuffer<LightingBlock> lighting;
 
 public int get_light_count() { return int(lighting.u_camera_light_count.w); }
+
+// World space is common to opaque, blended and reconstructed MSAA samples.
+// The CPU and shader both use Vulkan-native clip space before viewport flips.
+public uint2 cluster_lights(float3 world_pos) {
+    float4 params = lighting.u_cluster_depth;
+    if (params.w == 0.0) return uint2(0xffffffffu, 0xffffffffu);
+    float4 p = float4(world_pos, 1.0);
+    float w = max(dot(lighting.u_cluster_clip[3], p), 1e-8);
+    float2 xy = float2(dot(lighting.u_cluster_clip[0], p), dot(lighting.u_cluster_clip[1], p)) / w;
+    float depth = params.z > 0.5 ? log2(w) : dot(lighting.u_cluster_clip[2], p) / w;
+    int x = clamp(int((xy.x + 1.0) * 6.0), 0, 11);
+    int y = clamp(int((xy.y + 1.0) * 4.0), 0, 7);
+    int z = clamp(int(depth * params.x + params.y), 0, 11);
+    int cell = (z * 8 + y) * 12 + x;
+    uint4 pair = lighting.u_cluster_masks[cell >> 1];
+    return (cell & 1) == 0 ? pair.xy : pair.zw;
+}
 public int get_light_type(int i) { return int(lighting.u_lights[i].position_type.w); }
 public float3 get_light_color(int i) { return lighting.u_lights[i].color_intensity.rgb; }
 public float get_light_intensity(int i) { return lighting.u_lights[i].color_intensity.w; }

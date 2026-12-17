@@ -57,6 +57,7 @@ namespace termin {
         bool final_color_only = false;
     };
 
+    struct ViewLighting;
     struct ColorPassExecuteData {
         Rect2i rect;
         tc_scene_handle scene = {};
@@ -64,6 +65,7 @@ namespace termin {
         Mat44f projection;
         Vec3 camera_position;
         std::span<const Light> lights;
+        const ViewLighting* view_lighting = nullptr;
         Vec3 ambient_color{1.0, 1.0, 1.0};
         float ambient_intensity = 0.1f;
         std::span<const ShadowMapArrayEntry> shadow_maps;

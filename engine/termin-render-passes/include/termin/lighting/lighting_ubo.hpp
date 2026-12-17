@@ -13,6 +13,7 @@
 #include "tgfx2/i_render_device.hpp"
 #include <termin/geom/vec3.hpp>
 #include <termin/lighting/light.hpp>
+#include <termin/render/view_lighting.hpp>
 #include <termin/render_passes/export.h>
 
 namespace termin {
@@ -21,7 +22,7 @@ namespace termin {
     constexpr int LIGHTING_UBO_BINDING = 0;
 
     // Maximum lights (must match GLSL)
-    constexpr int UBO_MAX_LIGHTS = 8;
+    constexpr int UBO_MAX_LIGHTS = clustered_light_count;
 
     // Light data in std140 layout.
     // Each field is packed into vec4s for proper alignment.
@@ -61,9 +62,7 @@ namespace termin {
     static_assert(offsetof(LightDataStd140, inner_angle) == 60);
 
     // Full lighting UBO data in std140 layout.
-    // Total: 736 bytes (640 + 16 + 16 + 16 + 48)
     struct alignas(16) LightingUBOData {
-        // 8 lights x 80 bytes = 640 bytes
         LightDataStd140 lights[UBO_MAX_LIGHTS];
 
         // vec4: ambient.rgb + ambient_intensity (16 bytes)
@@ -80,14 +79,15 @@ namespace termin {
         float shadow_bias;
         float environment_lighting_enabled;
         SkyVisibilityStd140 sky_visibility;
+        LightClusters clusters;
     };
 
-    static_assert(sizeof(LightingUBOData) == 736, "LightingUBOData must be 736 bytes");
-    static_assert(offsetof(LightingUBOData, sky_visibility) == 688);
-    static_assert(offsetof(LightingUBOData, ambient_color) == 640);
-    static_assert(offsetof(LightingUBOData, ambient_intensity) == 652);
-    static_assert(offsetof(LightingUBOData, camera_position) == 656);
-    static_assert(offsetof(LightingUBOData, light_count) == 668);
+    static_assert(sizeof(LightingUBOData) == 14512);
+    static_assert(offsetof(LightingUBOData, sky_visibility) == 5168);
+    static_assert(offsetof(LightingUBOData, ambient_color) == 5120);
+    static_assert(offsetof(LightingUBOData, ambient_intensity) == 5132);
+    static_assert(offsetof(LightingUBOData, camera_position) == 5136);
+    static_assert(offsetof(LightingUBOData, light_count) == 5148);
 
     // Helper class to manage lighting UBO
     class TERMIN_RENDER_PASSES_API LightingUBO {
@@ -122,7 +122,9 @@ namespace termin {
                                 const Vec3& camera_position,
                                 const ShadowSettings& shadow_settings,
                                 bool environment_lighting_enabled,
-                                const SkyVisibilityStd140& sky_visibility = {});
+                                const SkyVisibilityStd140& sky_visibility = {},
+                                const ViewLighting* plan = nullptr,
+                                uint64_t shadowed = UINT64_MAX);
 
         // Upload data to GPU (buffer must be create()'d first).
         void upload();

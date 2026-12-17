@@ -192,7 +192,8 @@ namespace termin {
         }
         LightingUBO lighting;
         lighting.update_from_lights(services->lights, ambient_color, ambient_intensity, camera->get_position(),
-                                    shadow_settings, false, sky_visibility_.params());
+                                    shadow_settings, false, sky_visibility_.params(), services->view_lighting,
+                                    shadowed_light_mask(shadow_block, services->lights));
 
         const auto* uuid = msaa ? DEFERRED_LIGHTING_MSAA4_SHADER_UUID : DEFERRED_LIGHTING_SHADER_UUID;
         auto shader_handle = tgfx::register_builtin_shader_from_catalog(uuid);

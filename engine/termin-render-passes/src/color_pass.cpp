@@ -228,7 +228,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
             consumer.supports_vertex_color = true;
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v7";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v8";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -981,7 +981,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                                              data.camera_position,
                                              data.shadow_settings,
                                              environment_lighting_ready,
-                                             sky_visibility_.params());
+                                             sky_visibility_.params(), data.view_lighting,
+                                             shadowed_light_mask(sb, data.lights));
             lighting_ubo_.upload();
             lighting_ubo_tgfx2 = lighting_ubo_.buffer;
         }
@@ -1325,6 +1326,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         data.projection = projection;
         data.camera_position = camera_position;
         data.lights = services->lights;
+        data.view_lighting = services->view_lighting;
         data.ambient_color = ambient_color;
         data.ambient_intensity = ambient_intensity;
         data.shadow_maps = shadow_maps;

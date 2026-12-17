@@ -55,6 +55,21 @@ namespace termin {
         return block;
     }
 
+    inline uint64_t shadowed_light_mask(const ShadowBlockStd140& block, std::span<const Light> lights) {
+        uint64_t mask = 0;
+        for (int i = 0; i < block.map_count; ++i) {
+            const int index = block.light_index[i][0];
+            if (index < 0 || index >= 64 || size_t(index) >= lights.size() || block.cascade_index[i][0] != 0)
+                continue;
+            const int faces = lights[index].type == LightType::Point ? 6 : 1;
+            bool complete = i + faces <= block.map_count;
+            for (int face = 1; complete && face < faces; ++face)
+                complete = block.light_index[i + face][0] == index && block.cascade_index[i + face][0] == face;
+            if (complete) mask |= uint64_t{1} << index;
+        }
+        return mask;
+    }
+
     inline tgfx::SamplerDesc shadow_comparison_sampler_desc() {
         tgfx::SamplerDesc sampler;
         sampler.min_filter = tgfx::FilterMode::Linear;

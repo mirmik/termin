@@ -130,7 +130,7 @@ namespace termin::rendering_manager_detail {
                                                    "Transparent",
                                                    {{"input_res", "color_opaque"},
                                                     {"output_res", "color"},
-                                                    {"shadow_res", ""},
+                                                    {"shadow_res", "shadow_maps"},
                                                     {"phase_mark", "transparent"},
                                                     {"sort_mode", "far_to_near"}})) {
             adopt_default_pass(ph, p);

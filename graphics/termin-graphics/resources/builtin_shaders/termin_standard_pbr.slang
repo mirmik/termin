@@ -87,7 +87,21 @@ public float3 standard_pbr_baked_diffuse(StandardPbrLighting surface, float3 ind
 public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
     float3 direct = float3(0.0, 0.0, 0.0);
 
+#if TERMIN_SHADER_TARGET_VULKAN
+    uint2 mask = cluster_lights(world_pos);
+    while ((mask.x | mask.y) != 0u) {
+        int light_index;
+        if (mask.x != 0u) {
+            light_index = int(firstbitlow(mask.x));
+            mask.x &= mask.x - 1u;
+        } else {
+            light_index = 32 + int(firstbitlow(mask.y));
+            mask.y &= mask.y - 1u;
+        }
+        if (light_index >= get_light_count()) break;
+#else
     for (int light_index = 0; light_index < get_light_count(); ++light_index) {
+#endif
         int light_type = get_light_type(light_index);
         float3 light_direction;
         float attenuation = 1.0;

@@ -7,6 +7,7 @@
 #include <termin/render/render_engine.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
+#include <termin/render/view_lighting.hpp>
 #include <termin/tc_scene.hpp>
 
 #include <components/mesh_component.hpp>
@@ -502,11 +503,34 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         const bool spot_ok = render_scene("forward spot blocked", true, 0.25f) &&
                              render_scene("forward spot lit", false, 0.75f);
         lights[0].type = termin::LightType::Point;
-        const bool incomplete_lit = render_scene("forward incomplete point", false, 0.25f);
+        const bool incomplete_dark = render_scene("forward incomplete point", true, 0.25f);
         for (int face = 1; face < 6; ++face)
             maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, face, 0.1f, 20.0f});
         const bool point_ok = render_scene("forward point blocked", true, 0.25f) &&
                               render_scene("forward point lit", false, 0.75f);
+        bool clustered_ok = true;
+        if (device.backend_type() == tgfx::BackendType::Vulkan) {
+            // Light 39 is the only contributor. Verify both the high mask
+            // word and the link to its six maps after the list is reordered.
+            std::vector<termin::Light> many(40, lights[0]);
+            for (size_t i = 0; i < many.size(); ++i) {
+                many[i].stable_id = 40 - i;
+                if (i) {
+                    many[i].shadows.enabled = false;
+                    many[i].intensity = 0;
+                }
+            }
+            termin::ViewLightHistory history;
+            auto plan = termin::plan_view_lighting(many, context.view, true, 16, history);
+            services.lights = plan.lights;
+            services.view_lighting = &plan;
+            for (int face = 0; face < 6; ++face) maps[face].light_index = 39;
+            clustered_ok = render_scene("forward high index shadow", true, 0.25f) &&
+                           render_scene("forward high index visible", false, 0.75f);
+            plan.clusters.words.fill(0);
+            clustered_ok &= render_scene("forward masked out", true, 0.75f);
+            services.view_lighting = nullptr;
+        }
         lights[0] = light;
         maps.clear();
         services.lights = {};
@@ -603,7 +627,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_lit && point_ok &&
+        return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_dark && point_ok && clustered_ok &&
                wall_ok && ramp_ok && sky_ok && indirect_ok &&
                directional_ok && lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }

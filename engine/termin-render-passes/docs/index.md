@@ -89,8 +89,12 @@ An empty `shadow_res` disables shadow sampling from scene resources.
 The pass preserves the background at clear-depth pixels. For geometry, it
 reconstructs the world position, evaluates the shared standard PBR direct
 lighting, and adds scene ambient with occlusion and independent emission.
-Inputs share one single-sample extent with the linear `RGBA16F` output
-`color_hdr`.
+The G-buffer and linear `RGBA16F` output `color_hdr` share the same extent
+and sample count (1 or 4). Standard forward, transparent and deferred surfaces
+share a per-view light list. Vulkan uses a 12 × 8 × 12 grid for more than
+eight lights in a single view, up to 64 lights. Other backends select eight.
+A local light requesting shadows contributes only with a complete map set.
+Connect `shadow_maps` to the transparent pass as well.
 
 ## Image-based lighting
 

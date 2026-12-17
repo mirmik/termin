@@ -5,6 +5,8 @@
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
 #include <cstring>
+#include <tgfx2/i_render_device.hpp>
+#include <termin/render/view_lighting.hpp>
 
 namespace termin {
     namespace {
@@ -66,7 +68,8 @@ namespace termin {
                                     StaticMeshBatchCache* batches,
                                     const FrameGraphSchedule* schedule,
                                     tgfx::RenderContextFrameScope* backend_frame,
-                                    const SceneMaterialPlan* materials) {
+                                    const SceneMaterialPlan* materials,
+                                    ViewLightCache* light_cache) {
         const tc::ProfilerScope scope("Scene render execution");
         if (!tc_scene_handle_valid(scene)) {
             tc::Log::error("render_scene_pipeline_offscreen: invalid scene handle");
@@ -78,6 +81,12 @@ namespace termin {
         }
 
         const size_t target_count = render_target_contexts.size();
+        engine.ensure_tgfx2();
+        const auto* device = engine.tgfx2_device();
+        const bool clustered = device && device->backend_type() == tgfx::BackendType::Vulkan;
+        const size_t budget = device ? device->capabilities().max_shadow_maps : 0;
+        std::vector<ViewLighting> plans;
+        plans.reserve(target_count);
         std::vector<RenderItemSnapshot> snapshots(target_count);
         std::vector<SceneRenderServices> scene_services;
         std::vector<RenderExecutionCapabilities> capabilities;
@@ -100,8 +109,26 @@ namespace termin {
                 internal = internal_it->second;
             }
 
+            ViewLightHistory transient;
+            auto& history = light_cache ? light_cache->get((uint64_t(scene.index) << 32) | scene.generation,
+                                                          target.view_id, name) : transient;
+            const auto& plan = plans.emplace_back(plan_view_lighting(lights, target.view, clustered, budget, history));
+            if (plan.decisions != history.last_report) {
+                tc::Log::debug("[ViewLighting] %s candidates=%zu selected=%zu outside=%zu light_limit=%zu "
+                               "shadow_limit=%zu maps=%zu/%zu", name.c_str(), lights.size(), plan.lights.size(),
+                               plan.outside, plan.light_limit, plan.shadow_limit, plan.maps, plan.map_budget);
+                for (const auto& d : plan.decisions) {
+                    if (d.decision == LightDecision::Outside) continue;
+                    const char* reason = d.decision == LightDecision::LightLimit ? "light_limit" :
+                                         d.decision == LightDecision::ShadowLimit ? "shadow_limit" : "selected";
+                    tc::Log::debug("[ViewLighting] %s id=%016llx %s index=%d maps=%d", name.c_str(),
+                                   static_cast<unsigned long long>(d.id), reason, d.index, d.maps);
+                }
+                history.last_report = plan.decisions;
+            }
             scene_services.emplace_back(
-                TcSceneRef(scene), internal, lights, target.layer_mask, target.render_category_mask);
+                TcSceneRef(scene), internal, plan.lights, target.layer_mask, target.render_category_mask);
+            scene_services.back().view_lighting = &plan;
             scene_services.back().pipeline = &pipeline;
 
             TcSceneRenderItemSource item_source(scene, &scene_services.back().scene,

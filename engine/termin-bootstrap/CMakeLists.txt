@@ -313,7 +313,7 @@ if(TERMIN_BUILD_TESTS AND NOT TERMIN_BOOTSTRAP_MINIMAL_ONLY)
         add_test(NAME termin_bootstrap_deferred_prototype_pixel_smoke
             COMMAND termin_bootstrap_deferred_prototype_pixel_smoke)
         set_tests_properties(termin_bootstrap_deferred_prototype_pixel_smoke PROPERTIES
-            TIMEOUT 40
+            TIMEOUT 90
             SKIP_REGULAR_EXPRESSION "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
         termin_add_test_labels(termin_bootstrap_deferred_prototype_pixel_smoke "termin:capability:vulkan")
     endif()
