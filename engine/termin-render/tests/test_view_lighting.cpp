@@ -103,6 +103,47 @@ namespace {
         check(has(plan_view_lighting(lights, view, true, 16, history), 5), "stronger shadow never selected");
     }
 
+    void doorway() {
+        // Both point lights reach the doorway. Only one cube fits alongside
+        // the sun. Reversing enumeration every frame must not change its owner.
+        auto sun = Light{};
+        sun.stable_id = 1;
+        sun.shadows.cascade_count = 2;
+        std::array lights{sun, lamp(2, {-2, 0, 0.5}, 3), lamp(3, {2, 0, 0.5}, 3)};
+        for (auto& l : lights)
+            l.shadows.enabled = true;
+        RenderViewState view;
+        auto& camera = view.primary.emplace();
+        ViewLightHistory history;
+        uint64_t owner = 0;
+        int switches = 0;
+        auto step = [&](double x) {
+            camera.position.x = x;
+            camera.view(3, 0) = -x;
+            std::reverse(lights.begin(), lights.end());
+            auto plan = plan_view_lighting(lights, view, false, 8, history);
+            check(plan.maps == 8 && plan.shadow_limit == 1 && plan.lights.size() == 2, "doorway budget");
+            const auto& selected = plan.lights[1];
+            check(selected.shadows.enabled && selected.type == LightType::Point, "unshadowed doorway light");
+            if (owner && owner != selected.stable_id)
+                ++switches;
+            owner = selected.stable_id;
+        };
+        for (int direction : {1, -1}) {
+            for (int i = -100; i <= 100; ++i) {
+                step(direction * i / 100.);
+                if (i == 0) {
+                    const auto previous = owner;
+                    for (int k = 0; k < 10; ++k)
+                        step(k % 2 ? 0.02 : -0.02);
+                    check(owner == previous, "doorway jitter changed shadow owner");
+                }
+            }
+            check(owner == (direction > 0 ? 3u : 2u), "doorway light did not recover");
+        }
+        check(switches == 2, "shadow flicker during doorway crossing");
+    }
+
     void clusters(bool perspective, int count) {
         RenderViewState view;
         auto& camera = view.primary.emplace();
@@ -171,6 +212,7 @@ namespace {
 int main() {
     rooms();
     budgets();
+    doorway();
     clusters(true, 21);
     clusters(false, 40);
     clusters(true, 80);
