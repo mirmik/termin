@@ -88,8 +88,6 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
 
     if (!get_light_cascade_blend(light_index)) return primary;
     int cascade_index = shadow_block.u_shadow_cascade_index[cascade_sm];
-    if (cascade_index + 1 >= cascade_count) return primary;
-
     float split_far = shadow_block.u_shadow_split_far[cascade_sm];
     float split_near = shadow_block.u_shadow_split_near[cascade_sm];
     float blend_distance = min(
@@ -97,6 +95,11 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
         max(split_far - split_near, 0.0));
     if (blend_distance <= 0.0 || view_depth < split_far - blend_distance) {
         return primary;
+    }
+
+    if (cascade_index + 1 >= cascade_count) {
+        float remaining = smoothstep(0.0, blend_distance, split_far - view_depth);
+        return lerp(1.0, primary, remaining);
     }
 
     int next_sm = find_shadow_map_for_cascade(light_index, cascade_index + 1);

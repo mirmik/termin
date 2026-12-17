@@ -360,6 +360,44 @@ namespace {
         }
         check_shader_contract(*device);
 
+        // Keep the receiver fixed while translating the camera along view Y.
+        // Rows 6..10 cover the final four pixel intervals before the cutoff.
+        const auto single_map = shadows[0];
+        auto& cascades = lights[0].shadows;
+        cascades.cascade_count = 2;
+        cascades.blend_distance = 4.0f * 2.0f / HEIGHT;
+        for (const float distance : {1.0f, 2.0f}) {
+            const float shift = distance + 0.125f;
+            auto camera = create_camera();
+            camera.position.y = -shift;
+            camera.view(3, 1) = shift;
+            camera.projection(3, 1) = -shift * camera.projection(1, 1);
+            context.view.primary = camera;
+            shadows.clear();
+            render_lighting(0.0f);
+            const auto lit = pixels;
+            shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE, light_matrix, 0, 0, 0.0f, distance - 0.5f});
+            shadows.add_entry({shadow_depth, SHADOW_SIZE, SHADOW_SIZE, light_matrix, 0, 1, distance - 0.5f, distance});
+            cascades.cascade_blend = true;
+            render_lighting(0.0f);
+            constexpr std::array expected{0.0f, 0.0f, 0.15625f, 0.5f, 0.84375f, 1.0f, 1.0f};
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const float direct = pixel_at(lit, 13, i + 5)[0] - EMISSION[0];
+                require(direct > 0.1f, "Missing directional light reference for cascade fade");
+                const float visibility = (pixel_at(pixels, 13, i + 5)[0] - EMISSION[0]) / direct;
+                require(near(visibility, expected[i]), "Unexpected visibility across the last shadow cascade");
+            }
+            cascades.cascade_blend = false;
+            render_lighting(0.0f);
+            require(near(pixel_at(pixels, 13, 9)[0], EMISSION[0]) &&
+                        near(pixel_at(pixels, 13, 11)[0], pixel_at(lit, 13, 11)[0]),
+                    "Disabling cascade blending did not retain the hard cutoff");
+        }
+        shadows.clear();
+        shadows.add_entry(single_map);
+        context.view.primary = create_camera();
+        lights = create_lights();
+
         // The first map belongs to the directional light, even when it is
         // second in the light array. Depth 0.2 with a split length of 2
         // needs a total receiver bias of at least 0.4 scene units.
