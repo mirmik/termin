@@ -32,6 +32,12 @@ linear HDR scene -> bloom -> TonemapPass -> linear UI -> PipelineColorExport(Dis
                                                    physical ColorTarget
 ```
 
+`BloomPass` records the entire pyramid in one frame. Each fullscreen draw
+binds its own `u_params` snapshot via `bind_uniform_data`. The sampling step
+depends on the level and the blur direction. Rewriting a shared buffer
+between draws would give earlier draws the final step on Vulkan, where
+device uploads run before the draw commands.
+
 `TonemapPass` owns exposure and the selected tone curve (ACES by default). Its
 result is still linear; it never performs gamma or sRGB encoding.
 The render executor binds the semantic pipeline export to the caller-owned
