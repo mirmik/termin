@@ -56,10 +56,11 @@ namespace termin::framegraph_remote_target {
         std::uint64_t effective_preview_millifps = 0;
     };
 
-    // Construction, lifecycle and pump_render_thread() belong to the
-    // render/main thread that owns the referenced debugger. status() is
-    // thread-safe and may be called from any thread. The I/O thread never
-    // touches FrameGraphDebugger.
+    // Lifecycle operations and pump_render_thread() are internally serialized.
+    // Pump at frame boundaries. Keep the borrowed debugger alive until detach
+    // returns and synchronize direct debugger use with these operations.
+    // stop() cancels capture but preserves attachment for restart. The I/O
+    // thread never touches the debugger. status() reads atomic counters.
     class TERMIN_FRAMEGRAPH_REMOTE_TARGET_API RemoteFrameGraphTarget {
     public:
         explicit RemoteFrameGraphTarget(TargetServiceConfig config);

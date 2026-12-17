@@ -444,8 +444,10 @@ TEST_CASE("Remote framegraph exact capture accepts and cancels frame-local work"
     RenderFixture fixture;
     TargetServiceConfig config;
     config.authentication_token = "capture-token";
-    RemoteFrameGraphTarget target(*fixture.debugger, config);
-    REQUIRE(target.start());
+    RemoteFrameGraphTarget target(config);
+    bool started = false;
+    std::thread([&] { started = target.attach_debugger(*fixture.debugger) && target.start(); }).join();
+    REQUIRE(started);
     ClientSession client = handshake(target, "capture-token");
     REQUIRE(client.socket != invalid_test_socket);
 
@@ -471,7 +473,7 @@ TEST_CASE("Remote framegraph exact capture accepts and cancels frame-local work"
     capture.resource = topology.resources.front();
     capture.encoding = CaptureEncoding::native_pixels;
     REQUIRE(send_wire(client.socket, capture, 3, client.id));
-    allow_io_and_pump(target);
+    std::thread([&] { allow_io_and_pump(target); }).join();
     const auto accepted = receive_wire(client.socket);
     REQUIRE(accepted.has_value());
     REQUIRE(std::holds_alternative<Status>(accepted->message));
@@ -487,8 +489,29 @@ TEST_CASE("Remote framegraph exact capture accepts and cancels frame-local work"
     REQUIRE(std::holds_alternative<Status>(cancelled->message));
     CHECK(std::get<Status>(cancelled->message).code == StatusCode::cancelled);
 
+    CHECK_EQ(std::get<Status>(cancelled->message).request_id, capture.request_id);
+    const auto acknowledgement = receive_wire(client.socket);
+    REQUIRE(acknowledgement.has_value());
+    CHECK_EQ(std::get<Status>(acknowledgement->message).request_id, cancel.request_id);
+    CHECK(std::get<Status>(acknowledgement->message).code == StatusCode::cancelled);
+
+    capture.request_id = 33;
+    REQUIRE(send_wire(client.socket, capture, 5, client.id));
+    allow_io_and_pump(target);
+    const auto pending = receive_wire(client.socket);
+    REQUIRE(pending.has_value());
+    REQUIRE(std::get<Status>(pending->message).code == StatusCode::accepted);
+    const auto generation = fixture.debugger->request_generation();
+    std::thread([&] { target.stop(); }).join();
+    CHECK(fixture.debugger->request_generation() > generation);
+    CHECK_FALSE(target.status().running);
     close_test_socket(client.socket);
-    target.stop();
+    std::thread([&] { target.detach_debugger(); }).join();
+    REQUIRE_FALSE(target.status().debugger_attached);
+    fixture.debugger.reset();
+    REQUIRE(target.start());
+    target.pump_render_thread();
+    std::thread([&] { target.stop(); }).join();
 }
 
 TEST_CASE("Remote framegraph live preview and burst lifecycle is bounded and idempotent") {
