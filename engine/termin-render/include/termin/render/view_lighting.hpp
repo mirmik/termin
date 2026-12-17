@@ -1,0 +1,75 @@
+#pragma once
+
+#include <termin/lighting/light.hpp>
+#include <termin/render/render_camera.hpp>
+#include <termin/render/render_export.hpp>
+
+#include <array>
+#include <span>
+#include <vector>
+
+namespace termin {
+
+    inline constexpr size_t limited_light_count = 8;
+    inline constexpr size_t clustered_light_count = 64;
+    inline constexpr size_t view_shadow_limit = 16;
+
+    // Shared std140 layout with termin_lighting.slang. Each uint4 contains two
+    // adjacent cells, low word first. No descriptors or per-cell heap lists.
+    struct alignas(16) LightClusters {
+        static constexpr int x = 12, y = 8, z = 12;
+        float clip[4][4]{};
+        float depth_scale = 0, depth_offset = 0, perspective = 0, enabled = 0;
+        std::array<uint32_t, 2 * x * y * z> words{};
+    };
+
+    enum class LightDecision {
+        Selected,
+        Outside,
+        LightLimit,
+        ShadowLimit
+    };
+
+    struct LightDiagnostic {
+        uint64_t id;
+        LightDecision decision;
+        int index = -1;
+        int maps = 0;
+        bool operator==(const LightDiagnostic&) const = default;
+    };
+
+    struct ViewLighting {
+        std::vector<Light> lights;
+        std::vector<LightDiagnostic> decisions;
+        size_t outside = 0, light_limit = 0, shadow_limit = 0;
+        size_t map_budget = 0, maps = 0;
+        LightClusters clusters;
+    };
+
+    struct ViewLightHistory {
+        std::vector<uint64_t> direct, shadow;
+        std::vector<LightDiagnostic> last_report;
+    };
+
+    class RENDER_API ViewLightCache {
+        struct Entry {
+            uint64_t scene, view;
+            std::string name;
+            ViewLightHistory history;
+            uint64_t stamp;
+        };
+        std::vector<Entry> entries_;
+        uint64_t stamp_ = 0;
+
+    public:
+        ViewLightHistory& get(uint64_t scene, uint64_t view, const std::string& name);
+        void clear_scene(uint64_t scene);
+    };
+
+    RENDER_API ViewLighting plan_view_lighting(std::span<const Light> candidates,
+                                               const RenderViewState& view,
+                                               bool clustered,
+                                               size_t map_budget,
+                                               ViewLightHistory& history);
+
+} // namespace termin

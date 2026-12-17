@@ -79,6 +79,7 @@ set(TERMIN_RENDER_SOURCES
     src/static_mesh_batch.cpp
     src/scene_render_services.cpp
     src/scene_render_execution.cpp
+    src/view_lighting.cpp
     src/shader_usage_collector.cpp
     src/mesh_upload_selection.cpp
     src/texture_upload_selection.cpp
@@ -247,6 +248,9 @@ if(TERMIN_BUILD_TESTS)
         termin_render_scene_item_snapshot_test
         tests/test_render_scene_item_snapshot.cpp)
     find_package(Threads REQUIRED)
+    add_executable(termin_render_view_lighting_test tests/test_view_lighting.cpp)
+    target_link_libraries(termin_render_view_lighting_test PRIVATE termin_render)
+    add_test(NAME termin_render_view_lighting_test COMMAND termin_render_view_lighting_test)
     add_executable(termin_render_baked_lighting_test tests/test_baked_lighting.cpp)
     target_link_libraries(termin_render_baked_lighting_test PRIVATE termin_render Threads::Threads ${_termin_render_zlib})
     add_test(NAME termin_render_baked_lighting_test COMMAND termin_render_baked_lighting_test)
@@ -267,6 +271,7 @@ if(TERMIN_BUILD_TESTS)
         termin_render_project_surface_contract_test
         termin_render_scene_item_snapshot_test
         termin_render_static_mesh_batch_test
+        termin_render_view_lighting_test
         termin_render_baked_lighting_test
         PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
