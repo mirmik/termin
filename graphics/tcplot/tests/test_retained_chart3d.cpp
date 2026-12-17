@@ -112,7 +112,7 @@ namespace {
                 supported_samples |= samples;
         }
         require((supported_samples & 1) != 0, "chart attachments require single-sample support");
-        for (uint32_t samples : {2u, 4u, 8u, 16u}) {
+        for (uint32_t samples : {4u, 2u, 8u, 16u}) {
             if ((supported_samples & samples) != 0)
                 return samples;
         }
@@ -229,7 +229,7 @@ namespace {
         }
     }
 
-    void test_background_color_d3d11(tcplot::GpuHost& host) {
+    void test_color_export(tcplot::GpuHost& host, int multisample_count) {
         using ChartOwner = std::unique_ptr<tc_retained_chart3d, decltype(&tc_retained_chart3d_destroy)>;
         constexpr uint32_t width = 96, height = 72;
         for (bool spherical : {false, true}) {
@@ -237,14 +237,14 @@ namespace {
                                        : tc_retained_chart3d_create(&host), tc_retained_chart3d_destroy);
             require(chart && tc_retained_chart3d_destroy_item(chart.get(), tc_retained_chart3d_grid_part(chart.get())),
                     "failed to create empty background render chart");
-            for (int samples : {1, 4}) {
+            for (int samples : {1, multisample_count}) {
                 require(tc_retained_chart3d_set_msaa_samples(chart.get(), samples), "failed to configure background MSAA");
                 uint32_t output_texture = 0;
                 for (tc_visual_color4f color : {tc_visual_color4f{0.08f, 0.09f, 0.11f, 1},
                                                 tc_visual_color4f{0.8f, 0.3f, 0.2f, 0.35f},
                                                 tc_visual_color4f{0.2f, 0.7f, 0.5f, 0.8f},
                                                 tc_visual_color4f{0.08f, 0.09f, 0.11f, 1}}) {
-                    require(tc_retained_chart3d_set_background_color(chart.get(), color), "failed to set D3D11 background");
+                    require(tc_retained_chart3d_set_background_color(chart.get(), color), "failed to set background");
                     const auto texture = tc_retained_chart3d_render(chart.get(), width, height);
                     require(texture != 0 && (output_texture == 0 || output_texture == texture),
                             "background changes must render into the existing chart output");
@@ -256,9 +256,45 @@ namespace {
                                     std::abs(pixels[pixel + 1] - linear.g) < 1.5f / 255 &&
                                     std::abs(pixels[pixel + 2] - linear.b) < 1.5f / 255 &&
                                     std::abs(pixels[pixel + 3] - linear.a) < 1.5f / 255,
-                                "live D3D11 background must match linearized RGB and preserve alpha for every pixel");
+                                "chart output must match linearized RGB and preserve alpha for every pixel");
                     }
                 }
+                tgfx::TextureHandle target{};
+                target.id = output_texture;
+                const auto desc = host.device().texture_desc(target);
+                require(desc.format == tgfx::PixelFormat::RGBA8_UNorm && desc.sample_count == 1,
+                        "chart must export a single-sample RGBA8_UNorm texture");
+                if (spherical)
+                    continue;
+
+                const double x[] = {-1, 1, -1, 1}, y[] = {-1, -1, 1, 1}, z[] = {0, 0.5, 1, 0};
+                const auto surface = tc_retained_chart3d_add_surface(chart.get(), x, y, z, 2, 2, nullptr);
+                require(tc_retained_chart3d_item_is_valid(chart.get(), surface), "failed to add export test surface");
+                tc_retained_chart3d_fit_camera(chart.get());
+
+                // RenderEngine rejects nested execution before touching the caller's pass.
+                auto& context = host.ctx();
+                context.begin_frame();
+                context.begin_pass(target);
+                const auto rejected = tc_retained_chart3d_render(chart.get(), width, height);
+                const bool pass_preserved = context.in_pass();
+                context.end_pass();
+                context.end_frame();
+                require(!rejected && pass_preserved && !snapshot(chart.get(), surface).gpu_revision,
+                        "failed pipeline execution must preserve the host pass and leave the surface dirty");
+
+                constexpr uint32_t resized_width = 320, resized_height = 240;
+                const auto resized = tc_retained_chart3d_render(chart.get(), resized_width, resized_height);
+                require(resized && snapshot(chart.get(), surface).gpu_revision &&
+                            count_non_clear_pixels(host, resized, resized_width, resized_height) > 100,
+                        "resized color export lost the surface after a rejected frame");
+                const auto geometry = read_pixels(host, resized, resized_width, resized_height);
+                require(tc_retained_chart3d_set_colorbar(chart.get(), surface, "height", nullptr) &&
+                            tc_retained_chart3d_render(chart.get(), resized_width, resized_height) == resized &&
+                            count_changed_pixels(geometry, read_pixels(host, resized, resized_width, resized_height)) > 20,
+                        "post-resolve colorbar must update the existing export");
+                tc_retained_chart3d_clear_colorbar(chart.get());
+                require(tc_retained_chart3d_destroy_item(chart.get(), surface), "failed to reset export fixture");
             }
         }
     }
@@ -1110,7 +1146,7 @@ int main(int argc, char** argv) {
             require(tgfx::backend_is_compiled(tgfx::BackendType::D3D11), "D3D11 backend is unavailable");
             tcplot::GpuHost d3d_host(TCPLOT_TEST_FONT, tgfx::BackendType::D3D11);
             test_spherical_chart_d3d11(d3d_host);
-            test_background_color_d3d11(d3d_host);
+            test_color_export(d3d_host, 4);
             tcplot::tests::test_retained_chart2d_colors_d3d11(d3d_host);
             std::printf("spherical Chart3D D3D11 pixels and retained updates test passed\n");
             return 0;
@@ -1123,6 +1159,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const uint32_t supported_msaa_samples = test_texture_sample_support(host);
+        test_color_export(host, static_cast<int>(supported_msaa_samples));
         tc_retained_chart3d* detached = tc_retained_chart3d_create(nullptr);
         require(detached != nullptr, "failed to create detached chart");
         const double line_x[] = {-1.0, 0.0, 1.0};

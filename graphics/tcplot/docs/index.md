@@ -126,11 +126,12 @@ chart bounds и выбранных по камере задних граней. 
 Tcplot-owned planners выбирают builtin tcplot3d shader, а
 encoders загружают stream через общий transient vertex ring и рисуют его через
 `submit_render_item_draw()`. `RetainedChart3D::render()` публикует snapshot и
-передаёт его tcplot-owned geometry/chrome pipeline, исполняемому общим
-`termin::RenderEngine`. Geometry pass сохраняет порядок surface/grid/scatter,
-а следующий inplace chrome pass рисует tick и axis labels из того же immutable
-frame snapshot. Color/depth/MSAA attachments приходят через
-`RenderTargetContext` общего render pipeline.
+передаёт его в `termin::RenderEngine`. Проход Geometry рисует поверхности,
+сетку, линии и точки. Resolve сводит MSAA в одно изображение до того, как
+Chrome добавит подписи осей и цветовую шкалу из того же снимка. Граф
+экспортирует `PlotScene3DComposited` с содержимым `DisplayLinear` в текстуру
+`RGBA8_UNorm`, заданную в `RenderTargetContext::output_color`. При ошибке
+`render()` возвращает 0 и не продвигает GPU-ревизии элементов.
 
 В декартовом `RetainedChart3D` три дальние грани сетки образуют открытый со стороны камеры
 координатный объём. При вращении или панорамировании грани выбираются заново;
