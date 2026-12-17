@@ -44,14 +44,11 @@ namespace tgfx {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
         BufferDesc desc;
-        // Non-null for host-visible buffers created with
-        // VMA_ALLOCATION_CREATE_MAPPED_BIT — upload_buffer just memcpy's
-        // into this pointer, no map/unmap churn per upload.
+        // A persistent mapping does not grant ownership of in-flight bytes.
+        // Only frame-ring allocators write directly to their reserved slices.
         void* mapped_ptr = nullptr;
         bool host_coherent = true;
-        bool host_write_pending = false;
         bool pending_destroy = false;
-        vulkan_detail::NonCoherentDirtyRange host_dirty_range;
     };
 
     struct VkTextureResource {
@@ -375,7 +372,6 @@ namespace tgfx {
         void init_pipeline_cache(const VkPhysicalDeviceProperties& props);
         void finish_pipeline_cache();
         VkHandlePool<VkResourceSetResource> resource_sets_;
-        std::vector<BufferHandle> pending_mapped_buffer_writes_;
 
         std::unique_ptr<VulkanSwapchain> swapchain_;
 

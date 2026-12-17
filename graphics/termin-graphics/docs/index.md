@@ -238,8 +238,20 @@ Buffer uploads and command-list buffer copies record range-scoped dependencies
 before transfer accesses and after transfer writes. Destination usages select
 vertex/index/uniform/storage consumers. This covers both visibility of the new
 bytes and overwriting buffers read by earlier GPU commands, without queue idle.
-Host writes to mapped buffers still require a CPU/GPU lifetime contract; see
-board investigation #2246.
+
+The caller can reuse the source bytes once `upload_buffer` returns. The graphics
+queue owns the destination write, including for uniform and `cpu_visible`
+buffers. A persistent mapping or coherent memory alone gives the CPU no right
+to overwrite bytes still in use by an earlier submission. Vulkan records a
+`vkCmdUpdateBuffer` for host-visible updates of at most 64 KiB with four-byte
+aligned offset and size. Other uploads use a staging copy. Both paths use the
+same transfer barriers. Submit the upload before reading the destination back.
+
+Direct host writes in `ring_ubo_write` and `transient_vertex_write` use fresh
+slices of the current frame slot. The slot fence protects reuse, including
+after wraparound. Use `bind_uniform_data` for different values needed by
+several draws within one submission. A reusable buffer such as the lighting
+or skybox UBO can receive its next value after the previous submission.
 
 Image transitions include transfer reads and all supported shader stages.
 Copy/blit prepares sampled images for shader reads; non-sampled images preserve
@@ -270,7 +282,10 @@ readback needs CopySrc; host-visible buffers are read directly after completion.
 
 Native regressions: `tgfx2_vulkan_buffer_sync_test` and
 `tgfx2_vulkan_image_sync_test`, run through root `task test:cpp` with mandatory
-Vulkan synchronization validation.
+Vulkan synchronization validation. On Vulkan 1.2 devices with timeline semaphores
+the buffer test holds frame A until the CPU has uploaded B. It checks both
+frames' pixels from a reused vertex buffer, a reused UBO and a uniform ring
+control. Validation alone cannot detect an early host overwrite.
 `tgfx2_vulkan_readback_test` covers buffer/color/depth sync and async results;
 `tgfx2_vulkan_readback_memory_test` uses an instrumented non-coherent allocator
 to verify cache refresh and failure paths independently of the GPU memory type.

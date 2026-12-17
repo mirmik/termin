@@ -204,37 +204,14 @@ namespace tgfx {
             return;
         }
 
-        if (res->mapped_ptr) {
-            // Persistently-mapped host-visible buffer. The common path for
-            // every per-frame UBO (PerFrame / ShadowBlock / BoneBlock /
-            // material params). One memcpy — no map/unmap, no submit, no
-            // stall. Non-coherent writes are merged per allocation and all
-            // allocations are flushed together immediately before submit.
-            std::memcpy(static_cast<uint8_t*>(res->mapped_ptr) + offset, data.data(), data.size());
-            if (!res->host_coherent) {
-                if (!res->host_dirty_range.include(offset, data.size(), res->desc.size)) {
-                    tc_log(TC_LOG_ERROR,
-                           "VulkanRenderDevice::upload_buffer: invalid mapped dirty "
-                           "range for buffer %u",
-                           dst.id);
-                    return;
-                }
-                if (!res->host_write_pending) {
-                    res->host_write_pending = true;
-                    pending_mapped_buffer_writes_.push_back(dst);
-                }
-            }
-        } else if (res->desc.cpu_visible) {
-            // Fallback: host-visible but not persistently mapped (e.g. buffer
-            // registered externally). Keep the old explicit map path.
-            if (!vulkan_detail::copy_to_mapped_allocation(allocator_, res->allocation, offset, data)) {
-                tc_log(TC_LOG_ERROR,
-                       "VulkanRenderDevice::upload_buffer: failed to map buffer %u",
-                       dst.id);
-                return;
-            }
-        } else {
-            // Staging buffer
+        // Even coherent mappings may have outstanding GPU readers. Record
+        // the overwrite on their queue. vkCmdUpdateBuffer snapshots small,
+        // word-aligned payloads at record time without a staging allocation.
+        const bool inline_update = res->desc.cpu_visible && data.size() <= 65536 &&
+                                   offset % 4 == 0 && data.size() % 4 == 0;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VmaAllocation staging_alloc = VK_NULL_HANDLE;
+        if (!inline_update) {
             VkBufferCreateInfo stage_ci{};
             stage_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             stage_ci.size = data.size();
@@ -243,8 +220,6 @@ namespace tgfx {
             VmaAllocationCreateInfo stage_alloc{};
             stage_alloc.usage = VMA_MEMORY_USAGE_CPU_ONLY;
 
-            VkBuffer staging = VK_NULL_HANDLE;
-            VmaAllocation staging_alloc = VK_NULL_HANDLE;
             if (!vulkan_detail::create_and_fill_upload_buffer(
                     allocator_, stage_ci, stage_alloc, data, staging, staging_alloc)) {
                 tc_log(TC_LOG_ERROR,
@@ -252,26 +227,26 @@ namespace tgfx {
                        dst.id);
                 return;
             }
-
-            try {
-                execute_immediate([&](VkCommandBuffer cmd) {
-                    vulkan_detail::buffer_before_transfer(cmd, res->buffer, res->desc.usage, offset, data.size(),
-                                                          VK_ACCESS_TRANSFER_WRITE_BIT);
-                    VkBufferCopy region{};
-                    region.srcOffset = 0;
-                    region.dstOffset = offset;
-                    region.size = data.size();
-                    vkCmdCopyBuffer(cmd, staging, res->buffer, 1, &region);
-                    vulkan_detail::buffer_after_transfer_write(cmd, res->buffer, res->desc.usage, offset, data.size());
-                });
-            } catch (...) {
-                vmaDestroyBuffer(allocator_, staging, staging_alloc);
-                throw;
-            }
-
-            // Defer staging destroy — GPU runs the copy after the frame submit.
-            defer_vma_buffer_destroy(staging, staging_alloc);
         }
+        try {
+            execute_immediate([&](VkCommandBuffer cmd) {
+                vulkan_detail::buffer_before_transfer(cmd, res->buffer, res->desc.usage, offset, data.size(),
+                                                      VK_ACCESS_TRANSFER_WRITE_BIT);
+                if (inline_update) {
+                    vkCmdUpdateBuffer(cmd, res->buffer, offset, data.size(), data.data());
+                } else {
+                    const VkBufferCopy region{0, offset, data.size()};
+                    vkCmdCopyBuffer(cmd, staging, res->buffer, 1, &region);
+                }
+                vulkan_detail::buffer_after_transfer_write(cmd, res->buffer, res->desc.usage, offset, data.size());
+            });
+        } catch (...) {
+            if (staging)
+                vmaDestroyBuffer(allocator_, staging, staging_alloc);
+            throw;
+        }
+        if (staging)
+            defer_vma_buffer_destroy(staging, staging_alloc);
     }
 
     bool vulkan_detail::prepare_texture_copy(const VkTextureResource& image, uint32_t mip, uint32_t x, uint32_t y,

@@ -22,6 +22,7 @@ namespace tgfx::vulkan_detail {
         PFN_vkCreatePipelineCache create_pipeline_cache = vkCreatePipelineCache;
         PFN_vkGetPipelineCacheData get_pipeline_cache_data = vkGetPipelineCacheData;
         PFN_vkCreateBuffer create_buffer = nullptr; // Leave resolution to VMA unless overridden.
+        PFN_vkCreateDevice create_device = vkCreateDevice;
     };
 
     // A failed recording can leave tracked image layouts ahead of GPU state.
