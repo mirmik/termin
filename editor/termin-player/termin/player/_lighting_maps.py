@@ -9,7 +9,8 @@ import numpy as np
 
 # Independent of the binary format and the chart layout. Revision 1 traced
 # from a single centre and did not store any sampling data.
-SAMPLING_REVISION = 2
+# Revision 3 matches bilinear samples across visible smooth chart seams.
+SAMPLING_REVISION = 3
 
 
 def _positive(value, maximum):
@@ -40,6 +41,10 @@ def _validate_sampling(sampling, width, height, texels, triangles):
     counts = [sampling[key] for key in ("recovered_texels", "guarded_texels", "center_only_texels")]
     if any(type(n) is not int or n < 0 for n in counts) or sum(counts) > texels:
         raise ValueError("invalid lightmap sampling counters")
+    if sampling["revision"] >= 3:
+        samples = sampling["seam_samples"]
+        if type(samples) is not int or samples < 0:
+            raise ValueError("invalid lightmap seam sample count")
     examples = sampling["recoveries"]
     if not isinstance(examples, list) or len(examples) > 16:
         raise ValueError("invalid lightmap recovery list")
@@ -88,6 +93,10 @@ class Layout:
             start = end
 
 
+def section_counts(objects):
+    return [n for uid in sorted(objects) for _, _, n in objects[uid]["sections"]]
+
+
 def prepare_layout(objects, triangles, density, previous, report):
     from termin.lighting import lightmap_layout
 
@@ -102,8 +111,7 @@ def prepare_layout(objects, triangles, density, previous, report):
     if reusable:
         layout = previous.lightmap.layout
     else:
-        counts = [n for uid in sorted(objects) for _, _, n in objects[uid]["sections"]]
-        layout = Layout(*lightmap_layout(triangles, counts, density))
+        layout = Layout(*lightmap_layout(triangles, section_counts(objects), density))
     report["lightmap_layout_reused"] = reusable
     report["lightmap"] = layout.summary(objects, density)
     return layout

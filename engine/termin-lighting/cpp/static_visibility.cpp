@@ -322,7 +322,12 @@ namespace termin::bake {
         nodes_[index].escape = static_cast<uint32_t>(nodes_.size());
     }
 
-    bool StaticVisibility::trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest, bool include_origin) const {
+    bool StaticVisibility::trace(Vec3 origin,
+                                 Vec3 direction,
+                                 double radius,
+                                 Hit* nearest,
+                                 bool include_origin,
+                                 const ReceiverGroups* ignore) const {
         // A zero inverse marks a parallel slab, including origins on its faces.
         const Vec3 inverse{direction.x == 0 ? 0 : 1 / direction.x,
                            direction.y == 0 ? 0 : 1 / direction.y,
@@ -347,6 +352,8 @@ namespace termin::bake {
                                          u,
                                          v,
                                          include_origin))
+                    continue;
+                if (ignore && ignore->contains(t.source))
                     continue;
                 if (!nearest)
                     return true;

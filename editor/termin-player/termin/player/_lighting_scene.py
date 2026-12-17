@@ -11,7 +11,7 @@ import numpy as np
 from termin.mesh import TcDrawMode
 from termin.mesh.components import MeshComponent
 from termin.player._lighting_lights import LightInputs
-from termin.player._lighting_maps import Layout, Lightmap, SAMPLING_REVISION
+from termin.player._lighting_maps import Layout, Lightmap, SAMPLING_REVISION, section_counts
 from termin.render_components import MeshRenderer
 from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, sky_radiance, surface_batches
 
@@ -222,7 +222,7 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
             samples=samples, bounces=settings["bounces"], radius=radius,
             bias=min(0.001, 0.01 / settings["lightmap_density"]),
             mixed=geometry.lights.mixed, baked=geometry.lights.baked,
-            return_diagnostics=True,
+            return_diagnostics=True, section_counts=section_counts(geometry.objects),
         )
         lightmap = Lightmap(layout, pixels, texels, sampling=dict(sampling, revision=SAMPLING_REVISION))
     return values.reshape(nz, ny, nx), sh, lightmap, bsp

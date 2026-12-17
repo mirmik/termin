@@ -57,6 +57,7 @@ endif()
         cpp/bindings/visibility_bindings.cpp
         cpp/lightmap_layout.cpp
         cpp/lightmap_raster.cpp
+        cpp/lightmap_stitch.cpp
         cpp/static_visibility.cpp
         cpp/probe_bsp.cpp
     )

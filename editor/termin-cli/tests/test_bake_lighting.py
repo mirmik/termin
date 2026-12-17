@@ -581,7 +581,8 @@ def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene, _bake):
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
-def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path, _bake):
+@pytest.mark.parametrize("revision", [1, 2])
+def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path, _bake, revision):
     _require_surface_bake()
     (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
     _run(tmp_path, "python", "-c", """
@@ -598,6 +599,7 @@ with open_authoring_project("Demo.terminproj") as project:
     artifact = scene.with_suffix(".scene.lighting")
     report = _bake(scene, "--lightmap-density", "4", "--quality", "final")
     sampling = report["lightmap"]["sampling"]
+    assert sampling["revision"] == 3 and sampling["seam_samples"] == 0
     assert sampling["positions_per_texel"] == 4 and sampling["recovered_texels"] >= 4
     floor = [item for item in sampling["recoveries"] if item["name"] == "Floor"]
     assert sum(item["texels"] for item in floor) == 4
@@ -606,12 +608,16 @@ with open_authoring_project("Demo.terminproj") as project:
         assert item["position"][0] == pytest.approx(0.875, abs=2e-5)
     assert _bake(scene, "--check")["lightmap"]["sampling"] == sampling
 
-    # A revision-1 atlas can reuse its layout, but must not be a bake cache hit.
+    # Both pre-stitching formats can reuse the layout and need new samples.
     saved = artifact.read_bytes()
     magic = b"TERMIN-LIGHTING 6\n"
     header, data = saved[len(magic) + 32:].split(b"\n", 1)
     info = json.loads(header)
-    del info["lightmap"]["sampling"]
+    if revision == 1:
+        del info["lightmap"]["sampling"]
+    else:
+        info["lightmap"]["sampling"]["revision"] = revision
+        del info["lightmap"]["sampling"]["seam_samples"]
     header = json.dumps(info).encode() + b"\n"
     legacy = magic + hashlib.sha256(header + zlib.decompress(data)).digest() + header + data
     artifact.write_bytes(legacy)

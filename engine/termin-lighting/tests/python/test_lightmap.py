@@ -195,7 +195,7 @@ def test_disconnected_curved_receivers_in_one_section_keep_separate_lighting():
     assert charts == 2
     lamp = Light(direction=Vec3(0, 0, -1), intensity=math.pi)
     pixels, _ = trace_lightmap(StaticVisibility(triangles), triangles, uv, (w, h),
-                               surfaces(triangles), (0, 0, 0), baked=[lamp])
+                               surfaces(triangles), (0, 0, 0), baked=[lamp], section_counts=[4])
     for pair, expected in [(uv[:2], 0), (uv[2:], 1)]:
         taps = pair.reshape(-1, 2) * [w, h] - 0.5
         x0, y0 = np.floor(taps.min(axis=0)).astype(int)
@@ -267,3 +267,76 @@ def test_invalid_layout_and_raster_inputs():
     uv[0, 0, 0] = np.nan
     with pytest.raises(ValueError, match="UV"):
         trace(uv)
+
+
+def split_floor(*, wall=None, rise=0, hard=False, extra_face=False, sections=None):
+    # Reuse a layout with separate islands, even when the floor is one section.
+    right = quad() + (2, 0, 0)
+    right[..., 2] = rise * (right[..., 0] - 2)
+    floor = np.concatenate([quad(), right]).astype(np.float32)
+    w, h, _, coords = lightmap_layout(floor, [2, 2], 4)
+    triangles = floor
+    if wall is not None:
+        triangles = np.concatenate([floor, box((wall, 0.5, 0.5), (0.021, 2, 1.1))]).astype(np.float32)
+    if extra_face:
+        triangles = np.concatenate([floor, floor[:1]])
+    uv = np.zeros((len(triangles), 3, 2), np.float32)
+    uv[:4] = coords
+    lamp = Light(type=LightType.POINT, position=Vec3(2.5, 0.5, 0.7), intensity=math.pi)
+    materials = surfaces(triangles)
+    if hard:
+        materials[2:4, :, :, 4:7] = np.array([-rise, 0, 1]) / math.hypot(rise, 1)
+    pixels, _, stats = trace_lightmap(
+        StaticVisibility(triangles), triangles, uv, (w, h), materials, (0, 0, 0),
+        baked=[lamp], section_counts=[len(triangles)] if sections is None else sections,
+        return_diagnostics=True)
+    return pixels, coords, stats["seam_samples"]
+
+
+def edge_samples(pixels, coords):
+    # Walk the same world edge from y=0 to y=1 on both charts.
+    result = []
+    for a, b in ((coords[0, 1], coords[0, 2]), (coords[3, 2], coords[3, 1])):
+        for t in (0.25, 0.5, 0.75):
+            p = ((1 - t) * a + t * b) * [pixels.shape[1], pixels.shape[0]] - 0.5
+            x, y = np.floor(p).astype(int)
+            u, v = p - [x, y]
+            result.append([1 - v, v] @ pixels[y:y + 2, x:x + 2, 1] @ [1 - u, u])
+    return np.array(result).reshape(2, 3)
+
+
+def test_stitch_matches_bilinear_samples_only_within_a_section():
+    raw, uv, count = split_floor(sections=[])
+    separate, _, separate_count = split_floor(sections=[2, 2])
+    assert count == separate_count == 0
+    np.testing.assert_array_equal(raw, separate)
+    stitched, _, accepted = split_floor()
+    assert accepted > 0
+    np.testing.assert_array_equal(stitched, split_floor()[0])
+    before, after = edge_samples(raw, uv), edge_samples(stitched, uv)
+    assert np.min(np.abs(before[0] - before[1])) > 0.1
+    np.testing.assert_allclose(after[0], after[1], atol=0.02)
+    assert np.count_nonzero(stitched[..., 1] != raw[..., 1]) <= 4 * 6
+    assert np.all((stitched[..., 0] >= 0) & (stitched[..., 0] <= 1))
+
+
+@pytest.mark.parametrize("wall", [2, 2.03])
+def test_stitch_keeps_dark_side_of_thin_wall_in_same_section(wall):
+    raw, _, _ = split_floor(wall=wall, sections=[])
+    pixels, uv, count = split_floor(wall=wall)
+    assert count == 0
+    np.testing.assert_array_equal(pixels, raw)
+    dark, lit = edge_samples(pixels, uv)
+    np.testing.assert_array_equal(dark, 0)
+    assert np.min(lit) > 0
+
+
+def test_stitch_skips_creases_and_nonmanifold_edges_and_validates_sections():
+    # Same 23-degree bend with interpolated normals vs a hard edge.
+    assert split_floor(rise=0.43)[2] > 0
+    assert split_floor(rise=0.43, hard=True)[2] == 0
+    assert split_floor(rise=0.5)[2] == 0
+    assert split_floor(extra_face=True)[2] == 0
+    for counts in ([3], [0, 4], [2, 3]):
+        with pytest.raises(ValueError, match="section"):
+            split_floor(sections=counts)

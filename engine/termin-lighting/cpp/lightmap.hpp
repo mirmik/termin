@@ -21,6 +21,7 @@ namespace termin::bake {
     struct LightmapStats {
         static constexpr size_t positions = 4;
         size_t texels = 0;
+        size_t seam_samples = 0;
         size_t guarded = 0;
         size_t recovered = 0;
         size_t center_only = 0;
@@ -38,6 +39,7 @@ namespace termin::bake {
                                  size_t width,
                                  size_t height,
                                  const StaticVisibility::TransportSettings& settings,
-                                 float* pixels);
+                                 float* pixels,
+                                 std::span<const size_t> section_counts);
 
 } // namespace termin::bake

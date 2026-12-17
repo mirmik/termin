@@ -59,8 +59,23 @@ namespace termin::bake {
         // The caller knows the face orientation and handles zero-length normals.
         static Vec3 surface_normal(const float* patch, size_t resolution, double u, double v);
 
-        bool blocked(Vec3 start, Vec3 end) const {
-            return trace(start, end - start, 1, nullptr, true);
+        // A chord between nearby points on a curved receiver can cross
+        // that receiver. Ignore only the specified face groups in one section.
+        struct ReceiverGroups {
+            size_t first;
+            std::span<const uint32_t> groups;
+            uint32_t a, b;
+
+            bool contains(size_t face) const {
+                if (face < first || face - first >= groups.size())
+                    return false;
+                const auto group = groups[face - first];
+                return group == a || group == b;
+            }
+        };
+
+        bool blocked(Vec3 start, Vec3 end, const ReceiverGroups* ignore = nullptr) const {
+            return trace(start, end - start, 1, nullptr, true, ignore);
         }
 
         // Little-endian cell roots followed by postorder plane records.
@@ -121,8 +136,12 @@ namespace termin::bake {
 
         void build(uint32_t begin, uint32_t end);
         // Without a hit record, stop at the first blocker in traversal order.
-        bool
-        trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest = nullptr, bool include_origin = false) const;
+        bool trace(Vec3 origin,
+                   Vec3 direction,
+                   double radius,
+                   Hit* nearest = nullptr,
+                   bool include_origin = false,
+                   const ReceiverGroups* ignore = nullptr) const;
         bool visible_light(Vec3 origin, const Light& light, const LightSample& sample, double radius) const;
         Vec3 direct_diffuse(
             Vec3 point, Vec3 origin, Vec3 normal, Vec3 face, std::span<const Light> lights, double radius) const;

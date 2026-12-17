@@ -1,4 +1,4 @@
-#include "lightmap.hpp"
+#include "lightmap_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -62,57 +62,59 @@ namespace termin::bake {
             return false;
         }
 
-        // Components are built separately per section. Matching positions
-        // also join triangles across a seam in the artist's material UVs.
-        using Neighbors = std::array<size_t, 3>;
-        std::vector<Neighbors> adjacency(const float* vertices, std::span<Vec3> normals) {
-            const size_t count = normals.size();
-            std::vector<Edge> edges;
-            edges.reserve(3 * count);
-            for (size_t i = 0; i < count; ++i) {
-                const auto p = face_at(vertices, i);
-                if (!p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
-                    throw std::invalid_argument("non-finite lightmap triangle");
-                if (!(p[1] - p[0]).cross(p[2] - p[0]).try_normalized(normals[i], 0)) {
-                    normals[i] = Vec3::zero();
-                    continue;
-                }
-                for (unsigned char j = 0; j < 3; ++j) {
-                    const float* a = vertices + 9 * i + 3 * j;
-                    const float* b = vertices + 9 * i + 3 * ((j + 1) % 3);
-                    Edge edge{{a[0], a[1], a[2]}, {b[0], b[1], b[2]}, i, j, false};
-                    if (edge.b < edge.a) {
-                        std::swap(edge.a, edge.b);
-                        edge.reversed = true;
-                    }
-                    edges.push_back(edge);
-                }
-            }
+    } // namespace
 
-            std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
-                return std::tie(a.a, a.b, a.face) < std::tie(b.a, b.b, b.face);
-            });
-            std::vector<Neighbors> adjacent(count, {count, count, count});
-            for (size_t first = 0, end; first < edges.size(); first = end) {
-                const auto& a = edges[first];
-                end = first + 1;
-                while (end < edges.size() && edges[end].a == a.a && edges[end].b == a.b)
-                    ++end;
-                // Boundary, non-manifold and folded edges stay split.
-                if (end != first + 2 || a.reversed == edges[first + 1].reversed)
-                    continue;
-                const auto& b = edges[first + 1];
-                adjacent[a.face][a.side] = b.face;
-                adjacent[b.face][b.side] = a.face;
+    // Components are built separately per section. Matching positions
+    // also join triangles across a seam in the artist's material UVs.
+    std::vector<Neighbors> lightmap_adjacency(const float* vertices, std::span<Vec3> normals) {
+        const size_t count = normals.size();
+        std::vector<Edge> edges;
+        edges.reserve(3 * count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto p = face_at(vertices, i);
+            if (!p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
+                throw std::invalid_argument("non-finite lightmap triangle");
+            if (!(p[1] - p[0]).cross(p[2] - p[0]).try_normalized(normals[i], 0)) {
+                normals[i] = Vec3::zero();
+                continue;
             }
-            return adjacent;
+            for (unsigned char j = 0; j < 3; ++j) {
+                const float* a = vertices + 9 * i + 3 * j;
+                const float* b = vertices + 9 * i + 3 * ((j + 1) % 3);
+                Edge edge{{a[0], a[1], a[2]}, {b[0], b[1], b[2]}, i, j, false};
+                if (edge.b < edge.a) {
+                    std::swap(edge.a, edge.b);
+                    edge.reversed = true;
+                }
+                edges.push_back(edge);
+            }
         }
 
+        std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+            return std::tie(a.a, a.b, a.face) < std::tie(b.a, b.b, b.face);
+        });
+        std::vector<Neighbors> adjacent(count, {SIZE_MAX, SIZE_MAX, SIZE_MAX});
+        for (size_t first = 0, end; first < edges.size(); first = end) {
+            const auto& a = edges[first];
+            end = first + 1;
+            while (end < edges.size() && edges[end].a == a.a && edges[end].b == a.b)
+                ++end;
+            // Boundary, non-manifold and folded edges stay split.
+            if (end != first + 2 || a.reversed == edges[first + 1].reversed)
+                continue;
+            const auto& b = edges[first + 1];
+            adjacent[a.face][a.side] = 3 * b.face + b.side;
+            adjacent[b.face][b.side] = 3 * a.face + a.side;
+        }
+        return adjacent;
+    }
+
+    namespace {
         std::vector<size_t> chart_roots(const float* vertices, size_t count, double density) {
             constexpr size_t unassigned = SIZE_MAX;
             std::vector<size_t> roots(count, unassigned);
             std::vector<Vec3> normals(count);
-            const auto adjacent = adjacency(vertices, normals);
+            const auto adjacent = lightmap_adjacency(vertices, normals);
 
             // Preserve large planar islands intact. On curved surfaces keep
             // the search local, bounding both overlap checks and empty space
@@ -134,8 +136,11 @@ namespace termin::bake {
                 roots[seed] = seed;
                 for (size_t q = 0; q < queue.size(); ++q) {
                     const size_t i = queue[q];
-                    for (size_t j : adjacent[i]) {
-                        if (j == count || roots[j] != unassigned || !accept(i, j))
+                    for (size_t edge : adjacent[i]) {
+                        if (edge == SIZE_MAX)
+                            continue;
+                        const size_t j = edge / 3;
+                        if (roots[j] != unassigned || !accept(i, j))
                             continue;
                         roots[j] = seed;
                         queue.push_back(j);

@@ -60,7 +60,8 @@ namespace {
                    int bounces,
                    double radius,
                    double bias,
-                   bool return_diagnostics) {
+                   bool return_diagnostics,
+                   const std::vector<size_t>& sections) {
         try {
             const size_t count = triangle_count(triangles);
             const auto [width, height] = size;
@@ -87,14 +88,15 @@ namespace {
             {
                 nb::gil_scoped_release release;
                 pixels = std::make_unique<float[]>(width * height * 4);
-                stats =
-                    trace_lightmap(visibility, aligned(triangles), aligned(uv), width, height, settings, pixels.get());
+                stats = trace_lightmap(
+                    visibility, aligned(triangles), aligned(uv), width, height, settings, pixels.get(), sections);
             }
             nb::capsule owner(pixels.get(), [](void* p) noexcept { delete[] static_cast<float*>(p); });
             Output result(pixels.release(), {height, width, 4}, owner);
             if (!return_diagnostics)
                 return nb::make_tuple(result, stats.texels);
             nb::dict sampling;
+            sampling["seam_samples"] = stats.seam_samples;
             sampling["positions_per_texel"] = LightmapStats::positions;
             sampling["guarded_texels"] = stats.guarded;
             sampling["recovered_texels"] = stats.recovered;
@@ -123,7 +125,7 @@ void bind_lightmaps(nb::module_& module) {
                nb::arg("triangles").noconvert(),
                nb::arg("section_counts"),
                nb::arg("density"),
-               "Pack coplanar charts per section. Return width, height, chart count and float32[N,3,2] corner UVs.");
+               "Pack smooth charts per section. Return width, height, chart count and float32[N,3,2] corner UVs.");
     module.def("trace_lightmap",
                &bake,
                nb::arg("visibility"),
@@ -140,6 +142,8 @@ void bind_lightmaps(nb::module_& module) {
                nb::arg("radius") = 100.0,
                nb::arg("bias") = 0.001,
                nb::arg("return_diagnostics") = false,
+               nb::arg("section_counts") = nb::tuple(),
                "Return padded float32[H,W,4] and traced texel count. With return_diagnostics=True also return "
-               "sampling statistics and recovered locations in BVH triangle order.");
+               "sampling statistics and recovered locations in BVH triangle order. Supply section_counts to "
+               "stitch smooth UV seams within each mesh section.");
 }
