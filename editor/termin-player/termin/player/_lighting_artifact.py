@@ -25,6 +25,10 @@ _ISOTROPIC = b"TERMIN-LIGHTING 2\n"
 _DIRECTIONAL = b"TERMIN-LIGHTING 3\n"
 _MAPPED_RAW = b"TERMIN-LIGHTING 4\n"
 _MAPPED = b"TERMIN-LIGHTING 5\n"
+_BSP = b"TERMIN-LIGHTING 6\n"
+_BSP_NODE = np.dtype([("plane", "<f4", (4,)), ("negative", "<u4"), ("positive", "<u4")])
+_BSP_LIMIT = 4194304 - 256
+_BSP_DEPTH = 16
 _HEADER_LIMIT = 16 * 1024 * 1024
 _SAMPLES = {"preview": 32, "final": 256}
 
@@ -33,16 +37,19 @@ def _read_payload(stream, magic: bytes, path: Path) -> bytes:
     # SH packs four atlas slices per Z layer, so 25 bytes per SH probe
     # still fit within the upper bound for a single RGB atlas.
     limit = 4096 * 4096 * (1 if magic == _SKY_ONLY else 7)
-    if magic in (_MAPPED_RAW, _MAPPED):
+    if magic in (_MAPPED_RAW, _MAPPED, _BSP):
         # RGBA16F texels and at most 4M triangles with float2 per corner.
         limit += 4096 * 4096 * 8 + 4194304 * 24
+    if magic == _BSP:
+        limit += 4194304 * 4 + _BSP_LIMIT * _BSP_NODE.itemsize
+    compressed = magic in (_MAPPED, _BSP)
     length = os.fstat(stream.fileno()).st_size - stream.tell()
     # Leave room for deflate overhead on incompressible input. Check the
     # decompressed size separately, independent of any file-supplied metadata.
-    if not 0 <= length <= (limit + limit // 100 if magic == _MAPPED else limit):
+    if not 0 <= length <= (limit + limit // 100 if compressed else limit):
         raise ValueError(f"{path}: lighting payload exceeds atlas limits")
     data = stream.read(length)
-    if magic != _MAPPED:
+    if not compressed:
         return data
     decoder = zlib.decompressobj()
     try:
@@ -83,6 +90,40 @@ def _checked_bounds(objects: dict) -> dict:
     return union_bounds(obj["bounds"] for obj in objects.values())
 
 
+def _bsp_views(data: bytes, grid: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Validate packed cell roots and child-first split nodes without unpacking Python objects."""
+    offset = grid["probes"] * 4
+    count, leftover = divmod(len(data) - offset, _BSP_NODE.itemsize)
+    if leftover or not 0 <= count <= _BSP_LIMIT:
+        raise ValueError("invalid probe BSP size")
+    roots = np.frombuffer(data, dtype="<u4", count=grid["probes"]).reshape(grid["size"][::-1])
+    nodes = np.frombuffer(data, dtype=_BSP_NODE, offset=offset)
+    if np.any(roots >= 256 + count):
+        raise ValueError("invalid probe BSP root reference")
+    if any(n > 1 and np.any(roots.take(-1, axis=k) != 255) for k, n in enumerate(roots.shape)):
+        raise ValueError("invalid probe BSP boundary padding")
+    nx, ny, nz = grid["size"]
+    columns = 4096 // nx
+    rows = (4 * nz + columns - 1) // columns
+    if 3 * count > (4096 - rows * ny) * columns * nx:
+        raise ValueError("probe visibility exceeds the 4096² atlas. Increase --spacing")
+    if not np.isfinite(nodes["plane"]).all():
+        raise ValueError("nonfinite probe BSP plane")
+    negative, positive = nodes["negative"], nodes["positive"]
+    parents = np.arange(256, 256 + count, dtype=np.uint32)
+    if np.any(negative >= parents) or np.any(positive >= parents):
+        raise ValueError("invalid probe BSP child reference")
+    # References below 256 are leaf masks. Each pass eliminates nodes whose
+    # longest remaining path is one split, including shared subtrees.
+    active = np.zeros(256 + count, dtype=bool)
+    active[256:] = True
+    for _ in range(_BSP_DEPTH):
+        active[256:] = active[negative] | active[positive]
+        if not active.any():
+            return roots, nodes
+    raise ValueError("probe BSP exceeds maximum depth")
+
+
 @dataclass
 class Lighting:
     scene_uuid: str
@@ -96,6 +137,9 @@ class Lighting:
     lights: dict = field(default_factory=dict)
     lightmap: Lightmap | None = None
     _scale: np.ndarray | None = field(default=None, repr=False)
+    bsp: bytes | None = field(default=None, repr=False)
+    _roots: np.ndarray | None = field(default=None, init=False, repr=False)
+    _nodes: np.ndarray | None = field(default=None, init=False, repr=False)
 
     @property
     def representation(self) -> str:
@@ -104,11 +148,18 @@ class Lighting:
     def summary(self) -> dict:
         result = {"settings": self.settings, "grid": self.grid, "representation": self.representation,
                   "lights": light_counts(self.lights)}
+        if self.bsp is not None:
+            result["probe_visibility"] = {"nodes": len(self._nodes), "bytes": len(self.bsp),
+                                          "masked_cells": int(np.count_nonzero(self._roots != 255))}
         if self.lightmap is not None:
             result["lightmap"] = self.lightmap.summary(self.objects, self.settings["lightmap_density"])
         return result
 
     def __post_init__(self):
+        if self.bsp is not None:
+            if self.sh is None or self.values.shape != tuple(self.grid["size"][::-1]):
+                raise ValueError("probe BSP requires a matching directional grid")
+            self._roots, self._nodes = _bsp_views(self.bsp, self.grid)
         if ((self.lightmap is not None) != ("lightmap_density" in self.settings)
                 or (self.lightmap is not None and self.sh is None)):
             raise ValueError("lightmaps require matching density and directional probes")
@@ -155,6 +206,8 @@ class Lighting:
         }
         if self.sh is not None:
             info.update(lights=self.lights, scale=self._scale.tolist())
+        if self.bsp is not None:
+            info["bsp_nodes"] = len(self._nodes)
         if self.lightmap is not None:
             info["lightmap"] = self.lightmap.header()
         header = json.dumps(info, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
@@ -166,16 +219,23 @@ class Lighting:
             parts.append(self.indirect.astype("<f2"))
         if self.sh is not None:
             parts.append(self._pack_sh())
+        if self.bsp is not None:
+            parts.append(self.bsp)
         if self.lightmap is not None:
             parts.extend((self.lightmap.layout.uv.astype("<f4", copy=False), self.lightmap.packed()))
         for data in parts:
             checksum.update(data)
         # One rename publishes both the geometry signatures and the matching samples.
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".lighting-", delete_on_close=False) as tmp:
-            tmp.write(_MAPPED if self.lightmap is not None else _DIRECTIONAL if self.sh is not None else _ISOTROPIC)
+            magic = _DIRECTIONAL if self.sh is not None else _ISOTROPIC
+            if self.lightmap is not None:
+                magic = _MAPPED
+            if self.bsp is not None:
+                magic = _BSP
+            tmp.write(magic)
             tmp.write(checksum.digest())
             tmp.write(header)
-            if self.lightmap is None:
+            if magic not in (_MAPPED, _BSP):
                 for data in parts:
                     tmp.write(data)
             else:
@@ -198,7 +258,7 @@ class Lighting:
             return None
         with stream:
             magic = stream.readline(len(_DIRECTIONAL) + 1)
-            if magic not in (_MAPPED, _MAPPED_RAW, _DIRECTIONAL, _ISOTROPIC, _SKY_ONLY):
+            if magic not in (_BSP, _MAPPED, _MAPPED_RAW, _DIRECTIONAL, _ISOTROPIC, _SKY_ONLY):
                 raise ValueError(f"{path}: unsupported lighting format")
             expected = stream.read(32)
             header = stream.readline(_HEADER_LIMIT + 1)
@@ -218,21 +278,31 @@ class Lighting:
                                     options.get("lightmap_density", 0))
             objects = info["objects"]
             bounds = _checked_bounds(objects)
-            mapped = magic in (_MAPPED_RAW, _MAPPED)
-            directional = mapped or magic == _DIRECTIONAL
+            mapped = magic in (_MAPPED_RAW, _MAPPED) or (magic == _BSP and "lightmap" in info)
+            directional = mapped or magic in (_DIRECTIONAL, _BSP)
             grid = probe_grid(bounds, settings["spacing"], directional=directional)
             count = grid["probes"]
             expected_size = count * (25 if directional else 7 if settings["bounces"] else 1)
             if not info["scene_uuid"] or options != settings or grid != info["grid"]:
                 raise ValueError("inconsistent scene, grid or sample count")
+            bsp = None
+            if magic == _BSP:
+                nodes = info["bsp_nodes"]
+                if type(nodes) is not int or not 0 <= nodes <= _BSP_LIMIT:
+                    raise ValueError("invalid probe BSP node count")
+                offset = expected_size
+                expected_size += count * 4 + nodes * _BSP_NODE.itemsize
+                if len(payload) < expected_size:
+                    raise ValueError("truncated probe BSP payload")
+                bsp = payload[offset:expected_size]
             lightmap = None
             if mapped:
                 lightmap = Lightmap.read(info["lightmap"], objects, payload, expected_size)
             elif len(payload) != expected_size:
                 raise ValueError("inconsistent lighting sample count")
             values = np.frombuffer(payload, dtype=np.uint8, count=count).reshape(grid["size"][::-1])
-            if lightmap is not None:
-                # The small visibility grid should not pin the whole on-disk atlas.
+            if lightmap is not None or bsp is not None:
+                # The small visibility grid should not pin the whole payload.
                 values = values.copy()
             if directional:
                 scale = np.asarray(info["scale"], dtype=np.float32)
@@ -240,7 +310,7 @@ class Lighting:
                     raise ValueError("invalid SH scale")
                 sh = np.frombuffer(payload, dtype="<f2", count=count * 12, offset=count).reshape(*values.shape, 4, 3)
                 return cls(info["scene_uuid"], settings, objects, grid, values, tuple(info["sky"]),
-                           sh=sh * scale, lights=info["lights"], lightmap=lightmap, _scale=scale)
+                           sh=sh * scale, lights=info["lights"], lightmap=lightmap, _scale=scale, bsp=bsp)
             sky, rgb = None, None
             if settings["bounces"]:
                 sky = tuple(info["sky"])
@@ -249,22 +319,54 @@ class Lighting:
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
             raise ValueError(f"{path}: invalid lighting data ({error})") from error
 
-    def _interpolate(self, p, last):
+    def _interpolate(self, p, last, lo=None, mask=255):
         """Trilinearly sample signed coefficients before applying the receiver normal."""
         coefficients = np.zeros((4, 3))
-        lo = p.astype(int)
+        if lo is None:
+            lo = p.astype(int)
         hi = np.minimum(lo + 1, last)
         delta = p - lo
+        if mask != 255:
+            # Keep a visible corner eligible even on a blocked grid vertex.
+            delta = np.clip(delta, 1e-4, 1 - 1e-4)
         value = 0.0
+        total = 0.0
         for bits in np.ndindex(2, 2, 2):
+            if not (mask & (1 << (bits[0] + 2 * bits[1] + 4 * bits[2]))):
+                continue
             x, y, z = np.where(bits, hi, lo)
             weight = np.prod(np.where(bits, delta, 1 - delta))
+            total += weight
             value += float(weight * self.values[z, y, x] / 255)
             if self.sh is not None:
                 coefficients += weight * self.sh[z, y, x]
             elif self.indirect is not None:
                 coefficients[0] += weight * self.indirect[z, y, x]
+        if mask != 255 and total > 0:
+            return value / total, coefficients / total
         return value, coefficients
+
+    def _surface(self, p, n, last):
+        biased = np.clip(p + 0.5 * n, 0, last)
+        if self._roots is None:
+            return self._interpolate(biased, last)
+        # Resolve plane ties on the receiver side. The half-step used in
+        # open space could jump right through a thin wall.
+        q = np.clip(p + 1e-5 * n, 0, last)
+        maximum = np.maximum(0, last - 1)
+        cell = np.minimum(q.astype(int), maximum)
+        ref = int(self._roots[tuple(cell[::-1])])
+        if ref == 255:
+            target = np.minimum(biased.astype(int), maximum)
+            if self._roots[tuple(target[::-1])] == 255:
+                return self._interpolate(biased, last)
+            return self._interpolate(q, last)
+        while ref >= 256:
+            node = self._nodes[ref - 256]
+            plane = node["plane"]
+            side = plane[:3] @ (q - cell) + plane[3]
+            ref = int(node["positive" if side >= 0 else "negative"])
+        return self._interpolate(q, last, cell, ref)
 
     def sample(self, position, normals=()) -> dict:
         point = np.asarray(position, dtype=float)
@@ -289,7 +391,7 @@ class Lighting:
             # Also report what sample_baked_lighting reads at a surface.
             surface_sky, surface_rgb = value, rgb
             if self.sh is not None and inside:
-                surface_sky, c = self._interpolate(np.clip(p + 0.5 * n, 0, last), last)
+                surface_sky, c = self._surface(p, n, last)
                 surface_rgb = np.maximum(0, c[0] + n @ c[1:])
             directions.append({"normal": n.tolist(), "diffuse_rgb": rgb.tolist(),
                                "surface_rgb": surface_rgb.tolist(), "surface_sky_visibility": surface_sky})

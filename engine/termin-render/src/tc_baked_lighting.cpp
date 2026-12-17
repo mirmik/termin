@@ -81,6 +81,8 @@ namespace {
                 if (!std::isfinite(samples[i]) || (i % stride < 3 && samples[i] < 0))
                     return false;
         }
+        if (!tc_baked_lighting_valid_bsp(&field))
+            return false;
         if (!field.lightmap)
             return !field.lightmap_width && !field.lightmap_height;
         if (!field.sh || !field.lightmap_width || field.lightmap_width > 4096 || !field.lightmap_height ||
@@ -132,8 +134,11 @@ namespace {
         out.field.values = duplicate(field.values, n);
         out.field.indirect = duplicate(field.indirect, 3 * n);
         out.field.sh = duplicate(field.sh, 12 * n);
+        out.field.bsp_roots = duplicate(field.bsp_roots, n);
+        out.field.bsp_nodes = duplicate(field.bsp_nodes, field.bsp_node_count);
         out.field.lightmap = duplicate(field.lightmap, size_t(field.lightmap_width) * field.lightmap_height * 4);
         if (!out.field.values || (field.indirect && !out.field.indirect) || (field.sh && !out.field.sh) ||
+            (field.bsp_roots && !out.field.bsp_roots) || (field.bsp_nodes && !out.field.bsp_nodes) ||
             (field.lightmap && !out.field.lightmap))
             return false;
         if (!count)

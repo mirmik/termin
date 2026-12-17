@@ -608,7 +608,7 @@ with open_authoring_project("Demo.terminproj") as project:
 
     # A revision-1 atlas can reuse its layout, but must not be a bake cache hit.
     saved = artifact.read_bytes()
-    magic = b"TERMIN-LIGHTING 5\n"
+    magic = b"TERMIN-LIGHTING 6\n"
     header, data = saved[len(magic) + 32:].split(b"\n", 1)
     info = json.loads(header)
     del info["lightmap"]["sampling"]
@@ -667,14 +667,20 @@ with open_authoring_project("Demo.terminproj") as project:
     assert left["sky_visibility"] < right["sky_visibility"]
     assert scene.read_bytes() == original
     saved = artifact.read_bytes()
-    magic = b"TERMIN-LIGHTING 5\n"
+    magic = b"TERMIN-LIGHTING 6\n"
     assert saved.startswith(magic)
     offset = saved.index(b"\n", len(magic) + 32) + 1
     raw = zlib.decompress(saved[offset:])
     assert len(raw) > len(saved) - offset
-    # Version 4 used the same checksum and header with uncompressed arrays.
-    artifact.write_bytes(b"TERMIN-LIGHTING 4\n" + saved[len(magic):offset] + raw)
-    assert _bake(scene, "--check", *args)["lightmap_probes"] == [left, right]
+    # Version 4 had no BSP and used uncompressed arrays. It can still
+    # supply a layout, but must be rebaked to enable visibility masking.
+    info = json.loads(saved[len(magic) + 32:offset])
+    count = info["grid"]["probes"]
+    legacy = raw[:25 * count] + raw[29 * count + 24 * info.pop("bsp_nodes"):]
+    content = json.dumps(info).encode() + b"\n" + legacy
+    artifact.write_bytes(b"TERMIN-LIGHTING 4\n" + hashlib.sha256(content).digest() + content)
+    stale = _bake(scene, "--check", *args, code=1)
+    assert stale["lightmap_layout_reused"] and "probe visibility" in stale["diagnostics"][0]["message"]
     for invalid in (saved[:-1], saved + b"trailing", saved[:offset] + b"bad", saved[:offset] + zlib.compress(raw[:-1])):
         artifact.write_bytes(invalid)
         assert not _bake(scene, "--check", code=2)["ok"]
@@ -732,7 +738,7 @@ with open_authoring_project("Demo.terminproj") as project:
     assert not _bake(scene, "--lightmap-density", "4", "--check", code=1)["lightmap_layout_reused"]
     probes_only = _bake(scene, "--lightmap-density", "0")
     assert probes_only["representation"] == "sh1" and "lightmap" not in probes_only
-    assert artifact.read_bytes().startswith(b"TERMIN-LIGHTING 3\n")
+    assert artifact.read_bytes().startswith(b"TERMIN-LIGHTING 6\n")
 
 
 def test_surface_inputs_track_pixels_and_sampler_changes_without_a_device(scene):

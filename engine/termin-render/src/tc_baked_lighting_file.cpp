@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -26,6 +27,9 @@ namespace {
     constexpr size_t header_limit = 16 * 1024 * 1024;
     constexpr uint32_t atlas_limit = 4096;
     constexpr uint32_t triangle_limit = 4194304;
+    constexpr uint32_t bsp_leaves = 256;
+    constexpr uint32_t bsp_node_limit = 4194304 - bsp_leaves;
+    static_assert(sizeof(float) == 4 && sizeof(tc_probe_bsp_node) == 24);
 
     void require(bool valid, const char* message) {
         if (!valid)
@@ -166,6 +170,16 @@ namespace {
             hash_.update({data, bytes});
         }
 
+        // All words in UVs and BSP records are little-endian uint32 or float32.
+        void read_words(void* output, size_t bytes) {
+            read(output, bytes);
+            if constexpr (std::endian::native == std::endian::big) {
+                auto* data = static_cast<uint8_t*>(output);
+                for (size_t i = 0; i < bytes; i += 4)
+                    std::reverse(data + i, data + i + 4);
+            }
+        }
+
         void finish(const uint8_t* expected, unsigned char* digest) {
             if (compressed_) {
                 uint8_t extra;
@@ -238,6 +252,19 @@ namespace {
         }
     }
 
+    void read_bsp(Payload& payload, const Json& root, tc_sky_visibility& field, size_t count) {
+        field.bsp_node_count = integer(member(root, "bsp_nodes"), 0, bsp_node_limit);
+        auto* roots = allocate<uint32_t>(count);
+        field.bsp_roots = roots;
+        payload.read_words(roots, count * sizeof(*roots));
+        if (field.bsp_node_count) {
+            auto* nodes = allocate<tc_probe_bsp_node>(field.bsp_node_count);
+            field.bsp_nodes = nodes;
+            payload.read_words(nodes, field.bsp_node_count * sizeof(*nodes));
+        }
+        require(tc_baked_lighting_valid_bsp(&field), "invalid probe BSP");
+    }
+
     struct Receiver {
         std::string_view uuid;
         uint32_t triangles;
@@ -296,12 +323,8 @@ namespace {
             const size_t components = dst.corner_count * 2;
             auto* values = allocate<float>(components);
             dst.uvs = values;
-            payload.read(values, components * sizeof(float));
+            payload.read_words(values, components * sizeof(float));
             for (size_t i = 0; i < components; ++i) {
-                if constexpr (std::endian::native == std::endian::big) {
-                    auto* bytes = reinterpret_cast<uint8_t*>(values + i);
-                    std::reverse(bytes, bytes + sizeof(float));
-                }
                 require(values[i] >= 0 && values[i] <= 1, "lightmap UV outside [0,1]");
             }
         }
@@ -315,7 +338,9 @@ namespace {
     constexpr size_t prefix_size = magic.size() + 2 + 32;
     constexpr size_t atlas_pixels = size_t(atlas_limit) * atlas_limit;
     constexpr size_t max_payload = atlas_pixels * (7 + 8) + triangle_limit * 24;
-    constexpr size_t max_file = prefix_size + header_limit + max_payload + max_payload / 100;
+    constexpr size_t max_bsp_payload =
+        max_payload + atlas_pixels / 4 * sizeof(uint32_t) + bsp_node_limit * sizeof(tc_probe_bsp_node);
+    constexpr size_t max_file = prefix_size + header_limit + max_bsp_payload + max_bsp_payload / 100;
 
     bool same_file(std::ifstream& input, size_t size, const unsigned char* previous) {
         tc::Sha256 hash;
@@ -338,7 +363,7 @@ namespace {
         require(input && std::equal(magic.begin(), magic.end(), prefix.begin()) && prefix[magic.size() + 1] == '\n',
                 "invalid lighting magic");
         const int version = prefix[magic.size()] - '0';
-        require(version >= 1 && version <= 5, "unsupported lighting version");
+        require(version >= 1 && version <= 6, "unsupported lighting version");
         std::string line;
         char c;
         do {
@@ -346,19 +371,20 @@ namespace {
             line.push_back(c);
         } while (c != '\n');
 
-        const size_t limit = version >= 4 ? max_payload : atlas_pixels * (version == 1 ? 1 : 7);
+        const bool compressed = version >= 5;
+        const bool bsp = version == 6;
+        const size_t limit = bsp ? max_bsp_payload : version >= 4 ? max_payload : atlas_pixels * (version == 1 ? 1 : 7);
         const size_t offset = prefix.size() + line.size();
-        require(length >= offset && length - offset <= limit + (version == 5 ? limit / 100 : 0),
+        require(length >= offset && length - offset <= limit + (compressed ? limit / 100 : 0),
                 "lighting payload exceeds format limits");
 
         const auto header = parse_header(line);
         const bool directional = version >= 3;
-        const bool mapped = version >= 4;
         // V2 stores both sky-only files and the old isotropic RGB representation.
         const bool rgb = version == 2 && integer(member(member(header, "settings"), "bounces"), 0, 4) != 0;
         auto& field = file.field;
         const size_t count = read_grid(header, field, directional);
-        Payload payload(input, prefix, line, length - offset, version == 5);
+        Payload payload(input, prefix, line, length - offset, compressed);
         auto* values = allocate<uint8_t>(count);
         field.values = values;
         payload.read(values, count);
@@ -368,11 +394,57 @@ namespace {
             (directional ? field.sh : field.indirect) = light;
             read_half(payload, header, directional ? Channels::directional : Channels::rgb, light, components);
         }
-        if (mapped)
+        if (bsp)
+            read_bsp(payload, header, field, count);
+        if (bsp ? header._get("lightmap") != nullptr : version >= 4)
             read_lightmap(payload, header, file);
         payload.finish(prefix.data() + magic.size() + 2, file.digest);
     }
 } // namespace
+
+bool tc_baked_lighting_valid_bsp(const tc_sky_visibility* field) {
+    const uint32_t count = field->bsp_node_count;
+    if (!field->bsp_roots)
+        return !count && !field->bsp_nodes;
+    if (!field->sh || count > bsp_node_limit || (count != 0) != (field->bsp_nodes != nullptr))
+        return false;
+    const uint32_t columns = atlas_limit / field->size_x;
+    const uint32_t rows = (4 * field->size_z + columns - 1) / columns;
+    if (3 * count > (atlas_limit - rows * field->size_y) * columns * field->size_x)
+        return false;
+    // Postorder makes validation linear even for shared subtrees. Leaves have depth zero.
+    if (count) {
+        std::unique_ptr<uint8_t[]> depths(new (std::nothrow) uint8_t[count + bsp_leaves]);
+        if (!depths)
+            return false;
+        std::fill_n(depths.get(), bsp_leaves, 0);
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& node = field->bsp_nodes[i];
+            for (float v : node.plane)
+                if (!std::isfinite(v))
+                    return false;
+            const uint32_t ref = bsp_leaves + i;
+            if (node.negative >= ref || node.positive >= ref)
+                return false;
+            depths[ref] = 1 + std::max(depths[node.negative], depths[node.positive]);
+            if (depths[ref] > 16)
+                return false;
+        }
+    }
+    const auto* root = field->bsp_roots;
+    for (uint32_t z = 0; z < field->size_z; ++z) {
+        for (uint32_t y = 0; y < field->size_y; ++y) {
+            for (uint32_t x = 0; x < field->size_x; ++x, ++root) {
+                const bool unused = (field->size_x > 1 && x + 1 == field->size_x) ||
+                                    (field->size_y > 1 && y + 1 == field->size_y) ||
+                                    (field->size_z > 1 && z + 1 == field->size_z);
+                if (*root >= bsp_leaves + count || (unused && *root != 255))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
 
 void tc_baked_lighting_file_free(tc_baked_lighting_file* file) {
     if (!file)
@@ -380,6 +452,8 @@ void tc_baked_lighting_file_free(tc_baked_lighting_file* file) {
     std::free(const_cast<uint8_t*>(file->field.values));
     std::free(const_cast<float*>(file->field.indirect));
     std::free(const_cast<float*>(file->field.sh));
+    std::free(const_cast<uint32_t*>(file->field.bsp_roots));
+    std::free(const_cast<tc_probe_bsp_node*>(file->field.bsp_nodes));
     std::free(const_cast<float*>(file->field.lightmap));
     for (size_t i = 0; i < file->binding_count; ++i) {
         std::free(const_cast<char*>(file->bindings[i].entity_uuid));

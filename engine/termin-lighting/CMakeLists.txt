@@ -58,6 +58,7 @@ endif()
         cpp/lightmap_layout.cpp
         cpp/lightmap_raster.cpp
         cpp/static_visibility.cpp
+        cpp/probe_bsp.cpp
     )
     target_link_libraries(_lighting_native PRIVATE
         termin_lighting::termin_lighting

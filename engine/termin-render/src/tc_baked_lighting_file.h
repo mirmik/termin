@@ -20,6 +20,9 @@ typedef struct tc_baked_lighting_file {
 bool tc_baked_lighting_file_read(const char* path, tc_baked_lighting_file* out, const unsigned char* previous_digest);
 void tc_baked_lighting_file_free(tc_baked_lighting_file* file);
 
+// Shared by the file reader and the in-memory constructor after checking grid dimensions.
+bool tc_baked_lighting_valid_bsp(const tc_sky_visibility* field);
+
 #ifdef __cplusplus
 }
 #endif

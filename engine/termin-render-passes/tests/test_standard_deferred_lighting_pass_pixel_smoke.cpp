@@ -5,6 +5,8 @@
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/tc_scene.hpp>
 
+#include "thin_wall_probes.hpp"
+
 #include <tgfx/resources/tc_shader_registry.h>
 #include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -490,7 +492,8 @@ namespace {
         grid[9] = 255;
         tc_sky_visibility field{grid.data(), 2, 3, 2, {0.375f, -1, 0}, 1.0f, 0, nullptr, nullptr};
         require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to replace the probe volume");
-        const float x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f - field.origin[0];
+        const float world_x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f;
+        const float x = world_x - field.origin[0];
         const float y = 11.5f / HEIGHT * 2;
         const float visibility = x * y * 0.65f;
         for (int frame = 0; frame < 2; ++frame) {
@@ -588,6 +591,21 @@ namespace {
         for (size_t c = 0; c < 3; ++c)
             require(near(restored[c], EMISSION[c] + albedo[c] * ambient_weight * visibility),
                     "Replacing an RGBA16F grid with R8 retained indirect light");
+        ThinWallProbes wall;
+        const float local_x = (world_x + 1.0f) * 0.5f;
+        const std::array diffuse{0.5f * local_x, 0.25f, 0.0f};
+        for (bool lit : {false, true}) {
+            const auto probes = wall.field(0.65f, lit ? 0.52f : 0.48f);
+            require(tc_scene_set_sky_visibility(scene.handle(), &probes), "Failed to attach thin-wall probes");
+            render_lighting(0.0f);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            print_pixel(lit ? "deferred lit side" : "deferred dark side", sampled);
+            for (size_t c = 0; c < 3; ++c) {
+                const float light = lit ? (AMBIENT_INTENSITY + diffuse[c]) * BASE_AO.a : 0.0f;
+                require(near(sampled[c], EMISSION[c] + albedo[c] * light),
+                        lit ? "BSP filtering dimmed the lit side" : "BSP filtering leaked through a thin wall");
+            }
+        }
         require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to detach the probe volume");
         render_lighting(0.0f);
         require(near(pixel_at(pixels, 26, 11)[0], ambient[0]), "Detached probes continued to shade the scene");

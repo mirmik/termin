@@ -136,6 +136,8 @@ def _prepare(report, scene, settings, previous, *, check, force):
             reasons.append("sky or ambient lighting changed")
         if settings != previous.settings:
             reasons.append("bake settings changed")
+        if previous.sh is not None and previous.bsp is None:
+            reasons.append("probe visibility needs baking")
         if density and previous.lightmap and previous.lightmap.needs_resampling:
             reasons.append("lightmap sampling changed")
     triangles = layout = None
@@ -215,9 +217,9 @@ def bake_lighting(
                 surfaces = rasterize(project_file.parent, geometry.batches, settings["quality"], force=force, report=report)
             geometry.batches.clear()
         if triangles is not None:
-            values, sh, lightmap = trace_lighting(geometry, report["grid"], settings, surfaces, triangles, layout)
+            values, sh, lightmap, bsp = trace_lighting(geometry, report["grid"], settings, surfaces, triangles, layout)
             result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky,
-                              sh=sh, lights=geometry.lights.manifest, lightmap=lightmap)
+                              sh=sh, lights=geometry.lights.manifest, lightmap=lightmap, bsp=bsp)
             report.update(result.summary())
             status = "baked"
         else:

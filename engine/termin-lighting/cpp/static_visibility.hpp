@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -62,6 +63,9 @@ namespace termin::bake {
             return trace(start, end - start, 1, nullptr, true);
         }
 
+        // Little-endian cell roots followed by postorder plane records.
+        std::vector<uint8_t> probe_bsp(Vec3i shape, Vec3 origin, float spacing, float bias) const;
+
         void hemisphere(const float* points,
                         const float* normals,
                         std::span<float> output,
@@ -92,6 +96,8 @@ namespace termin::bake {
                              float bias) const;
 
     private:
+        static std::array<std::vector<float>, 3> probe_axes(Vec3i shape, Vec3 origin, float spacing, float bias);
+
         struct Triangle {
             Vec3f a, b, c;
             uint32_t source;
