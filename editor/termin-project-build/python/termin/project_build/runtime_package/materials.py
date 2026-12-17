@@ -92,7 +92,13 @@ def prepare_project_material_resources(
             if not isinstance(shader_name, str) or not shader_name:
                 raise ValueError("material has no canonical shader name")
 
-            if resource_manager.get_shader_asset(shader_name) is None:
+            # Match MaterialAsset's UUID-first resolution. Names can be shared
+            # by multiple assets, even when the exact shader is already loaded.
+            shader_uuid = document.get("shader_uuid")
+            shader = resource_manager.get_asset_by_uuid(shader_uuid) if shader_uuid else None
+            if shader is not None and not isinstance(shader, ShaderAsset):
+                raise ValueError(f"asset '{shader_uuid}' is not a shader")
+            if shader is None and resource_manager.get_shader_asset(shader_name) is None:
                 shader_path = find_project_or_standard_shader(project_root, shader_name)
                 shader_asset = ShaderAsset.from_file(shader_path, name=shader_name)
                 resource_manager.register_shader_asset(

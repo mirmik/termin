@@ -277,7 +277,16 @@ namespace termin_modules {
                 error += " in " + path.string();
                 return std::nullopt;
             }
-            config->runtime_files = get_optional_string_list(build, "runtime_files", error);
+            if (build.contains("runtime_files") && build["runtime_files"].is_dict()) {
+                const auto platform = current_platform_key();
+                if (platform.empty() || !build["runtime_files"].contains(platform)) {
+                    error = "Missing build.runtime_files for current platform '" + platform + "' in " + path.string();
+                    return std::nullopt;
+                }
+                config->runtime_files = get_optional_string_list(build["runtime_files"], platform.c_str(), error);
+            } else {
+                config->runtime_files = get_optional_string_list(build, "runtime_files", error);
+            }
             if (!error.empty()) {
                 error += " in " + path.string();
                 return std::nullopt;
