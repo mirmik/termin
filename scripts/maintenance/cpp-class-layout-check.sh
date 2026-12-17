@@ -29,7 +29,7 @@ if [[ ! -f "$LLVM_CMAKE_DIR/LLVMConfig.cmake" ]]; then
     exit 2
 fi
 if [[ ! -f "$CLANG_CMAKE_DIR/ClangConfig.cmake" ]]; then
-    echo "ERROR: Clang 18 CMake package was not found under $CLANG_CMAKE_DIR" >&2
+    echo "ERROR: Clang 18 CMake package was not found under $CLANG_CMAKE_DIR (on Ubuntu install clang-18, libclang-18-dev and llvm-18-dev)" >&2
     exit 2
 fi
 

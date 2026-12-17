@@ -69,7 +69,8 @@ task check:cpp-layout -- --path core/termin-base
 Первая команда готовит [базу команд компиляции](linting.md).
 Вторая строит саму программу проверки и разбирает исходники C++
 из этой базы. На Linux нужны LLVM и Clang 18 с заголовками LibTooling,
-пакетами CMake и `llvm-config-18`. Имя последней программы можно
+пакетами CMake и `llvm-config-18`. На Ubuntu 24.04 установите
+`clang-18`, `libclang-18-dev` и `llvm-18-dev`. Имя программы `llvm-config-18` можно
 задать в `CPP_CLASS_LAYOUT_LLVM_CONFIG`. Для проверки установки есть
 `task check:cpp-layout -- --self-test`. Она запускает
 [примеры с известным ответом](https://github.com/mirmik/termin/blob/master/tools/cpp-class-layout/tests/run_fixture_tests.py)
