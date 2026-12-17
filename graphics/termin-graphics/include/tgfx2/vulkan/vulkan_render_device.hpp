@@ -50,6 +50,7 @@ namespace tgfx {
         void* mapped_ptr = nullptr;
         bool host_coherent = true;
         bool host_write_pending = false;
+        bool pending_destroy = false;
         vulkan_detail::NonCoherentDirtyRange host_dirty_range;
     };
 
@@ -62,10 +63,12 @@ namespace tgfx {
         VkImageLayout current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         bool external = false;
         ExternalTextureState required_before_release = ExternalTextureState::ColorAttachment;
+        bool pending_destroy = false;
     };
 
     struct VkSamplerResource {
         VkSampler sampler = VK_NULL_HANDLE;
+        bool pending_destroy = false;
     };
 
     struct VkShaderResource {
@@ -340,7 +343,9 @@ namespace tgfx {
         // samplers as an earlier draw in the same frame reuses the already-
         // allocated VkDescriptorSet instead of paying for another
         // vkAllocateDescriptorSets + vkUpdateDescriptorSets. Cleared when
-        // the corresponding pool is reset in `submit()`.
+        // the corresponding pool is reset in `submit()`. Resource handles
+        // remain reserved until fence retirement. Checking pending destruction
+        // before lookup keeps other draws' handles valid.
         std::array<std::unordered_map<uint64_t, ResourceSetHandle>, kFrameSlotCount> descriptor_cache_;
         std::array<std::unordered_map<uint64_t, std::vector<VkRingDescriptorCacheEntry>>, kFrameSlotCount>
             ring_descriptor_cache_;
@@ -803,7 +808,6 @@ namespace tgfx {
         }
 
     private:
-        void invalidate_descriptor_cache();
         void init_instance(const VulkanDeviceCreateInfo& info);
         void pick_physical_device();
         void create_logical_device();

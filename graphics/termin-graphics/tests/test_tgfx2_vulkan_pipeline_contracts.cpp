@@ -25,8 +25,6 @@ static void run() {
     BufferDesc buffer_desc;
     buffer_desc.size = bytes.size();
     buffer_desc.usage = BufferUsage::Uniform | BufferUsage::CopyDst;
-    const auto buffer = device.create_buffer(buffer_desc);
-    device.upload_buffer(buffer, bytes);
 
     ShaderDesc shader;
     shader.stage = ShaderStage::Vertex;
@@ -60,9 +58,18 @@ void main() { first=value; second=vec4(1)-value; }
     texture_desc.usage = TextureUsage::ColorAttachment | TextureUsage::CopySrc;
     const std::array<TextureHandle,2> targets{device.create_texture(texture_desc), device.create_texture(texture_desc)};
     const float initial[4] = {0.15f,0.25f,0.35f,0.45f};
-    const ColorMask masks[] = {{true,true,true,true}, {true,false,false,false}, {true,true,true,false},
-                               {false,false,false,true}, {false,false,false,false}, {false,true,true,false}};
-    for (const auto mask : masks) {
+    enum class Retire { None, Buffer, Texture, Sampler };
+    struct Case { ColorMask mask; Retire retire = Retire::None; };
+    const Case cases[] = {
+        {{true,true,true,true}, Retire::Buffer},
+        {{true,true,true,true}, Retire::Texture},
+        {{true,true,true,true}, Retire::Sampler},
+        {{true,false,false,false}}, {{true,true,true,false}}, {{false,false,false,true}},
+        {{false,false,false,false}}, {{false,true,true,false}},
+    };
+    for (const auto& [mask, retire] : cases) {
+        const auto buffer = device.create_buffer(buffer_desc);
+        device.upload_buffer(buffer, bytes);
         pipeline_desc.color_mask = mask;
         const auto pipeline = device.create_pipeline(pipeline_desc);
         require(bool(pipeline), "MRT pipeline creation failed");
@@ -82,6 +89,24 @@ void main() { first=value; second=vec4(1)-value; }
         };
         const auto first = create_set(0);
         const auto second = create_set(stride);
+        require(device.get_resource_set(first) && device.get_resource_set(second), "missing initial descriptors");
+        const auto check_unrelated = [&](auto resource) {
+            require(bool(resource), "unrelated resource creation failed");
+            device.destroy(resource);
+            require(device.get_resource_set(first) && device.get_resource_set(second),
+                    "unrelated destruction invalidated an issued descriptor");
+            require(first == create_set(0) && second == create_set(stride),
+                    "unrelated destruction evicted live UBO bindings");
+        };
+        switch (retire) {
+        case Retire::Buffer: check_unrelated(device.create_buffer(buffer_desc)); break;
+        case Retire::Texture:
+            check_unrelated(device.create_texture(texture_desc));
+            device.invalidate_render_target_cache();
+            break;
+        case Retire::Sampler: check_unrelated(device.create_sampler(SamplerDesc{})); break;
+        case Retire::None: break;
+        }
         const auto first_again = create_set(0);
         require(first && second && first == first_again && first != second, "UBO descriptor cache aliases base offsets");
         const auto remaining = create_set(2 * stride, 0);
@@ -128,12 +153,18 @@ void main() { first=value; second=vec4(1)-value; }
             }
             device.wait_idle();
         }
+        // The current slot differs after the submits. Prime this slot too,
+        // then attempt the same lookup before the destruction fence drains.
+        const auto retired = create_set(0);
+        require(bool(retired), "failed to prime descriptor before buffer destruction");
+        device.destroy(buffer);
+        require(!create_set(0), "reissued a descriptor referencing a destroyed UBO");
+        device.destroy(retired);
         device.destroy(first);
         device.destroy(second);
         device.destroy(remaining);
         device.destroy(pipeline);
     }
-    device.destroy(buffer);
     device.destroy(vertex);
     device.destroy(fragment);
     for (auto target : targets) device.destroy(target);

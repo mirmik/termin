@@ -1142,7 +1142,8 @@ namespace tgfx {
 
             if (b.value.kind == BoundResourceKind::SampledTexture && b.value.texture) {
                 const auto* texture = get_texture(b.value.texture);
-                if (!texture || !has_flag(texture->desc.usage, TextureUsage::Sampled) || !texture->view) {
+                if (!texture || texture->pending_destroy ||
+                    !has_flag(texture->desc.usage, TextureUsage::Sampled) || !texture->view) {
                     tc_log_error("VulkanRenderDevice: resource '%s' requires a valid sampled texture",
                                  bound_resource_debug_name(b));
                     bound_ok = false;
@@ -1150,17 +1151,28 @@ namespace tgfx {
                 }
             }
             if ((b.value.kind == BoundResourceKind::SampledTexture || b.value.kind == BoundResourceKind::Sampler) &&
-                b.value.sampler && !get_sampler(b.value.sampler)) {
-                tc_log_error("VulkanRenderDevice: resource '%s' references an invalid sampler",
-                             bound_resource_debug_name(b));
-                bound_ok = false;
-                return;
+                b.value.sampler) {
+                const auto* sampler = get_sampler(b.value.sampler);
+                if (!sampler || sampler->pending_destroy) {
+                    tc_log_error("VulkanRenderDevice: resource '%s' references an invalid sampler",
+                                 bound_resource_debug_name(b));
+                    bound_ok = false;
+                    return;
+                }
             }
 
             uint64_t range = b.value.range;
-            if (b.value.kind == BoundResourceKind::UniformBuffer) {
+            if (b.value.kind == BoundResourceKind::StorageBuffer) {
                 const auto* buffer = get_buffer(b.value.buffer);
-                if (!buffer || !has_flag(buffer->desc.usage, BufferUsage::Uniform) ||
+                if (!buffer || buffer->pending_destroy) {
+                    tc_log_error("VulkanRenderDevice: resource '%s' references an invalid storage buffer",
+                                 bound_resource_debug_name(b));
+                    bound_ok = false;
+                    return;
+                }
+            } else if (b.value.kind == BoundResourceKind::UniformBuffer) {
+                const auto* buffer = get_buffer(b.value.buffer);
+                if (!buffer || buffer->pending_destroy || !has_flag(buffer->desc.usage, BufferUsage::Uniform) ||
                     b.value.offset >= buffer->desc.size || b.value.offset % ubo_alignment_ != 0) {
                     tc_log_error("VulkanRenderDevice: resource '%s' has invalid UBO handle/base offset=%llu",
                                  bound_resource_debug_name(b), static_cast<unsigned long long>(b.value.offset));

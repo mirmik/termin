@@ -80,16 +80,6 @@ namespace tgfx {
             complete_pixel_readbacks(pending, result);
     }
 
-    void VulkanRenderDevice::invalidate_descriptor_cache() {
-        for (auto& cache : ring_descriptor_cache_) cache.clear();
-        for (auto& cache : descriptor_cache_) {
-            for (const auto& [_, handle] : cache) {
-                resource_sets_.remove(handle.id);
-            }
-            cache.clear();
-        }
-    }
-
     void VulkanRenderDevice::invalidate_render_target_cache() {
         for (auto& [_, fb] : framebuffer_cache_) {
             if (fb != VK_NULL_HANDLE) {
@@ -97,7 +87,6 @@ namespace tgfx {
             }
         }
         framebuffer_cache_.clear();
-        invalidate_descriptor_cache();
     }
 
     // --- Buffer ---
@@ -438,21 +427,23 @@ namespace tgfx {
             return;
         if (transient_vb_handle_.id != 0 && h.id == transient_vb_handle_.id)
             return;
-        invalidate_descriptor_cache();
-        pending_destroy_current_.buffers.push_back(h);
+        if (auto* buffer = get_buffer(h); buffer && !buffer->pending_destroy) {
+            pending_destroy_current_.buffers.push_back(h);
+            buffer->pending_destroy = true;
+        }
     }
 
     void VulkanRenderDevice::destroy(TextureHandle h) {
-        if (h.id != 0) {
-            invalidate_descriptor_cache();
+        if (auto* texture = get_texture(h); texture && !texture->pending_destroy) {
             pending_destroy_current_.textures.push_back(h);
+            texture->pending_destroy = true;
         }
     }
 
     void VulkanRenderDevice::destroy(SamplerHandle h) {
-        if (h.id != 0) {
-            invalidate_descriptor_cache();
+        if (auto* sampler = get_sampler(h); sampler && !sampler->pending_destroy) {
             pending_destroy_current_.samplers.push_back(h);
+            sampler->pending_destroy = true;
         }
     }
 
