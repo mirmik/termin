@@ -65,6 +65,34 @@ namespace termin {
         bool operator==(const LightDiagnostic&) const = default;
     };
 
+    // One segment per sole, or a zero-length segment at a prop's support.
+    // The mask for a one-metre world cell names candidate segments only.
+    struct alignas(16) ContactShadows {
+        static constexpr size_t capacity = 32;
+        struct Segment {
+            Vec3f start;
+            float radius;
+            Vec3f end;
+            float height;
+        };
+        std::array<Segment, capacity> segments{};
+        std::array<uint32_t, 64> masks{};
+    };
+    static_assert(sizeof(ContactShadows) == 1280);
+
+    class RENDER_API ContactShadowCollector {
+        const RenderViewState& view_;
+        std::array<ContactShadows::Segment, ContactShadows::capacity> segments_{};
+        std::array<double, ContactShadows::capacity> distances_{};
+        size_t count_ = 0;
+
+    public:
+        explicit ContactShadowCollector(const RenderViewState& view) : view_(view) {}
+        void add(Vec3 start, Vec3 end, double radius);
+        void finish(ContactShadows& output) const;
+        size_t size() const { return count_; }
+    };
+
     struct ViewLighting {
         std::vector<Light> lights;
         std::vector<LightDiagnostic> decisions;
@@ -74,6 +102,7 @@ namespace termin {
         ShadowAtlas atlas;
         bool atlas_changed = false;
         LightClusters clusters;
+        ContactShadows contacts;
     };
 
     struct ViewLightHistory {

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 
 namespace termin {
     namespace {
@@ -169,6 +170,73 @@ namespace termin {
             return std::find(last.begin(), last.end(), id) != last.end() ? 1.15 : 1.;
         }
     } // namespace
+
+    void ContactShadowCollector::add(Vec3 start, Vec3 end, double radius) {
+        const Vec3 center = (start + end) * 0.5;
+        const double half = (end - start).norm() * 0.5;
+        if (!(float(radius) > 0) || !std::isfinite(float(2 * radius)) ||
+            !std::isfinite(float(center.norm() + half))) return;
+        // A sole must not reach down to the next stair tread. A lifted
+        // contact spreads to at most 1.5 times its original radius.
+        const double height = std::min(0.15, radius * 1.2);
+        const double reach = half + 2.0 * radius;
+        double distance = std::numeric_limits<double>::infinity();
+        auto consider = [&](const RenderCamera& camera) {
+            const Frustum frustum(camera);
+            for (int i = 0; i < 6; ++i) {
+                const auto& p = frustum.sides[i];
+                if ((i % 2 ? -1 : 1) * (dot(p.n, center) + p.offset) < -reach * p.n.norm()) return;
+            }
+            distance = std::min(distance, (center - camera.position).norm());
+        };
+        if (view_.primary) consider(*view_.primary);
+        if (view_.stereo) {
+            consider(view_.stereo->left);
+            consider(view_.stereo->right);
+        }
+        if (!view_.primary && !view_.stereo) distance = 0;
+        if (!std::isfinite(distance)) return;
+        const ContactShadows::Segment segment{start.to_float(), float(radius), end.to_float(), float(height)};
+        // One skeleton can drive several renderers (boots, clothing, body).
+        for (size_t i = 0; i < count_; ++i) {
+            const auto& s = segments_[i];
+            if (s.start.x == segment.start.x && s.start.y == segment.start.y && s.start.z == segment.start.z &&
+                s.end.x == segment.end.x && s.end.y == segment.end.y && s.end.z == segment.end.z) {
+                if (segment.radius > s.radius) segments_[i] = segment;
+                return;
+            }
+        }
+        size_t slot = count_;
+        if (count_ == segments_.size()) {
+            slot = std::max_element(distances_.begin(), distances_.end()) - distances_.begin();
+            if (distance >= distances_[slot]) return;
+        } else {
+            ++count_;
+        }
+        segments_[slot] = segment;
+        distances_[slot] = distance;
+    }
+
+    void ContactShadowCollector::finish(ContactShadows& output) const {
+        output = {};
+        std::copy_n(segments_.begin(), count_, output.segments.begin());
+        for (size_t i = 0; i < count_; ++i) {
+            const auto& s = segments_[i];
+            const float reach = 1.5f * s.radius;
+            // Each axis repeats after eight cells. Exact world-space tests
+            // reject hash collisions, including objects on other floors.
+            auto cells = [reach](float a, float b) {
+                const double first = std::floor(double(std::min(a, b)) - reach);
+                const double last = std::floor(double(std::max(a, b)) + reach);
+                return std::pair{int(std::fmod(first, 8.0)), int(std::min(8.0, last - first + 1))};
+            };
+            const auto [x, w] = cells(s.start.x, s.end.x);
+            const auto [y, h] = cells(s.start.y, s.end.y);
+            for (int j = 0; j < h; ++j)
+                for (int k = 0; k < w; ++k)
+                    output.masks[((y + j) & 7) * 8 + ((x + k) & 7)] |= 1u << i;
+        }
+    }
 
     ViewLightHistory& ViewLightCache::get(uint64_t scene, uint64_t view, const std::string& name) {
         for (auto& e : entries_)

@@ -80,9 +80,11 @@ namespace termin {
         float environment_lighting_enabled;
         SkyVisibilityStd140 sky_visibility;
         LightClusters clusters;
+        ContactShadows contacts;
     };
 
-    static_assert(sizeof(LightingUBOData) == 14512);
+    static_assert(offsetof(LightingUBOData, contacts) == 14512);
+    static_assert(sizeof(LightingUBOData) == 15792);
     static_assert(offsetof(LightingUBOData, sky_visibility) == 5168);
     static_assert(offsetof(LightingUBOData, ambient_color) == 5120);
     static_assert(offsetof(LightingUBOData, ambient_intensity) == 5132);

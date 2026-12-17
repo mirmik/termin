@@ -1,4 +1,5 @@
 import termin_prelude;
+import termin_lighting;
 import termin_standard_pbr;
 import termin_sky_visibility;
 
@@ -24,5 +25,5 @@ public float4 shade_deferred_surface(float2 uv, float depth, float4 base_ao, flo
         float4 baked = sample_baked_lighting(world_pos, surface.normal);
         color += standard_pbr_scene_ambient(surface) * baked.r + standard_pbr_baked_diffuse(surface, baked.gba);
     }
-    return float4(color + metal_emit.yzw, 1.0);
+    return float4(color * contact_visibility(world_pos, surface.normal) + metal_emit.yzw, 1.0);
 }

@@ -57,6 +57,7 @@ namespace termin {
             context.camera = data->request->camera;
             context.user_context = data->request->user_context;
 
+            const auto before = data->output ? data->output->items.size() : 0;
             const bool ok = data->material_sink
                 ? tc_component_collect_materials(component, &context, data->material_sink)
                 : collect_drawable_render_items(component, context, *data->output);
@@ -64,6 +65,11 @@ namespace termin {
                 tc::Log::error("[%s] drawable '%s' collection failed", safe_pass_name(*data->request),
                                tc_component_type_name(component));
                 data->ok = false;
+            }
+            if (ok && data->request->contacts && data->output && data->output->items.size() != before &&
+                tc_component_get_drawable_vtable(component) == &Drawable::cxx_drawable_vtable()) {
+                auto* drawable = static_cast<Drawable*>(tc_component_get_drawable_userdata(component));
+                drawable->collect_contact_shadows(*data->request->contacts);
             }
             data->producer_count += 1;
             return true;
@@ -142,10 +148,12 @@ namespace termin {
     TcSceneRenderItemSource::TcSceneRenderItemSource(tc_scene_handle scene,
                                                      const void* scene_context,
                                                      int scene_filter_flags,
-                                                     StaticMeshBatchCache* batches)
+                                                     StaticMeshBatchCache* batches,
+                                                     ContactShadowCollector* contacts)
         : scene_(scene),
           scene_context_(scene_context),
           batches_(batches),
+          contacts_(contacts),
           scene_filter_flags_(scene_filter_flags) {}
 
     const char* TcSceneRenderItemSource::source_name() const noexcept {
@@ -165,6 +173,7 @@ namespace termin {
         scene_request.debug_pass_name = request.debug_name;
         scene_request.camera = request.view ? request.view->primary_view() : nullptr;
         scene_request.scene_context = scene_context_;
+        scene_request.contacts = contacts_;
         scene_request.scene_filter_flags = scene_filter_flags_;
 
         RenderSceneItemCollector collector;

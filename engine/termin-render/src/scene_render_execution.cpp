@@ -5,6 +5,7 @@
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
 #include <cstring>
+#include <cstdlib>
 #include <tgfx2/i_render_device.hpp>
 #include <termin/render/view_lighting.hpp>
 
@@ -114,7 +115,7 @@ namespace termin {
                                                           target.view_id, name) : transient;
             const ShadowAtlasConfig atlas{target.render_rect.width, target.render_rect.height,
                 clustered ? int(device->capabilities().max_texture_dimension_2d) : 0};
-            const auto& plan = plans.emplace_back(plan_view_lighting(lights, target.view, clustered, budget, history, atlas));
+            auto& plan = plans.emplace_back(plan_view_lighting(lights, target.view, clustered, budget, history, atlas));
             if (plan.atlas_changed || plan.decisions != history.last_report) {
                 tc::Log::debug("[ViewLighting] %s candidates=%zu selected=%zu outside=%zu light_limit=%zu "
                                "shadow_limit=%zu maps=%zu/%zu", name.c_str(), lights.size(), plan.lights.size(),
@@ -145,8 +146,10 @@ namespace termin {
             scene_services.back().view_lighting = &plan;
             scene_services.back().pipeline = &pipeline;
 
+            ContactShadowCollector contacts(target.view);
             TcSceneRenderItemSource item_source(scene, &scene_services.back().scene,
-                TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED, batches);
+                TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED, batches,
+                std::getenv("TERMIN_DISABLE_CONTACT_SHADOWS") ? nullptr : &contacts);
             RenderItemSourceRequest source_request{};
             source_request.view = &target.view;
             source_request.layer_mask = target.layer_mask;
@@ -157,6 +160,10 @@ namespace termin {
                                name.c_str());
                 return false;
             }
+
+            contacts.finish(plan.contacts);
+            if (std::getenv("TERMIN_TRACE_CONTACT_SHADOWS"))
+                tc::Log::debug("[ContactShadows] %s segments=%zu", name.c_str(), contacts.size());
 
             if (materials && !materials->validate(scene, snapshots[target_index].storage()))
                 return false;

@@ -42,6 +42,7 @@ namespace termin {
         constexpr const char* STANDARD_GBUFFER_CONSUMER = R"slang(
 #ifdef TERMIN_LIGHTMAPPED
 import termin_lightmap;
+import termin_lighting;
 #endif
 
 struct TerminStandardGBufferOutput {
@@ -67,7 +68,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
     // Lighting resolves the lightmapped diffuse contribution exactly once
     // through metal_emit. Zero AO suppresses only scene ambient and probes.
-    surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion);
+    // Apply contact only to the lightmap before packing it with true emission.
+    surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion)
+        * contact_visibility(input.world_pos, normalize(surface.normal_world));
     surface.occlusion = 0.0;
 #endif
     output.base_ao = float4(surface.base_color, saturate(surface.occlusion));
@@ -214,7 +217,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
         consumer.supports_vertex_color = true;
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v3";
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v4";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }
@@ -458,8 +461,13 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             task.debug_name = entity_name ? entity_name : "";
         }
 
-        if (lightmapped_variants && !lightmap_.prepare(ctx.ctx2->device(), sky, bake))
-            return;
+        if (lightmapped_variants) {
+            if (!lightmap_.prepare(ctx.ctx2->device(), sky, bake)) return;
+            contact_lighting_.create(ctx.ctx2->device());
+            contact_lighting_.data.contacts =
+                services->view_lighting ? services->view_lighting->contacts : ContactShadows{};
+            contact_lighting_.upload();
+        }
 
         std::array<FrameGraphColorAttachment, 3> colors{{
             {base_ao_res.c_str(), tgfx::LoadOp::Clear, tgfx::StoreOp::Store, {0, 0, 0, 0}},
@@ -484,6 +492,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         ctx.ctx2->set_polygon_mode(tgfx::PolygonMode::Fill);
 
         MaterialPipelineResourceView material_resources{};
+        if (lightmapped_variants) material_resources.lighting_ubo = contact_lighting_.buffer;
         material_resources.per_frame = &per_frame;
         material_resources.per_frame_size = static_cast<uint32_t>(sizeof(per_frame));
         material_resources.material_texture_sources = ctx.material_texture_sources;

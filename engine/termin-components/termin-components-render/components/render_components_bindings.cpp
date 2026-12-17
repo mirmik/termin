@@ -680,6 +680,8 @@ NB_MODULE(_components_render_native, m) {
             [](MeshRenderer& self, const TcMaterial& v) { self.set_material(v); },
             nb::rv_policy::reference_internal)
         .def_rw("cast_shadow", &MeshRenderer::cast_shadow)
+        .def_rw("contact_shadows", &MeshRenderer::contact_shadows)
+        .def_rw("contact_shadow_radius", &MeshRenderer::contact_shadow_radius)
         .def_rw("visible_in_camera", &MeshRenderer::visible_in_camera)
         .def_rw("bake_static", &MeshRenderer::bake_static)
         .def_rw("static_batching", &MeshRenderer::static_batching)

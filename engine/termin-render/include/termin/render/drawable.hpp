@@ -31,6 +31,8 @@ namespace tgfx {
 
 namespace termin {
 
+    class ContactShadowCollector;
+
     class RENDER_API Drawable {
     public:
         virtual ~Drawable() = default;
@@ -39,6 +41,8 @@ namespace termin {
 
         virtual bool collect_render_items(const tc_render_item_collect_context& context, tc_render_item_sink& sink);
         virtual bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink);
+
+        virtual void collect_contact_shadows(ContactShadowCollector&) const {}
 
         virtual Mat44f get_model_matrix(const Entity& entity) const;
 

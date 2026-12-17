@@ -1,4 +1,5 @@
 #include <termin/render/mesh_renderer.hpp>
+#include <termin/render/view_lighting.hpp>
 
 #include <core/tc_scene_render_state.h>
 #include <algorithm>
@@ -62,6 +63,8 @@ namespace termin {
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("material"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("visible_in_camera"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("cast_shadow"));
+            tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("contact_shadows"));
+            tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("contact_shadow_radius"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("bake_static"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("static_batching"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_section("Material Override"));
@@ -117,6 +120,12 @@ namespace termin {
             if (!inspect.find_field("MeshRenderer", "cast_shadow")) {
                 tc::stage_inspect_field(
                     inspect, &MeshRenderer::cast_shadow, "MeshRenderer", "cast_shadow", "Cast Shadow", "bool");
+            }
+            if (!inspect.find_field("MeshRenderer", "contact_shadows")) {
+                tc::stage_inspect_field(inspect, &MeshRenderer::contact_shadows,
+                    "MeshRenderer", "contact_shadows", "Contact Shadows", "bool");
+                tc::stage_inspect_field(inspect, &MeshRenderer::contact_shadow_radius,
+                    "MeshRenderer", "contact_shadow_radius", "Contact Radius (m)", "float");
             }
             if (!inspect.find_field("MeshRenderer", "visible_in_camera")) {
                 tc::stage_inspect_field(inspect, &MeshRenderer::visible_in_camera,
@@ -670,6 +679,12 @@ namespace termin {
         if (static_batching) {
             item.flags |= TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE;
         }
+    }
+
+    void MeshRenderer::collect_contact_shadows(ContactShadowCollector& contacts) const {
+        if (!cast_shadow || !contact_shadows || !(contact_shadow_radius > 0)) return;
+        const Vec3 origin = entity().transform().global_position();
+        contacts.add(origin, origin, contact_shadow_radius);
     }
 
     void MeshRenderer::prepare_mesh_render_items() {}

@@ -21,6 +21,8 @@ namespace termin {
         TcMaterial material;
         std::vector<TcMaterial> materials;
         bool cast_shadow = true;
+        bool contact_shadows = true;
+        float contact_shadow_radius = 0.0f; // Zero: derive from feet, no implicit contact for ordinary meshes.
         bool static_batching = false;
         bool visible_in_camera = true;
         bool bake_static = false;
@@ -97,6 +99,7 @@ namespace termin {
         void deserialize_data(const tc_value* data, tc_scene_handle scene = TC_SCENE_HANDLE_INVALID) override;
         Mat44f get_model_matrix(const Entity& entity) const override;
         bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink) override;
+        void collect_contact_shadows(ContactShadowCollector& contacts) const override;
         bool collect_render_items(const tc_render_item_collect_context& context, tc_render_item_sink& sink) override;
         tc_value get_override_data() const;
         void set_override_data(const tc_value* val);

@@ -61,6 +61,8 @@ void describe_blocks() {
     std::printf("field u_cluster_depth %zu %zu\n", offsetof(Lights, clusters.depth_scale),
                 offsetof(Lights, clusters.words) - offsetof(Lights, clusters.depth_scale));
     FIELD(Lights, clusters.words, "u_cluster_masks");
+    FIELD(Lights, contacts.segments, "u_contact_segments");
+    FIELD(Lights, contacts.masks, "u_contact_masks");
 }
 #undef FIELD
 

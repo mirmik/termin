@@ -30,6 +30,7 @@ namespace termin {
         const void* camera = nullptr;
         const void* scene_context = nullptr;
         void* user_context = nullptr;
+        ContactShadowCollector* contacts = nullptr;
         int scene_filter_flags = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED;
     };
 
@@ -95,6 +96,7 @@ namespace termin {
         tc_scene_handle scene_{};
         const void* scene_context_ = nullptr;
         StaticMeshBatchCache* batches_ = nullptr;
+        ContactShadowCollector* contacts_ = nullptr;
         int scene_filter_flags_ = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED;
 
     protected:
@@ -108,7 +110,8 @@ namespace termin {
                                          const void* scene_context = nullptr,
                                          int scene_filter_flags = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE |
                                                                  TC_SCENE_FILTER_ENTITY_ENABLED,
-                                         StaticMeshBatchCache* batches = nullptr);
+                                         StaticMeshBatchCache* batches = nullptr,
+                                         ContactShadowCollector* contacts = nullptr);
     };
 
     RENDER_API tc_component* render_scene_item_component(const tc_render_item& item);

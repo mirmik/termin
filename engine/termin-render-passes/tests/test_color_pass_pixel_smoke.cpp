@@ -627,6 +627,25 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         const bool lightmap_ok = tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1) &&
                                  source.publish(snapshot, {}) &&
                                  render_scene("forward lightmap and dynamic SH", false, 1.0f, 0.625f, green_sh);
+        // The red receiver uses a lightmap. Green samples the probes.
+        // Overlapping contacts must not multiply. Moving one foot to the
+        // next step restores the old pixel and leaves emission unchanged.
+        termin::ViewLighting contact_plan;
+        services.view_lighting = &contact_plan;
+        auto at_feet = [&](double left_height, double right_height, float red, float green) {
+            termin::ContactShadowCollector contacts(context.view);
+            const double x = 1.0 / kWidth;
+            contacts.add({-0.5 + x, -0.1, left_height}, {-0.5 + x, 0.1, left_height}, 0.18);
+            contacts.add({-0.5 + x, -0.05, left_height}, {-0.5 + x, 0.05, left_height}, 0.16);
+            contacts.add({0.5 + x, -0.1, right_height}, {0.5 + x, 0.1, right_height}, 0.18);
+            contacts.finish(contact_plan.contacts);
+            return render_scene("forward foot contact", false, 1.0f, red, green);
+        };
+        const bool contact_ok = at_feet(0.5, 0.68, 0.625f * 0.38f, green_sh) &&
+                                at_feet(0.575, 0.5, 0.625f * 0.69f, green_sh * 0.38f) &&
+                                at_feet(0.68, 0.4, 0.625f, green_sh) &&
+                                at_feet(0.5, 0.68, 0.625f * 0.38f, green_sh);
+        services.view_lighting = nullptr;
         bool packaged_lightmap = false;
         bool packaged_probes = false;
         pass.collect_scene_shader_usages(scene.handle(), [&](termin::TcShader shader) {
@@ -658,7 +677,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         scene.destroy();
         return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_dark && point_ok && clustered_ok &&
                wall_ok && ramp_ok && sky_ok && indirect_ok &&
-               directional_ok && lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
+               directional_ok && lightmap_ok && contact_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {

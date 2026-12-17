@@ -1,4 +1,8 @@
 #include <termin/render/execute_context.hpp>
+#include <termin/render/color_pass.hpp>
+#include <tc_profiler.h>
+#include <algorithm>
+#include <cstdlib>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 
@@ -40,8 +44,9 @@ extern "C" {
 
 namespace {
 
-    constexpr uint32_t WIDTH = 64;
-    constexpr uint32_t HEIGHT = 64;
+    const bool benchmark = std::getenv("TERMIN_BENCH_CONTACT_SHADOWS") != nullptr;
+    const uint32_t WIDTH = benchmark ? 1280 : 64;
+    const uint32_t HEIGHT = benchmark ? 720 : 64;
 
     constexpr const char* STANDARD_EVALUATOR = R"slang(
 struct FragmentInput {
@@ -266,7 +271,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         context.tex2_depth_writes.emplace("scene_depth", depth);
         context.render_rect = {0, 0, static_cast<int>(WIDTH), static_cast<int>(HEIGHT)};
         context.view.primary = termin::RenderCamera{};
-        const termin::SceneRenderServices scene_services(scene);
+        termin::SceneRenderServices scene_services(scene);
         termin::RenderExecutionCapabilities capabilities;
         capabilities.add(scene_services);
         context.capabilities = &capabilities;
@@ -364,6 +369,76 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                            lightmap_usages.front().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos;
         for (size_t c = 0; c < 3; ++c)
             lightmap_ok &= near(metal[c + 1], expected[c], 0.005f) && near(lit[c], expected[c], 0.005f);
+        // The true emissive term and lightmapped diffuse share metal_emit.
+        // Only the latter should be attenuated, exactly once.
+        termin::ViewLighting plan;
+        scene_services.view_lighting = &plan;
+        for (const double lift : {0.0, 0.075, 0.18, 0.0}) {
+            termin::ContactShadowCollector contacts(context.view);
+            const double x = 1.0 / WIDTH;
+            contacts.add({x, -0.1, lift}, {x, 0.1, lift}, 0.18);
+            contacts.finish(plan.contacts);
+            render_context.begin_frame();
+            pass.execute(context);
+            resolve.execute(context);
+            render_context.end_frame();
+            device->wait_idle();
+            lightmap_ok &= device->read_texture_rgba_float(hdr, hdr_pixels.data());
+            const float visibility = lift == 0 ? 0.38f : lift < 0.15 ? 0.69f : 1.f;
+            for (size_t c = 0; c < 3; ++c) {
+                const float emission = 0.02f * float(c + 1);
+                lightmap_ok &= near(lit[c], emission + (expected[c] - emission) * visibility, 0.005f);
+            }
+            std::printf("G-buffer contact lift %.3f, lighting %.3f %.3f %.3f\n", lift, lit[0], lit[1], lit[2]);
+        }
+        if (benchmark) {
+            termin::ColorPassConfig config;
+            config.environment_res.clear();
+            config.shadow_res.clear();
+            config.output_res = resolve.output_res;
+            termin::ColorPass forward(config);
+            tc_profiler_set_enabled(true);
+            for (const bool deferred : {false, true}) {
+                for (int feet : {0, 2, 16}) {
+                    termin::ContactShadowCollector contacts(context.view);
+                    for (int i = 0; i < feet; ++i) {
+                        const double x = (i % 4) * 0.2 - 0.3;
+                        const double y = (i / 4) * 0.2 - 0.4;
+                        contacts.add({x, y, 0}, {x, y + 0.12, 0}, 0.15);
+                    }
+                    contacts.finish(plan.contacts);
+                    for (int frame = 0; frame < 144; ++frame) {
+                        tc_profiler_begin_frame();
+                        render_context.begin_frame();
+                        if (deferred) {
+                            pass.execute(context);
+                            resolve.execute(context);
+                        } else {
+                            forward.execute(context);
+                        }
+                        render_context.end_frame();
+                        tc_profiler_end_frame();
+                    }
+                    device->wait_idle();
+                    std::vector<double> times;
+                    for (int i = 0; i < tc_profiler_history_count(); ++i) {
+                        const auto* frame = tc_profiler_history_at(i);
+                        if (frame && frame->has_gpu_duration) times.push_back(frame->gpu_duration_ms);
+                    }
+                    if (times.size() < 16 || (!deferred && forward.entity_names.empty())) {
+                        std::fprintf(stderr, "Missing contact benchmark draws or GPU timestamps\n");
+                        return 1;
+                    }
+                    std::sort(times.begin(), times.end());
+                    std::printf("Contact %s %ux%u, %d segments, %zu samples, median GPU %.5f ms\n",
+                                deferred ? "Deferred" : "Forward", WIDTH, HEIGHT, feet, times.size(),
+                                times[times.size() / 2]);
+                }
+            }
+            tc_profiler_set_enabled(false);
+            forward.destroy();
+        }
+        scene_services.view_lighting = nullptr;
         if (!lightmap_ok)
             std::fprintf(stderr, "Lightmap was not applied exactly once in the G-buffer and deferred resolve\n");
 

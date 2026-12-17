@@ -30,6 +30,32 @@ namespace {
         return std::ranges::any_of(p.lights, [id](const Light& l) { return l.stable_id == id; });
     }
 
+    void contacts() {
+        RenderViewState view;
+        ContactShadowCollector collector(view);
+        ContactShadows shadows;
+        collector.add({-0.01, 0, 0}, {-0.01, 0.15, 0}, 0.18);
+        collector.add({-0.01, 0, 0}, {-0.01, 0.15, 0}, 0.18);
+        collector.add({0.5, 0, 0}, {0.5, 0, 0}, 0);
+        collector.finish(shadows);
+        check(collector.size() == 1, "duplicate renderer or zero-radius support");
+        check(shadows.masks[7] == 1 && shadows.masks[0] == 1 && shadows.masks[63] == 1 &&
+              shadows.masks[1] == 0, "contact lost across negative world-cell boundary");
+        view.primary.emplace();
+        ContactShadowCollector crowded(view);
+        crowded.add({20, 0, 0}, {20, 0, 0}, 0.1);
+        check(crowded.size() == 0, "offscreen contact took a slot");
+        for (int i = 40; i >= 1; --i) {
+            const Vec3 point{0.02 * i, 0, 0.1};
+            crowded.add(point, point, 0.1);
+        }
+        crowded.finish(shadows);
+        check(crowded.size() == 32 && shadows.masks[0] == UINT32_MAX, "lost a contact mask bit");
+        for (auto& s : shadows.segments) check(s.start.x <= 0.641f, "nearby contact was evicted");
+        ContactShadowCollector(view).finish(shadows);
+        check(!shadows.masks[0] && shadows.segments[0].radius == 0, "stale contact after removal");
+    }
+
     void rooms() {
         RenderViewState view;
         auto& camera = view.primary.emplace();
@@ -261,6 +287,7 @@ namespace {
 } // namespace
 
 int main() {
+    contacts();
     rooms();
     budgets();
     doorway();

@@ -129,7 +129,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
     float3 direct = standard_pbr_direct_lighting(surface, input.world_pos);
     FragmentOutput output;
-    output.color = float4(ambient + indirect + direct + material_surface.emission, saturate(material_surface.opacity));
+    float contact = contact_visibility(input.world_pos, surface.normal);
+    output.color = float4((ambient + indirect + direct) * contact + material_surface.emission,
+                          saturate(material_surface.opacity));
     return output;
 }
 )slang";
@@ -228,7 +230,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
             consumer.supports_vertex_color = true;
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v9";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v10";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,

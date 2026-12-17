@@ -71,6 +71,7 @@ namespace termin {
         data.sky_visibility = sky_visibility;
         if (plan && plan->clusters.enabled) data.clusters = plan->clusters;
         else data.clusters.enabled = 0;
+        data.contacts = plan ? plan->contacts : ContactShadows{};
     }
 
     void LightingUBO::upload() {

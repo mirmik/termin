@@ -24,12 +24,45 @@ public struct LightingBlock {
     float4 u_cluster_clip[4];
     float4 u_cluster_depth;
     uint4 u_cluster_masks[576];
+    float4 u_contact_segments[64];
+    uint4 u_contact_masks[16];
 };
 
 [[TerminScope("pass")]]
 public ConstantBuffer<LightingBlock> lighting;
 
 public int get_light_count() { return int(lighting.u_camera_light_count.w); }
+
+// Each pair contains the sole endpoints, base radius and vertical reach.
+// The mask is conservative and periodic. Only the exact receiver position
+// determines occlusion, so neither the camera nor screen edges move it.
+public float contact_visibility(float3 position, float3 normal) {
+    if (lighting.u_contact_segments[0].w <= 0.0 || normal.z <= 0.35) return 1.0;
+    int2 cell = int2(floor(position.xy)) & 7;
+    uint mask = lighting.u_contact_masks[cell.y * 2 + (cell.x >> 2)][cell.x & 3];
+    float occlusion = 0.0;
+#if TERMIN_SHADER_TARGET_VULKAN
+    while (mask != 0u) {
+        int i = int(firstbitlow(mask));
+        mask &= mask - 1u;
+#else
+    for (int i = 0; mask != 0u && i < 32; ++i, mask >>= 1u) {
+        if ((mask & 1u) == 0u) continue;
+#endif
+        float4 a = lighting.u_contact_segments[2 * i];
+        float4 b = lighting.u_contact_segments[2 * i + 1];
+        float2 axis = b.xy - a.xy;
+        float t = saturate(dot(position.xy - a.xy, axis) / max(dot(axis, axis), 1e-8));
+        float3 delta = lerp(a.xyz, b.xyz, t) - position;
+        float lift = saturate(delta.z / b.w);
+        float radius = a.w * (1.0 + 0.5 * lift);
+        float weight = saturate(1.0 - dot(delta.xy, delta.xy) / (radius * radius));
+        float vertical = smoothstep(-0.035, -0.005, delta.z) * (1.0 - smoothstep(0.0, 1.0, lift));
+        // Union by maximum. Overlapping contacts never multiply shadows.
+        occlusion = max(occlusion, weight * weight * vertical);
+    }
+    return 1.0 - 0.62 * smoothstep(0.35, 0.85, normal.z) * occlusion;
+}
 
 // World space is common to opaque, blended and reconstructed MSAA samples.
 // The CPU and shader both use Vulkan-native clip space before viewport flips.

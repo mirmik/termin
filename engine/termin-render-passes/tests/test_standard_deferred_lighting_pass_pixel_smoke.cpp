@@ -365,6 +365,46 @@ namespace {
         }
         check_shader_contract(*device);
 
+        // At pixel (22,7), the reconstructed floor is z=0.65. Verify
+        // both sides of a tread, the lift curve and the return step.
+        render_lighting(0);
+        const auto unoccluded = pixel_at(pixels, 22, 7);
+        termin::ViewLighting contact_plan;
+        scene_services.view_lighting = &contact_plan;
+        for (const double lift : {0.0, 0.075, 0.18, -0.12, 0.0}) {
+            termin::ContactShadowCollector contacts(context.view);
+            const double x = 0.4 + (2.0 * 22.5 / WIDTH - 1.0) * 0.5;
+            contacts.add({x, -0.45, 0.65 + lift}, {x, -0.3, 0.65 + lift}, 0.18);
+            contacts.finish(contact_plan.contacts);
+            render_lighting(0);
+            const auto pixel = pixel_at(pixels, 22, 7);
+            const float visibility = lift == 0 ? 0.38f : lift == 0.075 ? 0.69f : 1.f;
+            print_pixel("deferred foot contact", pixel);
+            for (int c = 0; c < 3; ++c)
+                require(near(pixel[c], EMISSION[c] + visibility * (unoccluded[c] - EMISSION[c])),
+                        "Deferred contact did not match the support height or darkened emission");
+        }
+        // Two adjacent depth planes form an 18 cm step. Place the contact
+        // inside the upper tread but within a radius of the lower one.
+        render_context.begin_frame();
+        draw_depth_rect(render_context, scene_depth, depth_fragment, 0.09f / 1.43f, {0, 0, WIDTH / 2, HEIGHT});
+        render_context.end_frame();
+        scene_services.view_lighting = nullptr;
+        render_lighting(0);
+        const auto low = pixel_at(pixels, 15, 12);
+        const auto high = pixel_at(pixels, 16, 12);
+        termin::ContactShadowCollector step(context.view);
+        step.add({0.418, -0.1, 0.83}, {0.418, 0.1, 0.83}, 0.18);
+        step.finish(contact_plan.contacts);
+        scene_services.view_lighting = &contact_plan;
+        render_lighting(0);
+        require(pixel_at(pixels, 15, 12) == low && pixel_at(pixels, 16, 12)[0] < high[0] - 0.05f,
+                "Contact crossed the edge onto a lower tread or missed its support");
+        scene_services.view_lighting = nullptr;
+        render_context.begin_frame();
+        draw_depth_rect(render_context, scene_depth, depth_fragment, 1.0f, {4, 4, WIDTH - 8, HEIGHT - 8});
+        render_context.end_frame();
+
         // Only -Z sees the blocker. Other faces project the receiver beyond
         // the far plane, so choosing face zero unconditionally fails this test.
         const auto sun_map = shadows[0];
