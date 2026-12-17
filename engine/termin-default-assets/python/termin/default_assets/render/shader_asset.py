@@ -21,59 +21,6 @@ def make_phase_uuid(shader_uuid: str, phase_mark: str) -> str:
     return TcShaderProgram.make_phase_uuid(shader_uuid, phase_mark)
 
 
-def _feature_flags(features: list[str]) -> int:
-    result = 0
-    for feature in features:
-        if feature == "lighting_ubo":
-            result |= 1
-    return result
-
-
-def _property_descriptor(prop) -> dict:
-    default = prop.default
-    if prop.property_type in ("SrgbColor", "LinearColor") and default is not None:
-        from termin.geombase import LinearColor, SrgbColor
-
-        if len(default) != 4:
-            raise ValueError(
-                f"Shader property '{prop.name}' ({prop.property_type}) requires exactly 4 default components"
-            )
-        color_type = SrgbColor if prop.property_type == "SrgbColor" else LinearColor
-        default = color_type(*default)
-    return {
-        "name": prop.name,
-        "property_type": prop.property_type,
-        "expected_encoding": prop.expected_encoding,
-        "label": prop.label or "",
-        "default": default,
-        "range_min": prop.range_min,
-        "range_max": prop.range_max,
-    }
-
-
-def _phase_descriptor(phase) -> dict:
-    from termin.materials._materials_native import _parsed_phase_options
-
-    def option(mark, priority, state):
-        return {
-            "phase_mark": mark,
-            "priority": priority,
-            "state": {
-                "polygon_mode": state.polygon_mode,
-                "cull": bool(state.cull),
-                "depth_test": bool(state.depth_test),
-                "depth_write": bool(state.depth_write),
-                "blend": bool(state.blend),
-                "blend_src": state.blend_src,
-                "blend_dst": state.blend_dst,
-                "depth_func": state.depth_func,
-            },
-        }
-
-    primary, *alternatives = _parsed_phase_options(phase)
-    return {**option(*primary), "alternatives": [option(*item) for item in alternatives]}
-
-
 def update_material_shader(
     material, program, shader_name: str, shader_uuid: str, *, expected_version: int | None = None,
 ) -> None:
@@ -221,19 +168,14 @@ class ShaderAsset(CatalogRenderAsset["TcShaderProgram"]):
             program = self._declare_program()
             if expected_version is None:
                 expected_version = program.version
-            draft = program._begin_payload(
-                name=candidate.program or self._name,
-                source_path=str(self._source_path) if self._source_path else candidate.source_path,
-                language=candidate.language,
-                features=_feature_flags(candidate.features),
-                properties=[_property_descriptor(prop) for prop in candidate.material_properties],
-                phases=[_phase_descriptor(phase) for phase in candidate.phases],
-                expected_version=expected_version,
-            )
             with self._publication_lock:
                 if self._data is not program:
                     raise RuntimeError(f"Shader '{self.uuid}' changed during import")
-                configure_shader_from_parsed(draft, candidate)
+                configure_shader_from_parsed(
+                    program, expected_version, candidate,
+                    name=candidate.program or self._name,
+                    source_path=str(self._source_path) if self._source_path else candidate.source_path,
+                )
                 self._loaded = True
         except Exception:
             log.error(f"[ShaderAsset] Failed to publish shader '{self._name}'", exc_info=True)
