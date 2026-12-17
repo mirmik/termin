@@ -1,7 +1,7 @@
 import termin_prelude;
 import termin_lighting;
 
-public static const int MAX_SHADOW_MAPS = 16;
+public static const int MAX_SHADOW_MAPS = 128;
 
 public struct ShadowBlock {
     public int u_shadow_map_count;
@@ -9,20 +9,35 @@ public struct ShadowBlock {
     // RowMajor/MatrixStride decorations, which older mobile Vulkan drivers
     // can miscompile for arrays of matrices.
     public float4 u_light_space_matrix[MAX_SHADOW_MAPS * 4];
-    public int u_shadow_light_index[MAX_SHADOW_MAPS];
-    public int u_shadow_cascade_index[MAX_SHADOW_MAPS];
-    public float u_shadow_split_near[MAX_SHADOW_MAPS];
-    public float u_shadow_split_far[MAX_SHADOW_MAPS];
+    // light ID within the view, cascade/face, near and far depth.
+    public float4 u_shadow_info[MAX_SHADOW_MAPS];
     // Row 1 of the camera view matrix. Termin uses +Y as view-space depth.
     public float4 u_camera_view_depth;
-    // xy = 1 / shadow-map dimensions, z = light receiver bias in scene units.
+    // xy = 1 / interior size, z = light receiver bias, w = texture binding.
     // float4 keeps array stride explicit and
     // identical across std140, HLSL constant buffers and older Vulkan drivers.
     public float4 u_shadow_texel_size[MAX_SHADOW_MAPS];
+    // Normalized scale and origin. A zero scale denotes a standalone texture.
+    public float4 u_shadow_uv_rect[MAX_SHADOW_MAPS];
+    public int4 u_shadow_first[16];
 };
 
 [[TerminScope("pass")]]
 public ConstantBuffer<ShadowBlock> shadow_block;
+
+public int shadow_light(int sm) { return int(shadow_block.u_shadow_info[sm].x); }
+public int shadow_cascade(int sm) { return int(shadow_block.u_shadow_info[sm].y); }
+public int first_shadow_map(int light) {
+    return shadow_block.u_shadow_first[light >> 2][light & 3] - 1;
+}
+
+public float2 shadow_texture_uv(int sm, float2 uv) {
+    float4 rect = shadow_block.u_shadow_uv_rect[sm];
+    if (rect.x <= 0.0) return uv;
+    // Clamp each PCF/Poisson tap to texel centres before hardware filtering.
+    float2 half_texel = shadow_block.u_shadow_texel_size[sm].xy * 0.5;
+    return rect.zw + rect.xy * clamp(uv, half_texel, 1.0 - half_texel);
+}
 
 public static const int SHADOW_METHOD_HARD = 0;
 public static const int SHADOW_METHOD_PCF = 1;
@@ -50,14 +65,14 @@ public static const float2 POISSON_DISK[POISSON_SAMPLE_COUNT] = {
 
 public float shadow_bias_depth(int sm, int light_index, float w) {
     float depth_range = max(
-        shadow_block.u_shadow_split_far[sm] - shadow_block.u_shadow_split_near[sm],
+        shadow_block.u_shadow_info[sm].w - shadow_block.u_shadow_info[sm].z,
         0.0001);
     float light_bias = shadow_block.u_shadow_texel_size[sm].z;
     float bias = max(get_shadow_bias(), 0.0) + max(light_bias, 0.0);
     if (get_light_type(light_index) == LIGHT_TYPE_DIRECTIONAL) return bias / depth_range;
     // Convert a world-space offset to the difference of two perspective depths.
-    float near_plane = shadow_block.u_shadow_split_near[sm];
-    float far_plane = shadow_block.u_shadow_split_far[sm];
+    float near_plane = shadow_block.u_shadow_info[sm].z;
+    float far_plane = shadow_block.u_shadow_info[sm].w;
     float biased_w = max(near_plane, w - bias);
     return near_plane * far_plane * (w - biased_w) / (depth_range * w * biased_w);
 }

@@ -387,6 +387,24 @@ namespace {
             require(near(blocked[1], EMISSION[1]) && blocked[0] > EMISSION[0] + 0.1f &&
                         pixel_at(pixels, 22, 7)[1] > EMISSION[1] + 0.025f,
                     "Deferred local shadow did not isolate the owning light and projected region");
+            if (backend == tgfx::BackendType::Vulkan) {
+                shadows.clear();
+                for (int i = 0; i < 16; ++i)
+                    shadows.add_entry({shadow_depth, 4, 4, light_matrix, 0, i, 0.05f, 10.f, i * 4, 60, 64, 64});
+                for (int face = 0; face < faces; ++face)
+                    shadows.add_entry({shadow_depth, 8, 8, face == faces - 1 ? light_matrix : empty_face,
+                                       1, face, 0.05f, 10.f, 38, 0, 64, 64});
+                for (auto method : {TC_SHADOW_METHOD_PCF, TC_SHADOW_METHOD_POISSON}) {
+                    tc_scene_set_shadow_settings(scene.handle(), method, 5.f, 0.f);
+                    shadows[15 + faces].atlas_x = 38;
+                    render_lighting(0.0f);
+                    require(near(pixel_at(pixels, 22, 7)[1], EMISSION[1]), "Deferred filter leaked from lit tile");
+                    shadows[15 + faces].atlas_x = 46;
+                    render_lighting(0.0f);
+                    require(pixel_at(pixels, 13, 7)[1] > EMISSION[1] + 0.025f, "Deferred mixed adjacent atlas tiles");
+                }
+                tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.f, 0.f);
+            }
             shadows.clear();
             render_lighting(0.0f);
             require(near(pixel_at(pixels, 22, 7)[1], EMISSION[1]), "Missing map leaked direct light");

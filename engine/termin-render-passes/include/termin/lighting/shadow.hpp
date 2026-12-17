@@ -21,6 +21,8 @@ namespace termin {
         int cascade_index = 0;
         float cascade_split_near = 0.0f;
         float cascade_split_far = 0.0f;
+        // Interior rectangle in a shared depth texture. Zero extent means standalone.
+        int atlas_x = 0, atlas_y = 0, atlas_width = 0, atlas_height = 0;
     };
 
     class TERMIN_RENDER_PASSES_API ShadowMapArrayResource : public FrameGraphResource {

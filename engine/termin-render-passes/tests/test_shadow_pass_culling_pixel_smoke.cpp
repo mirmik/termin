@@ -4,6 +4,9 @@
 #include <termin/render/render_item_culling.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/shadow_pass.hpp>
+#include <termin/render/view_lighting.hpp>
+#include <tc_profiler.h>
+#include <cstdlib>
 #include <termin/tc_scene.hpp>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -292,14 +295,16 @@ namespace {
         add_quad(scene, "RightWall", mesh, material, {2.5, 3, 0}, 1);
         auto moving = add_quad(scene, "MovingCaster", mesh, material, {4, 2, 0}, 0.2);
         const auto blocked = [&](const ShadowMapResult& map, const Vec3f& receiver) {
-            std::vector<float> depth(resolution * resolution);
+            const int extent = map.atlas_width ? map.atlas_width : map.width;
+            const int resolution = map.width;
+            std::vector<float> depth(extent * (map.atlas_height ? map.atlas_height : map.height));
             require(render_context.device().read_texture_depth_float(map.depth_tex2, depth.data()),
                     "Failed to read door test depth");
             const auto clip = map.light_space_matrix.transform_point(receiver);
             const int x = int((clip.x * 0.5f + 0.5f) * resolution);
             const int y = int((clip.y * 0.5f + 0.5f) * resolution);
             require(x >= 0 && x < resolution && y >= 0 && y < resolution, "Door test outside shadow map");
-            return depth[y * resolution + x] < clip.z - 1e-4f;
+            return depth[(map.atlas_y + y) * extent + map.atlas_x + x] < clip.z - 1e-4f;
         };
         for (auto* lamp : {&spot, &point}) {
             request.lights = std::span<const Light>(lamp, 1);
@@ -315,6 +320,121 @@ namespace {
                             "Point shadow has a gap between +X and +Y");
                 }
             }
+        }
+        // The three cubes and the spot share one texture. The directional
+        // cascades keep their own bindings. Draw multiple layouts back to back.
+        std::array room{light, spot, point, point, point};
+        for (size_t i = 0; i < room.size(); ++i) room[i].stable_id = i + 1;
+        ViewLightHistory history;
+        for (double offset : {0.0, 4.0, -4.0}) {
+            moving.transform().set_local_position({offset, 2, 0});
+            require(source.publish(snapshot, {}), "Failed to update atlas casters");
+            auto plan = plan_view_lighting(room, {}, true, 16, history, {1920, 1080, 4096});
+            request.atlas = &plan.atlas;
+            request.lights = plan.lights;
+            maps = render_local();
+            require(maps.size() == 22 && plan.textures == 4 && plan.atlas.tiles.size() == 19,
+                    "Atlas truncated logical projections at sampler limit");
+            const auto texture = maps[3].depth_tex2.id;
+            for (size_t i = 0; i < maps.size(); ++i) {
+                const auto& m = maps[i];
+                if (i < 3) {
+                    require(!m.atlas_width && m.depth_tex2.id != texture && m.light_index == 0,
+                            "Directional cascade aliased the atlas");
+                    continue;
+                }
+                require(m.depth_tex2.id == texture && m.atlas_width == plan.atlas.width && m.atlas_height == plan.atlas.height, "Atlas binding mismatch");
+                if (i == 3 || m.cascade_index == 2) {
+                    require(blocked(m, {2, 6, 0}) && blocked(m, {-2, 6, 0}), "Atlas leaked through wall");
+                    require(blocked(m, {0, 6, 0}) == (offset == 0), "Atlas retained stale caster");
+                    if (i != 3)
+                        require(blocked(m, {6, 6, 0}) && blocked(maps[i - 2], {6, 6, 0}), "Atlas point seam");
+                }
+            }
+            std::reverse(room.begin(), room.end());
+            for (auto& l : room)
+                if (l.type != LightType::Directional) l.shadows.map_resolution = offset == 0 ? 256 : 128;
+        }
+
+        // Compare all six faces pixel for pixel at the same usable resolution.
+        point.stable_id = 42;
+        point.shadows.map_resolution = 256;
+        auto cube = plan_view_lighting(std::span(&point, 1), {}, true, 16, history, {1920, 1080, 4096});
+        request.lights = cube.lights;
+        request.atlas = &cube.atlas;
+        const auto tiled = render_local();
+        require(tiled.size() == 6, "Missing atlas comparison cube");
+        const auto& layout = cube.atlas;
+        std::vector<float> atlas_depth(layout.width * layout.height);
+        require(device->read_texture_depth_float(tiled[0].depth_tex2, atlas_depth.data()), "Atlas depth readback");
+        point.shadows.map_resolution = tiled[0].width;
+        request.atlas = nullptr;
+        request.lights = std::span(&point, 1);
+        const auto separate = render_local();
+        require(separate.size() == 6, "Missing reference cube");
+        size_t differences = 0;
+        for (size_t face = 0; face < tiled.size(); ++face) {
+            const auto& tile = tiled[face];
+            std::vector<float> reference(tile.width * tile.height);
+            require(device->read_texture_depth_float(separate[face].depth_tex2, reference.data()), "Cube readback");
+            for (int y = 0; y < tile.height; ++y)
+                for (int x = 0; x < tile.width; ++x) {
+                    const auto value = atlas_depth[(tile.atlas_y + y) * layout.width + tile.atlas_x + x];
+                    if (std::abs(reference[y * tile.width + x] - value) > 1e-5f) ++differences;
+                }
+        }
+        std::printf("Atlas vs standalone depth at %d px, %zu differences above 1e-5\n", tiled[0].width, differences);
+        require(differences == 0, "Point shadow depth changed when packed into atlas");
+        // Submit without waiting for retirement between layouts.
+        for (int i = 0; i < 10; ++i) {
+            request.lights = i % 2 ? std::span<const Light>(cube.lights) : std::span<const Light>(&point, 1);
+            request.atlas = i % 2 ? &cube.atlas : nullptr;
+            render_context.begin_frame();
+            maps = pass.execute_shadow_pass_tgfx2(context, request);
+            render_context.end_frame();
+            require(maps.size() == 6, "Lost cube during in-flight layout change");
+        }
+        device->wait_idle();
+
+        // Opt-in comparison of depth rendering alone on a timestamp-capable GPU.
+        if (std::getenv("TERMIN_BENCH_SHADOW_ATLAS")) {
+            tc_profiler_set_enabled(true);
+            for (int count : {4, 16, 24}) {
+                std::vector<Light> lamps(count, spot);
+                for (int i = 0; i < count; ++i) {
+                    lamps[i].stable_id = i + 1;
+                    lamps[i].shadows.map_resolution = 512;
+                    lamps[i].position.x = 0.1 * (i % 5);
+                }
+                for (int edge : {0, 4096}) {
+                    if (edge == 0 && count > 16) continue;
+                    auto plan = plan_view_lighting(lamps, {}, true, 16, history, {1920, 1080, edge});
+                    request.atlas = &plan.atlas;
+                    request.lights = plan.lights;
+                    // The profiler keeps the most recent 120 frames, including outstanding timestamps.
+                    for (int i = 0; i < 144; ++i) {
+                        tc_profiler_begin_frame();
+                        render_context.begin_frame();
+                        maps = pass.execute_shadow_pass_tgfx2(context, request);
+                        render_context.end_frame();
+                        tc_profiler_end_frame();
+                        require(int(maps.size()) == count, "Benchmark failed to render all maps");
+                    }
+                    device->wait_idle();
+                    std::vector<double> timings;
+                    for (int i = 0; i < tc_profiler_history_count(); ++i) {
+                        const auto* frame = tc_profiler_history_at(i);
+                        if (frame && frame->has_gpu_duration) timings.push_back(frame->gpu_duration_ms);
+                    }
+                    require(timings.size() >= 16, "No GPU timestamp samples");
+                    std::sort(timings.begin(), timings.end());
+                    const int pixels = edge ? plan.atlas.width * plan.atlas.height : count * 512 * 512;
+                    std::printf("Shadow depth %d Spot, %zu textures, %d px, %.2f MiB, %zu samples, median %.4f ms\n",
+                                count, plan.textures, maps[0].width, pixels / 262144., timings.size(),
+                                timings[timings.size() / 2]);
+                }
+            }
+            tc_profiler_set_enabled(false);
         }
         pass.destroy();
         scene.destroy();

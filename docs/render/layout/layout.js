@@ -71,7 +71,7 @@
 
   const fieldAt = byte => fields.findIndex(f => byte >= f.offset && byte < f.offset + f.size);
   const colorAt = i => i < 0 ? "" : "var(--c" + (i % 5) + ")";
-  const dataType = byte => byte < 16 || (byte >= 1040 && byte < 1552) ? "int" : "float";
+  const dataType = byte => byte < 16 || fields[fieldAt(byte)]?.name === "u_shadow_first" ? "int" : "float";
   function showByte(byte, editing = false) {
     const line = byte - byte % 16;
     const pos = fieldAt(byte);

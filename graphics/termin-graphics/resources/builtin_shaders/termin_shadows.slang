@@ -18,9 +18,10 @@ public float compute_shadow_auto(int light_index, float3 world_pos) {
 public Sampler2DShadow shadow_maps[TERMIN_MAX_SHADOW_SAMPLERS];
 
 public float sample_shadow_map(int sm, float2 uv, float depth) {
+    uv = shadow_texture_uv(sm, uv);
     // Shadow maps have one mip level. An explicit LOD keeps comparison
     // sampling valid inside runtime light and filter loops on D3D11.
-    switch (sm) {
+    switch (int(shadow_block.u_shadow_texel_size[sm].w)) {
         case 0: return shadow_maps[0].SampleCmpLevelZero(uv, depth);
         case 1: return shadow_maps[1].SampleCmpLevelZero(uv, depth);
         case 2: return shadow_maps[2].SampleCmpLevelZero(uv, depth);
@@ -46,20 +47,22 @@ public float sample_shadow_map(int sm, float2 uv, float depth) {
 #include "termin_shadow_filter.slang"
 
 public int find_shadow_map_for_cascade(int light_index, int cascade_index) {
-    for (int sm = 0; sm < shadow_block.u_shadow_map_count; ++sm) {
-        if (shadow_block.u_shadow_light_index[sm] == light_index &&
-            shadow_block.u_shadow_cascade_index[sm] == cascade_index) {
-            return sm;
-        }
+    int first = first_shadow_map(light_index);
+    if (first < 0) return -1;
+    for (int sm = first; sm < shadow_block.u_shadow_map_count; ++sm) {
+        if (shadow_light(sm) != light_index) break;
+        if (shadow_cascade(sm) == cascade_index) return sm;
     }
     return -1;
 }
 
 public int find_shadow_map_for_depth(int light_index, float view_depth) {
-    for (int sm = 0; sm < shadow_block.u_shadow_map_count; ++sm) {
-        if (shadow_block.u_shadow_light_index[sm] != light_index) continue;
-        float split_near = shadow_block.u_shadow_split_near[sm];
-        float split_far = shadow_block.u_shadow_split_far[sm];
+    int first = first_shadow_map(light_index);
+    if (first < 0) return -1;
+    for (int sm = first; sm < shadow_block.u_shadow_map_count; ++sm) {
+        if (shadow_light(sm) != light_index) break;
+        float split_near = shadow_block.u_shadow_info[sm].z;
+        float split_far = shadow_block.u_shadow_info[sm].w;
         if (view_depth >= split_near && view_depth <= split_far) {
             return sm;
         }
@@ -87,9 +90,9 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
     if (primary_candidate >= 0.0) primary = primary_candidate;
 
     if (!get_light_cascade_blend(light_index)) return primary;
-    int cascade_index = shadow_block.u_shadow_cascade_index[cascade_sm];
-    float split_far = shadow_block.u_shadow_split_far[cascade_sm];
-    float split_near = shadow_block.u_shadow_split_near[cascade_sm];
+    int cascade_index = shadow_cascade(cascade_sm);
+    float split_far = shadow_block.u_shadow_info[cascade_sm].w;
+    float split_near = shadow_block.u_shadow_info[cascade_sm].z;
     float blend_distance = min(
         max(get_light_blend_distance(light_index), 0.0),
         max(split_far - split_near, 0.0));
@@ -115,7 +118,7 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
 float compute_point_shadow(int light_index, float3 world_pos) {
     int first = find_shadow_map_for_cascade(light_index, 0);
     if (first < 0 || first + 5 >= shadow_block.u_shadow_map_count) return 1.0;
-    if (shadow_block.u_shadow_light_index[first + 5] != light_index) return 1.0;
+    if (shadow_light(first + 5) != light_index) return 1.0;
     float3 offset = world_pos - get_light_position(light_index);
     float3 dist = abs(offset);
     float major = max(dist.x, max(dist.y, dist.z));

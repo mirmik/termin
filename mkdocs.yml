@@ -129,7 +129,7 @@ nav:
       - Указатель шейдеров и точек входа: render/stages.md
       - Компиляция для устройства: render/artifacts.md
       - Как данные попадают в шейдер: gpu-pipeline-layout.md
-      - Что лежит по смещению 2064: render/layout.md
+      - Что лежит по смещению 10256: render/layout.md
       - Свет в сцене и в точке: render/lighting.md
       - Запекание освещения: render/bake-lighting.md
       - Карты статических поверхностей: render/lightmaps.md

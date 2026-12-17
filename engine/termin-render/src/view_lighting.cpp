@@ -1,4 +1,5 @@
 #include <termin/render/view_lighting.hpp>
+#include "shadow_atlas_planner.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -192,9 +193,11 @@ namespace termin {
                                     const RenderViewState& view,
                                     bool clustered,
                                     size_t map_budget,
-                                    ViewLightHistory& history) {
+                                    ViewLightHistory& history, ShadowAtlasConfig atlas_config) {
         ViewLighting plan;
-        plan.map_budget = std::min(map_budget, view_shadow_limit);
+        plan.texture_budget = std::min(map_budget, view_shadow_limit);
+        ShadowAtlasPlanner atlas(atlas_config, view, history.atlas, plan.atlas);
+        plan.map_budget = atlas.enabled() ? shadow_projection_limit : plan.texture_budget;
         const size_t limit = clustered ? clustered_light_count : limited_light_count;
         std::array<std::optional<Frustum>, 3> frusta;
         if (view.primary)
@@ -271,12 +274,23 @@ namespace termin {
                 });
             for (const auto& c : std::span(ranked).subspan(first, count)) {
                 const int available = int(plan.map_budget - plan.maps);
-                if (!c.sun && c.cost > available) {
-                    plan.decisions.push_back({c.id, LightDecision::ShadowLimit});
+                const int bindings = int(plan.texture_budget - plan.textures);
+                const bool local_tile = atlas.enabled() && !c.sun && c.cost;
+                const int needed = local_tile ? int(plan.atlas.tiles.empty()) : c.cost;
+                auto refusal = LightDecision::Selected;
+                if (!c.sun && c.cost > available)
+                    refusal = LightDecision::ShadowLimit;
+                else if (!c.sun && needed > bindings)
+                    refusal = LightDecision::BindingLimit;
+                else if (local_tile && !atlas.place(candidates[c.source], c.id, c.cost))
+                    refusal = LightDecision::AtlasFull;
+                if (refusal != LightDecision::Selected) {
+                    plan.decisions.push_back({c.id, refusal});
                     ++plan.shadow_limit;
                     continue;
                 }
-                const int maps = std::min(available, c.cost);
+                const int maps = std::min({available, c.cost, local_tile ? c.cost : bindings});
+                plan.textures += local_tile ? needed : maps;
                 plan.maps += maps;
                 ++selected;
                 plan.decisions.push_back({c.id, LightDecision::Selected, int(c.source), maps});
@@ -302,6 +316,10 @@ namespace termin {
                 light.shadows.cascade_count = std::max(1, d.maps);
             }
         }
+        for (const auto& tile : history.atlas.tiles)
+            if (!tile.face && !plan.atlas.find(tile.id)) ++plan.evictions;
+        plan.atlas_changed = history.atlas.tiles != plan.atlas.tiles;
+        history.atlas = plan.atlas;
         // Stereo shares the list, but a single eye's masks would lose lights
         // at the other eye's boundaries. Use the complete list in that case.
         if (clustered && view.primary && !view.stereo && plan.lights.size() > limited_light_count)

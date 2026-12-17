@@ -14,6 +14,31 @@ namespace termin {
     inline constexpr size_t clustered_light_count = 64;
     inline constexpr size_t view_shadow_limit = 16;
 
+    inline constexpr size_t shadow_projection_limit = 128;
+    inline constexpr int shadow_atlas_max_size = 4096;
+
+    struct ShadowAtlasConfig {
+        int width = 0, height = 0; // Viewport in pixels
+        int max_size = 0; // Zero selects separate maps.
+    };
+
+    struct ShadowTile {
+        uint64_t id;
+        int face, x, y, size, resolution;
+        bool operator==(const ShadowTile&) const = default;
+    };
+
+    struct ShadowAtlas {
+        int width = 0, height = 0;
+        int occupied = 0;
+        std::vector<ShadowTile> tiles;
+        const ShadowTile* find(uint64_t id, int face = 0) const {
+            for (const auto& t : tiles)
+                if (t.id == id && t.face == face) return &t;
+            return nullptr;
+        }
+    };
+
     // Shared std140 layout with termin_lighting.slang. Each uint4 contains two
     // adjacent cells, low word first. No descriptors or per-cell heap lists.
     struct alignas(16) LightClusters {
@@ -27,7 +52,9 @@ namespace termin {
         Selected,
         Outside,
         LightLimit,
-        ShadowLimit
+        ShadowLimit,
+        AtlasFull,
+        BindingLimit
     };
 
     struct LightDiagnostic {
@@ -43,12 +70,16 @@ namespace termin {
         std::vector<LightDiagnostic> decisions;
         size_t outside = 0, light_limit = 0, shadow_limit = 0;
         size_t map_budget = 0, maps = 0;
+        size_t texture_budget = 0, textures = 0, evictions = 0;
+        ShadowAtlas atlas;
+        bool atlas_changed = false;
         LightClusters clusters;
     };
 
     struct ViewLightHistory {
         std::vector<uint64_t> direct, shadow;
         std::vector<LightDiagnostic> last_report;
+        ShadowAtlas atlas;
     };
 
     class RENDER_API ViewLightCache {
@@ -70,6 +101,7 @@ namespace termin {
                                                const RenderViewState& view,
                                                bool clustered,
                                                size_t map_budget,
-                                               ViewLightHistory& history);
+                                               ViewLightHistory& history,
+                                               ShadowAtlasConfig atlas = {});
 
 } // namespace termin

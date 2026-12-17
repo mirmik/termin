@@ -103,6 +103,57 @@ namespace {
         check(has(plan_view_lighting(lights, view, true, 16, history), 5), "stronger shadow never selected");
     }
 
+    void atlas() {
+        RenderViewState view;
+        auto& camera = view.primary.emplace();
+        camera.projection = Mat44::perspective(M_PI / 2, 1, 0.1, 100);
+        std::vector<Light> lights;
+        auto& sun = lights.emplace_back();
+        sun.stable_id = 1;
+        sun.shadows.enabled = true;
+        sun.shadows.cascade_count = 3;
+        for (int i = 0; i < 23; ++i) {
+            auto& l = lights.emplace_back(lamp(i + 2, {0, 10, 0}, 3));
+            l.shadows.enabled = true;
+            l.shadows.map_resolution = 1024;
+        }
+        ViewLightHistory history;
+        ShadowAtlasConfig config{540, 540, 4096};
+        auto plan = plan_view_lighting(lights, view, true, 16, history, config);
+        check(plan.maps == 123 && plan.textures == 4 && plan.shadow_limit == 3, "projection and texture limits");
+        check(plan.atlas.tiles.size() == 120 && plan.atlas.find(2)->size == 256, "projected resolution");
+        for (const auto& a : plan.atlas.tiles) {
+            check(a.x >= 4 && a.y >= 4 && a.x + a.resolution + 4 <= plan.atlas.width &&
+                  a.y + a.resolution + 4 <= plan.atlas.height, "tile guard");
+            for (const auto& b : plan.atlas.tiles)
+                if (&a != &b)
+                    check(a.x + a.size <= b.x || b.x + b.size <= a.x ||
+                          a.y + a.size <= b.y || b.y + b.size <= a.y, "overlapping tiles");
+        }
+        std::reverse(lights.begin(), lights.end());
+        config.height = config.width = 400;
+        auto steady = plan_view_lighting(lights, view, true, 16, history, config);
+        check(steady.atlas.tiles == plan.atlas.tiles && !steady.atlas_changed, "unstable atlas at resolution boundary");
+        config.height = config.width = 250;
+        auto small = plan_view_lighting(lights, view, true, 16, history, config);
+        check(small.atlas.find(2)->size == 128 && small.atlas.width == 4096 && small.atlas.height == 512, "downscale atlas");
+        config.max_size = 512;
+        auto full = plan_view_lighting(lights, view, true, 16, history, config);
+        check(full.atlas.tiles.size() == 12 && full.evictions == 18 && full.shadow_limit == 21, "atomic eviction");
+        check(full.atlas.occupied == 12 * 128 * 128, "failed cube reserved space");
+        auto reuse = plan_view_lighting({}, view, true, 16, history, config);
+        check(reuse.atlas.width == 0 && reuse.evictions == 2, "atlas release");
+        std::array pair{lights.back(), lights.front()};
+        auto blocked = plan_view_lighting(pair, view, true, 3, history, config);
+        check(blocked.maps == 3 && blocked.shadow_limit == 1 && blocked.textures == 3, "sun binding priority");
+        auto restored = plan_view_lighting(pair, view, true, 4, history, config);
+        check(restored.maps == 9 && restored.textures == 4 && restored.atlas.tiles.size() == 6, "atlas reuse");
+        pair[1].type = LightType::Spot;
+        pair[1].shadows.map_resolution = 64;
+        check(plan_view_lighting(pair, view, true, 4, history, config).atlas.tiles.at(0).resolution == 64,
+              "author resolution cap");
+    }
+
     void doorway() {
         // Both point lights reach the doorway. Only one cube fits alongside
         // the sun. Reversing enumeration every frame must not change its owner.
@@ -213,6 +264,7 @@ int main() {
     rooms();
     budgets();
     doorway();
+    atlas();
     clusters(true, 21);
     clusters(false, 40);
     clusters(true, 80);

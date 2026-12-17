@@ -150,12 +150,12 @@ namespace termin {
             }
             shadow_maps = resource->entries;
         }
-        const auto shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
-        const auto shadow_block = pack_shadow_block(shadow_maps, services->lights, view.to_float(), shadow_budget);
-        std::array<tgfx::TextureHandle, MAX_SHADOW_MAPS> shadow_textures;
-        const auto shadow_count = static_cast<size_t>(shadow_block.map_count);
+        const auto shadow_budget = std::min<size_t>(MAX_SHADOW_TEXTURES, device.capabilities().max_shadow_maps);
+        auto bindings = pack_shadow_block(shadow_maps, services->lights, view.to_float(), shadow_budget);
+        const auto& shadow_block = bindings.block;
+        auto& shadow_textures = bindings.textures;
+        const auto shadow_count = bindings.count;
         for (size_t i = 0; i < shadow_count; ++i) {
-            shadow_textures[i] = shadow_maps[i].depth_tex2;
             if (!shadow_textures[i]) {
                 tc::Log::error("[StandardDeferredLightingPass] shadow map %zu has no depth texture", i);
                 return;

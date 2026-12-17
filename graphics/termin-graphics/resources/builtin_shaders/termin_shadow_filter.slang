@@ -40,7 +40,7 @@ public float sample_shadow_filtered(int sm, float2 uv, float depth) {
 
 public float compute_shadow_candidate(int sm, int light_index, float3 world_pos) {
     if (shadow_block.u_shadow_map_count <= sm ||
-        shadow_block.u_shadow_light_index[sm] != light_index) {
+        shadow_light(sm) != light_index) {
         return -1.0;
     }
 

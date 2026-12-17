@@ -112,14 +112,28 @@ namespace termin {
             ViewLightHistory transient;
             auto& history = light_cache ? light_cache->get((uint64_t(scene.index) << 32) | scene.generation,
                                                           target.view_id, name) : transient;
-            const auto& plan = plans.emplace_back(plan_view_lighting(lights, target.view, clustered, budget, history));
-            if (plan.decisions != history.last_report) {
+            const ShadowAtlasConfig atlas{target.render_rect.width, target.render_rect.height,
+                clustered ? int(device->capabilities().max_texture_dimension_2d) : 0};
+            const auto& plan = plans.emplace_back(plan_view_lighting(lights, target.view, clustered, budget, history, atlas));
+            if (plan.atlas_changed || plan.decisions != history.last_report) {
                 tc::Log::debug("[ViewLighting] %s candidates=%zu selected=%zu outside=%zu light_limit=%zu "
                                "shadow_limit=%zu maps=%zu/%zu", name.c_str(), lights.size(), plan.lights.size(),
                                plan.outside, plan.light_limit, plan.shadow_limit, plan.maps, plan.map_budget);
+                if (plan.atlas_changed || plan.atlas.width) {
+                    const auto& layout = plan.atlas;
+                    tc::Log::debug("[ShadowAtlas] %s size=%dx%d occupied=%d/%d bindings=%zu/%zu evictions=%zu",
+                                   name.c_str(), layout.width, layout.height, layout.occupied, layout.width * layout.height,
+                                   plan.textures, plan.texture_budget, plan.evictions);
+                    for (const auto& tile : plan.atlas.tiles)
+                        tc::Log::debug("[ShadowAtlas] %s id=%016llx face=%d x=%d y=%d resolution=%d",
+                                       name.c_str(), static_cast<unsigned long long>(tile.id), tile.face,
+                                       tile.x, tile.y, tile.resolution);
+                }
                 for (const auto& d : plan.decisions) {
                     if (d.decision == LightDecision::Outside) continue;
                     const char* reason = d.decision == LightDecision::LightLimit ? "light_limit" :
+                                         d.decision == LightDecision::BindingLimit ? "binding_limit" :
+                                         d.decision == LightDecision::AtlasFull ? "atlas_full" :
                                          d.decision == LightDecision::ShadowLimit ? "shadow_limit" : "selected";
                     tc::Log::debug("[ViewLighting] %s id=%016llx %s index=%d maps=%d", name.c_str(),
                                    static_cast<unsigned long long>(d.id), reason, d.index, d.maps);

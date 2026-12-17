@@ -228,7 +228,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
             consumer.supports_vertex_color = true;
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v8";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v9";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -794,8 +794,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 *ctx.view.stereo, static_cast<float>(data.rect.width), static_cast<float>(data.rect.height));
         }
 
-        const size_t active_shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
-        const ShadowBlockStd140 sb = pack_shadow_block(data.shadow_maps, data.lights, data.view, active_shadow_budget);
+        const size_t active_shadow_budget = std::min<size_t>(MAX_SHADOW_TEXTURES, device.capabilities().max_shadow_maps);
+        const auto bindings = pack_shadow_block(data.shadow_maps, data.lights, data.view, active_shadow_budget);
+        const auto& sb = bindings.block;
 
         auto begin_output_pass = [&](bool clear_depth_now) -> bool {
             if (!multiview_mode_) {
@@ -987,14 +988,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             lighting_ubo_tgfx2 = lighting_ubo_.buffer;
         }
 
-        // Shadow maps are now native tgfx2 depth textures owned by
-        // ShadowPass; no per-frame wrap needed.
-        std::vector<tgfx::TextureHandle> shadow_tex2s;
-        shadow_tex2s.reserve(data.shadow_maps.size());
-        for (const auto& smap : data.shadow_maps) {
-            shadow_tex2s.push_back(smap.depth_tex2);
-        }
-
         entity_names.clear();
         entity_names.reserve(cached_draw_calls_.size());
         const std::string* requested_debug_symbol = ctx.requested_internal_symbol();
@@ -1033,9 +1026,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         material_resources.shadow_block = &sb;
         material_resources.shadow_block_size = static_cast<uint32_t>(sizeof(sb));
         material_resources.lighting_ubo = lighting_ubo_tgfx2;
-        material_resources.shadow_maps = shadow_tex2s.data();
-        material_resources.shadow_map_count =
-            static_cast<uint32_t>(std::min(shadow_tex2s.size(), active_shadow_budget));
+        material_resources.shadow_maps = bindings.textures.data();
+        material_resources.shadow_map_count = static_cast<uint32_t>(bindings.count);
         material_resources.material_texture_sources = ctx.material_texture_sources;
 
         std::vector<RenderItemNamedTextureBinding> extra_texture_bindings;

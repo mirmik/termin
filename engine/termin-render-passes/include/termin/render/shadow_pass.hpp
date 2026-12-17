@@ -51,6 +51,7 @@ namespace termin {
         int cascade_index = 0;
         float cascade_split_near = 0.0f;
         float cascade_split_far = 0.0f;
+        int atlas_x = 0, atlas_y = 0, atlas_width = 0, atlas_height = 0;
 
         ShadowMapResult() = default;
 
@@ -78,6 +79,7 @@ namespace termin {
      * Camera matrices stay double precision through frustum fitting. Conversion
      * to Mat44f happens only for the resulting GPU view/projection payloads.
      */
+    struct ShadowAtlas;
     struct TERMIN_RENDER_PASSES_API ShadowPassExecuteRequest {
         tc_scene_handle scene = {};
         std::span<const Light> lights;
@@ -87,6 +89,7 @@ namespace termin {
         float camera_far = 100.0f;
         uint64_t layer_mask = 0;
         uint64_t render_category_mask = UINT64_MAX;
+        const ShadowAtlas* atlas = nullptr;
     };
 
     /**
@@ -116,7 +119,7 @@ namespace termin {
 
         struct ShadowDepthSlot {
             tgfx::TextureHandle tex;
-            int resolution = 0;
+            int width = 0, height = 0;
         };
         // Native shadow-map pool: index -> depth texture.
         std::unordered_map<int, ShadowDepthSlot> depth_pool_;
@@ -191,8 +194,9 @@ namespace termin {
         void ensure_tgfx2_resources(tgfx::IRenderDevice& device);
         void release_tgfx2_resources();
 
-        // Get or create native depth texture for shadow map at (index, resolution).
-        tgfx::TextureHandle get_or_create_depth_tex2(tgfx::IRenderDevice& device, int resolution, int index);
+        // Slot -1 holds the shared local atlas, nonnegative slots hold standalone maps.
+        tgfx::TextureHandle get_or_create_depth_tex2(tgfx::IRenderDevice& device, int width, int height, int index);
+        void trim_depth_pool(int standalone_count, bool keep_atlas);
 
         // Collect shadow caster draw calls
         void collect_shadow_casters(tc_scene_handle scene,

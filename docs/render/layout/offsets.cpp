@@ -23,12 +23,11 @@ void describe_blocks() {
     begin_block<Shadow>("shadow_block");
     FIELD(Shadow, map_count, "u_shadow_map_count");
     FIELD(Shadow, light_space_matrix, "u_light_space_matrix");
-    FIELD(Shadow, light_index, "u_shadow_light_index");
-    FIELD(Shadow, cascade_index, "u_shadow_cascade_index");
-    FIELD(Shadow, split_near, "u_shadow_split_near");
-    FIELD(Shadow, split_far, "u_shadow_split_far");
+    FIELD(Shadow, info, "u_shadow_info");
     FIELD(Shadow, camera_view_depth, "u_camera_view_depth");
     FIELD(Shadow, texel_size, "u_shadow_texel_size");
+    FIELD(Shadow, uv_rect, "u_shadow_uv_rect");
+    FIELD(Shadow, first_map, "u_shadow_first");
 
     using Frame = EnginePerFrameStd140;
     begin_block<Frame>("per_frame");
@@ -58,6 +57,10 @@ void describe_blocks() {
     std::printf("field u_sky_size_columns %zu %zu\n", offsetof(Lights, sky_visibility.size),
                 sizeof(Grid::size) + sizeof(Grid::columns));
     FIELD(Lights, sky_visibility.indirect_scale, "u_indirect_scale");
+    FIELD(Lights, clusters.clip, "u_cluster_clip");
+    std::printf("field u_cluster_depth %zu %zu\n", offsetof(Lights, clusters.depth_scale),
+                offsetof(Lights, clusters.words) - offsetof(Lights, clusters.depth_scale));
+    FIELD(Lights, clusters.words, "u_cluster_masks");
 }
 #undef FIELD
 
@@ -71,6 +74,7 @@ int main() {
     std::array<ShadowMapArrayEntry, 2> maps{};
     for (int i = 0; i != 2; ++i) {
         auto& m = maps[i];
+        m.depth_tex2.id = i + 1;
         m.width = 2048 >> i;
         m.height = 1024 >> i;
         m.light_index = 3;
@@ -82,7 +86,7 @@ int main() {
     }
     std::array<Light, 4> lights{};
     lights[3].shadows.bias = 0.0;
-    const auto block = pack_shadow_block(maps, lights, view, maps.size());
+    const auto block = pack_shadow_block(maps, lights, view, maps.size()).block;
     const auto bytes = std::bit_cast<std::array<unsigned char, sizeof(block)>>(block);
     std::printf("bytes ");
     for (unsigned char byte : bytes)

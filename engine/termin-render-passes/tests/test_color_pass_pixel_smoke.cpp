@@ -28,6 +28,7 @@
 #include <tgfx2/pipeline_cache.hpp>
 #include <tgfx2/render_context.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
+#include <tgfx2/builtin_shader_sources.hpp>
 
 extern "C" {
 #include <core/tc_entity_pool.h>
@@ -450,11 +451,24 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         context.capabilities = &capabilities;
 
         const termin::LinearColor clear_color{0, 0, 0, 1};
+        tgfx::ShaderHandle atlas_fragment{};
         const auto render_scene = [&](const char* label, bool shadowed, float map_clear_depth,
                                       float expected_red = 0.0f, float expected_green = 0.0f) {
             render.begin_frame();
             render.begin_pass(target, depth, &clear_color, map_clear_depth, true);
             render.end_pass();
+            if (atlas_fragment) {
+                render.begin_pass({}, depth, nullptr, map_clear_depth, true);
+                render.set_viewport(0, 0, kWidth, kHeight);
+                render.set_scissor(0, 0, kWidth / 2, kHeight);
+                render.set_depth_test(true);
+                render.set_depth_write(true);
+                render.set_depth_func(tgfx::CompareOp::Less);
+                render.set_cull(tgfx::CullMode::None);
+                render.bind_shader(render.fsq_vertex_shader(), atlas_fragment);
+                render.draw_fullscreen_quad();
+                render.end_pass();
+            }
             pass.execute(context);
             render.end_frame();
             device.wait_idle();
@@ -527,6 +541,21 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             for (int face = 0; face < 6; ++face) maps[face].light_index = 39;
             clustered_ok = render_scene("forward high index shadow", true, 0.25f) &&
                            render_scene("forward high index visible", false, 0.75f);
+            const auto shader = termin::TcShaderRead::read(tgfx::register_builtin_shader_from_catalog("termin-engine-shadow"));
+            if (!shader || !termin::tc_shader_ensure_tgfx2(shader.get(), &device, nullptr, &atlas_fragment) ||
+                !atlas_fragment) return false;
+            maps.clear();
+            for (int i = 0; i < 66; ++i)
+                maps.add_entry({depth, 2, 2, termin::Mat44f::identity(), i / 6, i % 6, 0.1f, 20.f,
+                                2 * (i % 32), 2 * (i / 32), 64, 64});
+            for (int face = 0; face < 6; ++face)
+                maps.add_entry({depth, 8, 8, termin::Mat44f::identity(), 39, face, 0.1f, 20.f, 24, 8 + face * 8, 64, 64});
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_PCF, 4.0f, 0.0f);
+            clustered_ok &= render_scene("forward atlas edge blocked", true, 0.75f);
+            for (int i = 66; i < 72; ++i) maps[i].atlas_x = 32;
+            clustered_ok &= render_scene("forward atlas edge visible", false, 0.75f);
+            atlas_fragment = {};
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
             plan.clusters.words.fill(0);
             clustered_ok &= render_scene("forward masked out", true, 0.75f);
             services.view_lighting = nullptr;
