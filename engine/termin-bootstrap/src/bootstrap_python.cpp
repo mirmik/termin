@@ -84,8 +84,15 @@ namespace termin::bootstrap {
             tc::KindRegistry::instance().register_python(
                 "entity",
                 nb::cpp_function([](nb::object obj) -> nb::object {
-                    Entity entity = nb::cast<Entity>(obj);
                     nb::dict result;
+                    // Match Entity::serialize_to_value() for an empty reference.
+                    if (obj.is_none()) {
+                        return result;
+                    }
+                    if (!nb::isinstance<Entity>(obj)) {
+                        throw nb::type_error("Expected Entity or None for an entity reference");
+                    }
+                    Entity entity = nb::cast<Entity>(obj);
                     if (entity.valid()) {
                         result["uuid"] = nb::str(entity.uuid());
                         if (entity.name() != nullptr) {
@@ -93,7 +100,7 @@ namespace termin::bootstrap {
                         }
                     }
                     return result;
-                }),
+                }, nb::arg("obj").none()),
                 nb::cpp_function([](nb::object data, uintptr_t context_ptr) -> nb::object {
                     tc_value value = tc::nb_to_tc_value(data);
                     Entity entity;
@@ -103,7 +110,7 @@ namespace termin::bootstrap {
                         return nb::none();
                     }
                     return nb::cast(entity);
-                }));
+                }, nb::arg("data").none(), nb::arg("context_ptr")));
         }
 
         static bool g_pointer_extractors_initialized = false;

@@ -300,15 +300,13 @@ class TransformEditCommand(SceneFieldCommand):
         self._transform = transform
         self._old_pose = _clone_pose(old_pose)
         self._new_pose = _clone_pose(new_pose)
-        self._prefab_overrides = tuple(
-            capture
-            for capture in (
-                capture_entity_property(entity, "transform.position", "vec3"),
-                capture_entity_property(entity, "transform.rotation", "quat"),
-                capture_entity_property(entity, "transform.scale", "vec3"),
-            )
-            if capture is not None
-        ) if entity is not None else ()
+        self._prefab_overrides = {}
+        if entity is not None:
+            for address in self.pose_edits(self._entity_uuid, self._old_pose, self._new_pose):
+                kind = "quat" if address.field == "transform.rotation" else "vec3"
+                capture = capture_entity_property(entity, address.field, kind)
+                if capture is not None:
+                    self._prefab_overrides[address.field] = capture
 
     @property
     def entity(self) -> Entity | None:
@@ -327,34 +325,45 @@ class TransformEditCommand(SceneFieldCommand):
         self._transform = _resolve_command_transform(self._scene, self._entity_uuid, self.text)
         return self._transform
 
+    def _relocate(self, transform: GeneralTransform3, pose: GeneralPose3) -> None:
+        # A prefab refresh may have updated inherited fields since the edit.
+        if self._prefab_overrides:
+            current = transform.local_pose()
+            pose = GeneralPose3(
+                lin=pose.lin if "transform.position" in self._prefab_overrides else current.lin,
+                ang=pose.ang if "transform.rotation" in self._prefab_overrides else current.ang,
+                scale=pose.scale if "transform.scale" in self._prefab_overrides else current.scale,
+            )
+        transform.relocate(pose)
+
+    def _set_overrides(self) -> None:
+        if self._prefab_overrides:
+            values = self._override_values(self._new_pose)
+            for field, capture in self._prefab_overrides.items():
+                capture.set(values[field])
+
     def do(self) -> None:
         transform = self._current_transform()
-        transform.relocate(self._new_pose)
+        self._relocate(transform, self._new_pose)
         try:
-            if self._prefab_overrides:
-                values = self._override_values(self._new_pose)
-                for capture, value in zip(self._prefab_overrides, values, strict=True):
-                    capture.set(value)
+            self._set_overrides()
         except Exception:
             _logger.exception("Failed to record prefab transform overrides")
-            transform.relocate(self._old_pose)
-            for capture in self._prefab_overrides:
+            self._relocate(transform, self._old_pose)
+            for capture in self._prefab_overrides.values():
                 capture.restore()
             raise
 
     def undo(self) -> None:
         transform = self._current_transform()
-        transform.relocate(self._old_pose)
+        self._relocate(transform, self._old_pose)
         try:
-            for capture in self._prefab_overrides:
+            for capture in self._prefab_overrides.values():
                 capture.restore()
         except Exception:
             _logger.exception("Failed to restore prefab transform override metadata")
-            transform.relocate(self._new_pose)
-            if self._prefab_overrides:
-                values = self._override_values(self._new_pose)
-                for capture, value in zip(self._prefab_overrides, values, strict=True):
-                    capture.set(value)
+            self._relocate(transform, self._new_pose)
+            self._set_overrides()
             raise
 
     def scene_field_edits(self):
@@ -365,8 +374,8 @@ class TransformEditCommand(SceneFieldCommand):
         before = TransformEditCommand._override_values(old_pose)
         after = TransformEditCommand._override_values(new_pose)
         changes = {}
-        fields = ("transform.position", "transform.rotation", "transform.scale")
-        for field, old, new in zip(fields, before, after, strict=True):
+        for field, new in after.items():
+            old = before[field]
             if old == new:
                 continue
             # The inspector round-trips the orientation via Euler angles even
@@ -380,15 +389,15 @@ class TransformEditCommand(SceneFieldCommand):
         return changes
 
     @staticmethod
-    def _override_values(pose) -> tuple[list[float], list[float], list[float]]:
+    def _override_values(pose) -> dict[str, list[float]]:
         # Entity transform overrides use the scene pose wire format, including
         # xyzw rotation. Native Vec3/Quat are not generic Python kind payloads;
         # the component inspect quat serializer has a separate wxyz contract.
-        return (
-            [pose.lin.x, pose.lin.y, pose.lin.z],
-            [pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w],
-            [pose.scale.x, pose.scale.y, pose.scale.z],
-        )
+        return {
+            "transform.position": [pose.lin.x, pose.lin.y, pose.lin.z],
+            "transform.rotation": [pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w],
+            "transform.scale": [pose.scale.x, pose.scale.y, pose.scale.z],
+        }
 
     def merge_with(self, other: UndoCommand) -> bool:
         """
@@ -402,6 +411,9 @@ class TransformEditCommand(SceneFieldCommand):
         if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
 
+        # Undo needs the first pre-edit snapshot of each touched field.
+        for field, capture in other._prefab_overrides.items():
+            self._prefab_overrides.setdefault(field, capture)
         self._new_pose = _clone_pose(other._new_pose)
         return True
 
