@@ -11,6 +11,7 @@
 #include "scene_upload_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
+#include <tcbase/resource_load_scope.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -138,6 +140,59 @@ namespace termin {
             bool polling = false;
             std::thread::id polling_thread;
             SceneUploadPoller uploads;
+            std::unordered_set<tc_resource_load_ticket*> frame_loads;
+            std::uint64_t load_generation = 0;
+            std::atomic<bool> resources_ready{false};
+
+            void forget_frame_loads_locked() {
+                ++load_generation;
+                frame_loads.clear();
+                resources_ready.store(false);
+            }
+        };
+
+        struct FrameLoad {
+            std::weak_ptr<EngineLoopState> loop;
+            tc_resource_load_ticket* ticket;
+            std::uint64_t generation;
+
+            static void complete(tc_resource_load_result result, void* user) noexcept {
+                std::unique_ptr<FrameLoad> load(static_cast<FrameLoad*>(user));
+                const auto state = load->loop.lock();
+                if (!state) return;
+                try {
+                    std::function<void()> wake;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (state->load_generation != load->generation) return;
+                        state->frame_loads.erase(load->ticket);
+                        if (result != TC_LOAD_LOADED || state->resources_ready.exchange(true)) return;
+                        if (state->client) wake = state->client->wake;
+                    }
+                    if (wake) wake();
+                } catch (...) {
+                    tc_log_error("[EngineCore] Failed to wake loop after resource publication");
+                }
+            }
+
+            static void observe(tc_resource_load_ticket* ticket, void* user) noexcept {
+                const auto& state = *static_cast<const std::shared_ptr<EngineLoopState>*>(user);
+                try {
+                    FrameLoad* load;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (state->frame_loads.contains(ticket)) return;
+                        auto item = std::make_unique<FrameLoad>(state, ticket, state->load_generation);
+                        state->frame_loads.insert(ticket);
+                        load = item.release();
+                    }
+                    // Already published tickets can complete synchronously.
+                    if (!tc_resource_load_on_complete(ticket, complete, load))
+                        complete(TC_LOAD_FAILED, load);
+                } catch (...) {
+                    tc_log_error("[EngineCore] Failed to observe pending frame resource");
+                }
+            }
         };
 
         static void wake_loop(const std::shared_ptr<EngineLoopState>& state) {
@@ -897,6 +952,7 @@ namespace termin {
                 std::lock_guard lock(state->mutex);
                 if (state->client && state->generation == _generation) {
                     state->running.store(false);
+                    state->forget_frame_loads_locked();
                     wake = state->client->wake;
                     state->client.reset();
                 }
@@ -1033,6 +1089,10 @@ namespace termin {
             }
         }
 
+        {
+            std::lock_guard lock(_loop_state->mutex);
+            _loop_state->forget_frame_loads_locked();
+        }
         // Scene-owned render objects must be detached while scene handles and the
         // scene runtime are still alive. The frontend has already released its
         // integrations, but this central pass is the final ownership backstop.
@@ -1127,6 +1187,10 @@ namespace termin {
         }
 
         _session_operation = SessionOperation::Ending;
+        {
+            std::lock_guard lock(_loop_state->mutex);
+            _loop_state->forget_frame_loads_locked();
+        }
         const bool clean = _runtime_session->end();
         _runtime_session.reset();
         _session_operation = SessionOperation::Idle;
@@ -1348,6 +1412,10 @@ namespace termin {
 
         if (profile)
             tc_profiler_begin_section("SceneManager Tick");
+        // A shared dependency can affect both a cached producer and a display.
+        // Consume on the owner, without issuing a second host wake.
+        if (_loop_state->resources_ready.exchange(false))
+            scene_manager._render_requested = true;
         const bool should_render = scene_manager.tick(dt);
         if (profile)
             tc_profiler_end_section();
@@ -1366,6 +1434,7 @@ namespace termin {
         const bool profile = tc_profiler_enabled();
 
         if (should_render) {
+            tc::ResourceLoadScope loads(engine_detail::FrameLoad::observe, &_loop_state);
             if (profile)
                 tc_profiler_begin_section("SceneManager Render");
             rendering_manager.render_pending(scene_manager.render_all_requested_this_tick());
@@ -1418,7 +1487,7 @@ namespace termin {
             const bool upload_due = upload_pending() && now >= next_upload;
             const bool runtime_pending = upload_due || (_runtime_session && _runtime_session->has_pending_work());
             const bool scene_demand = scene_work.continuous_update || scene_work.pending_update ||
-                                      scene_work.render_requested || runtime_pending;
+                                      scene_work.render_requested || runtime_pending || _loop_state->resources_ready.load();
             const bool frame_demand = plan.frame_requested || plan.continuous_update || scene_demand;
             if (!scene_work.continuous_update) scene_clock_active = false;
             const double configured_fps = _target_fps.load();
@@ -1444,7 +1513,8 @@ namespace termin {
                     scene_work = scene_manager.work_state();
                     _last_frame_rendered = false;
                     if (scene_work.continuous_update || scene_work.pending_update || scene_work.render_requested ||
-                        upload_due || (_runtime_session && _runtime_session->has_pending_work())) {
+                        upload_due || _loop_state->resources_ready.load() ||
+                        (_runtime_session && _runtime_session->has_pending_work())) {
                         const double scene_dt = scene_clock_active ? std::max(0.0, now - last_scene_update) : 0.0;
                         _last_frame_rendered = tick_and_render(scene_dt);
                         // Capped loops already pace ticks. In uncapped on-demand

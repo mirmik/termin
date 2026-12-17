@@ -369,7 +369,7 @@ const tc_mesh* tc_mesh_read_for_frame(tc_mesh_handle h) {
     const tc_mesh* mesh = tc_mesh_read(h);
     if (mesh || !store || tc_mesh_handle_is_invalid(h))
         return mesh;
-    return tc_mesh_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
+    return tc_resource_load_enqueue_observed(store, h) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
 }
 
 const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h) {

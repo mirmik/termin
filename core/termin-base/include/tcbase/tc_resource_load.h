@@ -96,6 +96,9 @@ TCBASE_API bool tc_resource_load_on_complete(tc_resource_load_ticket* ticket,
 TCBASE_API tc_resource_load_result tc_resource_load_enqueue(tc_resource_store* store,
                                                            tc_handle handle,
                                                            tc_resource_load_ticket** pending);
+// Independent demand read. Report pending tickets to the calling thread's
+// innermost ResourceLoadScope, if any. Explicit preloads use enqueue instead.
+TCBASE_API tc_resource_load_result tc_resource_load_enqueue_observed(tc_resource_store* store, tc_handle handle);
 TCBASE_API void tc_resource_load_run(tc_resource_load_job* job);
 TCBASE_API void tc_resource_load_cancel(tc_resource_load_job* job);
 // Only for independent consumers. Never block a provider or the frame on a dependency.

@@ -731,15 +731,26 @@ int main() {
     set_params(consumer, material_only_params, 1);
     const auto pending = tc_material_declare("planner-pending-source", "pending");
     dependency_producer.materials[0] = pending;
-    if (!execute_plan(planner, topology, recorder) || recorder.job_count != 1 ||
+    planner.invalidate_outputs();
+    if (!cached_plan() || recorder.job_count != 1 ||
         !find_target_job(recorder, consumer) || recorder.diagnostic_count != 0) {
         std::fprintf(stderr, "cold material rejected a valid render job or introduced a speculative edge\n");
         return 1;
     }
     if (!tc_material_replace_content(pending, 0, g_dependency_material) ||
-        !execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
+        !cached_plan() || recorder.job_count != 0) {
+        std::fprintf(stderr, "expected the cold frame to be cached until publication is consumed\n");
+        return 1;
+    }
+    cache.force = true;
+    if (!cached_plan() || recorder.job_count != 2 ||
         target_job_index(recorder, producer) >= target_job_index(recorder, consumer)) {
         std::fprintf(stderr, "next plan did not observe the newly resident material's dependency\n");
+        return 1;
+    }
+    cache.force = false;
+    if (!cached_plan() || recorder.job_count != 0) {
+        std::fprintf(stderr, "refreshed producer and consumer did not return to idle\n");
         return 1;
     }
     dependency_producer.materials[0] = g_dependency_material;

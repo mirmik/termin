@@ -202,7 +202,7 @@ const tc_texture* tc_texture_read_for_frame(tc_texture_handle h) {
     const tc_texture* held = tc_texture_read(h);
     if (held || !store || tc_handle_is_invalid(h))
         return held;
-    return tc_texture_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
+    return tc_resource_load_enqueue_observed(store, h) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
 }
 bool tc_texture_ensure_loaded(tc_texture_handle h) {
     const tc_texture* t = tc_texture_read_loaded(h);

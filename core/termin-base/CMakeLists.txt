@@ -18,6 +18,7 @@ set(TERMIN_BASE_SOURCES
     src/tc_event.c
     src/tc_resource.c
     src/tc_resource_load.c
+    src/resource_load_scope.cpp
     src/tc_resource_map.c
     src/tc_resource_store.c
     src/tc_string.c
