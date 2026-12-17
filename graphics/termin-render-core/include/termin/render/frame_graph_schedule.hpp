@@ -56,7 +56,7 @@ namespace termin {
         if (!name)
             return false;
         const std::string_view value(name);
-        return value == "OUTPUT" || value == "DISPLAY" || value == "RT_COLOR";
+        return value == "DISPLAY" || value == "RT_COLOR";
     }
 
     inline bool is_external_depth_output(const char* name) {

@@ -41,7 +41,7 @@ namespace termin {
                 if (spec.resource_type.starts_with("external"))
                     add_slot(PipelineRenderCache::texture_slot(spec.resource, spec.resource_type));
             }
-            for (const char* slot : {"RT_COLOR", "DISPLAY", "OUTPUT", "RT_DEPTH"})
+            for (const char* slot : {"RT_COLOR", "DISPLAY", "RT_DEPTH"})
                 add_slot({slot, AttachmentStorage::ViewportOutput});
             for (const auto& output : cache.color_exports)
                 nodes.try_emplace(output.resource);

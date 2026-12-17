@@ -42,3 +42,22 @@ def test_named_pass_outputs_survive_factory_creation_and_serialization() -> None
                     restored.destroy()
         finally:
             pipeline.destroy()
+
+
+def test_output_is_an_ordinary_resource_in_the_python_allocation_map() -> None:
+    from termin.bootstrap import bootstrap_player
+    from termin.render_framework import PipelineFrameGraphView, RenderPipeline, tc_resources_allocate_dict
+    from termin.render_passes import DebugTrianglePass
+
+    bootstrap_player()
+    display = object()
+    for name in ("triangle_color", "OUTPUT"):
+        pipeline = RenderPipeline(name="allocation-map", _init_passes=[DebugTrianglePass(output_res=name)])
+        try:
+            with PipelineFrameGraphView(pipeline) as graph:
+                resources = tc_resources_allocate_dict(graph._fg_ptr, {}, display, 64, 48)
+            assert resources["DISPLAY"] is display
+            assert ("OUTPUT" in resources) == (name == "OUTPUT")
+            assert resources[name]["canonical"] == name
+        finally:
+            pipeline.destroy()

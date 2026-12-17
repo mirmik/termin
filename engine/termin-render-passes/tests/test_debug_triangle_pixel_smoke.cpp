@@ -113,7 +113,7 @@ namespace {
                            termin::RenderItemSnapshotCounters&) override { return true; }
     };
 
-    bool verify_triangle_export(tgfx::GraphicsHost& host, tgfx::TextureHandle output) {
+    bool verify_triangle_export(tgfx::GraphicsHost& host, tgfx::TextureHandle output, const std::string& name) {
         termin::RenderItemSnapshot snapshot;
         if (!EmptySource{}.publish(snapshot, {}))
             return false;
@@ -124,14 +124,14 @@ namespace {
         termin::RenderEngine engine;
         engine.set_graphics_host(host);
         termin::RenderPipeline pipeline("Triangle");
-        pipeline.add_pass((new termin::DebugTrianglePass())->tc_pass_ptr());
+        pipeline.add_pass((new termin::DebugTrianglePass(name))->tc_pass_ptr());
         termin::RenderExecution execution;
         execution.pipeline = &pipeline;
         execution.default_render_target = target.name;
         execution.targets.emplace(target.name, termin::RenderExecutionTarget{&target, &snapshot});
         // Request the internal image first. The physical viewport must retain
         // its sentinel until the pipeline explicitly exports the image.
-        execution.required_resources = {"triangle_color"};
+        execution.required_resources = {name};
         auto& device = host.device();
         const std::vector<uint8_t> sentinel(kWidth * kHeight * 4, 255);
         device.upload_texture(output, sentinel);
@@ -140,7 +140,7 @@ namespace {
         device.wait_idle();
         ok = ok && device.read_pixel_rgba8(output, 0, 0, corner) && corner[0] > 0.99f;
         execution.required_resources.clear();
-        pipeline.set_color_export("triangle_color", termin::ColorContent::DisplayLinear);
+        pipeline.set_color_export(name, termin::ColorContent::DisplayLinear);
         ok = ok && engine.execute_pipeline(execution);
         device.wait_idle();
         float center[4]{};
@@ -210,7 +210,8 @@ namespace {
         const size_t pipeline_cache_size = cache.size();
         const bool pass_ok =
             read_ok && differs_from_clear_color(center) && matches_clear_color(corner) && pipeline_cache_size == 1 &&
-            verify_triangle_export(*host, target);
+            verify_triangle_export(*host, target, termin::DebugTrianglePass::default_output) &&
+            verify_triangle_export(*host, target, "OUTPUT");
 
         pass.destroy();
         device->destroy(copy);

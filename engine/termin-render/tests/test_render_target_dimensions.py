@@ -1,6 +1,20 @@
 from termin.render_framework import render_target_new
 
 
+def test_output_resource_info_only_exposes_physical_attachments():
+    target = render_target_new("physical-attachments")
+    try:
+        target.width = 64
+        target.height = 48
+        assert target.output_resource_info("OUTPUT") is None
+        for key in ("DISPLAY", "RT_COLOR", "RT_COLOR.color", "RT_COLOR.depth", "RT_DEPTH"):
+            info = target.output_resource_info(key)
+            assert info["key"] == key
+            assert (info["width"], info["height"]) == (64, 48)
+    finally:
+        target.free()
+
+
 def test_python_render_target_dimensions_preserve_the_last_valid_size():
     target = render_target_new("python-dimension-validation")
     try:
