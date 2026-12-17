@@ -300,6 +300,27 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
     )
 
 
+def test_deferred_shader_selection_uses_attachment_views_and_rejects_mixed_samples() -> None:
+    from types import SimpleNamespace
+    from termin.project_build.runtime_package.pipelines import _pipeline_builtin_shaders
+
+    params = {name: name + ".view" for name in (
+        "base_ao_res", "normal_rough_res", "metal_emit_res", "depth_res", "output_res", "background_res"
+    )}
+    template = SimpleNamespace(
+        passes=[{"type": "StandardDeferredLightingPass", "name": "Lighting", "parameters": json.dumps(params)}],
+        resource_views={view: {"parent": name} for name, view in params.items()},
+        resources=[{"name": name, "samples": 1 if name == "background_res" else 4} for name in params],
+    )
+    assert _pipeline_builtin_shaders(template) == {runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID}
+    template.resources[0]["samples"] = 1
+    with pytest.raises(ValueError, match="matching 1x or 4x"):
+        _pipeline_builtin_shaders(template)
+    for resource in template.resources:
+        resource["samples"] = 1
+    assert _pipeline_builtin_shaders(template) == {runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID}
+
+
 @full_runtime_package_exporter
 @pytest.mark.parametrize("stdlib_synced", [False, True])
 def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(

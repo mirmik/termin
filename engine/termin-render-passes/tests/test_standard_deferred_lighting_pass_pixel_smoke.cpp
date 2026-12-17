@@ -140,11 +140,13 @@ namespace {
                                        tgfx::PixelFormat format,
                                        tgfx::TextureUsage usage,
                                        uint32_t width = WIDTH,
-                                       uint32_t height = HEIGHT) {
+                                       uint32_t height = HEIGHT,
+                                       uint32_t samples = 1) {
         tgfx::TextureDesc desc;
         desc.width = width;
         desc.height = height;
         desc.format = format;
+        desc.sample_count = samples;
         desc.usage = usage;
         const auto texture = device.create_texture(desc);
         require(bool(texture), "Failed to create a deferred lighting smoke texture");
@@ -620,6 +622,67 @@ namespace {
         render_lighting(0.0f);
         require(near(pixel_at(pixels, 26, 11)[0], ambient[0]), "Detached probes continued to shade the scene");
 
+        if (device->capabilities().supports_sample_shading) {
+            // Cover half the viewport with a triangle. Its diagonal cuts across
+            // pixels, so a sample-zero fetch or a pre-lighting depth resolve
+            // would produce only pure emission and pure sky.
+            const auto depth4 = create_texture(*device, tgfx::PixelFormat::D32F, depth_usage, WIDTH, HEIGHT, 4);
+            const auto hdr4 = create_texture(*device, tgfx::PixelFormat::RGBA16F,
+                                             tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc,
+                                             WIDTH, HEIGHT, 4);
+            context.tex2_depth_reads["scene_depth"] = depth4;
+            context.tex2_writes["color_hdr"] = hdr4;
+            render_context.begin_frame();
+            tgfx::RenderPassDesc geometry;
+            geometry.has_depth = true;
+            geometry.depth.texture = depth4;
+            geometry.depth.clear_depth = 1.0f;
+            const std::array colors{BASE_AO, NORMAL_ROUGH, termin::LinearColor{0, EMISSION[0], EMISSION[1], EMISSION[2]}};
+            for (size_t i = 0; i < colors.size(); ++i) {
+                auto& handle = context.tex2_reads.at(COLOR_INPUT_NAMES[i]);
+                device->destroy(handle);
+                handle = create_texture(*device, tgfx::PixelFormat::RGBA16F, color_input_usage, WIDTH, HEIGHT, 4);
+                tgfx::ColorAttachmentDesc attachment;
+                attachment.texture = handle;
+                attachment.clear_color = colors[i];
+                geometry.colors.push_back(attachment);
+            }
+            require(render_context.begin_pass(geometry), "Failed to clear MSAA G-buffer");
+            render_context.end_pass();
+            geometry.colors.clear();
+            require(render_context.begin_pass(geometry), "Failed to begin MSAA depth pass");
+            render_context.set_viewport(0, 0, WIDTH, HEIGHT);
+            render_context.set_depth_test(true);
+            render_context.set_depth_write(true);
+            render_context.set_depth_func(tgfx::CompareOp::Less);
+            render_context.set_cull(tgfx::CullMode::None);
+            render_context.clear_resource_bindings();
+            render_context.bind_shader(render_context.fsq_vertex_shader(), depth_fragment);
+            constexpr float triangle[] = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1};
+            render_context.draw_transient_arrays(triangle, sizeof(triangle), 3,
+                                                 tgfx::RenderContext2::fullscreen_quad_vertex_layout_desc(),
+                                                 tgfx::PrimitiveTopology::TriangleList);
+            render_context.end_pass();
+            pass.execute(context);
+            render_context.blit(hdr4, hdr);
+            render_context.end_frame();
+            device->wait_idle();
+            require(device->read_texture_rgba_float(hdr, pixels.data()), "Failed to read resolved lighting");
+            require(near(pixel_at(pixels, 4, 4)[3], 1.0f) && near(pixel_at(pixels, 4, HEIGHT - 2)[3], BACKGROUND.a),
+                    "Deferred MSAA reads vertically flipped texels");
+            std::array<int, 5> coverage{};
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                const float alpha = pixels[i + 3];
+                const int count = static_cast<int>(std::round(4 * (alpha - BACKGROUND.a) / (1 - BACKGROUND.a)));
+                require(count >= 0 && count <= 4 && near(alpha, BACKGROUND.a + count * (1 - BACKGROUND.a) / 4),
+                        "Resolved alpha is not a four-sample coverage");
+                ++coverage[count];
+            }
+            require(coverage[0] && coverage[4] && coverage[1] + coverage[2] + coverage[3] > 0,
+                    "Deferred MSAA lost partial coverage at a triangle edge");
+            device->destroy(depth4);
+            device->destroy(hdr4);
+        }
         pass.destroy();
         scene.destroy();
         device->destroy(hdr);

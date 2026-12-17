@@ -312,6 +312,7 @@ namespace tgfx {
         caps_.supports_geometry_shaders = gl_features_.supports_geometry_shaders;
         caps_.supports_timestamp_queries = gl_features_.supports_timestamp_queries;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = gl_features_.shader_target == ShaderArtifactTarget::OpenGL450;
 #if defined(__EMSCRIPTEN__)
         caps_.supports_hdr_msaa4 = tgfx_webgl2_supports_sample_count(GL_RGBA16F, 4) &&
                                    tgfx_webgl2_supports_sample_count(GL_DEPTH_COMPONENT32F, 4);
@@ -572,7 +573,12 @@ namespace tgfx {
         "vec4  _tgfx_gl_texel_fetch(highp sampler2D s, ivec2 p, int lod) {\n"
         "    ivec2 sz = textureSize(s, lod);\n"
         "    return texelFetch(s, ivec2(p.x, sz.y - 1 - p.y), lod);\n"
-        "}\n";
+        "}\n"
+        "#if !defined(GL_ES) && __VERSION__ >= 330\n"
+        "vec4  _tgfx_gl_texel_fetch(sampler2DMS s, ivec2 p, int sampleIndex) {\n"
+        "    return texelFetch(s, ivec2(p.x, textureSize(s).y - 1 - p.y), sampleIndex);\n"
+        "}\n"
+        "#endif\n";
 
     // The optional bias overload of texture() is fragment-only in desktop
     // GLSL and ESSL. Injecting these helpers into a vertex shader makes an
@@ -588,7 +594,12 @@ namespace tgfx {
         "#define texture _tgfx_gl_texture\n"
         "#define textureLod _tgfx_gl_texture_lod\n"
         "#define textureGrad _tgfx_gl_texture_grad\n"
-        "#define texelFetch _tgfx_gl_texel_fetch\n";
+        "#define texelFetch _tgfx_gl_texel_fetch\n"
+        // Slang emits a uint sample index. Desktop GLSL requires int, and
+        // the first argument must remain an interpolant (no wrapper function).
+        "#if !defined(GL_ES) && __VERSION__ >= 400\n"
+        "#define interpolateAtSample(v, i) interpolateAtSample(v, int(i))\n"
+        "#endif\n";
 
     static constexpr const char* kWebGL2PrecisionOverlay =
         "// tgfx2-WebGL2-default-precision\n"

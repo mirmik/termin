@@ -691,6 +691,18 @@
       }
     },
     {
+      "uuid": "termin-engine-standard-deferred-lighting-msaa4",
+      "name": "StandardDeferredLightingMSAA4FS",
+      "targets": ["vulkan", "opengl", "d3d11"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-standard-deferred-lighting-msaa4.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-frame-graph-presenter",
       "name": "FrameGraphPresenterFS",
       "language": "slang",

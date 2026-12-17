@@ -51,7 +51,11 @@ float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 s
     int width = columns * size.x;
     int first_row = ((4 * size.z + columns - 1) / columns) * size.y;
     int mask = root;
+    // GLSL 4.5 does not guarantee GL_EXT_control_flow_attributes. Slang
+    // requests that extension for explicit loop hints on desktop GL.
+#if TERMIN_SHADER_TARGET_VULKAN
     [loop]
+#endif
     for (int depth = 0; depth < 16 && mask >= 256; ++depth) {
         int i = 3 * (mask - 256);
         float4 plane = probe_node_texel(i, width, first_row)
@@ -62,7 +66,9 @@ float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 s
     float3 delta = mask == 255 ? local : clamp(local, 0.0001, 0.9999);
     float total = 0.0;
     float4 sum = float4(0.0);
+#if TERMIN_SHADER_TARGET_VULKAN
     [loop]
+#endif
     for (int i = 0; i < 8; ++i) {
         if ((mask & (1 << i)) == 0) continue;
         int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);

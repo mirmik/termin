@@ -59,6 +59,7 @@ ENGINE_BLOOM_UPSAMPLE_SHADER_UUID = "termin-engine-bloom-upsample"
 ENGINE_BLOOM_COMPOSITE_SHADER_UUID = "termin-engine-bloom-composite"
 ENGINE_TONEMAP_SHADER_UUID = "termin-engine-tonemap"
 ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting"
+ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4"
 ENGINE_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-output-transform"
 ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID = "termin-engine-multiview-tonemap"
 ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-multiview-output-transform"
@@ -527,7 +528,14 @@ def write_default_pipeline_shader_artifacts(
     additional_shader_uuids: Iterable[str] = (),
 ) -> dict[str, Any]:
     shaders = default_pipeline_engine_shaders()
-    shaders.extend(builtin_engine_shader_artifact(uuid) for uuid in sorted(set(additional_shader_uuids)))
+    for uuid in sorted(set(additional_shader_uuids)):
+        supported = builtin_shader_catalog_entry(uuid).get("targets")
+        if supported is not None:
+            targets = requested_targets or DEFAULT_SHADER_TARGETS_BY_LANGUAGE["slang"]
+            unsupported = sorted(set(targets).difference(supported))
+            if unsupported:
+                raise ValueError(f"Pipeline shader '{uuid}' does not support targets {unsupported}")
+        shaders.append(builtin_engine_shader_artifact(uuid))
     if builtin_artifact_root is not None:
         copy_prebuilt_engine_shader_artifacts(
             package_dir,

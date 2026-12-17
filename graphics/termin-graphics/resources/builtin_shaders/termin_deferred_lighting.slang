@@ -1,0 +1,28 @@
+import termin_prelude;
+import termin_standard_pbr;
+import termin_sky_visibility;
+
+struct DeferredParams {
+    column_major float4x4 inverse_view_projection;
+};
+
+[[TerminScope("transient")]]
+ConstantBuffer<DeferredParams> u_deferred_params;
+
+public float4 shade_deferred_surface(float2 uv, float depth, float4 base_ao, float4 normal_rough, float4 metal_emit) {
+    // The fullscreen quad UV encodes canonical Termin clip XY, and stored
+    // scene depth is in [0, 1] even where the backend remaps clip-space Z.
+    float4 clip = float4(uv * 2.0 - 1.0, depth, 1.0);
+    float4 world_h = mul(u_deferred_params.inverse_view_projection, clip);
+    float3 world_pos = world_h.xyz / world_h.w;
+
+    StandardPbrLighting surface = prepare_standard_pbr_lighting(
+        base_ao.rgb, normal_rough.xyz, metal_emit.x, normal_rough.w, base_ao.a, world_pos);
+
+    float3 color = standard_pbr_direct_lighting(surface, world_pos);
+    if (surface.occlusion > 0.0) {
+        float4 baked = sample_baked_lighting(world_pos, surface.normal);
+        color += standard_pbr_scene_ambient(surface) * baked.r + standard_pbr_baked_diffuse(surface, baked.gba);
+    }
+    return float4(color + metal_emit.yzw, 1.0);
+}

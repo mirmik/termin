@@ -248,6 +248,7 @@ namespace tgfx {
         caps_.supports_timestamp_queries = props.limits.timestampComputeAndGraphics != 0 &&
                                            gpu_timestamp_period_ns_ > 0.0 && gpu_timestamp_valid_bits_ > 0;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = enabled_features_.sampleRateShading != VK_FALSE;
         caps_.supports_dynamic_uniform_offsets = true;
         caps_.supports_storage_textures = false;
         caps_.supports_texture_arrays = props.limits.maxImageArrayLayers > 1;
@@ -605,6 +606,7 @@ namespace tgfx {
 
         auto& features = enabled_features_;
         features.geometryShader = supported_features.geometryShader;
+        features.sampleRateShading = supported_features.sampleRateShading;
         features.samplerAnisotropy = supported_features.samplerAnisotropy;
         features.depthBiasClamp = supported_features.depthBiasClamp;
         if (supported_features.fillModeNonSolid) {

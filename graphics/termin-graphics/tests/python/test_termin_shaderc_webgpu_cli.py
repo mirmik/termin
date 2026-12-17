@@ -253,15 +253,19 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
     )
     slangc, naga = _pinned_webgpu_tools()
     shaderc = Path(os.environ["TERMIN_SHADERC"])
+    shaders = [
+        shader for shader in catalog["shaders"]
+        if "targets" not in shader or "webgpu" in shader["targets"]
+    ]
     placements: dict[str, tuple[int, int | None]] = {}
     compiled = 0
     expected = sum(
         len(shader["stages"])
-        for shader in catalog["shaders"]
+        for shader in shaders
         if shader["language"] == "slang"
     )
 
-    for shader in catalog["shaders"]:
+    for shader in shaders:
         if shader["language"] != "slang":
             continue
         for stage, stage_spec in shader["stages"].items():
