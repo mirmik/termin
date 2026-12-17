@@ -155,7 +155,8 @@ namespace {
                 "Failed to register shadow test components");
         TcSceneRef scene = TcSceneRef::create("shadow-culling-pixels");
         require(scene.valid(), "Failed to create shadow scene");
-        add_quad(scene, "UpstreamCaster", mesh, material, {0, -3, 0}, 1);
+        const Vec3 caster_position{0, -3, 0};
+        add_quad(scene, "UpstreamCaster", mesh, material, caster_position, 1);
         // Keep the receiver inside the first split even with four cascades.
         // Beyond its far plane the receiver is legitimately culled.
         const Vec3 receiver_position{0, 6, 0};
@@ -211,7 +212,7 @@ namespace {
                                 std::abs(culled[c].depth[i] - unculled[c].depth[i]) <= 1e-7f,
                                 "Culling changed shadow depth pixels");
                     }
-                    const Vec3f caster = culled[c].matrix.transform_point({0, -3, 0});
+                    const Vec3f caster = culled[c].matrix.transform_point(caster_position.to_float());
                     const Vec3f receiver = culled[c].matrix.transform_point(receiver_position.to_float());
                     const int x = int((receiver.x * 0.5f + 0.5f) * resolution);
                     const int y = int((receiver.y * 0.5f + 0.5f) * resolution);
@@ -241,10 +242,14 @@ namespace {
         spot.type = LightType::Spot;
         spot.direction = -Vec3::unit_y();
         spot.position = {0, 0, 0};
-        spot.range = 9;
+        // Initially only the upstream caster is within reach.
+        spot.range = (receiver_position.norm() + caster_position.norm()) * 0.5;
         request.lights = std::span<const Light>(&spot, 1);
         auto maps = render_local();
-        require(maps.size() == 1 && center_depth(maps[0]) < 0.99f, "Spot missed the upstream caster");
+        require(maps.size() == 1, "Spot must allocate one map");
+        const auto caster_depth = maps[0].light_space_matrix.transform_point(caster_position.to_float()).z;
+        require(caster_depth < 1.0f && std::abs(center_depth(maps[0]) - caster_depth) < 1e-4f,
+                "Spot missed the upstream caster");
         spot.direction = Vec3::unit_y();
         require(center_depth(render_local().at(0)) == 1.0f, "Spot included a caster beyond its range");
         spot.range = 20;
@@ -266,7 +271,8 @@ namespace {
             require(maps[face].cascade_index == face && std::abs(projected.x) < 1e-5f &&
                     std::abs(projected.y) < 1e-5f && projected.z > 0.9f && projected.z < 1.0f,
                     "Point shadow face order or projection is wrong");
-            const float distance = face == 2 ? 12.0f : (face == 3 ? 3.0f : 20.0f);
+            const float distance = face == 2 ? float(receiver_position.norm())
+                                             : (face == 3 ? float(caster_position.norm()) : 20.0f);
             const float expected = 20.0f * (distance - 0.05f) / (distance * (20.0f - 0.05f));
             require(std::abs(center_depth(maps[face]) - expected) < 1e-4f, "Wrong point face depth");
         }
