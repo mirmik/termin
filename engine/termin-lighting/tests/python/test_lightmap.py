@@ -1,6 +1,7 @@
 """Lightmap coordinates, bilinear footprints and static lighting without a GPU."""
 
 import math
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -138,6 +139,68 @@ def test_coplanar_charts_preserve_density_and_respect_sections_and_gutters():
     assert np.all(lo >= 0) and np.all(hi < [w, h])
     assert np.any(hi[0] < lo[1]) or np.any(hi[1] < lo[0])
     np.testing.assert_array_equal(lightmap_layout(vertices, [1, 1], 8)[3], uv)
+
+
+def test_gently_curved_grid_shares_uv_edges_without_rewriting_source_positions():
+    # A small height field with a different normal on every triangle.
+    y, x = np.mgrid[0:5, 0:5]
+    points = np.stack((x, y, 0.02 * (x * y + x * x)), axis=-1).astype(np.float32) / 8
+    a, b = points[:-1, :-1], points[:-1, 1:]
+    c, d = points[1:, 1:], points[1:, :-1]
+    grid = np.stack((a, b, c, c, d, a), axis=2).reshape(-1, 3, 3)
+    original = grid.copy()
+    w, h, charts, uv = lightmap_layout(grid, [len(grid)], 8)
+    assert charts == 1
+    assert w * h < len(grid) * 2
+    np.testing.assert_array_equal(grid, original)
+    np.testing.assert_array_equal(uv, lightmap_layout(grid, [len(grid)], 8)[3])
+    by_vertex = {}
+    for point, texcoord in zip(grid.reshape(-1, 3), uv.reshape(-1, 2), strict=True):
+        assert by_vertex.setdefault(tuple(point), tuple(texcoord)) == tuple(texcoord)
+
+
+@pytest.mark.parametrize("steps", [8, 9])
+def test_gently_rising_spiral_cannot_share_filter_taps_across_turns(steps):
+    # One turn touches the first edge in projection. The next step overlaps
+    # the whole first quad. All normals stay within 10 degrees of vertical.
+    ring = []
+    for i in range(steps + 1):
+        angle = (i % 8) * math.pi / 4
+        ring.append([(r * math.cos(angle), r * math.sin(angle), 0.08 * max(0, i - 1)) for r in (1, 2)])
+    faces = []
+    for (a, b), (d, c) in pairwise(ring):
+        faces.extend([[a, b, c], [c, d, a]])
+    triangles = np.array(faces, np.float32)
+    w, h, charts, uv = lightmap_layout(triangles, [len(faces)], 8)
+    assert charts == 2
+    taps = uv * [w, h] - 0.5
+    first, last = taps[:2].reshape(-1, 2), taps[-2:].reshape(-1, 2)
+    assert (np.any(np.ceil(first.max(axis=0)) < np.floor(last.min(axis=0)))
+            or np.any(np.ceil(last.max(axis=0)) < np.floor(first.min(axis=0))))
+
+
+def test_flat_strip_keeps_one_chart_even_above_curved_patch_limit():
+    strip = np.concatenate([quad() + (2 * x, 0, 0) for x in range(40)]).astype(np.float32)
+    assert lightmap_layout(strip, [len(strip)], 4)[:3] == (322, 6, 1)
+    assert lightmap_layout(strip, [len(strip)], 40)[:3] == (3202, 42, 1)
+
+
+def test_disconnected_curved_receivers_in_one_section_keep_separate_lighting():
+    lower = quad()
+    lower[1, 1, 2] = 0.1
+    # Same footprint, less than one texel apart in height. Only the upper
+    # patch sees the directional lamp, even at the edge of its bilinear gutter.
+    triangles = np.concatenate([lower, lower + np.float32([0, 0, 0.05])])
+    w, h, charts, uv = lightmap_layout(triangles, [4], 4)
+    assert charts == 2
+    lamp = Light(direction=Vec3(0, 0, -1), intensity=math.pi)
+    pixels, _ = trace_lightmap(StaticVisibility(triangles), triangles, uv, (w, h),
+                               surfaces(triangles), (0, 0, 0), baked=[lamp])
+    for pair, expected in [(uv[:2], 0), (uv[2:], 1)]:
+        taps = pair.reshape(-1, 2) * [w, h] - 0.5
+        x0, y0 = np.floor(taps.min(axis=0)).astype(int)
+        x1, y1 = np.ceil(taps.max(axis=0)).astype(int)
+        np.testing.assert_allclose(pixels[y0:y1 + 1, x0:x1 + 1, 1:], expected, atol=1e-6)
 
 
 def test_rotated_and_folded_sections_and_collapsed_poles():
