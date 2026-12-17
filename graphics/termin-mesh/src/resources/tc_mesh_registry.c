@@ -145,6 +145,7 @@ static tc_mesh_query_cache* make_cache(void) {
 static void release_cache(tc_mesh_query_cache* cache) {
     if (cache && atomic_fetch_sub_explicit(&cache->refs, 1, memory_order_acq_rel) == 1) {
         free(cache->entries);
+        free(cache->ray_blocks);
         mesh_mutex_destroy(&cache->mutex);
         free(cache);
     }
