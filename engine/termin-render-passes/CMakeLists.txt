@@ -161,6 +161,7 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/ground_grid_pass.hpp
     include/termin/render/fog_composition_pass.hpp
     include/termin/render/homogeneous_fog_pass.hpp
+    include/termin/render/atmosphere_gpu.hpp
     include/termin/render/atmosphere_pass.hpp
     include/termin/render/cloud_shadow_pass.hpp
     include/termin/render/sunlit_atmosphere_pass.hpp

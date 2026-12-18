@@ -1706,10 +1706,7 @@ namespace termin_shaderc::internal {
         common_slang_args.insert(common_slang_args.end(), extra_args.begin(), extra_args.end());
         std::vector<std::string> args = {*slangc, options.input, "-entry", options.entry, "-stage", slang_stage};
         args.insert(args.end(), common_slang_args.begin(), common_slang_args.end());
-        args.insert(args.end(), {"-reflection-json", reflection_path.string()});
-        args.insert(args.end(), {"-o", slang_output_path.string()});
-
-        int rc = run_command(args);
+        int rc = run_slang_with_reflection(std::move(args), reflection_path.string(), slang_output_path.string());
         if (rc != 0) {
             std::cerr << "termin_shaderc: slangc failed with exit code " << rc << "\n";
             return false;

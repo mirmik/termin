@@ -45,7 +45,8 @@ namespace termin {
             make_pass_graph_metadata({{"input_res", "fbo"}, {"linear_depth_res", "fbo"}, {"output_res_target", "fbo"}},
                                      {{"output_res", "fbo"}, {"fog_res", "homogeneous_fog"}},
                                      {{"output_res_target", "output_res"}},
-                                     {"linear_depth_res"}))
+                                     {"linear_depth_res"},
+                                     {"fog_res"}))
 
         HomogeneousFogPass();
         static void register_type();

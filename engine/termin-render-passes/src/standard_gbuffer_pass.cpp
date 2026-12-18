@@ -55,8 +55,13 @@ struct TerminStandardGBufferOutput {
 TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
     , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
-#elif defined(TERMIN_VERTEX_COLOR)
+#endif
+#ifdef TERMIN_VERTEX_COLOR
+#ifdef TERMIN_LIGHTMAPPED
+    , [[vk::location(7)]] float4 vertex_color : TEXCOORD7
+#else
     , [[vk::location(6)]] float4 vertex_color : TEXCOORD6
+#endif
 #endif
 ) {
     TerminStandardSurfaceV1 surface = evaluate_standard_surface(input);

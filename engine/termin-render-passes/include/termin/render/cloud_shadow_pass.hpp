@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <termin/render/atmosphere_gpu.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/scene_shader_usage_provider.hpp>
 #include <termin/render_passes/export.h>
@@ -16,9 +17,13 @@ namespace termin {
         float origin_x, origin_y, size_m, resolution;
         float slope_x, slope_y, start_z, end_z;
         int sun, steps;
-        float padding[2];
+        uint32_t direct_count;
+        float padding;
+        float density[TC_ATMOSPHERE_MAX_VOLUMES];
+        float bounds[4]; // Union projected onto the atlas plane, in metres.
+        atmosphere_detail::Region local[TC_ATMOSPHERE_MAX_VOLUMES];
     };
-    static_assert(sizeof(CloudProjection) == 48);
+    static_assert(sizeof(CloudProjection) == 208);
 
     // All handles belong to the producer, valid for this graph execution.
     class TERMIN_RENDER_PASSES_API CloudShadowResource final : public FrameGraphResource {

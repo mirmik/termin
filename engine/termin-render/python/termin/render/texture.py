@@ -197,7 +197,8 @@ def get_normal_texture() -> Texture:
     """
     Returns a 1x1 normal map texture representing a flat surface (pointing up).
 
-    RGB(128, 128, 255) = tangent space normal (0, 0, 1) after [0,255]->[-1,1] conversion.
+    Linear RGBA16F (0.5, 0.5, 1, 1) decodes to the exact tangent-space normal (0, 0, 1).
+    Use TcTexture.source_pixels() to read the half-float texel on the CPU.
     Used as default for normal map slots when no texture is set.
     The canonical texture data lives in the C registry. This compatibility
     wrapper is deliberately recreated instead of cached in Python.

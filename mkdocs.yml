@@ -138,9 +138,11 @@ nav:
       - Слои облаков и местный туман: render/clouds.md
       - Свет и тени в облаках: render/sunlit-atmosphere.md
       - Общая тень облаков: render/cloud-shadows.md
+      - Местные объёмы на фоне дальних облаков: render/local-volumes.md
       - Стоимость света в облаках: render/atmosphere-performance.md
       - Текстуры и вычисления для атмосферы: render/atmosphere-gpu.md
       - Края MSAA и прозрачность в тумане: render/atmosphere-composition.md
+      - Освещённая среда перед стеклом и на краях MSAA: render/sunlit-composition.md
       - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md
       - Карта из отдельных плиток: render/tiles.md

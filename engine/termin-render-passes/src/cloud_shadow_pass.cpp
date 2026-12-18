@@ -24,7 +24,7 @@ namespace termin {
             atmosphere_detail::Field field;
             CloudProjection projection;
         };
-        static_assert(sizeof(CloudMapParams) == 192);
+        static_assert(sizeof(CloudMapParams) == sizeof(atmosphere_detail::Field) + sizeof(CloudProjection));
 
         // Project along the selected sun onto the plane furthest from it.
         // Camera state and absolute time never enter the cache key.
@@ -42,9 +42,7 @@ namespace termin {
                 return result;
 
             auto& field = result.field;
-            field = atmosphere_detail::pack_field(a);
-            // Scattering colour and emission do not affect extinction.
-            std::fill_n(field.scattering_color, 3, 0.0f);
+            field = atmosphere_detail::pack_field(a, true);
             float low = std::numeric_limits<float>::max(), high = -low;
             for (auto* layer : {&field.lower, &field.upper}) {
                 if (layer->coverage >= 1 || layer->coverage == 0 || layer->density == 0)
@@ -54,9 +52,10 @@ namespace termin {
                     high = std::max(high, layer->top);
                 }
             }
-            if (field.local_density > 0) {
-                low = std::min(low, field.local_fog.center[2] - field.local_fog.radii[2]);
-                high = std::max(high, field.local_fog.center[2] + field.local_fog.radii[2]);
+            for (uint32_t i = 0; i < field.volume_count; ++i) {
+                const auto& region = field.volumes[i].region;
+                low = std::min(low, region.center[2] - region.radii[2]);
+                high = std::max(high, region.center[2] + region.radii[2]);
             }
             if (!(low < high))
                 return result;
@@ -72,6 +71,41 @@ namespace termin {
             projection.sun = sun;
             projection.steps = pass.light_steps;
             return result;
+        }
+
+        // Never rely on bilinear filtering to recover a missing thin shadow.
+        // Partition once for the view. Local chords live in the lookup UBO
+        // only, so their XY motion cannot invalidate the remaining atlas.
+        bool split_shadow_sources(atmosphere_detail::Field& field, CloudProjection& lookup) {
+            if (lookup.sun < 0)
+                return false;
+            const float dx = lookup.size_m / lookup.resolution;
+            const float dz = std::abs(lookup.end_z - lookup.start_z) / float(tiles * tiles - 1);
+            uint32_t kept = 0;
+            for (uint32_t i = 0; i < field.volume_count; ++i) {
+                const auto& v = field.volumes[i];
+                const auto& r = v.region;
+                if (std::min(r.radii[0], r.radii[1]) >= 2 * dx && r.radii[2] >= dz) {
+                    field.volumes[kept++] = v;
+                    continue;
+                }
+                const auto index = lookup.direct_count++;
+                lookup.local[index] = r;
+                lookup.density[index] = v.density;
+                for (int j = 0; j < 2; ++j) {
+                    const float slope = j == 0 ? lookup.slope_x : lookup.slope_y;
+                    const float center = r.center[j] - slope * (r.center[2] - lookup.start_z);
+                    const float radius = r.radii[j] + std::abs(slope) * r.radii[2];
+                    lookup.bounds[j] = index ? std::min(lookup.bounds[j], center - radius) : center - radius;
+                    lookup.bounds[j + 2] = index ? std::max(lookup.bounds[j + 2], center + radius) : center + radius;
+                }
+            }
+            std::fill(field.volumes + kept, field.volumes + field.volume_count, atmosphere_detail::Volume{});
+            field.volume_count = kept;
+            const auto active = [](const auto& layer) { return layer.density > 0 && layer.coverage > 0; };
+            if (!kept && !active(field.lower) && !active(field.upper))
+                lookup.steps = 0; // All extinction comes from local chords.
+            return lookup.steps > 0;
         }
 
         FrameGraphResource* create_resource(const ResourceSpec&) {
@@ -227,17 +261,17 @@ namespace termin {
         if (!cache_->tile.prepare(device))
             return;
 
-        const auto params = map_params(*this, *services);
-        const bool active = params.projection.sun >= 0;
-        if (active && !cache_->update(*ctx.ctx2, params))
+        auto params = map_params(*this, *services);
+        output->projection = params.projection;
+        const bool needs_atlas = split_shadow_sources(params.field, output->projection);
+        if (needs_atlas && !cache_->update(*ctx.ctx2, params))
             return;
 
-        // A disabled projection returns one without sampling. Reuse the
-        // existing RG8 binding to keep the descriptor complete without a draw.
-        output->projection = params.projection;
+        // No atlas read when disabled or entirely local. The existing RG8
+        // binding keeps the descriptor complete without an extra draw.
         output->tile = &cache_->tile;
-        output->texture = active ? cache_->atlas : cache_->tile.texture;
-        output->sampler = active ? cache_->sampler : cache_->tile.sampler;
+        output->texture = needs_atlas ? cache_->atlas : cache_->tile.texture;
+        output->sampler = needs_atlas ? cache_->sampler : cache_->tile.sampler;
     }
 
     void CloudShadowPass::register_type() {

@@ -57,10 +57,24 @@ namespace termin {
             bind_atmosphere_vector(layer, "offset", &tc_cloud_layer::offset);
             bind_atmosphere_vector(layer, "velocity", &tc_cloud_layer::velocity);
 
-            nb::class_<tc_atmosphere_region> region(m, "AtmosphereRegion", "Axis-aligned ellipsoid in world space.");
+            nb::class_<tc_atmosphere_region> region(m, "AtmosphereRegion", "Axis-aligned region in world space.");
             region.def_rw("feather", &tc_atmosphere_region::feather);
             bind_atmosphere_vector(region, "center", &tc_atmosphere_region::center);
             bind_atmosphere_vector(region, "radii", &tc_atmosphere_region::radii);
+
+            nb::class_<tc_atmosphere_volume> volume(m, "AtmosphereVolume", "A moving local medium.");
+            volume.def("__init__", [](tc_atmosphere_volume* self) {
+                new (self) tc_atmosphere_volume();
+                tc_atmosphere_volume_init(self);
+            })
+                .def_rw("region", &tc_atmosphere_volume::region)
+                .def_rw("shape", &tc_atmosphere_volume::shape)
+                .def_rw("density", &tc_atmosphere_volume::density);
+            bind_atmosphere_vector(volume, "velocity", &tc_atmosphere_volume::velocity);
+            bind_atmosphere_vector(volume, "scattering_color", &tc_atmosphere_volume::scattering_color);
+            bind_atmosphere_vector(volume, "emission", &tc_atmosphere_volume::emission);
+            volume.attr("ELLIPSOID") = nb::int_(int(TC_ATMOSPHERE_ELLIPSOID));
+            volume.attr("BOX") = nb::int_(int(TC_ATMOSPHERE_BOX));
 
             nb::class_<tc_atmosphere> atmosphere(m, "Atmosphere", "A copyable density field with explicit time.");
             atmosphere.def("__init__", [](tc_atmosphere* self) {
@@ -72,12 +86,25 @@ namespace termin {
                 .def_rw("upper", &tc_atmosphere::upper)
                 .def_rw("local_fog", &tc_atmosphere::local_fog)
                 .def_rw("local_density", &tc_atmosphere::local_density)
+                .def_prop_rw(
+                    "volumes",
+                    [](const tc_atmosphere& a) {
+                        return std::vector<tc_atmosphere_volume>(a.volumes, a.volumes + a.volume_count);
+                    },
+                    [](tc_atmosphere& a, const std::vector<tc_atmosphere_volume>& values) {
+                        if (values.size() > TC_ATMOSPHERE_MAX_VOLUMES)
+                            throw nb::value_error("Too many local atmosphere volumes");
+                        std::copy(values.begin(), values.end(), a.volumes);
+                        a.volume_count = uint32_t(values.size());
+                    },
+                    "Local volumes, copied on read and assignment. Active local_fog also uses a slot.")
                 .def_rw("gap", &tc_atmosphere::gap)
                 .def_rw("gap_layers", &tc_atmosphere::gap_layers);
             bind_atmosphere_vector(atmosphere, "scattering_color", &tc_atmosphere::scattering_color);
             bind_atmosphere_vector(atmosphere, "local_emission", &tc_atmosphere::local_emission);
             atmosphere.attr("LOWER") = nb::int_(int(TC_ATMOSPHERE_LOWER));
             atmosphere.attr("UPPER") = nb::int_(int(TC_ATMOSPHERE_UPPER));
+            atmosphere.attr("MAX_VOLUMES") = nb::int_(int(TC_ATMOSPHERE_MAX_VOLUMES));
         }
 
         std::optional<BakedLighting> load_baked_lighting(const std::filesystem::path& path) {

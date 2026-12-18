@@ -28,6 +28,8 @@ typedef enum tc_shader_abi_resource_id {
     TC_SHADER_ABI_RESOURCE_CLOUD_SHADOW = 14,
     TC_SHADER_ABI_RESOURCE_CLOUD_PROJECTION = 15,
     TC_SHADER_ABI_RESOURCE_SURFACE_FOG = 16,
+    TC_SHADER_ABI_RESOURCE_SURFACE_ATMOSPHERE = 17,
+    TC_SHADER_ABI_RESOURCE_COVERAGE_TILE = 18,
 } tc_shader_abi_resource_id;
 
 typedef struct tc_shader_abi_resource_decl {

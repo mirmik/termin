@@ -31,7 +31,7 @@ namespace termin {
                                             Inputs& inputs,
                                             const atmosphere_detail::NoiseTile* shared_tile) {
         if (!ctx.ctx2 || !std::isfinite(step_size) || step_size <= 0 || double(max_distance) > 4096.0 * step_size) {
-            tc::Log::error("[AtmospherePass] expected a context and positive step_size, at most 4096 steps");
+            tc::Log::error("[AtmospherePass] expected a context and positive step_size, at most 4096 base steps");
             return false;
         }
         if (!shared_tile && !noise_->prepare(ctx.ctx2->device()))
@@ -49,7 +49,7 @@ namespace termin {
             float step;
             atmosphere_detail::Field field;
         };
-        static_assert(sizeof(Params) == 288);
+        static_assert(sizeof(Params) == 144 + sizeof(atmosphere_detail::Field));
         const Params params{inputs.view, step_size, atmosphere_detail::pack_field(a)};
         ctx.ctx2->bind_uniform_data("fog", &params, sizeof(params));
         const auto& tile = shared_tile ? *shared_tile : *noise_;

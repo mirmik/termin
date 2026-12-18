@@ -510,6 +510,7 @@ namespace termin {
                               .def_rw("shadow_res", &ColorPass::shadow_res)
                               .def_rw("cloud_shadow_res", &ColorPass::cloud_shadow_res)
                               .def_rw("fog_res", &ColorPass::fog_res)
+                              .def_rw("atmosphere_res", &ColorPass::atmosphere_res)
                               .def_rw("environment_res", &ColorPass::environment_res)
                               .def_rw("phase_mark", &ColorPass::phase_mark)
                               .def_rw("sort_mode", &ColorPass::sort_mode)
@@ -546,6 +547,7 @@ namespace termin {
                                                         nb::make_tuple("shadow_res", "shadow"),
                                                         nb::make_tuple("cloud_shadow_res", "cloud_shadow"),
                                                         nb::make_tuple("fog_res", "homogeneous_fog"),
+                                                        nb::make_tuple("atmosphere_res", "sunlit_atmosphere"),
                                                         nb::make_tuple("environment_res", "environment_lighting"));
         color_pass.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         color_pass.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("input_res", "output_res"));
@@ -820,7 +822,10 @@ namespace termin {
             })
             .def_rw("shadow_res", &SunlitAtmospherePass::shadow_res)
             .def_rw("cloud_shadow_res", &SunlitAtmospherePass::cloud_shadow_res)
+            .def_rw("atmosphere_res", &SunlitAtmospherePass::atmosphere_res)
             .def_rw("light_distance", &SunlitAtmospherePass::light_distance)
+            .def_rw("local_step_size", &SunlitAtmospherePass::local_step_size)
+            .def_rw("show_sample_count", &SunlitAtmospherePass::show_sample_count)
             .def_rw("half_resolution", &SunlitAtmospherePass::half_resolution)
             .def_rw("refine_edges", &SunlitAtmospherePass::refine_edges)
             .def_rw("skip_empty", &SunlitAtmospherePass::skip_empty)

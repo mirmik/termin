@@ -6,6 +6,7 @@ preload_sdk_libs("termin_render")
 from termin.render._render_native import (
     Atmosphere,
     AtmosphereRegion,
+    AtmosphereVolume,
     BakedLighting,
     CloudLayer,
     DebugGeometryDrawer,
@@ -61,6 +62,7 @@ from termin.render.viewport_config import (
 __all__ = [
     "Atmosphere",
     "AtmosphereRegion",
+    "AtmosphereVolume",
     "BakedLighting",
     "CloudLayer",
     "DEFAULT_GEOMETRY_ID",

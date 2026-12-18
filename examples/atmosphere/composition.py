@@ -57,14 +57,18 @@ BLOCK = Panel("front", 48, 0, 5, 4, 10, (0.10, 0.09, 0.15))
 
 
 class Setup:
-    def __init__(self, path):
+    def __init__(self, path, *, pipeline="HomogeneousFogMSAA4", lighting=None):
         self.path = path
+        self.pipeline = pipeline
+        self.lighting = lighting
 
     def __call__(self, builder):
         state = scene_render_state(builder.scene)
         state.skybox_type = "solid"
         state.skybox_srgb_color = SrgbColor(*SKY, 1)
         state.ambient_intensity = 1
+        if self.lighting:
+            self.lighting(builder, state)
         if not builder.asset("mesh", "Cube").ensure_loaded():
             raise RuntimeError("Cannot load Cube")
         for p in (*PANELS, WALL, GLASS, BLOCK):
@@ -91,7 +95,7 @@ class Setup:
         camera.far_clip = 50
         mount = scene_render_mount(builder.scene)
         config = mount.render_target_config_at(0)
-        config.pipeline_name = "HomogeneousFogMSAA4"
+        config.pipeline_name = self.pipeline
         mount.clear_render_target_configs()
         mount.add_render_target_config(config)
         manager = builder.project.scene_manager
@@ -108,31 +112,41 @@ class Setup:
         mount = scene_render_mount(scene)
         mount.clear_viewport_configs()
         mount.clear_render_target_configs()
+        self.state = scene_render_state(scene)
         self.eye = scene.find_entity_by_name("camera")
         self.camera = self.eye.get_tc_component("CameraComponent").to_python()
         return self.camera
 
 
-def graph(resources, path, samples, *, bypass=False):
+def graph(resources, path, samples, *, bypass=False, lit=False, opaque_only=False):
     name = "HomogeneousFogDeferredMSAA4" if path == "Deferred" else "HomogeneousFogMSAA4"
+    if lit:
+        name = "CloudShadowsDeferredMSAA4"
     pipeline = resources.get_pipeline_asset(name).pipeline
     try:
         data = pipeline.serialize()
     finally:
         pipeline.destroy()
 
-    # Use white ambient only so the reference has known linear surface colours.
+    # The reference needs no environment probes or geometry shadows.
     passes = [p for p in data["passes"] if p["type"] not in ("EnvironmentLightingPass", "ShadowPass")]
     for p in passes:
         if p["type"] == "ColorPass":
             p["data"].update(environment_res="", shadow_res="")
-        if p["type"] == "StandardDeferredLightingPass":
+        if p["type"] in ("StandardDeferredLightingPass", "SunlitAtmospherePass"):
             p["data"]["shadow_res"] = ""
-    fog = next(p for p in passes if p["type"] == "HomogeneousFogPass")
+    fog = next(p for p in passes if p["type"] in ("HomogeneousFogPass", "SunlitAtmospherePass"))
     transparent = next(p for p in passes if p["pass_name"] == "Forward Transparent")
     tone = next(p for p in passes if p["type"] == "TonemapPass")
     tone["data"]["method"] = int(TONEMAP_NONE)
-    fog["data"].update(max_distance=DISTANCE, extinction=EXTINCTION, scattering_color=list(AIR))
+    if lit:
+        cloud = next(p for p in passes if p["type"] == "CloudShadowPass")
+        cloud["data"].update(size_m=80.0, center_y=28.0, resolution=320, light_steps=96)
+        fog["data"].update(max_distance=DISTANCE, step_size=0.25, local_step_size=0.0)
+        if opaque_only:
+            fog["data"]["atmosphere_res"] = transparent["data"]["atmosphere_res"] = ""
+    else:
+        fog["data"].update(max_distance=DISTANCE, extinction=EXTINCTION, scattering_color=list(AIR))
     if samples == 1:
         for spec in data["pipeline_specs"]:
             if spec.get("samples") == 4:
@@ -142,11 +156,12 @@ def graph(resources, path, samples, *, bypass=False):
     if bypass:
         # Keep the identical opaque and transparent phases, with their original
         # shared depth, and go directly to the ordinary resolve or tonemap.
-        transparent["data"].update(input_res=fog["data"]["input_res"], fog_res="")
+        transparent["data"].update(input_res=fog["data"]["input_res"], fog_res="", atmosphere_res="")
         opaque = next(p for p in passes if p["type"] == "ColorPass" and p["data"]["phase_mark"] == "opaque")
-        passes = passes[:passes.index(opaque) + 1] + passes[passes.index(transparent):]
+        passes = [p for i, p in enumerate(passes)
+                  if i <= passes.index(opaque) or i >= passes.index(transparent) or p["type"] == "CloudShadowPass"]
     data["passes"] = passes
-    data["name"] = f"{path}{samples}" + ("WithoutFog" if bypass else "")
+    data["name"] = f"{path}{samples}" + ("WithoutFog" if bypass else "OpaqueOnly" if opaque_only else "")
     return RenderPipeline.deserialize(data, resources)
 
 
@@ -160,7 +175,7 @@ def attenuate(color, distance):
     return color * transmission + np.array(AIR) * (1 - transmission)
 
 
-def reference(eye, samples):
+def reference(eye, samples, transport=None):
     # Independent ray/rectangle intersection and back-to-front composition.
     # Average the samples only after transmittance and alpha are accounted for.
     rows, cols = np.indices((HEIGHT, WIDTH))
@@ -189,13 +204,18 @@ def reference(eye, samples):
             opaque_depth[mask] = p.y - eye[1]
     for u, v in OFFSETS[samples]:
         base = np.broadcast_to(linear(SKY), shape).copy()
-        mist = attenuate(base, DISTANCE)
+        if transport is not None:
+            images = transport(eye, u, v)
+            mist = images["sky"].copy()
+        else:
+            mist = attenuate(base, DISTANCE)
         for p in panels:
             mask = coverage(u, v, p)
             counts[p.name] += mask
             color = linear(p.rgb)
             base[mask] = p.alpha * color + (1 - p.alpha) * base[mask]
-            mist[mask] = p.alpha * attenuate(color, p.y - eye[1]) + (1 - p.alpha) * mist[mask]
+            lit = images[p.name][mask] if transport is not None else attenuate(color, p.y - eye[1])
+            mist[mask] = p.alpha * lit + (1 - p.alpha) * mist[mask]
         clear += base / samples
         expected += mist / samples
 
@@ -225,7 +245,7 @@ def summarize(values):
     return {"pixels": int(combined.size), "mean": float(combined.mean()), "max": float(combined.max())}
 
 
-def perspective(pipeline, frame, setup):
+def perspective(pipeline, frame, setup, *, pass_name="Fog"):
     setup.eye.transform.set_global_position(Vec3(*SECOND_EYE))
     setup.eye.transform.set_local_rotation(Quat.from_axis_angle(Vec3(0, 1, 0), 0))
     setup.camera.projection_type = "perspective"
@@ -236,7 +256,7 @@ def perspective(pipeline, frame, setup):
     factor = np.sqrt(1 + dx ** 2 + dz ** 2)
     tests = {}
     for limit in (DISTANCE, 10.0):
-        pipeline.get_pass("Fog").set_field("max_distance", limit)
+        pipeline.get_pass(pass_name).set_field("max_distance", limit)
         actual = frame(pipeline)[..., :3]
 
         def at(panel, limit=limit):

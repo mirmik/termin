@@ -348,6 +348,12 @@ namespace tc {
 
             if (is_pass_node(node)) {
                 for (const auto& output : node.outputs) {
+                    if (output.optional && std::none_of(graph.connections.begin(), graph.connections.end(),
+                                                        [&](const ConnectionData& edge) {
+                                                            return edge.from_node_id == node.id &&
+                                                                   edge.from_socket == output.name;
+                                                        }))
+                        continue;
                     if (!sockets.contains(output.name)) {
                         std::string name = node.pass_class + "_" + std::to_string(index) + "_" + output.name;
                         sockets[output.name] = name;

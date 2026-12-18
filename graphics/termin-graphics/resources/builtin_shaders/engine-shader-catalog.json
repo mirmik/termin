@@ -859,6 +859,30 @@
       }
     },
     {
+      "uuid": "termin-engine-sunlit-atmosphere-scene",
+      "name": "SunlitAtmosphereSceneFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-sunlit-atmosphere-scene.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-sunlit-atmosphere-scene-msaa4",
+      "name": "SunlitAtmosphereSceneMSAA4FS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-sunlit-atmosphere-scene-msaa4.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-standard-deferred-lighting-clouds",
       "name": "StandardDeferredLightingCloudsFS",
       "targets": ["vulkan"],

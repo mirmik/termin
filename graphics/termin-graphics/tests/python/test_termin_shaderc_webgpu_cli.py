@@ -4,14 +4,13 @@ import re
 import subprocess
 from pathlib import Path
 
-from shaderc_test_helpers import _resolve_slangc, _run_shaderc, _shader_tool
+from shaderc_test_helpers import _FAKE_SLANGC_HEADER, _resolve_slangc, _run_shaderc, _shader_tool
 
 
 def _write_fake_webgpu_slangc(path: Path) -> Path:
     path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -53,9 +52,8 @@ def _write_fake_naga(path: Path, *, exit_code: int = 0) -> Path:
 
 def _write_fake_webgpu_binding_types_slangc(path: Path) -> Path:
     path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.write_text(\n"
         "    '@binding(0) @group(0) var shadow_map_texture_0: texture_depth_2d;\\n'\n"

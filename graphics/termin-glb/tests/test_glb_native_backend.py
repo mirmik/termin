@@ -8,6 +8,11 @@ import uuid
 import numpy as np
 import pytest
 
+from glb_mesh_fixtures import (
+    write_animated_color_glb as _write_animated_color_glb,
+    write_directional_triangle_glb as _write_directional_triangle_glb,
+    write_glb as _write_glb,
+)
 from termin.geombase import Mat44
 from termin.base import log
 from termin.mesh import tc_mesh_get
@@ -20,22 +25,6 @@ from termin.default_assets.resource_manager import DefaultResourceManager
 
 
 _FIXTURES = Path(__file__).parents[3] / "termin-thirdparty" / "cgltf" / "fuzz" / "data"
-
-
-def _write_glb(path: Path, document: dict, binary: bytes, *, ensure_ascii: bool = True) -> Path:
-    document["buffers"] = [{"byteLength": len(binary)}]
-    json_data = json.dumps(document, separators=(",", ":"), ensure_ascii=ensure_ascii).encode("utf-8")
-    json_data += b" " * (-len(json_data) % 4)
-    binary_data = binary + b"\0" * (-len(binary) % 4)
-    total_size = 12 + 8 + len(json_data) + 8 + len(binary_data)
-    path.write_bytes(
-        struct.pack("<4sII", b"glTF", 2, total_size)
-        + struct.pack("<II", len(json_data), 0x4E4F534A)
-        + json_data
-        + struct.pack("<II", len(binary_data), 0x004E4942)
-        + binary_data
-    )
-    return path
 
 
 def _write_bulk_animation_glb(path: Path) -> Path:
@@ -351,89 +340,6 @@ def _write_normalized_tangent_glb(
         },
         binary,
     )
-
-
-def _write_directional_triangle_glb(
-    path: Path,
-    *,
-    positions=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
-    normals=((0.0, 0.0, 1.0),) * 3,
-    uvs=((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)),
-    tangents=None,
-    indices=(0, 1, 2),
-    skinned=False,
-    secondary_primitive_uvs=None,
-    colors=None,
-    color_type=5126,
-    normal_map=False,
-    image_uri=None,
-) -> Path:
-    binary = bytearray()
-    views = []
-    accessors = []
-    attributes = {}
-
-    def append_accessor(rows, component_type=5126, format_code="f"):
-        components = len(rows[0])
-        values = [value for row in rows for value in row]
-        payload = struct.pack("<" + str(len(values)) + format_code, *values)
-        binary.extend(b"\0" * (-len(binary) % 4))
-        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(payload)})
-        binary.extend(payload)
-        accessors.append(
-            {
-                "bufferView": len(views) - 1,
-                "componentType": component_type,
-                "count": len(rows),
-                "type": "SCALAR" if components == 1 else f"VEC{components}",
-            }
-        )
-        return len(accessors) - 1
-
-    for semantic, rows in (
-        ("POSITION", positions), ("NORMAL", normals),
-        ("TEXCOORD_0", uvs), ("TANGENT", tangents),
-    ):
-        if rows is not None:
-            attributes[semantic] = append_accessor(rows)
-    if skinned:
-        attributes["JOINTS_0"] = append_accessor(((0, 0, 0, 0),) * len(positions), 5123, "H")
-        attributes["WEIGHTS_0"] = append_accessor(((1.0, 0.0, 0.0, 0.0),) * len(positions))
-    index_accessor = append_accessor(tuple((index,) for index in indices), 5123, "H")
-    primitives = [{"attributes": attributes, "indices": index_accessor, "mode": 4}]
-    if secondary_primitive_uvs is not None:
-        secondary_attributes = {**attributes, "TEXCOORD_0": append_accessor(secondary_primitive_uvs)}
-        primitives.append({"attributes": secondary_attributes, "indices": index_accessor, "mode": 4})
-    if colors is not None:
-        index = append_accessor(colors, color_type, {5126: "f", 5121: "B", 5123: "H"}[color_type])
-        accessors[index]["normalized"] = color_type != 5126
-        attributes["COLOR_0"] = index
-    document = {
-        "asset": {"version": "2.0"},
-        "bufferViews": views,
-        "accessors": accessors,
-        "meshes": [{"name": "Directions", "primitives": primitives}],
-    }
-    if normal_map:
-        document["images"] = [{
-            "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNoaPj/HwAGggL/s75RMwAAAABJRU5ErkJggg==",
-        }]
-        document["textures"] = [{"source": 0}]
-        document["materials"] = [{"normalTexture": {"index": 0}}]
-        for primitive in primitives:
-            primitive["material"] = 0
-    if skinned:
-        document["nodes"] = [{"mesh": 0, "skin": 0}, {"name": "Joint"}]
-        document["skins"] = [{"joints": [1]}]
-    if image_uri is not None:
-        document["images"] = [{"uri": image_uri}]
-        document["textures"] = [{"source": 0}]
-        document["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
-        document["nodes"] = [{"name": "Triangle", "mesh": 0}]
-        document["scenes"] = [{"nodes": [0]}]
-        document["scene"] = 0
-        primitives[0]["material"] = 0
-    return _write_glb(path, document, bytes(binary))
 
 
 def _mesh_snapshot(mesh):
@@ -824,78 +730,75 @@ def test_native_static_mesh_keeps_uvs_but_omits_incomplete_optional_tangent_fram
     np.testing.assert_array_equal(vertices[6:, 8:12], np.zeros((6, 4)))
 
 
+@pytest.mark.parametrize("skinned", [False, True])
 @pytest.mark.parametrize("kind,rgba,denominator", [
     (5126, (0.25, 0.125, 0.75), 1.0),
+    (5126, (0.25, 0.125, 0.75, 0.5), 1.0),
+    (5121, (64, 32, 192), 255.0),
     (5121, (64, 32, 192, 128), 255.0),
+    (5123, (65535, 32768, 0), 65535.0),
     (5123, (65535, 32768, 0, 16384), 65535.0),
 ])
-def test_native_skinned_mesh_color_and_neutral_primitive(tmp_path, kind, rgba, denominator):
+def test_native_mesh_color_and_neutral_primitive(tmp_path, skinned, kind, rgba, denominator):
     path = _write_directional_triangle_glb(
-        tmp_path / "skinned-color.glb", skinned=True, colors=(rgba,) * 3, color_type=kind,
+        tmp_path / "color.glb", skinned=skinned, colors=(rgba,) * 3, color_type=kind,
         secondary_primitive_uvs=((0., 0.), (1., 0.), (0., 1.)),
     )
     mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
-    assert mesh.stride == 96
-    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(6, 24)
+    assert mesh.stride == (96 if skinned else 64)
+    assert mesh.mesh.layout.find("color")["offset"] == mesh.stride - 16
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(6, -1)
     expected = np.ones((6, 4))
     expected[:3, :len(rgba)] = np.asarray(rgba) / denominator
-    np.testing.assert_allclose(vertices[:, 20:], expected)
+    np.testing.assert_allclose(vertices[:, -4:], expected)
 
 
-def test_native_skinned_mesh_rejects_nonfinite_color(tmp_path):
+@pytest.mark.parametrize("skinned", [False, True])
+@pytest.mark.parametrize("rgba", [(0., float("nan"), 1.), (1., 0.)])
+def test_native_mesh_rejects_invalid_color(tmp_path, skinned, rgba):
     path = _write_directional_triangle_glb(
-        tmp_path / "bad-color.glb", skinned=True, colors=((0., float("nan"), 1.),) * 3,
+        tmp_path / "bad-color.glb", skinned=skinned, colors=(rgba,) * 3,
     )
     document = NativeStaticMeshDocument(path)
     with pytest.raises(RuntimeError, match="COLOR_0"):
         document.build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
 
 
-def _write_animated_color_glb(path):
-    binary = bytearray()
-    views = []
-    accessors = []
+def test_native_untextured_color_does_not_create_uv_or_tangents(tmp_path):
+    colors = ((.75, .5, .25), (1., .25, .75), (.5, .25, .125))
+    path = _write_directional_triangle_glb(tmp_path / "solid.glb", uvs=None, colors=colors)
+    mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+    assert mesh.stride == 40
+    assert mesh.mesh.layout.find("uv") is None
+    assert mesh.mesh.layout.find("tangent") is None
+    assert mesh.mesh.layout.find("color")["offset"] == 24
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(3, 10)
+    np.testing.assert_allclose(vertices[:, 6:9], colors)
+    np.testing.assert_array_equal(vertices[:, 9], 1)
 
-    def store(rows, shape, dtype="<f4"):
-        data = np.asarray(rows, dtype=dtype).tobytes()
-        binary.extend(b"\0" * (-len(binary) % 4))
-        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)})
-        binary.extend(data)
-        accessors.append({"bufferView": len(views) - 1, "count": len(rows),
-                          "componentType": 5126 if dtype == "<f4" else 5123, "type": shape})
-        return len(accessors) - 1
 
-    common = {
-        "NORMAL": store([(0, 0, 1)] * 3, "VEC3"),
-        "TEXCOORD_0": store([(0, 0), (1, 0), (0.5, 1)], "VEC2"),
-        "JOINTS_0": store([(0, 0, 0, 0)] * 3, "VEC4", "<u2"),
-        "WEIGHTS_0": store([(1, 0, 0, 0)] * 3, "VEC4"),
-    }
-    primitives = []
-    # Left and centre share a material. On the right, a second material
-    # supplies the expected product as a reference through the same PBR path.
-    for index, x in enumerate((-1., 0., 1.)):
-        positions = [(x - .4, -.65, 0), (x + .4, -.65, 0), (x, .35, 0)]
-        attrs = {**common, "POSITION": store(positions, "VEC3")}
-        if index == 0:
-            attrs["COLOR_0"] = store([(.8, .25, 0)] * 3, "VEC3")
-        primitives.append({"attributes": attrs, "material": int(index == 2), "mode": 4})
+def test_native_material_with_missing_uv_rejected_even_with_textured_neighbour(tmp_path):
+    path = _write_directional_triangle_glb(
+        tmp_path / "missing-uv.glb", normal_map=True, uvs=None,
+        secondary_primitive_uvs=((0., 0.), (1., 0.), (0., 1.)),
+    )
+    _assert_direction_build_rejected_without_publication(path, "TEXCOORD_0", "textured PBR")
 
-    return _write_glb(path, {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": "Root", "children": [1, 2]},
-                  {"name": "Body", "mesh": 0, "skin": 0}, {"name": "Joint"}],
-        "skins": [{"joints": [2], "skeleton": 0}],
-        "meshes": [{"name": "Body", "primitives": primitives}],
-        "materials": [{"name": name, "doubleSided": True, "pbrMetallicRoughness": {
-            "baseColorFactor": color, "metallicFactor": 0.0, "roughnessFactor": 1.0,
-        }} for name, color in [("Base", [.25, .8, .6, 1]), ("Product", [.2, .2, 0, 1])]],
-        "animations": [{"name": "Move", "samplers": [{
-            "input": store([0, 1], "SCALAR"), "output": store([(0, 0, 0), (0, .8, 0)], "VEC3"),
-            "interpolation": "LINEAR",
-        }], "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}]}],
-        "bufferViews": views, "accessors": accessors,
-    }, binary)
+
+def test_static_pbr_color_depth_and_shadow_in_sdk(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-I", Path(__file__).with_name("static_color_scene.py"), tmp_path],
+        capture_output=True, text=True, timeout=180, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+    )
+    if result.returncode == 77:
+        pytest.skip("Vulkan backend not compiled")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for diagnostic in ("[ERROR]", "Validation Error:"):
+        assert diagnostic not in result.stdout + result.stderr, result.stdout + result.stderr
 
 
 def test_skinned_color_in_player(tmp_path):

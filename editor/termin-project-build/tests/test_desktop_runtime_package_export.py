@@ -425,6 +425,7 @@ def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(
     ("SunlitAtmosphere", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID),
     ("CloudShadows", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID),
     ("CloudShadowsDeferred", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID),
+    ("CloudShadowsDeferredMSAA4", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_SCENE_MSAA4_SHADER_UUID),
 ])
 def test_export_stdlib_fog_packages_depth_and_fog(
     tmp_path: Path, fake_shader_compiler: Path, pipeline: str, fog_shader: str,
@@ -464,6 +465,9 @@ def test_export_stdlib_fog_packages_depth_and_fog(
         assert runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SCENE_SHADER_UUID not in shaders
     if pipeline == "HomogeneousFogDeferredMSAA4":
         assert runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID in shaders
+    if pipeline == "CloudShadowsDeferredMSAA4":
+        assert runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_CLOUDS_SHADER_UUID in shaders
+        assert runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_SCENE_SHADER_UUID not in shaders
     requirements = next(
         entry for entry in manifest["pipeline_shader_requirements"] if entry["pipeline"] == pipeline
     )
@@ -475,7 +479,8 @@ def test_export_stdlib_fog_packages_depth_and_fog(
         assert len(variants) == 1
         shader = json.loads((result.package_dir / variants[0]["path"]).read_text(encoding="utf-8"))
         source_text = (result.package_dir / shader["fragment_source_path"]).read_text(encoding="utf-8")
-        assert "#define TERMIN_SURFACE_FOG 1" in source_text
+        feature = "ATMOSPHERE" if pipeline == "CloudShadowsDeferredMSAA4" else "FOG"
+        assert f"#define TERMIN_SURFACE_{feature} 1" in source_text
     assert not [d for d in validate_runtime_package(result.package_dir) if d.level == "error"]
 
 

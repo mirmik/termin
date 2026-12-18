@@ -378,6 +378,12 @@ bool tc_scene_set_atmosphere_time(tc_scene_handle scene, double seconds) {
         tc_log_error("tc_scene_set_atmosphere_time: expected an attached atmosphere and finite time in seconds");
         return false;
     }
+    if (state->atmosphere.volume_count) {
+        tc_atmosphere candidate = state->atmosphere;
+        candidate.time_seconds = seconds;
+        if (!tc_atmosphere_validate(&candidate))
+            return false;
+    }
     state->atmosphere.time_seconds = seconds;
     return true;
 }

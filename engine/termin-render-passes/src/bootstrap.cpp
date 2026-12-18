@@ -30,6 +30,7 @@ namespace termin {
         (void)register_environment_lighting_resource_type();
         (void)register_cloud_shadow_resource_type();
         (void)register_homogeneous_fog_resource_type();
+        (void)register_sunlit_atmosphere_resource_type();
         BloomPass::register_type();
         ColorPass::register_type();
         AnnotationPass::register_type();

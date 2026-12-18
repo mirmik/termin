@@ -1,3 +1,5 @@
+__exported import termin_atmosphere_region;
+
 // Parallel projection onto an XY square on the side opposite the sun.
 // Each of the 4x4 atlas tiles stores the remaining optical depth at one Z.
 public struct CloudProjection {
@@ -6,7 +8,11 @@ public struct CloudProjection {
     public float2 slope;
     public float start_z, end_z;
     public int sun, steps;
-    public float2 padding;
+    public uint direct_count;
+    public float padding;
+    public float4 density;
+    public float4 bounds;
+    public TerminAtmosphereRegion local[TERMIN_MAX_VOLUMES];
 };
 
 public static const float CLOUD_TILES = 4.0;

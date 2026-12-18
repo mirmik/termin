@@ -722,7 +722,7 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         bool has_fragment;
     };
 
-    constexpr std::array<ExpectedShader, 56> kExpectedShaders{{
+    constexpr std::array<ExpectedShader, 58> kExpectedShaders{{
         {"termin-engine-immediate", "ImmediateEngineVSFS", true, true},
         {"termin-engine-present-blit", "PresentBlitVSFS", true, true},
         {"termin-engine-canvas2d-solid", "Canvas2DSolidVSFS", true, true},
@@ -766,6 +766,8 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         {"termin-engine-atmosphere-reconstruct", "AtmosphereReconstructFS", false, true},
         {"termin-engine-atmosphere-reconstruct-clouds", "AtmosphereReconstructCloudsFS", false, true},
         {"termin-engine-sunlit-atmosphere-clouds", "SunlitAtmosphereCloudsFS", false, true},
+        {"termin-engine-sunlit-atmosphere-scene", "SunlitAtmosphereSceneFS", false, true},
+        {"termin-engine-sunlit-atmosphere-scene-msaa4", "SunlitAtmosphereSceneMSAA4FS", false, true},
         {"termin-engine-standard-deferred-lighting-clouds", "StandardDeferredLightingCloudsFS", false, true},
         {"termin-engine-standard-deferred-lighting-msaa4-clouds", "StandardDeferredLightingMSAA4CloudsFS", false, true},
         {"termin-engine-bloom-bright", "BloomBrightFS", false, true},
@@ -881,6 +883,24 @@ TEST_CASE("Fog passes declare their fullscreen shaders during scene preparation"
         CHECK(usages[1].state.color_formats[0] == tgfx::PixelFormat::RGBA32F);
         CHECK_EQ(usages[1].shader.uuid(), std::string("termin-engine-atmosphere-reconstruct-clouds"));
         mapped.half_resolution = false;
+        mapped.linear_depth_res.clear();
+        mapped.atmosphere_res = "surface_medium";
+        const auto specs = mapped.get_resource_specs();
+        REQUIRE_EQ(specs.size(), 2u);
+        for (auto samples : {1u, 4u}) {
+            tgfx::PipelineCacheKeyState state;
+            state.color_formats[0] = tgfx::PixelFormat::RGBA16F;
+            state.sample_count = samples;
+            usages.clear();
+            termin::ScenePipelineSelection scene_selection{state, usages};
+            mapped.collect_scene_render_usages(TC_SCENE_HANDLE_INVALID, {}, &scene_selection);
+            REQUIRE_EQ(usages.size(), 1u);
+            CHECK_EQ(usages[0].state.sample_count, samples);
+            CHECK_EQ(usages[0].shader.uuid(), std::string(samples == 4 ? "termin-engine-sunlit-atmosphere-scene-msaa4"
+                                                                       : "termin-engine-sunlit-atmosphere-scene"));
+        }
+        mapped.linear_depth_res = "linear_depth";
+        mapped.atmosphere_res.clear();
         mapped.cloud_shadow_res.clear();
         check(mapped, "termin-engine-sunlit-atmosphere");
     }

@@ -154,24 +154,28 @@ namespace tc {
             }
         }
 
-        const tc_value* optional = tc_value_dict_get(graph, "optional_inputs");
-        if (optional && optional->type == TC_VALUE_LIST) {
-            for (size_t i = 0; i < optional->data.list.count; ++i) {
-                const auto& name = optional->data.list.items[i];
-                if (name.type == TC_VALUE_STRING && name.data.s) {
-                    for (auto& input : node.inputs)
-                        if (input.name == name.data.s)
-                            input.optional = true;
-                }
-            }
-        }
-
         tc_value* outputs = tc_value_dict_get(graph, "node_outputs");
         if (outputs && outputs->type == TC_VALUE_LIST) {
             for (size_t i = 0; i < outputs->data.list.count; i++) {
                 add_socket_from_tc_value(node.outputs, &outputs->data.list.items[i], false);
             }
         }
+
+        auto mark_optional = [&](const char* key, std::vector<SocketData>& sockets) {
+            const tc_value* optional = tc_value_dict_get(graph, key);
+            if (!optional || optional->type != TC_VALUE_LIST)
+                return;
+            for (size_t i = 0; i < optional->data.list.count; ++i) {
+                const auto& name = optional->data.list.items[i];
+                if (name.type == TC_VALUE_STRING && name.data.s) {
+                    for (auto& socket : sockets)
+                        if (socket.name == name.data.s)
+                            socket.optional = true;
+                }
+            }
+        };
+        mark_optional("optional_inputs", node.inputs);
+        mark_optional("optional_outputs", node.outputs);
 
         tc_value_free(&metadata);
     }

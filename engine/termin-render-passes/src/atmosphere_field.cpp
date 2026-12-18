@@ -74,23 +74,50 @@ namespace termin::atmosphere_detail {
                     shift(1)};
         }
 
-        Region region_params(const tc_atmosphere_region& region, uint32_t layers = 0) {
+        Region region_params(const tc_atmosphere_region& region, uint32_t flags) {
             return {{region.center[0], region.center[1], region.center[2]},
                     region.feather,
                     {region.radii[0], region.radii[1], region.radii[2]},
-                    layers};
+                    flags};
         }
     } // namespace
 
-    Field pack_field(const tc_atmosphere* a) {
+    Field pack_field(const tc_atmosphere* a, bool extinction_only) {
         Field result{};
-        if (a) {
+        if (!a)
+            return result;
+        if (!extinction_only)
             std::copy_n(a->scattering_color, 3, result.scattering_color);
-            result.local_density = a->local_density;
-            result.lower = layer_params(a->lower, a->time_seconds);
-            result.upper = layer_params(a->upper, a->time_seconds);
-            result.local_fog = region_params(a->local_fog);
-            result.gap = region_params(a->gap, a->gap_layers);
+        result.lower = layer_params(a->lower, a->time_seconds);
+        result.upper = layer_params(a->upper, a->time_seconds);
+        result.gap = region_params(a->gap, a->gap_layers);
+
+        auto append = [&](const Region& region, float density, const float* color, const float* emission) {
+            if (extinction_only && density == 0)
+                return;
+            auto& v = result.volumes[result.volume_count++];
+            v.region = region;
+            v.density = density;
+            if (!extinction_only) {
+                std::copy_n(color, 3, v.scattering);
+                std::copy_n(emission, 3, v.emission);
+                // Six samples per shortest radius, at most 512 along the
+                // longest possible chord. The pass can request coarser steps.
+                const auto& r = region.radii;
+                const float extent = region.flags == TC_ATMOSPHERE_BOX ? std::hypot(r[0], r[1], r[2])
+                                                                      : std::max({r[0], r[1], r[2]});
+                v.min_step = std::max(std::min({r[0], r[1], r[2]}) / 6, extent / 256);
+            }
+        };
+        if (tc_atmosphere_has_local(a))
+            append(region_params(a->local_fog, TC_ATMOSPHERE_ELLIPSOID), a->local_density, a->scattering_color,
+                   a->local_emission);
+        for (uint32_t i = 0; i < a->volume_count; ++i) {
+            const auto& v = a->volumes[i];
+            Region region = region_params(v.region, v.shape);
+            for (int j = 0; j < 3; ++j)
+                region.center[j] = float(v.region.center[j] + a->time_seconds * v.velocity[j]);
+            append(region, v.density, v.scattering_color, v.emission);
         }
         return result;
     }

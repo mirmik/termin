@@ -27,6 +27,8 @@ from termin.project_build.runtime_package.shaders import (
     ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID,
     ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
     ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID,
+    ENGINE_SUNLIT_ATMOSPHERE_SCENE_MSAA4_SHADER_UUID,
+    ENGINE_SUNLIT_ATMOSPHERE_SCENE_SHADER_UUID,
     ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID,
 )
 from termin.stdlib import stdlib_root
@@ -123,6 +125,20 @@ def _pipeline_builtin_shaders(template: Any) -> frozenset[str]:
             shaders.add(ENGINE_CLOUD_SHADOW_SHADER_UUID)
         if item["type"] == "SunlitAtmospherePass":
             params = json.loads(item["parameters"] or "{}")
+            scene_depth = not params.get("linear_depth_res", "linear_depth")
+            if scene_depth or params.get("atmosphere_res"):
+                if not params.get("cloud_shadow_res") or params.get("half_resolution") or params.get("show_sample_count"):
+                    raise ValueError(f"{item['name']} requires a cloud map and full-resolution colour output")
+            if scene_depth:
+                output = params["output_res"]
+                if output in template.fbo_compositions:
+                    output = template.fbo_compositions[output]["color"]
+                count = sample_count(output)
+                if count not in (1, 4):
+                    raise ValueError(f"{item['name']} requires a 1x or 4x output with scene depth")
+                shaders.add(ENGINE_SUNLIT_ATMOSPHERE_SCENE_MSAA4_SHADER_UUID if count == 4
+                            else ENGINE_SUNLIT_ATMOSPHERE_SCENE_SHADER_UUID)
+                continue
             shaders.add(
                 ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID
                 if params.get("cloud_shadow_res") else ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID

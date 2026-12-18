@@ -7,7 +7,7 @@ import pytest
 
 import termin.bootstrap
 from termin.engine import deserialize_scene
-from termin.render import Atmosphere, scene_render_state
+from termin.render import Atmosphere, AtmosphereVolume, scene_render_state
 from termin.scene import TcScene
 
 
@@ -124,3 +124,75 @@ def test_malformed_atmosphere_does_not_discard_scene_lighting():
     with scene_with_state(saved) as (_, state):
         assert state.atmosphere is None
         assert state.ambient_intensity == 1.25
+
+
+def test_coloured_moving_volumes_are_value_objects_and_survive_a_round_trip():
+    box = AtmosphereVolume()
+    box.shape = AtmosphereVolume.BOX
+    box.region.center = [-5, 800, -70]
+    box.region.radii = [230, 35, 405]
+    box.region.feather = 0.4
+    box.velocity = [-0.5, 0.25, 0]
+    box.density = 0.022
+    box.scattering_color = [0.18, 0.35, 0.75]
+    glow = AtmosphereVolume()
+    glow.emission = [1.5, 0.25, 0]
+    a = weather()
+    a.volumes = [box, glow]
+    box.velocity = [0, 0, 0]
+    with scene_with_state() as (scene, state):
+        state.atmosphere = a
+        state.atmosphere_time = 83
+        saved = json.loads(json.dumps(scene.serialize(), allow_nan=False))
+    with scene_with_state(saved) as (scene, state):
+        actual = state.atmosphere
+        assert actual.time_seconds == 83
+        assert actual.local_density == pytest.approx(0.08)
+        wall, emitter = actual.volumes
+        assert wall.shape == AtmosphereVolume.BOX
+        assert wall.region.center == [-5, 800, -70]
+        assert wall.region.radii == [230, 35, 405]
+        assert wall.region.feather == pytest.approx(0.4)
+        assert wall.velocity == [-0.5, 0.25, 0]
+        assert wall.density == pytest.approx(0.022)
+        assert wall.scattering_color == pytest.approx([0.18, 0.35, 0.75])
+        assert emitter.shape == AtmosphereVolume.ELLIPSOID
+        assert emitter.density == 0
+        assert emitter.emission == [1.5, 0.25, 0]
+        wall.region.radii = [1, 1, 1]
+        assert actual.volumes[0].region.radii == [230, 35, 405]
+        with pytest.raises(ValueError):
+            state.atmosphere_time = 1e100
+        assert state.atmosphere_time == 83
+        assert scene.serialize()["extensions"]["render_state"] == saved["extensions"]["render_state"]
+
+
+def test_volume_capacity_and_invalid_edits_are_atomic():
+    with scene_with_state() as (scene, state):
+        a = Atmosphere()
+        v = AtmosphereVolume()
+        v.density = 0.1
+        a.volumes = [v] * Atmosphere.MAX_VOLUMES
+        state.atmosphere = a
+        saved = scene.serialize()
+        with pytest.raises(ValueError):
+            a.volumes = [v] * (Atmosphere.MAX_VOLUMES + 1)
+        assert len(a.volumes) == Atmosphere.MAX_VOLUMES
+        a.local_emission = [0, 0, 1]
+        with pytest.raises(ValueError):
+            state.atmosphere = a
+        invalid = [AtmosphereVolume() for _ in range(6)]
+        invalid[0].shape = 17
+        invalid[1].region.radii = [0, 0, 0]
+        invalid[2].scattering_color = [0, -1, 0]
+        invalid[3].velocity = [float("inf"), 0, 0]
+        invalid[4].density = -0.5
+        invalid[5].emission = [float("nan"), 0, 0]
+        for volume in invalid:
+            a.volumes = [volume]
+            with pytest.raises(ValueError):
+                state.atmosphere = a
+        assert scene.serialize() == saved
+    saved["extensions"]["render_state"]["atmosphere"]["volumes"][0]["shape"] = 2
+    with scene_with_state(saved) as (_, state):
+        assert state.atmosphere is None

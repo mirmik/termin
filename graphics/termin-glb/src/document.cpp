@@ -1445,6 +1445,19 @@ bool termin_glb_document_prepare_mesh(termin_glb_document* document,
                       info.name);
             return false;
         }
+        // A shared vertex layout cannot prove that each primitive provides
+        // coordinates for its own material. Check the source before packing.
+        const cgltf_material* material = primitive.material;
+        if (material && !find_attribute(primitive, cgltf_attribute_type_texcoord) &&
+            (material->pbr_metallic_roughness.base_color_texture.texture ||
+             material->pbr_metallic_roughness.metallic_roughness_texture.texture ||
+             material->normal_texture.texture || material->occlusion_texture.texture ||
+             material->emissive_texture.texture)) {
+            set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT,
+                      "%s: mesh[%zu] primitive[%zu] textured PBR material requires TEXCOORD_0",
+                      document->path.c_str(), mesh_index, static_cast<size_t>(primitive_index));
+            return false;
+        }
         is_skinned = is_skinned || joints != nullptr;
         has_normals = has_normals || find_attribute(primitive, cgltf_attribute_type_normal);
         has_texcoords = has_texcoords || find_attribute(primitive, cgltf_attribute_type_texcoord);
@@ -1456,19 +1469,20 @@ bool termin_glb_document_prepare_mesh(termin_glb_document* document,
     // The production PBR path declares a tangent input. Match the legacy GLB
     // adapter by deriving tangents whenever UVs are available, even when the
     // source file omits the optional TANGENT accessor.
-    if (is_skinned) {
+    if (is_skinned)
         layout = tc_vertex_layout_skinned();
-        if (has_colors && !tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 6)) {
-            set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: cannot append COLOR_0 to skinned mesh[%zu]",
-                      document->path.c_str(), mesh_index);
-            return false;
-        }
-    } else if (has_tangents || has_texcoords)
+    else if (has_tangents || has_texcoords)
         layout = tc_vertex_layout_pos_normal_uv_tangent();
     else if (has_normals)
         layout = tc_vertex_layout_pos_normal();
     else
         layout = tc_vertex_layout_pos();
+    const size_t color_offset = layout.stride / sizeof(float);
+    if (has_colors && !tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, is_skinned ? 6 : 5)) {
+        set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: cannot append COLOR_0 to mesh[%zu]",
+                  document->path.c_str(), mesh_index);
+        return false;
+    }
     tc_mesh_data_builder builder = {};
     if (!tc_mesh_data_builder_allocate(&builder, info.vertex_count, &layout, info.index_count, info.primitive_count)) {
         set_error(error,
@@ -1490,7 +1504,7 @@ bool termin_glb_document_prepare_mesh(termin_glb_document* document,
             const size_t vertex_count = positions->count;
             const cgltf_accessor* normals = find_attribute(primitive, cgltf_attribute_type_normal);
             const cgltf_accessor* texcoords = find_attribute(primitive, cgltf_attribute_type_texcoord);
-            const auto* colors = is_skinned ? find_attribute(primitive, cgltf_attribute_type_color) : nullptr;
+            const auto* colors = find_attribute(primitive, cgltf_attribute_type_color);
             if (colors) {
                 const bool normalized = colors->normalized &&
                     (colors->component_type == cgltf_component_type_r_8u ||
@@ -1634,10 +1648,10 @@ bool termin_glb_document_prepare_mesh(termin_glb_document* document,
                                                 "WEIGHTS_0",
                                                 error))
                     goto cleanup;
-                if (is_skinned && has_colors) {
+                if (has_colors) {
                     // The layout is shared by all primitives. Missing colors
                     // and VEC3 alpha are linear multiplicative identities.
-                    float* rgba = destination + 20;
+                    float* rgba = destination + color_offset;
                     std::fill_n(rgba, 4, 1.0f);
                     if (colors &&
                         (!read_attribute(colors, vertex_index, rgba, colors->type == cgltf_type_vec3 ? 3 : 4,

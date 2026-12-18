@@ -21,14 +21,6 @@ float fs_main(float2 uv : TEXCOORD0) : SV_Target0 {
     float3 delta = float3(proj.slope, 1.0) * (proj.end_z - z);
     float distance_m = length(delta);
     float3 to_sun = delta / distance_m;
-    float2 interval = termin_atmosphere_interval(cloud_map.field, p, to_sun, distance_m, false);
-    float ds = (interval.y - interval.x) / float(proj.steps);
-    if (ds <= 0.0) return 0.0;
-    float tau = 0.0;
-    [loop]
-    for (int i = 0; i < proj.steps; ++i) {
-        float3 q = p + to_sun * (interval.x + (float(i) + 0.5) * ds);
-        tau += termin_atmosphere_density(cloud_map.field, q) * ds;
-    }
+    float tau = termin_sun_optical_depth(cloud_map.field, p, to_sun, distance_m, proj.steps);
     return min(tau, 65504.0);
 }

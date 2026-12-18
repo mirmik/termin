@@ -15,20 +15,14 @@
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
 
-#include "atmosphere_field.hpp"
+#include "surface_atmosphere.hpp"
+#include <termin/render/frame_graph_resource_registry.hpp>
 #include "shadow_bindings.hpp"
 
 namespace termin {
     namespace {
-        struct Sunlight {
-            float emission[3];
-            int sun;
-            float light_distance;
-            int light_steps;
-            int stage;
-            int skip_empty;
-        };
-        static_assert(sizeof(Sunlight) == 32);
+        using atmosphere_detail::Sunlight;
+        using atmosphere_detail::SurfaceAtmosphereResource;
 
         // These are static shader bindings, even if the scene has no shadow
         // casters. Match TERMIN_MAX_SHADOW_SAMPLERS in termin_shaderc.
@@ -92,6 +86,13 @@ namespace termin {
         }
     };
 
+    bool register_sunlit_atmosphere_resource_type() {
+        const FrameGraphResourceTypeDescriptor descriptor{
+            .resource_type = "sunlit_atmosphere",
+            .create = [](const ResourceSpec&) -> FrameGraphResource* { return new SurfaceAtmosphereResource(); }};
+        return frame_graph_resource_type_matches(descriptor) || register_frame_graph_resource_type(descriptor);
+    }
+
     SunlitAtmospherePass::SunlitAtmospherePass()
         : AtmospherePass("SunlitAtmospherePass", "Sunlit Atmosphere", "termin-engine-sunlit-atmosphere") {}
 
@@ -145,7 +146,35 @@ namespace termin {
         return reads;
     }
 
+    std::set<const char*> SunlitAtmospherePass::compute_writes() const {
+        auto writes = AtmospherePass::compute_writes();
+        if (!atmosphere_res.empty())
+            writes.insert(atmosphere_res.c_str());
+        return writes;
+    }
+
+    std::vector<ResourceSpec> SunlitAtmospherePass::get_resource_specs() const {
+        auto specs = AtmospherePass::get_resource_specs();
+        if (!atmosphere_res.empty())
+            specs.push_back(ResourceSpec{atmosphere_res, "sunlit_atmosphere", std::nullopt, std::nullopt, std::nullopt});
+        return specs;
+    }
+
     void SunlitAtmospherePass::execute(ExecuteContext& ctx) {
+        SurfaceAtmosphereResource* output = nullptr;
+        if (!atmosphere_res.empty()) {
+            output = ctx.get_frame_graph_resource_as<SurfaceAtmosphereResource>(atmosphere_res);
+            if (!output) {
+                tc::Log::error("[SunlitAtmospherePass] missing parameter output '%s'", atmosphere_res.c_str());
+                return;
+            }
+            output->clouds = nullptr;
+        }
+        if ((uses_attachment_depth() || output) && (half_resolution || cloud_shadow_res.empty() || show_sample_count)) {
+            tc::Log::error("[SunlitAtmospherePass] scene depth and transparent atmosphere require a cloud map "
+                           "and full-resolution colour output");
+            return;
+        }
         const auto* services = require_scene_render_services(ctx, "SunlitAtmospherePass");
         if (!services)
             return;
@@ -173,6 +202,11 @@ namespace termin {
                            caps.max_texture_units);
             return;
         }
+        if (!std::isfinite(local_step_size) || local_step_size < 0 || (half_resolution && show_sample_count)) {
+            tc::Log::error("[SunlitAtmospherePass] expected nonnegative finite local_step_size, "
+                           "sample count output requires full resolution");
+            return;
+        }
         const CloudShadowResource* clouds = nullptr;
         if (!cloud_shadow_res.empty()) {
             clouds = CloudShadowResource::require(ctx, cloud_shadow_res);
@@ -185,8 +219,8 @@ namespace termin {
         sunlight.sun = atmosphere_detail::select_sun(services->lights);
         sunlight.light_distance = light_distance;
         sunlight.light_steps = light_steps;
-        if (field)
-            std::copy_n(field->local_emission, 3, sunlight.emission);
+        sunlight.local_step_size = local_step_size;
+        sunlight.show_sample_count = show_sample_count;
 
         std::span<const ShadowMapArrayEntry> maps;
         if (!shadow_res.empty()) {
@@ -253,7 +287,7 @@ namespace termin {
         sunlight.skip_empty = skip_empty ? 1 : 0;
         auto draw = [&](int stage) {
             const bool reconstruct = stage >= 2;
-            const auto* id = reconstruct ? reconstruction_uuid() : shader_uuid();
+            const auto* id = reconstruct ? reconstruction_uuid() : shader_uuid(inputs.samples);
             auto& program = reconstruct ? transfer_->reconstruction : main_program_;
             auto target = stage == 1 ? transfer_->texture : tgfx::TextureHandle{};
             if (!begin_draw(ctx, inputs, id, program, target))
@@ -280,7 +314,16 @@ namespace termin {
 
         if (!half_resolution) {
             transfer_.reset();
-            draw(0);
+            if (draw(0) && output) {
+                auto& params = output->params;
+                params.max_distance = inputs.view.max_distance;
+                params.step_size = step_size;
+                params.sun = sunlight;
+                params.field = atmosphere_detail::pack_field(field);
+                for (int i = 0; i < 3; ++i)
+                    params.orthographic_axis[i] = camera->projection(3, 3) == 0 ? 0.0f : float(camera->view(1, i));
+                output->clouds = clouds;
+            }
             return;
         }
         if (!transfer_)
@@ -310,8 +353,11 @@ namespace termin {
         _register_inspect_fog_enabled(inspect);
         _register_inspect_max_distance(inspect);
         _register_inspect_step_size(inspect);
+        _register_inspect_local_step_size(inspect);
+        _register_inspect_show_sample_count(inspect);
         _register_inspect_shadow_res(inspect);
         _register_inspect_cloud_shadow_res(inspect);
+        _register_inspect_atmosphere_res(inspect);
         _register_inspect_light_steps(inspect);
         _register_inspect_half_resolution(inspect);
         _register_inspect_refine_edges(inspect);

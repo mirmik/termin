@@ -298,6 +298,28 @@ namespace termin {
                    shader->variant_op == TC_SHADER_VARIANT_FOLIAGE_SHADOW;
         }
 
+        bool surface_uses_only_world_geometry(const TcShader& shader,
+                                              const MaterialSurfaceConsumerContract& consumer) {
+            const auto version = shader.read();
+            tc_shader_surface_producer_view surface{};
+            if (!version || !tc_shader_get_surface_producer_view(version.get(), &surface) ||
+                !surface.fragment_input_count)
+                return false;
+            auto geometry = [](const char* name) {
+                return std::strcmp(name, "world_pos") == 0 || std::strcmp(name, "normal_world") == 0;
+            };
+            for (uint32_t i = 0; i < surface.resource_count; ++i)
+                if (surface.resources[i].kind == TC_SHADER_RESOURCE_TEXTURE)
+                    return false;
+            for (uint32_t i = 0; i < surface.fragment_input_count; ++i)
+                if (!geometry(surface.fragment_inputs[i].semantic))
+                    return false;
+            for (const auto& input : consumer.required_fragment_input.semantics)
+                if (!geometry(input.name.c_str()) && input.name != "lightmap_uv" && input.name != "color")
+                    return false;
+            return true;
+        }
+
         const std::optional<VertexTransformContract>&
         vertex_transform_for_request(const MaterialPipelinePassContract& pass_contract, VertexTransformKind kind) {
             switch (kind) {
@@ -426,7 +448,15 @@ namespace termin {
             return TcShader();
         }
         VertexTransformContract vertex_transform_contract = std::move(*vertex_transform_contract_opt);
-        if (request.vertex_color && request.vertex_transform_kind == VertexTransformKind::SkinnedMesh &&
+        if (!vertex_transform_contract.untextured_input_expression.empty() &&
+            pass_contract.fragment_composition == MaterialFragmentComposition::SurfaceConsumer &&
+            pass_contract.surface_consumer &&
+            surface_uses_only_world_geometry(original_shader, *pass_contract.surface_consumer)) {
+            material_pipeline_use_untextured_inputs(vertex_transform_contract);
+        }
+        if (request.vertex_color &&
+            (request.vertex_transform_kind == VertexTransformKind::StaticMesh ||
+             request.vertex_transform_kind == VertexTransformKind::SkinnedMesh) &&
             pass_contract.fragment_composition == MaterialFragmentComposition::SurfaceConsumer &&
             pass_contract.surface_consumer && pass_contract.surface_consumer->supports_vertex_color &&
             pass_contract.vertex_output_adapter) {
@@ -566,9 +596,25 @@ namespace termin {
             return MaterialMeshVertexInput::SkinnedPositionJointsWeights;
         }
 
-        if (contract.vertex_input_count == 5 && has_normal && has_uv && has_tangent &&
-            contract_has_vertex_input(contract, "lightmap_uv")) {
-            return MaterialMeshVertexInput::LightmappedMaterial;
+        // Standard surface assembly always appends lightmap coordinates
+        // before colour. Slang compacts locations, regardless of how the
+        // source mesh interleaves those attributes. Authored stages retain
+        // their own layout, including any extra semantics.
+        if (has_normal && has_uv == has_tangent) {
+            const bool lightmap = contract_has_vertex_input(contract, "lightmap_uv");
+            const bool color = contract_has_vertex_input(contract, "color");
+            const uint32_t count = (has_uv ? 4u : 2u) + uint32_t(lightmap) + uint32_t(color);
+            if (contract.vertex_input_count == count && (shader->is_variant || (has_uv && lightmap && !color))) {
+                if (lightmap && color)
+                    return has_uv ? MaterialMeshVertexInput::LightmappedColoredMaterial
+                                  : MaterialMeshVertexInput::PositionNormalLightmapColor;
+                if (lightmap)
+                    return has_uv ? MaterialMeshVertexInput::LightmappedMaterial
+                                  : MaterialMeshVertexInput::PositionNormalLightmap;
+                if (color)
+                    return has_uv ? MaterialMeshVertexInput::ColoredMaterial
+                                  : MaterialMeshVertexInput::PositionNormalColor;
+            }
         }
 
         // Picking batches append the original uint ID after the source mesh
@@ -608,6 +654,16 @@ namespace termin {
             return emit({});
         case MaterialMeshVertexInput::LightmappedMaterial:
             return emit({"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
+        case MaterialMeshVertexInput::ColoredMaterial:
+            return emit({"position", "normal", "uv", "tangent", "color"}, true);
+        case MaterialMeshVertexInput::LightmappedColoredMaterial:
+            return emit({"position", "normal", "uv", "tangent", "lightmap_uv", "color"}, true);
+        case MaterialMeshVertexInput::PositionNormalColor:
+            return emit({"position", "normal", "color"}, true);
+        case MaterialMeshVertexInput::PositionNormalLightmap:
+            return emit({"position", "normal", "lightmap_uv"}, true);
+        case MaterialMeshVertexInput::PositionNormalLightmapColor:
+            return emit({"position", "normal", "lightmap_uv", "color"}, true);
         case MaterialMeshVertexInput::Position:
             return emit({"position"});
         case MaterialMeshVertexInput::PositionPickId:

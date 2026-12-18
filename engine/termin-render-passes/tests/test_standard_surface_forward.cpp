@@ -305,6 +305,20 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
         CHECK(params->size == sizeof(termin::LightmapParams));
         require_compilation(variant, tgfx::BackendType::Vulkan);
+
+        // Static imported colours and a baked lightmap use independent
+        // varyings. Both must survive assembly and the GPU vertex view.
+        request.vertex_color = true;
+        const auto colored = termin::assemble_material_shader_override(request);
+        REQUIRE(colored.is_valid());
+        const auto both = colored.read();
+        REQUIRE(tc_shader_get_contract_view(both.get(), &contract));
+        REQUIRE(contract.vertex_input_count == 6);
+        CHECK(std::strcmp(contract.vertex_inputs[4].semantic, "lightmap_uv") == 0);
+        CHECK(std::strcmp(contract.vertex_inputs[5].semantic, "color") == 0);
+        CHECK(termin::material_mesh_vertex_input_for_shader(both.get(), termin::MaterialMeshVertexInput::Position)
+              == termin::MaterialMeshVertexInput::LightmappedColoredMaterial);
+        require_compilation(colored, tgfx::BackendType::Vulkan);
     }
 
     tc_surface_contract_registry_clear();

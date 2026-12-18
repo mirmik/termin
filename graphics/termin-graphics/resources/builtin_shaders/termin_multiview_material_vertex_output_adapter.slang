@@ -93,3 +93,17 @@ LightmappedVertexOutput termin_lightmapped_material_vertex_output(
     output.lightmap_uv = lightmap_uv;
     return output;
 }
+
+struct LightmappedColoredVertexOutput {
+    LightmappedVertexOutput lightmapped;
+    float4 color : TEXCOORD7;
+};
+
+LightmappedColoredVertexOutput termin_lightmapped_colored_material_vertex_output(
+    TerminWorldVertex world, uint view_id, float2 lightmap_uv, float4 color)
+{
+    LightmappedColoredVertexOutput output;
+    output.lightmapped = termin_lightmapped_material_vertex_output(world, view_id, lightmap_uv);
+    output.color = color;
+    return output;
+}

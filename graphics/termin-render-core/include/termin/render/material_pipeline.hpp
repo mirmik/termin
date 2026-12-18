@@ -161,6 +161,11 @@ namespace termin {
         PositionUv,
         LightmappedMaterial,
         SkinnedColoredMaterial,
+        ColoredMaterial,
+        LightmappedColoredMaterial,
+        PositionNormalColor,
+        PositionNormalLightmap,
+        PositionNormalLightmapColor,
     };
 
     RENDER_CORE_API MaterialMeshVertexInput material_mesh_vertex_input_for_shader(const tc_shader* shader,

@@ -162,6 +162,22 @@ static const tc_shader_abi_resource_decl k_shader_abi_resources[] = {
         NULL,
         0,
     },
+    {
+        TC_SHADER_ABI_RESOURCE_SURFACE_ATMOSPHERE,
+        "surface_atmosphere",
+        TC_SHADER_RESOURCE_CONSTANT_BUFFER,
+        TC_SHADER_RESOURCE_SCOPE_TRANSIENT,
+        NULL,
+        0,
+    },
+    {
+        TC_SHADER_ABI_RESOURCE_COVERAGE_TILE,
+        "coverage_tile",
+        TC_SHADER_RESOURCE_TEXTURE,
+        TC_SHADER_RESOURCE_SCOPE_PASS,
+        NULL,
+        0,
+    },
 };
 
 static uint32_t shader_abi_resource_count(void) {

@@ -16,9 +16,9 @@ namespace termin_shaderc::internal {
                                 const std::vector<std::string>& common_slang_args,
                                 const std::string& output, std::string& json) {
         const std::string path = output + ".program.reflection.json";
-        std::vector<std::string> args{slangc, source, "-no-codegen", "-reflection-json", path};
+        std::vector<std::string> args{slangc, source};
         args.insert(args.end(), common_slang_args.begin(), common_slang_args.end());
-        const int rc = run_command(args);
+        const int rc = run_slang_with_reflection(std::move(args), path);
         const bool ok = rc == 0 && read_file(path, json);
         std::error_code ec;
         std::filesystem::remove(path, ec);

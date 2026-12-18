@@ -5,14 +5,19 @@
 
 namespace termin {
 
+    TERMIN_RENDER_PASSES_API bool register_sunlit_atmosphere_resource_type();
+
     // One directional source, isotropic single scattering and local emission.
     // The unlit graph has no shadow bindings or lighting resource requirements.
     class TERMIN_RENDER_PASSES_API SunlitAtmospherePass final : public AtmospherePass {
     public:
         std::string shadow_res;
         std::string cloud_shadow_res;
+        std::string atmosphere_res;
         int light_steps = 16;
         float light_distance = 120.0f;
+        float local_step_size = 0.0f; // Zero preserves the uniform lattice.
+        bool show_sample_count = false;
         bool half_resolution = false;
         bool refine_edges = true;
         bool skip_empty = false;
@@ -25,8 +30,11 @@ namespace termin {
         INSPECT_FIELD(SunlitAtmospherePass, fog_enabled, "Fog Enabled", "bool")
         INSPECT_FIELD(SunlitAtmospherePass, max_distance, "Maximum Distance (m)", "float")
         INSPECT_FIELD(SunlitAtmospherePass, step_size, "Ray Step (m)", "float")
+        INSPECT_FIELD(SunlitAtmospherePass, local_step_size, "Minimum Local Step (m)", "float")
+        INSPECT_FIELD(SunlitAtmospherePass, show_sample_count, "Output Ray Sample Count (RG)", "bool")
         INSPECT_FIELD(SunlitAtmospherePass, shadow_res, "Shadow Maps", "string")
         INSPECT_FIELD(SunlitAtmospherePass, cloud_shadow_res, "Cloud Shadow", "string")
+        INSPECT_FIELD(SunlitAtmospherePass, atmosphere_res, "Transparent Atmosphere", "string")
         INSPECT_FIELD(SunlitAtmospherePass, light_steps, "Steps to Light", "int")
         INSPECT_FIELD(SunlitAtmospherePass, light_distance, "Distance to Light (m)", "float")
         INSPECT_FIELD(SunlitAtmospherePass, half_resolution, "Half Resolution", "bool")
@@ -40,9 +48,10 @@ namespace termin {
                                                         {"shadow_res", "shadow"},
                                                         {"cloud_shadow_res", "cloud_shadow"},
                                                         {"output_res_target", "fbo"}},
-                                                       {{"output_res", "fbo"}},
+                                                       {{"output_res", "fbo"}, {"atmosphere_res", "sunlit_atmosphere"}},
                                                        {{"output_res_target", "output_res"}},
-                                                       {"cloud_shadow_res"}))
+                                                       {"cloud_shadow_res", "linear_depth_res"},
+                                                       {"atmosphere_res"}))
 
         SunlitAtmospherePass();
         ~SunlitAtmospherePass() override;
@@ -54,10 +63,18 @@ namespace termin {
         static bool supports_profile(const tgfx::BackendCapabilities& caps);
 
         std::set<const char*> compute_reads() const override;
+        std::set<const char*> compute_writes() const override;
+        std::vector<ResourceSpec> get_resource_specs() const override;
         void execute(ExecuteContext& ctx) override;
 
     protected:
-        const char* shader_uuid(uint32_t = 1) const override {
+        bool uses_attachment_depth() const override {
+            return linear_depth_res.empty();
+        }
+        const char* shader_uuid(uint32_t samples = 1) const override {
+            if (uses_attachment_depth())
+                return samples == 4 ? "termin-engine-sunlit-atmosphere-scene-msaa4"
+                                    : "termin-engine-sunlit-atmosphere-scene";
             return cloud_shadow_res.empty() ? AtmospherePass::shader_uuid() : "termin-engine-sunlit-atmosphere-clouds";
         }
 

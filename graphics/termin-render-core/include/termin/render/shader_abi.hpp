@@ -30,6 +30,8 @@ namespace termin {
         CloudShadow,
         CloudProjection,
         SurfaceFog,
+        SurfaceAtmosphere,
+        CoverageTile,
     };
 
     struct ShaderAbiResourceDecl {

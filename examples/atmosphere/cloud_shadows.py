@@ -12,6 +12,7 @@ from termin.render_passes import TONEMAP_NONE
 
 from density import flat
 from render import offscreen, srgb8
+from volume_reference import check_volumes
 
 
 WIDTH, HEIGHT = 128, 80
@@ -213,6 +214,10 @@ def run(output):
             setup.state.atmosphere_time = 3.0
             check("seek", surface(), start, 0)
             setup.air.upper.coverage = 1
+            setup.opening(0)
+            check_volumes(setup, graph, frame, x, y, check)
+            setup.sun.get_tc_component("LightComponent").set_field_checked("intensity", 4 * pi)
+            setup.state.ambient_intensity = 0
             setup.opening(0)
 
         check_graph("Forward", "CloudShadows")

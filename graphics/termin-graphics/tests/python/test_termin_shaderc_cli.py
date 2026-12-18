@@ -5,6 +5,7 @@ import re
 import pytest
 
 from shaderc_test_helpers import (
+    _FAKE_SLANGC_HEADER,
     _resolve_slangc,
     _run_shaderc,
     _shader_tool,
@@ -104,9 +105,8 @@ def test_termin_shaderc_patches_d3d11_fragment_struct_input_with_sv_position(tmp
     output = tmp_path / "out.ps.cso"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -595,9 +595,8 @@ def test_termin_shaderc_rejects_split_slang_texture_resources_for_vulkan(tmp_pat
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('albedo_texture', 'linear_sampler')!r})\n"
@@ -841,6 +840,38 @@ def test_termin_shaderc_propagates_slangc_failure(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "slangc failed with exit code 7" in result.stderr
+
+
+def test_slang_semantic_error_stops_before_reflection_then_compiles_after_edit(tmp_path: Path) -> None:
+    source = tmp_path / "edit.frag.slang"
+    output = tmp_path / "edit.spv"
+    args = [
+        "compile", "--language", "slang", "--target", "vulkan", "--stage", "fragment",
+        "--entry", "fs_main", "--input", str(source), "--output", str(output),
+        "--slangc", str(_resolve_slangc()),
+    ]
+    invalid = """[shader("fragment")]
+float4 fs_main() : SV_Target {
+    float3 ink = float3(1);
+    float3 ink = float3(0);
+    return float4(ink, 1);
+}
+"""
+    source.write_text(invalid, encoding="utf-8")
+    failure = _run_shaderc(args)
+    assert failure.returncode == 1
+    assert "ink" in failure.stderr and "conflicting declaration" in failure.stderr, failure.stderr
+    assert "Segmentation fault" not in failure.stderr
+    assert "core dumped" not in failure.stderr
+    assert "exit code 139" not in failure.stderr
+    assert "exit code -11" not in failure.stderr
+    assert not list(tmp_path.glob("edit.spv*"))
+
+    source.write_text(invalid.replace("float3 ink = float3(0);", "ink = float3(0);"), encoding="utf-8")
+    success = _run_shaderc(args)
+    assert success.returncode == 0, success.stderr
+    assert output.read_bytes()[:4] == bytes.fromhex("03022307")
+    assert output.with_suffix(".spv.layout.json").is_file()
 
 
 def test_termin_shaderc_rejects_missing_slang_entry_before_invoking_compiler(

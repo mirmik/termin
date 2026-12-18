@@ -1010,7 +1010,7 @@ def _configure_import_material(
             "u_color": linear_to_srgb(color),
             "u_metallic": float(glb_material.metallic_factor),
             "u_roughness": float(glb_material.roughness_factor),
-            "u_normal_strength": float(glb_material.normal_scale),
+            **({"u_normal_strength": float(glb_material.normal_scale)} if normal_texture is not None else {}),
             "u_emission_color": linear_to_srgb(emission_color),
             "u_emission_intensity": emission_intensity,
         },
@@ -1113,7 +1113,7 @@ def _create_entity_from_node(
     scene_data: "GLBSceneData",
     meshes: Dict[int, TcMesh],
     mesh_assets: Dict[str, "MeshAsset"],
-    base_material,
+    material_for_mesh,
     texture_lookup: TextureLookup,
     node_to_entity: Optional[Dict[int, Entity]] = None,
     pending_skinned: Optional[List[_PendingSkinnedMesh]] = None,
@@ -1169,14 +1169,14 @@ def _create_entity_from_node(
                 )
             else:
                 _add_mesh_component(entity, tc_mesh)
-                renderer = MeshRenderer(material=base_material)
+                renderer = MeshRenderer(material=material_for_mesh(tc_mesh))
                 _apply_glb_material_override_if_present(renderer, glb_mesh, scene_data, texture_lookup)
                 entity.add_component(renderer)
 
     # Recursively create children
     for child_index in node.children:
         child_entity = _create_entity_from_node(
-            child_index, scene_data, meshes, mesh_assets, base_material, texture_lookup,
+            child_index, scene_data, meshes, mesh_assets, material_for_mesh, texture_lookup,
             node_to_entity, pending_skinned, scene
         )
         entity.transform.add_child(child_entity.transform)
@@ -1308,16 +1308,26 @@ def instantiate_glb(
         )
         raise RuntimeError("Resource manager is not configured for GLB instantiation")
 
-    # Base material for all imported glTF primitives. Per-material glTF
-    # parameters are applied through MeshRenderer material overrides.
-    base_material_name = "CookTorrancePBR"
-    base_material = rm.get_material(base_material_name)
+    def builtin(name):
+        material = rm.get_material(name)
+        if material is None or not material.is_valid:
+            message = f"[glb_instantiator] Required builtin material '{name}' is not registered or invalid"
+            log.error(message)
+            raise RuntimeError(message)
+        return material
 
-    if base_material is None or not base_material.is_valid:
-        raise RuntimeError(
-            f"[glb_instantiator] Required builtin material "
-            f"'{base_material_name}' is not registered or invalid"
-        )
+    base_material = builtin("CookTorrancePBR")
+    solid_material = None
+
+    def material_for_mesh(mesh):
+        # Native import verifies UV requirements per primitive before merging
+        # layouts. Keep real UV meshes editable with texture overrides.
+        nonlocal solid_material
+        if mesh.mesh.layout.find("uv") is not None:
+            return base_material
+        if solid_material is None:
+            solid_material = builtin("SolidPBR")
+        return solid_material
 
     texture_lookup = _build_texture_lookup(rm, scene_data)
 
@@ -1343,7 +1353,7 @@ def instantiate_glb(
                 scene_data,
                 meshes,
                 mesh_assets,
-                base_material,
+                material_for_mesh,
                 texture_lookup,
                 node_to_entity=node_to_entity,
                 pending_skinned=pending_skinned,
@@ -1366,7 +1376,7 @@ def instantiate_glb(
             meshes[i] = tc_mesh
             mesh_entity = create_entity(glb_mesh.name)
             _add_mesh_component(mesh_entity, tc_mesh)
-            renderer = MeshRenderer(material=base_material)
+            renderer = MeshRenderer(material=material_for_mesh(tc_mesh))
             _apply_glb_material_override_if_present(renderer, glb_mesh, scene_data, texture_lookup)
             mesh_entity.add_component(renderer)
             root_entity.transform.add_child(mesh_entity.transform)

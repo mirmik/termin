@@ -879,8 +879,10 @@ tc_texture_handle tc_texture_get_white_1x1_srgb(void) {
 }
 
 tc_texture_handle tc_texture_get_normal_1x1(void) {
-    static const uint8_t pixel[4] = {128, 128, 255, 255};
-    return builtin("__normal_1x1__", pixel, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR);
+    // Binary16 represents (0.5, 0.5, 1, 1) exactly. An 8-bit UNORM
+    // midpoint tilts both tangent components by 1/255 at grazing light.
+    static const uint16_t pixel[4] = {0x3800, 0x3800, 0x3c00, 0x3c00};
+    return builtin("__normal_1x1__", pixel, TC_TEXTURE_RGBA16F, TC_TEXTURE_ENCODING_LINEAR);
 }
 
 tc_texture_handle tc_texture_get_dummy_shadow_1x1(void) {

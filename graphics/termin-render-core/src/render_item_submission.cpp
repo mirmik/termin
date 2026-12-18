@@ -268,8 +268,7 @@ namespace termin {
 
             const char* debug_context =
                 request.contract->debug_pass_name ? request.contract->debug_pass_name : "MeshRenderItemPlanner";
-            const bool vertex_color = out_plan.vertex_transform_kind == VertexTransformKind::SkinnedMesh &&
-                                      tc_vertex_layout_find(&mesh->layout, "color");
+            const bool vertex_color = tc_vertex_layout_find(&mesh->layout, "color") != nullptr;
             TcShader planned;
             if (request.contract->shader_variants) {
                 MaterialShaderVariantBatch& batch = *request.contract->shader_variants;
