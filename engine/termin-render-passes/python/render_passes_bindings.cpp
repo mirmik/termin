@@ -21,6 +21,10 @@ extern "C" {
 #include <termin/render/debug_triangle_pass.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/grayscale_pass.hpp>
+#include <termin/render/homogeneous_fog_pass.hpp>
+#include <termin/render/atmosphere_pass.hpp>
+#include <termin/render/sunlit_atmosphere_pass.hpp>
+#include <termin/render/cloud_shadow_pass.hpp>
 #include <termin/render/id_pass.hpp>
 #include <termin/render/present_pass.hpp>
 #include <termin/render/resolve_pass.hpp>
@@ -504,6 +508,8 @@ namespace termin {
                               .def_rw("input_res", &ColorPass::input_res)
                               .def_rw("output_res", &ColorPass::output_res)
                               .def_rw("shadow_res", &ColorPass::shadow_res)
+                              .def_rw("cloud_shadow_res", &ColorPass::cloud_shadow_res)
+                              .def_rw("fog_res", &ColorPass::fog_res)
                               .def_rw("environment_res", &ColorPass::environment_res)
                               .def_rw("phase_mark", &ColorPass::phase_mark)
                               .def_rw("sort_mode", &ColorPass::sort_mode)
@@ -538,6 +544,8 @@ namespace termin {
         color_pass.attr("has_dynamic_inputs") = true;
         color_pass.attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", "fbo"),
                                                         nb::make_tuple("shadow_res", "shadow"),
+                                                        nb::make_tuple("cloud_shadow_res", "cloud_shadow"),
+                                                        nb::make_tuple("fog_res", "homogeneous_fog"),
                                                         nb::make_tuple("environment_res", "environment_lighting"));
         color_pass.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         color_pass.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("input_res", "output_res"));
@@ -560,6 +568,7 @@ namespace termin {
             .def_rw("depth_res", &StandardDeferredLightingPass::depth_res)
             .def_rw("background_res", &StandardDeferredLightingPass::background_res)
             .def_rw("shadow_res", &StandardDeferredLightingPass::shadow_res)
+            .def_rw("cloud_shadow_res", &StandardDeferredLightingPass::cloud_shadow_res)
             .def_rw("output_res", &StandardDeferredLightingPass::output_res)
             .def_rw("camera_name", &StandardDeferredLightingPass::camera_name)
             .def("compute_reads", &StandardDeferredLightingPass::compute_reads)
@@ -774,6 +783,63 @@ namespace termin {
         m.attr("BloomPass").attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         m.attr("BloomPass").attr("node_inplace_pairs") =
             nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
+
+        nb::class_<FogCompositionPass, CxxFramePass>(m, "_FogCompositionPass")
+            .def_rw("input_res", &FogCompositionPass::input_res)
+            .def_rw("linear_depth_res", &FogCompositionPass::linear_depth_res)
+            .def_rw("output_res", &FogCompositionPass::output_res)
+            .def_rw("output_res_target", &FogCompositionPass::output_res_target)
+            .def_rw("fog_enabled", &FogCompositionPass::fog_enabled)
+            .def_rw("max_distance", &FogCompositionPass::max_distance)
+            .def("compute_reads", &FogCompositionPass::compute_reads)
+            .def("compute_writes", &FogCompositionPass::compute_writes)
+            .def("get_resource_specs", &FogCompositionPass::get_resource_specs)
+            .def("get_inplace_aliases", &FogCompositionPass::get_inplace_aliases)
+            .def_prop_ro("reads", &FogCompositionPass::compute_reads)
+            .def_prop_ro("writes", &FogCompositionPass::compute_writes);
+        nb::class_<HomogeneousFogPass, FogCompositionPass>(m, "HomogeneousFogPass")
+            .def("__init__", [](HomogeneousFogPass* self) {
+                new (self) HomogeneousFogPass();
+                init_pass_from_python(self, "HomogeneousFogPass");
+            })
+            .def_rw("fog_res", &HomogeneousFogPass::fog_res)
+            .def_rw("extinction", &HomogeneousFogPass::extinction)
+            .def_rw("scattering_color", &HomogeneousFogPass::scattering_color);
+        m.attr("HomogeneousFogPass").attr("category") = "Effects";
+        nb::class_<AtmospherePass, FogCompositionPass>(m, "AtmospherePass")
+            .def("__init__", [](AtmospherePass* self) {
+                new (self) AtmospherePass();
+                init_pass_from_python(self, "AtmospherePass");
+            })
+            .def_rw("step_size", &AtmospherePass::step_size);
+        m.attr("AtmospherePass").attr("category") = "Effects";
+        nb::class_<SunlitAtmospherePass, AtmospherePass>(m, "SunlitAtmospherePass")
+            .def("__init__", [](SunlitAtmospherePass* self) {
+                new (self) SunlitAtmospherePass();
+                init_pass_from_python(self, "SunlitAtmospherePass");
+            })
+            .def_rw("shadow_res", &SunlitAtmospherePass::shadow_res)
+            .def_rw("cloud_shadow_res", &SunlitAtmospherePass::cloud_shadow_res)
+            .def_rw("light_distance", &SunlitAtmospherePass::light_distance)
+            .def_rw("half_resolution", &SunlitAtmospherePass::half_resolution)
+            .def_rw("refine_edges", &SunlitAtmospherePass::refine_edges)
+            .def_rw("skip_empty", &SunlitAtmospherePass::skip_empty)
+            .def_rw("single_shadow_sample", &SunlitAtmospherePass::single_shadow_sample)
+            .def_rw("light_steps", &SunlitAtmospherePass::light_steps);
+        m.attr("SunlitAtmospherePass").attr("category") = "Effects";
+        nb::class_<CloudShadowPass, CxxFramePass>(m, "CloudShadowPass")
+            .def("__init__", [](CloudShadowPass* self) {
+                new (self) CloudShadowPass();
+                init_pass_from_python(self, "CloudShadowPass");
+            })
+            .def_rw("output_res", &CloudShadowPass::output_res)
+            .def_rw("shadows_enabled", &CloudShadowPass::shadows_enabled)
+            .def_rw("center_x", &CloudShadowPass::center_x)
+            .def_rw("center_y", &CloudShadowPass::center_y)
+            .def_rw("size_m", &CloudShadowPass::size_m)
+            .def_rw("resolution", &CloudShadowPass::resolution)
+            .def_rw("light_steps", &CloudShadowPass::light_steps);
+        m.attr("CloudShadowPass").attr("category") = "Effects";
 
         nb::class_<GrayscalePass, CxxFramePass>(m, "GrayscalePass")
             .def(

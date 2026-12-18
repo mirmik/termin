@@ -2,6 +2,9 @@ import termin_prelude;
 import termin_lighting;
 import termin_standard_pbr;
 import termin_sky_visibility;
+#ifdef TERMIN_CLOUD_SHADOW
+import termin_cloud_shadow;
+#endif
 
 struct DeferredParams {
     column_major float4x4 inverse_view_projection;
@@ -20,7 +23,11 @@ public float4 shade_deferred_surface(float2 uv, float depth, float4 base_ao, flo
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         base_ao.rgb, normal_rough.xyz, metal_emit.x, normal_rough.w, base_ao.a, world_pos);
 
+#ifdef TERMIN_CLOUD_SHADOW
+    float3 color = standard_pbr_direct_lighting(surface, world_pos, cloud_projection.sun, cloud_transmittance(world_pos));
+#else
     float3 color = standard_pbr_direct_lighting(surface, world_pos);
+#endif
     if (surface.occlusion > 0.0) {
         float4 baked = sample_baked_lighting(world_pos, surface.normal);
         color += standard_pbr_scene_ambient(surface) * baked.r + standard_pbr_baked_diffuse(surface, baked.gba);

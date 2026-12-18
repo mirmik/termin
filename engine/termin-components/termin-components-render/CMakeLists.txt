@@ -154,6 +154,7 @@ if(TERMIN_BUILD_TESTS)
 
     add_executable(termin_components_render_line_renderer_contract_test
         tests/test_line_renderer_contract.cpp
+        tests/test_mesh_renderer_phase_overrides.cpp
     )
     target_include_directories(termin_components_render_line_renderer_contract_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../termin-thirdparty/guard

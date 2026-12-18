@@ -300,6 +300,29 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
     )
 
 
+@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("half", [False, True])
+def test_atmosphere_selects_the_matching_reconstruction_shader(mapped, half) -> None:
+    from types import SimpleNamespace
+    from termin.project_build.runtime_package.pipelines import _pipeline_builtin_shaders
+
+    params = {"cloud_shadow_res": "cloud_map" if mapped else "", "half_resolution": half}
+    template = SimpleNamespace(
+        passes=[{"type": "SunlitAtmospherePass", "parameters": json.dumps(params)}],
+        resource_views={}, resources=[],
+    )
+    expected = {
+        runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID
+        if mapped else runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID
+    }
+    if half:
+        expected.add(
+            runtime_shaders.ENGINE_ATMOSPHERE_RECONSTRUCT_CLOUDS_SHADER_UUID
+            if mapped else runtime_shaders.ENGINE_ATMOSPHERE_RECONSTRUCT_SHADER_UUID
+        )
+    assert _pipeline_builtin_shaders(template) == expected
+
+
 def test_deferred_shader_selection_uses_attachment_views_and_rejects_mixed_samples() -> None:
     from types import SimpleNamespace
     from termin.project_build.runtime_package.pipelines import _pipeline_builtin_shaders
@@ -391,6 +414,69 @@ def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(
         for shader in manifest["builtin_shader_contract"]["shaders"]
     )
     assert not [diagnostic for diagnostic in validate_runtime_package(result.package_dir) if diagnostic.level == "error"]
+
+
+@full_runtime_package_exporter
+@pytest.mark.parametrize(("pipeline", "fog_shader"), [
+    ("HomogeneousFog", runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SHADER_UUID),
+    ("HomogeneousFogMSAA4", runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SCENE_MSAA4_SHADER_UUID),
+    ("HomogeneousFogDeferredMSAA4", runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SCENE_MSAA4_SHADER_UUID),
+    ("Atmosphere", runtime_shaders.ENGINE_ATMOSPHERE_SHADER_UUID),
+    ("SunlitAtmosphere", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID),
+    ("CloudShadows", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID),
+    ("CloudShadowsDeferred", runtime_shaders.ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID),
+])
+def test_export_stdlib_fog_packages_depth_and_fog(
+    tmp_path: Path, fake_shader_compiler: Path, pipeline: str, fog_shader: str,
+) -> None:
+    from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+
+    source = Path(__file__).resolve().parents[3] / "tests/fixtures/android-project-build-smoke/Main.scene"
+    document = json.loads(source.read_text(encoding="utf-8"))
+    scene = document["scene"]
+    mesh, renderer = scene["entities"][0]["components"]
+    mesh["data"]["mesh"].update(uuid=BUILTIN_UUIDS["Cube"], name="Cube")
+    renderer["data"]["material"].update(uuid="00000000-0001-0000-0001-000000000001", name="CookTorrancePBR")
+    uses_scene_depth = pipeline.endswith("MSAA4")
+    if uses_scene_depth:
+        renderer["data"].update(
+            _override_material=True,
+            _overridden_material_data={"phase_marks": ["", "transparent"]},
+        )
+    scene["extensions"]["render_mount"]["render_target_configs"][0]["pipeline_name"] = pipeline
+    project = tmp_path / "FogExport"
+    _write_json(project / "Main.scene", document)
+    result = export_runtime_package(
+        project_root=project, entry_scene="Main.scene", output_dir=tmp_path / "package",
+        shader_compiler=fake_shader_compiler, shader_targets=("vulkan",),
+    )
+    assert not [d for d in result.diagnostics if d.level == "error"]
+    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    shaders = {shader["uuid"] for shader in manifest["builtin_shader_contract"]["shaders"]}
+    assert fog_shader in shaders
+    assert (runtime_shaders.ENGINE_CLOUD_SHADOW_SHADER_UUID in shaders) == pipeline.startswith("CloudShadows")
+    if pipeline == "CloudShadowsDeferred":
+        assert runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_CLOUDS_SHADER_UUID in shaders
+        assert runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID not in shaders
+    assert (runtime_shaders.ENGINE_DEPTH_SHADER_UUID in shaders) == (not uses_scene_depth)
+    if uses_scene_depth:
+        assert runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SHADER_UUID not in shaders
+        assert runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SCENE_SHADER_UUID not in shaders
+    if pipeline == "HomogeneousFogDeferredMSAA4":
+        assert runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID in shaders
+    requirements = next(
+        entry for entry in manifest["pipeline_shader_requirements"] if entry["pipeline"] == pipeline
+    )
+    assert any(item["uuid"] == fog_shader for item in requirements["variants"])
+    if uses_scene_depth:
+        assert all(item["uuid"] != runtime_shaders.ENGINE_HOMOGENEOUS_FOG_SCENE_SHADER_UUID
+                   for item in requirements["variants"])
+        variants = [item for item in requirements["variants"] if "MaterialPipeline_static_color" in item["name"]]
+        assert len(variants) == 1
+        shader = json.loads((result.package_dir / variants[0]["path"]).read_text(encoding="utf-8"))
+        source_text = (result.package_dir / shader["fragment_source_path"]).read_text(encoding="utf-8")
+        assert "#define TERMIN_SURFACE_FOG 1" in source_text
+    assert not [d for d in validate_runtime_package(result.package_dir) if d.level == "error"]
 
 
 @full_runtime_package_exporter

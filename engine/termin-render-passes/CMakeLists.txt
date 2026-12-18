@@ -84,6 +84,12 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/gizmo_types.cpp
     src/grayscale_pass.cpp
     src/ground_grid_pass.cpp
+    src/fog_composition_pass.cpp
+    src/homogeneous_fog_pass.cpp
+    src/atmosphere_field.cpp
+    src/atmosphere_pass.cpp
+    src/cloud_shadow_pass.cpp
+    src/sunlit_atmosphere_pass.cpp
     src/id_pass.cpp
     src/lighting_ubo.cpp
     src/present_pass.cpp
@@ -113,6 +119,12 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/bloom_pass.cpp
         src/color_pass.cpp
         src/environment_lighting.cpp
+        src/fog_composition_pass.cpp
+        src/homogeneous_fog_pass.cpp
+        src/atmosphere_field.cpp
+        src/atmosphere_pass.cpp
+        src/cloud_shadow_pass.cpp
+        src/sunlit_atmosphere_pass.cpp
         src/present_pass.cpp
         src/resolve_pass.cpp
         src/skybox_pass.cpp
@@ -147,6 +159,11 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/debug_geometry_pass.hpp
     include/termin/render/grayscale_pass.hpp
     include/termin/render/ground_grid_pass.hpp
+    include/termin/render/fog_composition_pass.hpp
+    include/termin/render/homogeneous_fog_pass.hpp
+    include/termin/render/atmosphere_pass.hpp
+    include/termin/render/cloud_shadow_pass.hpp
+    include/termin/render/sunlit_atmosphere_pass.hpp
     include/termin/render/id_pass.hpp
     include/termin/render/present_pass.hpp
     include/termin/render/resolve_pass.hpp
@@ -644,6 +661,22 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
             TIMEOUT 30)
         termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke
             "termin:capability:d3d11")
+    endif()
+
+    if(TARGET termin_shaderc)
+        add_executable(termin_render_passes_atmosphere_pixel_smoke tests/test_atmosphere_pixel_smoke.cpp)
+        target_link_libraries(termin_render_passes_atmosphere_pixel_smoke PRIVATE termin_render_passes)
+        add_dependencies(termin_render_passes_atmosphere_pixel_smoke termin_shaderc)
+        target_compile_definitions(termin_render_passes_atmosphere_pixel_smoke PRIVATE
+            TERMIN_ATMOSPHERE_SHADERC="$<TARGET_FILE:termin_shaderc>")
+        set_target_properties(termin_render_passes_atmosphere_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_render_passes_atmosphere_pixel_smoke COMMAND termin_render_passes_atmosphere_pixel_smoke)
+        set_tests_properties(termin_render_passes_atmosphere_pixel_smoke PROPERTIES
+            TIMEOUT 30
+            SKIP_REGULAR_EXPRESSION
+                "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found")
+        termin_add_test_labels(termin_render_passes_atmosphere_pixel_smoke "termin:capability:vulkan")
     endif()
 
     add_executable(termin_render_passes_bloom_pass_pixel_smoke

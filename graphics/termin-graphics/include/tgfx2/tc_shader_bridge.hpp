@@ -43,8 +43,8 @@ namespace termin {
 
     enum class ShaderArtifactLoadStatus { Success, Failure, CachedFailure };
 
-    // Hash imported modules using exactly the search roots and transitive
-    // traversal of the development compiler. Does not require a render device.
+    // Hash transitive Slang imports and literal includes using the development
+    // compiler's search roots. Does not require a render device.
     TGFX2_API bool shader_dependency_fingerprint(tc_shader_language language, std::string_view source, std::string& out);
 
     // Authoritative per-device view of one registry shader. Re-resolving the

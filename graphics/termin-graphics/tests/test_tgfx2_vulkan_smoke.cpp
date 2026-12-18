@@ -27,6 +27,7 @@
 #include "tgfx2/tc_shader_bridge.hpp"
 
 #include "tgfx2_ordered_mrt_smoke.hpp"
+#include "tgfx2_pass_capture_smoke.hpp"
 #include "tgfx2_resource_cache_smoke.hpp"
 #include "tgfx2_vulkan_sampler_smoke.hpp"
 
@@ -323,10 +324,14 @@ static bool render_fsq_artifact_smoke(tgfx::IRenderDevice& device) {
         return false;
     }
 
+    bool capture_ok = true;
     {
         tgfx::PipelineCache cache(device);
         tgfx::RenderContext2 ctx(device, cache);
+        if (device.capabilities().supports_timestamp_queries)
+            capture_ok = tgfx::tests::run_pass_capture_smoke(ctx, rt);
         ctx.begin_frame();
+        capture_ok = capture_ok && !ctx.gpu_pass_capture();
 
         termin::LinearColor clear{0.0f, 0.0f, 0.0f, 1.0f};
         ctx.begin_pass(rt, {}, &clear);
@@ -373,7 +378,7 @@ static bool render_fsq_artifact_smoke(tgfx::IRenderDevice& device) {
 
     device.destroy(fs);
     device.destroy(rt);
-    return matches_canonical_uv;
+    return matches_canonical_uv && capture_ok;
 }
 
 static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& device,

@@ -441,6 +441,23 @@ namespace termin {
         if (!mat)
             return;
 
+        // Use the same per-phase selections as .material. Selecting the mark
+        // restores its registered mask, blend/depth state and priority together.
+        if (auto* marks = tc_value_dict_get(&_pending_override_data, "phase_marks")) {
+            if (marks->type != TC_VALUE_LIST || tc_value_list_size(marks) > mat->phase_count) {
+                tc_log_error("MeshRenderer: invalid phase_marks for material with %zu phases", mat->phase_count);
+            } else {
+                for (size_t i = 0; i < tc_value_list_size(marks); ++i) {
+                    const auto* mark = tc_value_list_get(marks, i);
+                    if (!mark || mark->type != TC_VALUE_STRING || !mark->data.s) {
+                        tc_log_error("MeshRenderer: expected a string in phase_marks[%zu]", i);
+                    } else if (mark->data.s[0] && !tc_material_phase_select_mark(&mat->phases[i], mark->data.s)) {
+                        tc_log_error("MeshRenderer: rejected override phase_marks[%zu] = '%s'", i, mark->data.s);
+                    }
+                }
+            }
+        }
+
         tc_value* phases_uniforms = tc_value_dict_get(&_pending_override_data, "phases_uniforms");
         if (phases_uniforms && phases_uniforms->type == TC_VALUE_LIST) {
             size_t phase_count = std::min(tc_value_list_size(phases_uniforms), mat->phase_count);
@@ -856,9 +873,17 @@ namespace termin {
 
                 tc_value phases_uniforms = tc_value_list_new();
                 tc_value phases_textures = tc_value_list_new();
+                tc_value marks = tc_value_list_new();
+                const auto base = material.read();
+                bool changed_mark = false;
 
                 for (size_t i = 0; i < mat->phase_count; ++i) {
                     const tc_material_phase& phase = mat->phases[i];
+                    // Leave unchanged phases under control of the source asset.
+                    const bool changed = !base || i >= base->phase_count ||
+                                         std::strcmp(phase.phase_mark, base->phases[i].phase_mark) != 0;
+                    tc_value_list_push(&marks, tc_value_string(changed ? phase.phase_mark : ""));
+                    changed_mark |= changed;
 
                     tc_value phase_uniforms = tc_value_dict_new();
                     for (size_t j = 0; j < phase.uniform_count; ++j) {
@@ -896,6 +921,10 @@ namespace termin {
 
                 tc_value_dict_set(&result, "phases_uniforms", phases_uniforms);
                 tc_value_dict_set(&result, "phases_textures", phases_textures);
+                if (changed_mark)
+                    tc_value_dict_set(&result, "phase_marks", marks);
+                else
+                    tc_value_free(&marks);
                 return result;
             }
         }

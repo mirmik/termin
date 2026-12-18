@@ -47,6 +47,8 @@ namespace termin {
         std::string input_res = "empty";
         std::string output_res = "color";
         std::string shadow_res = "shadow_maps";
+        std::string cloud_shadow_res;
+        std::string fog_res;
         std::string environment_res = "environment_lighting";
         std::string phase_mark = "opaque";
         std::string pass_name = "Color";
@@ -90,6 +92,8 @@ namespace termin {
         std::string input_res = "empty";
         std::string output_res = "color";
         std::string shadow_res = "shadow_maps"; // Shadow map resource name (empty = no shadows)
+        std::string cloud_shadow_res;
+        std::string fog_res;
         std::string environment_res = "environment_lighting";
         // Drawable/material representation requested by this pass. This filters
         // drawables and material phases; shader layout comes from the explicit
@@ -156,6 +160,8 @@ namespace termin {
         INSPECT_FIELD(ColorPass, input_res, "Input Resource", "string")
         INSPECT_FIELD(ColorPass, output_res, "Output Resource", "string")
         INSPECT_FIELD(ColorPass, shadow_res, "Shadow Resource", "string")
+        INSPECT_FIELD(ColorPass, cloud_shadow_res, "Cloud Shadow", "string")
+        INSPECT_FIELD(ColorPass, fog_res, "Transparent Fog", "string")
         INSPECT_FIELD(ColorPass, environment_res, "Environment Lighting", "string")
         INSPECT_FIELD(ColorPass, phase_mark, "Phase Mark", "string")
         INSPECT_FIELD_CHOICES(ColorPass,
@@ -173,9 +179,12 @@ namespace termin {
                               graph,
                               make_pass_graph_metadata({{"input_res", "fbo"},
                                                         {"shadow_res", "shadow"},
+                                                        {"cloud_shadow_res", "cloud_shadow"},
+                                                        {"fog_res", "homogeneous_fog"},
                                                         {"environment_res", "environment_lighting"}},
                                                        {{"output_res", "fbo"}},
-                                                       {{"input_res", "output_res"}}))
+                                                       {{"input_res", "output_res"}},
+                                                       {"cloud_shadow_res", "fog_res"}))
 
         explicit ColorPass(const ColorPassConfig& config = {});
 

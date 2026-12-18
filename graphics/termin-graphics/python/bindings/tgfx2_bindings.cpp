@@ -592,6 +592,13 @@ namespace tgfx_bindings {
             // render loop the C++ frame graph handles this already.
             .def("begin_frame", &tgfx::RenderContext2::begin_frame)
             .def("end_frame", &tgfx::RenderContext2::end_frame)
+            .def("begin_gpu_pass_capture", &tgfx::RenderContext2::begin_gpu_pass_capture)
+            .def("read_gpu_pass_timings", [](tgfx::RenderContext2& ctx) {
+                nb::list result;
+                for (const auto& timing : ctx.read_gpu_pass_timings())
+                    result.append(nb::make_tuple(timing.name, timing.duration_ms));
+                return result;
+            })
             .def_prop_ro("in_frame", &tgfx::RenderContext2::in_frame)
 
             // State

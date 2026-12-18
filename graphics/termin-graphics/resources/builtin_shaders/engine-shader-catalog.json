@@ -811,6 +811,134 @@
       }
     },
     {
+      "uuid": "termin-engine-atmosphere-reconstruct",
+      "name": "AtmosphereReconstructFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-atmosphere-reconstruct.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-atmosphere-reconstruct-clouds",
+      "name": "AtmosphereReconstructCloudsFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-atmosphere-reconstruct-clouds.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-cloud-shadow",
+      "name": "CloudShadowFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-cloud-shadow.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-sunlit-atmosphere-clouds",
+      "name": "SunlitAtmosphereCloudsFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-sunlit-atmosphere-clouds.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-standard-deferred-lighting-clouds",
+      "name": "StandardDeferredLightingCloudsFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-standard-deferred-lighting-clouds.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-standard-deferred-lighting-msaa4-clouds",
+      "name": "StandardDeferredLightingMSAA4CloudsFS",
+      "targets": ["vulkan"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-standard-deferred-lighting-msaa4-clouds.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-sunlit-atmosphere",
+      "name": "SunlitAtmosphereFS",
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-sunlit-atmosphere.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-atmosphere",
+      "name": "AtmosphereFS",
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-atmosphere.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-homogeneous-fog-scene",
+      "name": "HomogeneousFogSceneFS",
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-homogeneous-fog-scene.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-homogeneous-fog-scene-msaa4",
+      "name": "HomogeneousFogSceneMSAA4FS",
+      "targets": ["vulkan", "opengl", "d3d11"],
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-homogeneous-fog-scene-msaa4.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-homogeneous-fog",
+      "name": "HomogeneousFogFS",
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-homogeneous-fog.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-grayscale",
       "name": "GrayscaleEngineFS",
       "language": "slang",

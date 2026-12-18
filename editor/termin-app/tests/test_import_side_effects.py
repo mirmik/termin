@@ -11,6 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AUDIT_TOOL = REPO_ROOT / "tools" / "import_side_effects_audit.py"
 EXPECTED_BUILTIN_COMPONENT_COUNT = 43
+EXPECTED_BUILTIN_FRAME_PASS_COUNT = 31
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -147,7 +148,7 @@ print(json.dumps({
     state = json.loads(result.stdout)
     assert state == {
         "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
-        "frame_pass_specs": 27,
+        "frame_pass_specs": EXPECTED_BUILTIN_FRAME_PASS_COUNT,
         "profiler_instance": False,
         "resource_manager_factory_active": False,
         "resource_manager_instance": False,
@@ -445,7 +446,7 @@ print(json.dumps({
     state = json.loads(result.stdout)
     assert state == {
         "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
-        "frame_pass_specs": 27,
+        "frame_pass_specs": EXPECTED_BUILTIN_FRAME_PASS_COUNT,
         "loaded_runtime_packages": [],
     }
     assert "nanobind: leaked" not in result.stderr

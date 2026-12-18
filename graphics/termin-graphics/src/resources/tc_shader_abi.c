@@ -138,6 +138,30 @@ static const tc_shader_abi_resource_decl k_shader_abi_resources[] = {
         NULL,
         0,
     },
+    {
+        TC_SHADER_ABI_RESOURCE_CLOUD_SHADOW,
+        "cloud_shadow",
+        TC_SHADER_RESOURCE_TEXTURE,
+        TC_SHADER_RESOURCE_SCOPE_PASS,
+        NULL,
+        0,
+    },
+    {
+        TC_SHADER_ABI_RESOURCE_CLOUD_PROJECTION,
+        "cloud_projection",
+        TC_SHADER_RESOURCE_CONSTANT_BUFFER,
+        TC_SHADER_RESOURCE_SCOPE_PASS,
+        NULL,
+        0,
+    },
+    {
+        TC_SHADER_ABI_RESOURCE_SURFACE_FOG,
+        "surface_fog",
+        TC_SHADER_RESOURCE_CONSTANT_BUFFER,
+        TC_SHADER_RESOURCE_SCOPE_TRANSIENT,
+        NULL,
+        0,
+    },
 };
 
 static uint32_t shader_abi_resource_count(void) {

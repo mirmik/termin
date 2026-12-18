@@ -1,3 +1,5 @@
+#include <termin/render/cloud_shadow_pass.hpp>
+#include <termin/render/homogeneous_fog_pass.hpp>
 #include "termin/render/color_pass.hpp"
 #include "termin/render/camera_capability.hpp"
 #include "termin/render/frame_uniforms.hpp"
@@ -70,6 +72,12 @@ namespace termin {
         constexpr const char* STANDARD_PBR_FORWARD_CONSUMER = R"slang(
 import termin_lighting;
 import termin_standard_pbr;
+#ifdef TERMIN_SURFACE_FOG
+import termin_surface_fog;
+#endif
+#ifdef TERMIN_CLOUD_SHADOW
+import termin_cloud_shadow;
+#endif
 #ifdef TERMIN_LIGHTMAPPED
 import termin_ibl_specular;
 import termin_lightmap;
@@ -127,11 +135,19 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 #endif
     }
 
+#ifdef TERMIN_CLOUD_SHADOW
+    float3 direct = standard_pbr_direct_lighting(surface, input.world_pos, cloud_projection.sun,
+                                                  cloud_transmittance(input.world_pos));
+#else
     float3 direct = standard_pbr_direct_lighting(surface, input.world_pos);
+#endif
     FragmentOutput output;
     float contact = contact_visibility(input.world_pos, surface.normal);
     output.color = float4((ambient + indirect + direct) * contact + material_surface.emission,
                           saturate(material_surface.opacity));
+#ifdef TERMIN_SURFACE_FOG
+    output.color = fog_transparent_surface(output.color, input.world_pos);
+#endif
     return output;
 }
 )slang";
@@ -196,7 +212,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             return entity.transform().global_position();
         }
 
-        MaterialPipelinePassContract build_color_material_pass_contract(bool final_color_only, bool multiview) {
+        MaterialPipelinePassContract build_color_material_pass_contract(bool final_color_only, bool multiview,
+                                                                        bool cloud_shadows = false,
+                                                                        bool surface_fog = false) {
             MaterialPipelinePassContract contract;
             contract.debug_name = multiview ? "multiview_color" : "color";
             contract.allows_authored_vertex_stage = !multiview;
@@ -254,6 +272,22 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 material_pipeline_abi_resource_decl(
                     ShaderAbiResourceId::SkyVisibility, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass),
             };
+            if (cloud_shadows) {
+                consumer.source_identity += ":cloud-shadow";
+                consumer.consumer_source.insert(0, "#define TERMIN_CLOUD_SHADOW 1\n");
+                consumer.resources.push_back(material_pipeline_abi_resource_decl(
+                    ShaderAbiResourceId::CloudShadow, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass));
+                consumer.resources.push_back(material_pipeline_abi_resource_decl(
+                    ShaderAbiResourceId::CloudProjection, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass,
+                    sizeof(CloudProjection)));
+            }
+            if (surface_fog) {
+                consumer.source_identity += ":surface-fog";
+                consumer.consumer_source.insert(0, "#define TERMIN_SURFACE_FOG 1\n");
+                consumer.resources.push_back(material_pipeline_abi_resource_decl(
+                    ShaderAbiResourceId::SurfaceFog, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass,
+                    sizeof(SurfaceFog)));
+            }
             contract.surface_consumer = std::move(consumer);
             return contract;
         }
@@ -335,6 +369,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         : input_res(config.input_res),
           output_res(config.output_res),
           shadow_res(config.shadow_res),
+          cloud_shadow_res(config.cloud_shadow_res),
+          fog_res(config.fog_res),
           environment_res(config.environment_res),
           phase_mark(config.phase_mark),
           sort_mode(config.sort_mode),
@@ -346,7 +382,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
     }
 
     MaterialPipelinePassContract ColorPass::material_pass_contract() const {
-        return build_color_material_pass_contract(final_color_only, multiview_mode_);
+        return build_color_material_pass_contract(final_color_only, multiview_mode_, !cloud_shadow_res.empty(),
+                                                  !fog_res.empty());
     }
 
     bool ColorPass::accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const {
@@ -365,6 +402,10 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
     std::set<const char*> ColorPass::compute_reads() const {
         std::set<const char*> result;
         result.insert(input_res.c_str());
+        if (!cloud_shadow_res.empty())
+            result.insert(cloud_shadow_res.c_str());
+        if (!fog_res.empty())
+            result.insert(fog_res.c_str());
         if (!shadow_res.empty()) {
             result.insert(shadow_res.c_str());
         }
@@ -387,7 +428,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             return false;
         }
         if (socket_name == "input_res" || socket_name == "output_res" || socket_name == "shadow_res" ||
-            socket_name == "environment_res") {
+            socket_name == "environment_res" || socket_name == "cloud_shadow_res" || socket_name == "fog_res") {
             return false;
         }
         add_extra_texture(socket_name, resource_name);
@@ -742,7 +783,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
     // Intentionally skipped for now:
     //   - shader variants where material pipeline preparation fails
     //   - maybe_blit_to_debugger for the selected debug symbol
-    //   - GPU timing queries
     // These each get a log line when they are skipped.
 
     void ColorPass::execute_with_data(ExecuteContext& ctx, const ColorPassExecuteData& data) {
@@ -759,6 +799,25 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         }
 
         auto& device = ctx2->device();
+
+        const CloudShadowResource* clouds = nullptr;
+        if (!cloud_shadow_res.empty()) {
+            clouds = CloudShadowResource::require(ctx, cloud_shadow_res);
+            if (!clouds)
+                return;
+        }
+        const HomogeneousFogResource* fog = nullptr;
+        if (!fog_res.empty()) {
+            if (phase_mark != "transparent" || final_color_only || multiview_mode_) {
+                tc::Log::error("[ColorPass] fog_res requires a single-view transparent surface pass");
+                return;
+            }
+            fog = ctx.get_frame_graph_resource_as<HomogeneousFogResource>(fog_res);
+            if (!fog || !fog->valid) {
+                tc::Log::error("[ColorPass] missing or invalid homogeneous fog parameters '%s'", fog_res.c_str());
+                return;
+            }
+        }
 
         // Resolve output textures from ctx.tex2_* — persistent FBOPool
         // wrappers, no per-frame wrap/destroy churn.
@@ -1033,7 +1092,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         material_resources.material_texture_sources = ctx.material_texture_sources;
 
         std::vector<RenderItemNamedTextureBinding> extra_texture_bindings;
-        extra_texture_bindings.reserve(extra_textures.size() + 5u);
+        extra_texture_bindings.reserve(extra_textures.size() + 5u + (clouds ? 1u : 0u));
+        if (clouds)
+            extra_texture_bindings.push_back({"cloud_shadow", clouds->texture, clouds->sampler, true});
         if (sky_visibility_.texture()) {
             extra_texture_bindings.push_back(RenderItemNamedTextureBinding{
                 "sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler(), true});
@@ -1074,7 +1135,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
         for (RenderTask& task : render_tasks) {
             auto& extension = *static_cast<ColorTaskExtension*>(task.extension);
-            const std::array<RenderItemNamedUniformBinding, 2> uniforms{{
+            std::array<RenderItemNamedUniformBinding, 4> uniforms{{
                 {"draw_data",
                  &extension.draw_data,
                  static_cast<uint32_t>(sizeof(extension.draw_data)),
@@ -1082,13 +1143,17 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                  nullptr},
                 {"lightmap_params", &lightmap_.params(), sizeof(LightmapParams), "lightmap_params", nullptr},
             }};
-            if (extension.lightmapped) {
+            size_t count = extension.lightmapped ? 2 : 1;
+            if (clouds)
+                uniforms[count++] = {"cloud_projection", &clouds->projection, sizeof(CloudProjection),
+                                     "cloud_projection", nullptr};
+            if (fog)
+                uniforms[count++] = {"surface_fog", &fog->params, sizeof(SurfaceFog), "surface_fog", nullptr};
+            if (extension.lightmapped)
                 extra_texture_bindings.push_back({"lightmap", lightmap_.texture(), lightmap_.sampler(), true});
-                task.set_resources(&material_resources, uniforms, extra_texture_bindings);
+            task.set_resources(&material_resources, std::span(uniforms).first(count), extra_texture_bindings);
+            if (extension.lightmapped)
                 extra_texture_bindings.pop_back();
-            } else {
-                task.set_resources(&material_resources, std::span(uniforms).first<1>(), extra_texture_bindings);
-            }
         }
 
         for (size_t sorted_task_index = 0; sorted_task_index < sorted_render_tasks.size(); ++sorted_task_index) {
@@ -1341,6 +1406,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         _register_inspect_input_res(inspect);
         _register_inspect_output_res(inspect);
         _register_inspect_shadow_res(inspect);
+        _register_inspect_cloud_shadow_res(inspect);
+        _register_inspect_fog_res(inspect);
         _register_inspect_environment_res(inspect);
         _register_inspect_phase_mark(inspect);
         _register_inspect_sort_mode(inspect);

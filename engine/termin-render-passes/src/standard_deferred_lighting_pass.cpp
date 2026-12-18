@@ -1,3 +1,4 @@
+#include <termin/render/cloud_shadow_pass.hpp>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 
 #include <algorithm>
@@ -38,6 +39,8 @@ namespace termin {
         std::set<const char*> reads{
             base_ao_res.c_str(), normal_rough_res.c_str(), metal_emit_res.c_str(), depth_res.c_str(), background_res.c_str(),
         };
+        if (!cloud_shadow_res.empty())
+            reads.insert(cloud_shadow_res.c_str());
         if (!shadow_res.empty()) {
             reads.insert(shadow_res.c_str());
         }
@@ -196,6 +199,14 @@ namespace termin {
                                     shadowed_light_mask(shadow_block, services->lights));
 
         const auto* uuid = msaa ? DEFERRED_LIGHTING_MSAA4_SHADER_UUID : DEFERRED_LIGHTING_SHADER_UUID;
+        const CloudShadowResource* clouds = nullptr;
+        if (!cloud_shadow_res.empty()) {
+            clouds = CloudShadowResource::require(ctx, cloud_shadow_res);
+            if (!clouds)
+                return;
+            uuid = msaa ? "termin-engine-standard-deferred-lighting-msaa4-clouds"
+                        : "termin-engine-standard-deferred-lighting-clouds";
+        }
         auto shader_handle = tgfx::register_builtin_shader_from_catalog(uuid);
         Tgfx2ShaderView shader;
         const auto vertex = render.fsq_vertex_shader();
@@ -239,6 +250,8 @@ namespace termin {
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
         render.bind_texture("sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler());
+        if (clouds)
+            clouds->bind(render);
         for (const auto& input : inputs) {
             const bool load_depth = input.depth && device.backend_type() == tgfx::BackendType::WebGPU;
             render.bind_texture(input.uniform, input.texture, load_depth ? tgfx::SamplerHandle{} : nearest_sampler_);
@@ -279,6 +292,7 @@ namespace termin {
         _register_inspect_depth_res(inspect);
         _register_inspect_background_res(inspect);
         _register_inspect_shadow_res(inspect);
+        _register_inspect_cloud_shadow_res(inspect);
         _register_inspect_output_res(inspect);
         _register_inspect_camera_name(inspect);
         _register_inspect_metadata_graph(inspect);

@@ -77,6 +77,7 @@ namespace tgfx {
         PipelineCache& cache_;
         GraphicsHost* graphics_host_ = nullptr;
         std::unique_ptr<ICommandList> cmd_;
+        std::unique_ptr<IGpuPassCapture> gpu_pass_capture_;
 
         // --- Pending state ---
         RasterState raster_;
@@ -237,6 +238,13 @@ namespace tgfx {
         FrameDataCache& derived_data_cache() { return derived_data_cache_; }
 
         void begin_frame();
+        // Begin just after begin_frame(), read once after end_frame(). Only
+        // supported on backends with per-pass GPU timestamp instrumentation.
+        void begin_gpu_pass_capture();
+        std::vector<GpuPassTiming> read_gpu_pass_timings();
+        IGpuPassCapture* gpu_pass_capture() const {
+            return in_frame() ? gpu_pass_capture_.get() : nullptr;
+        }
         void end_frame(); // submits command list
         // True between begin_frame() and end_frame() — i.e. command list
         // is live and draws/passes can be recorded. Used by guest renderers

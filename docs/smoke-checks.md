@@ -165,6 +165,7 @@ task test -- --process-smoke-only --process-smoke-profile=windows-d3d11
 | Исходники встроенных шейдеров | `termin_render_passes_builtin_shader_sources_test` |
 | Простой проход и проход с материалом | `termin_render_passes_debug_triangle_pixel_smoke`, `termin_render_passes_color_pass_pixel_smoke` |
 | Освещение по данным G-буфера | `termin_render_passes_standard_deferred_lighting_pass_` |
+| Лучи камеры, глубина и [однородный туман](render/atmosphere.md) в HDR | `termin_render_passes_atmosphere_pixel_smoke` |
 | Ограничитель частоты кадров | `termin_engine_frame_cadence_test` |
 | Чтение [пакета приложения](engine/package.md) | `termin_runtime_package_loader_test` |
 
@@ -176,6 +177,15 @@ task test:python -- graphics/termin-materials/tests/test_shader_parser.py engine
 task test:python -- graphics/termin-shader-runtime/tests/test_shader_tool_resolution.py editor/termin-app/tests/test_shader_tool_resolution.py
 task test:python -- graphics/termin-gui-native/python/tests/test_gui_native.py engine/termin-engine/tests/test_engine_frame_limit.py
 task test:python -- --full editor/termin-project-build/tests/test_runtime_package_exporter.py
+```
+
+[Атмосферу и свет в облаках](render/atmosphere-performance.md) можно
+проверить на Vulkan в установленном SDK. Вариант с `--full` включает
+сравнение с эталоном на границах геометрии, вход в облако, движение
+теней, перемотку времени и восстановление цвета по глубине.
+
+```bash
+task test:python -- --full engine/termin-render-passes/tests/test_atmosphere_examples.py
 ```
 
 Для приложений на других платформах есть свои проверки

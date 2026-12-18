@@ -361,7 +361,7 @@ namespace tc {
             }
 
             for (const SocketData& input : node.inputs) {
-                if (graph_compiler_is_target_socket_name(input.name) || sockets.contains(input.name))
+                if (input.optional || graph_compiler_is_target_socket_name(input.name) || sockets.contains(input.name))
                     continue;
                 std::string name = generated_input_name(node, index, input.name);
                 sockets[input.name] = name;

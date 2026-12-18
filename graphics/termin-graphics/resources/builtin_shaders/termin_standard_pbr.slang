@@ -84,7 +84,8 @@ public float3 standard_pbr_baked_diffuse(StandardPbrLighting surface, float3 ind
     return indirect * surface.base_color * (1.0 - surface.metallic) * surface.occlusion;
 }
 
-public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
+public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos,
+                                           int cloud_sun, float cloud_visibility) {
     float3 direct = float3(0.0, 0.0, 0.0);
 
 #if TERMIN_SHADER_TARGET_VULKAN
@@ -138,9 +139,14 @@ public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 w
             shadow = compute_shadow_auto(light_index, world_pos);
         }
 
+        if (light_index == cloud_sun) shadow *= cloud_visibility;
         float3 radiance = get_light_color(light_index) * get_light_intensity(light_index) * attenuation;
         direct += (diffuse + specular) * radiance * normal_dot_light * shadow;
     }
 
     return direct;
+}
+
+public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
+    return standard_pbr_direct_lighting(surface, world_pos, -1, 1.0);
 }

@@ -130,11 +130,37 @@ namespace tgfx {
     // Frame lifecycle
     // ============================================================================
 
+    void RenderContext2::begin_gpu_pass_capture() {
+        if (!in_frame() || in_pass_ || gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: GPU capture requires an active frame outside a pass and no prior capture");
+            throw std::logic_error("invalid GPU capture begin");
+        }
+        gpu_pass_capture_ = cmd_->create_gpu_pass_capture();
+        if (!gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: GPU pass timestamps unavailable");
+            throw std::runtime_error("GPU pass timestamps unavailable");
+        }
+    }
+
+    std::vector<GpuPassTiming> RenderContext2::read_gpu_pass_timings() {
+        if (in_frame() || !gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: no submitted GPU pass capture");
+            throw std::logic_error("no submitted GPU pass capture");
+        }
+        auto capture = std::move(gpu_pass_capture_);
+        device_.wait_idle();
+        return capture->read();
+    }
+
     void RenderContext2::begin_frame() {
         const tc::ProfilerScope scope("RenderContext2::begin_frame");
         if (in_frame()) {
             tc_log(TC_LOG_ERROR, "RenderContext2::begin_frame: a frame is already active");
             throw std::logic_error("render frame already active");
+        }
+        if (gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: read GPU pass timings before starting the next frame");
+            throw std::logic_error("unread GPU pass capture");
         }
         uniform_upload_cache_.clear();
         uniform_upload_cache_bytes_ = 0;
@@ -167,6 +193,7 @@ namespace tgfx {
             device_.submit(*cmd_);
         } catch (...) {
             cmd_.reset();
+            gpu_pass_capture_.reset();
             in_pass_ = false;
             release_frame_resources();
             throw;

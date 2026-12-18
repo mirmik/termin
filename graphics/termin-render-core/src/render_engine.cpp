@@ -1490,12 +1490,18 @@ namespace termin {
             }
         };
 
+        // Timestamp a physical pass once, including all fused members and any
+        // absorbed resolve. Query commands must stay outside the raster scope.
+        auto* gpu_capture = ctx2 ? ctx2->gpu_pass_capture() : nullptr;
         const auto execute_standalone = [&](PreparedPass& prepared) {
             const char* pass_name = prepared.pass->pass_name ? prepared.pass->pass_name : "UnnamedPass";
             tc_profiler_begin_section(pass_name);
             const auto execute_begin = RenderTimingClock::now();
             device->reset_state();
+            const auto interval = gpu_capture ? gpu_capture->begin(pass_name) : 0;
             tc_pass_execute(prepared.pass, &prepared.context);
+            if (gpu_capture)
+                gpu_capture->end(interval);
             capture_after_pass(prepared);
             if (sync_mode == TC_RENDER_SYNC_FLUSH)
                 device->flush();
@@ -1602,6 +1608,20 @@ namespace termin {
 
             device->reset_state();
             bool scope_open = false;
+            uint32_t interval = 0;
+            if (gpu_capture) {
+                std::string label;
+                const auto add_label = [&](const PreparedPass& member) {
+                    if (!label.empty())
+                        label += "+";
+                    label += member.pass->pass_name ? member.pass->pass_name : "UnnamedPass";
+                };
+                for (size_t i = prepared_index; i < group_end; ++i)
+                    add_label(prepared_passes[i]);
+                if (absorbed_resolve)
+                    add_label(*absorbed_resolve);
+                interval = gpu_capture->begin(label.c_str());
+            }
             if (first.raster_contract.view_count > 1) {
                 tgfx::MultiviewRenderPassDesc scope;
                 scope.colors = base_scope.colors;
@@ -1615,6 +1635,8 @@ namespace termin {
                 scope_open = ctx2->begin_pass(base_scope);
             }
             if (!scope_open) {
+                if (gpu_capture)
+                    gpu_capture->end(interval);
                 tc::Log::error("RenderEngine: failed to open fused raster scope for resource '%s'",
                                first.canonical_raster_target.c_str());
                 clear_physical_attachments(color_clear, depth_clear);
@@ -1647,6 +1669,8 @@ namespace termin {
                 record_pass_timing(prepared, execute_ms);
             }
             ctx2->end_pass();
+            if (gpu_capture)
+                gpu_capture->end(interval);
             for (size_t member_index = prepared_index; member_index < group_end; ++member_index)
                 capture_after_pass(prepared_passes[member_index]);
             if (absorbed_resolve) {

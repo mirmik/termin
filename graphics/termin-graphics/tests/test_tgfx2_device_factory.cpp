@@ -1383,6 +1383,12 @@ TEST_CASE("tgfx2 shader runtime lazily compiles stale artifacts in dev mode") {
     ShaderRuntimeTestGuard runtime_config_guard{root};
     setenv("TERMIN_BUILTIN_SHADER_ROOT", include_root.string().c_str(), 1);
 
+    fs::create_directories(include_root / "sub");
+    const auto outer = include_root / "sub/outer.slang";
+    const auto inner = include_root / "sub/inner.slang";
+    std::ofstream(outer) << "# include \"inner.slang\"\n";
+    std::ofstream(inner) << "import test_direct;\n";
+    std::ofstream(include_root / "inner.slang") << "// shadowed by sub/inner.slang\n";
     {
         std::ofstream out(include_root / "test_direct.slang", std::ios::binary);
         out << "import test_transitive;\n";
@@ -1415,7 +1421,9 @@ TEST_CASE("tgfx2 shader runtime lazily compiles stale artifacts in dev mode") {
         compiler, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add);
 
     const char* vs = R"(
-import test_direct;
+// #include "not_an_input.slang"
+/* import missing; */
+#include "sub/outer.slang"
 struct VSOut {
     float4 position : SV_Position;
 };
@@ -1512,6 +1520,28 @@ float4 main() : SV_Target {
         shader, tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, bytes));
     CHECK(bytes == std::vector<uint8_t>({'S', 'P', 'I', 'R', 'V'}));
     CHECK(read_test_text_file(root / "compile_count.txt") == "4");
+
+    const auto reload = [&] {
+        bytes.clear();
+        return termin::tgfx2_load_or_compile_shader_artifact_for_backend(
+            shader, tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, bytes);
+    };
+    std::ofstream(include_root / "inner.slang") << "// still shadowed\n";
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "4");
+    std::ofstream(inner) << "import test_direct;\n// edited nested include\n";
+    REQUIRE(reload());
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "5");
+    std::ofstream(outer) << "#include \"inner.slang\"\n// edited direct include\n";
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "6");
+    CHECK(read_test_text_file(fs::path(artifact.string() + ".layout.json")).find("\"compile_count\":6") !=
+          std::string::npos);
+    fs::remove(outer);
+    CHECK_FALSE(reload());
+    CHECK(bytes.empty());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "6");
 
     tc_shader_release_handle(handle);
     unsetenv("TERMIN_BUILTIN_SHADER_ROOT");
@@ -1632,7 +1662,7 @@ TEST_CASE("tgfx2 engine shader artifact metadata invalidates stale layout schema
     }
     {
         std::ofstream out(include_root / source_filename, std::ios::binary);
-        out << "import engine_direct;\nvoid main() {}\n";
+        out << "#include <engine_direct.slang>\nvoid main() {}\n";
     }
     {
         std::ofstream out(include_root / "engine_direct.slang", std::ios::binary);

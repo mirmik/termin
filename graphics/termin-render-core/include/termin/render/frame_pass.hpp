@@ -67,11 +67,18 @@ namespace termin {
     inline tc_value
     make_pass_graph_metadata(std::initializer_list<std::pair<const char*, const char*>> inputs,
                              std::initializer_list<std::pair<const char*, const char*>> outputs,
-                             std::initializer_list<std::pair<const char*, const char*>> inplace_pairs = {}) {
+                             std::initializer_list<std::pair<const char*, const char*>> inplace_pairs = {},
+                             std::initializer_list<const char*> optional_inputs = {}) {
         tc_value graph = tc_value_dict_new();
         tc_value_dict_set(&graph, "node_inputs", make_pass_graph_socket_list(inputs));
         tc_value_dict_set(&graph, "node_outputs", make_pass_graph_socket_list(outputs));
         tc_value_dict_set(&graph, "node_inplace_pairs", make_pass_graph_pair_list(inplace_pairs));
+        if (optional_inputs.size()) {
+            tc_value names = tc_value_list_new();
+            for (const char* name : optional_inputs)
+                tc_value_list_push(&names, tc_value_string(name));
+            tc_value_dict_set(&graph, "optional_inputs", names);
+        }
         return graph;
     }
 

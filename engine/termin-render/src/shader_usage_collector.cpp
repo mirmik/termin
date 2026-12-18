@@ -149,7 +149,11 @@ namespace termin {
     }
 
     std::vector<TcShader> collect_shader_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline) {
-        return collect_render_usages_for_pipeline(scene, pipeline, tgfx::PixelFormat::Undefined, nullptr);
+        // Export needs the same shader choice as prewarming even though it
+        // discards PSOs. An explicit HDR target can select a 4x sample shader
+        // without knowing the format of the external display.
+        std::vector<ScenePipelineUsage> plans;
+        return collect_render_usages_for_pipeline(scene, pipeline, tgfx::PixelFormat::Undefined, &plans);
     }
 
     std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,

@@ -154,6 +154,18 @@ namespace tc {
             }
         }
 
+        const tc_value* optional = tc_value_dict_get(graph, "optional_inputs");
+        if (optional && optional->type == TC_VALUE_LIST) {
+            for (size_t i = 0; i < optional->data.list.count; ++i) {
+                const auto& name = optional->data.list.items[i];
+                if (name.type == TC_VALUE_STRING && name.data.s) {
+                    for (auto& input : node.inputs)
+                        if (input.name == name.data.s)
+                            input.optional = true;
+                }
+            }
+        }
+
         tc_value* outputs = tc_value_dict_get(graph, "node_outputs");
         if (outputs && outputs->type == TC_VALUE_LIST) {
             for (size_t i = 0; i < outputs->data.list.count; i++) {

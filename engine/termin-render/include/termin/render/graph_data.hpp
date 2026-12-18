@@ -14,6 +14,9 @@ namespace tc {
         std::string name;
         std::string socket_type;
         bool is_input = false;
+        // An unwired optional input keeps the pass default and creates no
+        // implicit resource or dependency in the compiled graph.
+        bool optional = false;
     };
 
     struct NodeData {

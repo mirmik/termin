@@ -10,6 +10,10 @@ __exported import termin_shadow_data;
 // The WebGPU binding layout uses one depth texture and one comparison sampler.
 __exported import termin_single_shadow;
 
+public float compute_directional_shadow(int light_index, float3 world_pos) {
+    return compute_single_shadow(light_index, world_pos);
+}
+
 public float compute_shadow_auto(int light_index, float3 world_pos) {
     return compute_single_shadow(light_index, world_pos);
 }
@@ -138,11 +142,8 @@ float compute_point_shadow(int light_index, float3 world_pos) {
     return total > 0.0 ? visibility / total : 1.0;
 }
 
-public float compute_shadow_auto(int light_index, float3 world_pos) {
+public float compute_directional_shadow(int light_index, float3 world_pos) {
     if (shadow_block.u_shadow_map_count <= 0) return 1.0;
-    int type = get_light_type(light_index);
-    if (type == LIGHT_TYPE_POINT) return compute_point_shadow(light_index, world_pos);
-    if (type == LIGHT_TYPE_SPOT) return compute_single_shadow(light_index, world_pos);
     int cascade_count = max(get_light_cascade_count(light_index), 1);
     float result = 1.0;
     if (cascade_count == 1) {
@@ -151,5 +152,13 @@ public float compute_shadow_auto(int light_index, float3 world_pos) {
         result = compute_cascaded_shadow(light_index, cascade_count, world_pos);
     }
     return result;
+}
+
+public float compute_shadow_auto(int light_index, float3 world_pos) {
+    if (shadow_block.u_shadow_map_count <= 0) return 1.0;
+    int type = get_light_type(light_index);
+    if (type == LIGHT_TYPE_POINT) return compute_point_shadow(light_index, world_pos);
+    if (type == LIGHT_TYPE_SPOT) return compute_single_shadow(light_index, world_pos);
+    return compute_directional_shadow(light_index, world_pos);
 }
 #endif

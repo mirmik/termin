@@ -44,6 +44,12 @@ namespace termin {
                 return TC_SHADER_ABI_RESOURCE_LIGHTMAP;
             case ShaderAbiResourceId::LightmapParams:
                 return TC_SHADER_ABI_RESOURCE_LIGHTMAP_PARAMS;
+            case ShaderAbiResourceId::CloudShadow:
+                return TC_SHADER_ABI_RESOURCE_CLOUD_SHADOW;
+            case ShaderAbiResourceId::CloudProjection:
+                return TC_SHADER_ABI_RESOURCE_CLOUD_PROJECTION;
+            case ShaderAbiResourceId::SurfaceFog:
+                return TC_SHADER_ABI_RESOURCE_SURFACE_FOG;
             }
             return UINT32_MAX;
         }
@@ -89,6 +95,9 @@ namespace termin {
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_SKY_VISIBILITY)),
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_LIGHTMAP)),
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_LIGHTMAP_PARAMS)),
+            make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_CLOUD_SHADOW)),
+            make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_CLOUD_PROJECTION)),
+            make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_SURFACE_FOG)),
         };
 
         const uint32_t c_id = shader_abi_c_id(id);

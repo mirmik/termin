@@ -1,0 +1,44 @@
+{
+  "name": "HomogeneousFog",
+  "uuid": "00000000-0000-0000-0004-000000000004",
+  "execution_model": "single_view",
+  "nodes": [
+    {"type": "FBO", "node_type": "resource", "name": "scene_hdr", "x": -850, "y": -140,
+     "params": {"format": "rgba16f"}},
+    {"type": "SkyBoxPass", "name": "Skybox", "x": -560, "y": -140},
+    {"type": "ShadowPass", "name": "Shadows", "x": -560, "y": -420},
+    {"type": "EnvironmentLightingPass", "name": "Environment", "x": -560, "y": 40},
+    {"type": "ColorPass", "name": "Opaque", "x": -250, "y": -140,
+     "params": {"phase_mark": "opaque"}},
+    {"type": "FBO", "node_type": "resource", "name": "linear_depth", "x": -560, "y": 280,
+     "params": {"format": "r32f", "filter": "nearest"}},
+    {"type": "DepthPass", "name": "Linear Inverse Depth", "x": -250, "y": 280,
+     "params": {"depth_encoding": "linear_inverse"}},
+    {"type": "FBO", "node_type": "resource", "name": "fog_hdr", "x": -250, "y": 530,
+     "params": {"format": "rgba16f", "has_depth": false}},
+    {"type": "HomogeneousFogPass", "name": "Fog", "x": 80, "y": -140,
+     "params": {"fog_enabled": true, "max_distance": 120.0, "extinction": 0.028,
+                "scattering_color": [0.28, 0.4, 0.56]}},
+    {"type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 80, "y": 290,
+     "params": {"format": "rgba16f", "has_depth": false}},
+    {"type": "TonemapPass", "name": "Tonemap", "x": 430, "y": -140},
+    {"type": "PipelineOutput", "node_type": "pipeline_output", "x": 750, "y": -140,
+     "params": {"color_content": "display_linear"}}
+  ],
+  "connections": [
+    {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+    {"from_node": 1, "from_socket": "output_res", "to_node": 4, "to_socket": "input_res"},
+    {"from_node": 2, "from_socket": "output_res", "to_node": 4, "to_socket": "shadow_res"},
+    {"from_node": 3, "from_socket": "output_res", "to_node": 4, "to_socket": "environment_res"},
+    {"from_node": 5, "from_socket": "fbo", "to_node": 6, "to_socket": "input_res"},
+    {"from_node": 4, "from_socket": "output_res", "to_node": 8, "to_socket": "input_res"},
+    {"from_node": 6, "from_socket": "output_res", "to_node": 8, "to_socket": "linear_depth_res"},
+    {"from_node": 7, "from_socket": "fbo", "to_node": 8, "to_socket": "output_res_target"},
+    {"from_node": 8, "from_socket": "output_res", "to_node": 10, "to_socket": "input_res"},
+    {"from_node": 9, "from_socket": "fbo", "to_node": 10, "to_socket": "output_res_target"},
+    {"from_node": 10, "from_socket": "output_res", "to_node": 11, "to_socket": "color"}
+  ],
+  "viewport_frames": [
+    {"title": "Homogeneous Fog", "viewport_name": "", "x": -920, "y": -490, "width": 1990, "height": 1250}
+  ]
+}

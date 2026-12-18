@@ -2,6 +2,7 @@
 #ifndef TC_SCENE_RENDER_STATE_H
 #define TC_SCENE_RENDER_STATE_H
 
+#include "core/tc_atmosphere.h"
 #include "core/tc_baked_lighting.h"
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene_extension.h"
@@ -23,6 +24,8 @@ typedef struct tc_scene_render_state {
     tc_baked_lighting_handle baked_lighting;
     const tc_baked_lighting* baked_version;
     struct tc_scene_lightmaps* lightmaps;
+    bool has_atmosphere;
+    tc_atmosphere atmosphere;
 } tc_scene_render_state;
 
 // Register builtin render-state extension type in scene-extension registry.
@@ -34,6 +37,12 @@ TC_API tc_scene_render_state* tc_scene_render_state_get(tc_scene_handle scene);
 
 // Ensure render-state extension is attached to scene.
 TC_API bool tc_scene_render_state_ensure(tc_scene_handle scene);
+
+// Borrowed until the next scene edit. Setter copies validated data, NULL detaches.
+TC_API const tc_atmosphere* tc_scene_get_atmosphere(tc_scene_handle scene);
+TC_API bool tc_scene_set_atmosphere(tc_scene_handle scene, const tc_atmosphere* atmosphere);
+// Explicit application time. Seeking backwards and negative times are supported.
+TC_API bool tc_scene_set_atmosphere_time(tc_scene_handle scene, double seconds);
 
 // The scene owns the record and pins the version selected at attachment.
 // Reattach to pick up a reimport. The getter returns a weak record handle.

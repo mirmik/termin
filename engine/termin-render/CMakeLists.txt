@@ -61,6 +61,7 @@ set(TERMIN_RENDER_SOURCES
     src/tc_baked_lighting_file.cpp
     src/tc_scene_lightmaps.c
     src/tc_scene_render_mount.c
+    src/tc_atmosphere.c
     src/tc_scene_render_state.c
     src/tc_scene_skybox.c
     src/tc_render_target.c

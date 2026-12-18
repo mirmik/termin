@@ -349,51 +349,83 @@ namespace termin {
                                               const std::vector<std::filesystem::path>& include_roots,
                                               std::unordered_set<std::string>& visited,
                                               uint64_t& hash,
-                                              std::string& error) {
-        static const std::regex import_re(R"(\bimport\s+([A-Za-z_][A-Za-z0-9_\.]*)\s*;)");
-        const std::string source_text(source);
-        for (std::sregex_iterator it(source_text.begin(), source_text.end(), import_re), end; it != end; ++it) {
-            const std::string module_name = (*it)[1].str();
-            std::string module_path = module_name;
-            std::replace(module_path.begin(), module_path.end(), '.', '/');
+                                              std::string& error,
+                                              const std::filesystem::path& directory = {}) {
+        // Scan literal dependencies, including inactive platform branches. A
+        // change to an included file may introduce further imports or includes.
+        static const std::regex directive(
+            R"slang(//|/\*|#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)|\bimport\s+([A-Za-z_][A-Za-z0-9_\.]*)\s*;|")slang");
+        const std::string text(source);
+        size_t skip_until = 0;
+        for (std::sregex_iterator it(text.begin(), text.end(), directive), end; it != end; ++it) {
+            const size_t pos = size_t(it->position());
+            if (pos < skip_until)
+                continue;
+            const auto token = it->str();
+            if (token == "//" || token == "/*") {
+                skip_until = text.find(token == "//" ? "\n" : "*/", pos + 2);
+                continue;
+            }
+            if (token == "\"") {
+                skip_until = pos + 1;
+                while (skip_until < text.size()) {
+                    const char c = text[skip_until++];
+                    if (c == '"' || c == '\n')
+                        break;
+                    if (c == '\\')
+                        ++skip_until;
+                }
+                continue;
+            }
+            const bool quoted = (*it)[1].matched;
+            const bool module = (*it)[3].matched;
+            const std::string name = (*it)[module ? 3 : quoted ? 1 : 2].str();
+            const auto literal = module ? name + ".slang" : name;
+            std::string module_path = name;
+            if (module) {
+                std::replace(module_path.begin(), module_path.end(), '.', '/');
+                module_path += ".slang";
+            }
 
             std::filesystem::path resolved;
+            auto try_file = [&](const std::filesystem::path& candidate) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(candidate, ec))
+                    resolved = candidate;
+            };
+            // Quoted includes first search relative to the including file.
+            if (quoted && !directory.empty())
+                try_file(directory / literal);
             for (const auto& root : include_roots) {
-                for (const std::string& candidate_name : {module_name + ".slang", module_path + ".slang"}) {
-                    std::error_code ec;
-                    const std::filesystem::path candidate = root / candidate_name;
-                    if (std::filesystem::is_regular_file(candidate, ec)) {
-                        resolved = candidate;
-                        break;
-                    }
-                }
                 if (!resolved.empty())
                     break;
+                try_file(root / literal);
+                if (resolved.empty() && module && module_path != literal)
+                    try_file(root / module_path);
             }
             if (resolved.empty()) {
-                error = "unresolved Slang import '" + module_name + "'";
+                error = "unresolved Slang " + token;
                 return false;
             }
 
             std::error_code ec;
-            const std::filesystem::path canonical = std::filesystem::weakly_canonical(resolved, ec);
+            const auto canonical = std::filesystem::weakly_canonical(resolved, ec);
             const std::string key = (ec ? resolved.lexically_normal() : canonical).string();
             if (!visited.insert(key).second)
                 continue;
 
             std::ifstream in(resolved, std::ios::binary);
             if (!in) {
-                error = "failed to read Slang import '" + module_name + "' at '" + resolved.string() + "'";
+                error = "failed to read Slang dependency '" + name + "' at '" + resolved.string() + "'";
                 return false;
             }
             const std::string dependency{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-            fnv1a_update(hash, module_name);
-            fnv1a_update(hash, "\0");
+            fnv1a_update(hash, name);
+            fnv1a_update(hash, std::string_view("\0", 1));
             fnv1a_update(hash, dependency);
-            fnv1a_update(hash, "\0");
-            if (!collect_slang_dependency_hash(dependency, include_roots, visited, hash, error)) {
+            fnv1a_update(hash, std::string_view("\0", 1));
+            if (!collect_slang_dependency_hash(dependency, include_roots, visited, hash, error, resolved.parent_path()))
                 return false;
-            }
         }
         return true;
     }

@@ -5,8 +5,14 @@ GUARD_TEST_MAIN();
 #include "termin/materials/shader_parser.hpp"
 #include "termin/materials/slang_vertex_inputs.hpp"
 #include "termin/render/bloom_pass.hpp"
+#include "termin/render/builtin_passes.hpp"
 #include "termin/render/color_pass.hpp"
+#include "termin/render/cloud_shadow_pass.hpp"
+#include "termin/render/homogeneous_fog_pass.hpp"
+#include "termin/render/atmosphere_pass.hpp"
+#include "termin/render/sunlit_atmosphere_pass.hpp"
 #include "termin/render/skybox_pass.hpp"
+#include "termin/render_passes/bootstrap.hpp"
 #include "tgfx2/builtin_shader_sources.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
 
@@ -17,6 +23,7 @@ GUARD_TEST_MAIN();
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,6 +33,14 @@ extern "C" {
 }
 
 namespace {
+
+    void ensure_render_passes() {
+        static std::once_flag init;
+        std::call_once(init, [] {
+            termin::register_builtin_render_pass_types();
+            termin::register_builtin_render_passes();
+        });
+    }
 
     void set_builtin_root(const std::filesystem::path& root) {
 #ifdef _WIN32
@@ -79,6 +94,7 @@ namespace {
 } // namespace
 
 TEST_CASE("default scene background replaces disabled skybox without gray fallback") {
+    ensure_render_passes();
     tc_scene_skybox authored{};
     authored.type = TC_SKYBOX_NONE;
     authored.color = tc_srgb_color{0.8f, 0.7f, 0.6f, 1.0f};
@@ -107,6 +123,7 @@ TEST_CASE("default scene background replaces disabled skybox without gray fallba
 }
 
 TEST_CASE("ColorPass only requests depth clears in its own raster pass") {
+    ensure_render_passes();
     termin::ColorPass color_pass;
     termin::ExecuteContext ctx;
     ctx.tex2_writes[color_pass.output_res] = tgfx::TextureHandle{1};
@@ -705,7 +722,7 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         bool has_fragment;
     };
 
-    constexpr std::array<ExpectedShader, 45> kExpectedShaders{{
+    constexpr std::array<ExpectedShader, 56> kExpectedShaders{{
         {"termin-engine-immediate", "ImmediateEngineVSFS", true, true},
         {"termin-engine-present-blit", "PresentBlitVSFS", true, true},
         {"termin-engine-canvas2d-solid", "Canvas2DSolidVSFS", true, true},
@@ -740,6 +757,17 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         {"termin-engine-depth-to-color", "DepthToColorFS", false, true},
         {"termin-engine-color-to-depth", "ColorToDepthFS", false, true},
         {"termin-engine-grayscale", "GrayscaleEngineFS", false, true},
+        {"termin-engine-homogeneous-fog", "HomogeneousFogFS", false, true},
+        {"termin-engine-homogeneous-fog-scene", "HomogeneousFogSceneFS", false, true},
+        {"termin-engine-homogeneous-fog-scene-msaa4", "HomogeneousFogSceneMSAA4FS", false, true},
+        {"termin-engine-atmosphere", "AtmosphereFS", false, true},
+        {"termin-engine-sunlit-atmosphere", "SunlitAtmosphereFS", false, true},
+        {"termin-engine-cloud-shadow", "CloudShadowFS", false, true},
+        {"termin-engine-atmosphere-reconstruct", "AtmosphereReconstructFS", false, true},
+        {"termin-engine-atmosphere-reconstruct-clouds", "AtmosphereReconstructCloudsFS", false, true},
+        {"termin-engine-sunlit-atmosphere-clouds", "SunlitAtmosphereCloudsFS", false, true},
+        {"termin-engine-standard-deferred-lighting-clouds", "StandardDeferredLightingCloudsFS", false, true},
+        {"termin-engine-standard-deferred-lighting-msaa4-clouds", "StandardDeferredLightingMSAA4CloudsFS", false, true},
         {"termin-engine-bloom-bright", "BloomBrightFS", false, true},
         {"termin-engine-highlight", "HighlightEngineFS", false, true},
         {"termin-engine-gizmo-mask", "GizmoMaskVSFS", true, true},
@@ -793,8 +821,122 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
     tc_shader_shutdown();
 }
 
+TEST_CASE("Fog passes declare their fullscreen shaders during scene preparation") {
+    tc_shader_init();
+    ensure_render_passes();
+    const auto check = [](const termin::FogCompositionPass& pass, const char* uuid) {
+        tgfx::PipelineCacheKeyState target;
+        target.color_formats[0] = tgfx::PixelFormat::RGBA16F;
+        std::vector<termin::ScenePipelineUsage> usages;
+        termin::ScenePipelineSelection selection{target, usages};
+        size_t emitted = 0;
+        auto collect = [&](termin::TcShader shader) {
+            REQUIRE(shader.is_valid());
+            CHECK_EQ(shader.uuid(), std::string(uuid));
+            ++emitted;
+        };
+        pass.collect_scene_shader_usages(TC_SCENE_HANDLE_INVALID, collect);
+        pass.collect_scene_render_usages(TC_SCENE_HANDLE_INVALID, collect, &selection);
+        CHECK_EQ(emitted, 2u);
+        REQUIRE_EQ(usages.size(), 1u);
+        CHECK(usages[0].input == termin::ScenePipelineUsage::Input::Fullscreen);
+        CHECK(usages[0].state.color_formats[0] == tgfx::PixelFormat::RGBA16F);
+        CHECK(usages[0].state.depth_format == tgfx::PixelFormat::Undefined);
+        CHECK_FALSE(usages[0].state.blend.enabled);
+    };
+    {
+        termin::HomogeneousFogPass fog;
+        fog.linear_depth_res = "linear_depth";
+        check(fog, "termin-engine-homogeneous-fog");
+        fog.linear_depth_res.clear();
+        for (auto samples : {1u, 4u}) {
+            tgfx::PipelineCacheKeyState target;
+            target.color_formats[0] = tgfx::PixelFormat::RGBA16F;
+            target.sample_count = samples;
+            std::vector<termin::ScenePipelineUsage> usages;
+            termin::ScenePipelineSelection selection{target, usages};
+            const auto collect = [samples](termin::TcShader shader) {
+                CHECK_EQ(shader.uuid(), std::string(samples == 4 ? "termin-engine-homogeneous-fog-scene-msaa4"
+                                                               : "termin-engine-homogeneous-fog-scene"));
+            };
+            fog.collect_scene_render_usages(TC_SCENE_HANDLE_INVALID, collect, &selection);
+            REQUIRE_EQ(usages.size(), 1u);
+            CHECK_EQ(usages[0].state.sample_count, samples);
+        }
+    }
+    check(termin::AtmospherePass{}, "termin-engine-atmosphere");
+    check(termin::SunlitAtmospherePass{}, "termin-engine-sunlit-atmosphere");
+    {
+        termin::SunlitAtmospherePass mapped;
+        mapped.cloud_shadow_res = "map";
+        check(mapped, "termin-engine-sunlit-atmosphere-clouds");
+        mapped.half_resolution = true;
+        tgfx::PipelineCacheKeyState target;
+        target.color_formats[0] = tgfx::PixelFormat::RGBA32F;
+        std::vector<termin::ScenePipelineUsage> usages;
+        termin::ScenePipelineSelection selection{target, usages};
+        mapped.collect_scene_render_usages(TC_SCENE_HANDLE_INVALID, {}, &selection);
+        REQUIRE_EQ(usages.size(), 2u);
+        CHECK(usages[0].state.color_formats[0] == tgfx::PixelFormat::RGBA16F);
+        CHECK(usages[1].state.color_formats[0] == tgfx::PixelFormat::RGBA32F);
+        CHECK_EQ(usages[1].shader.uuid(), std::string("termin-engine-atmosphere-reconstruct-clouds"));
+        mapped.half_resolution = false;
+        mapped.cloud_shadow_res.clear();
+        check(mapped, "termin-engine-sunlit-atmosphere");
+    }
+    tc_shader_shutdown();
+}
+
+TEST_CASE("Only the connected Standard Forward consumer declares a cloud map") {
+    ensure_render_passes();
+    termin::ColorPass color;
+    const auto normal = color.material_pass_contract();
+    color.cloud_shadow_res = "weather";
+    const auto mapped = color.material_pass_contract();
+    REQUIRE(normal.surface_consumer);
+    REQUIRE(mapped.surface_consumer);
+    const auto& original = *normal.surface_consumer;
+    const auto& extra = *mapped.surface_consumer;
+    CHECK(extra.source_identity != original.source_identity);
+    REQUIRE_EQ(extra.resources.size(), original.resources.size() + 2);
+    const auto& texture = extra.resources[original.resources.size()];
+    CHECK(texture.requirement.name == "cloud_shadow");
+    CHECK(texture.requirement.kind == TC_SHADER_RESOURCE_TEXTURE);
+    CHECK(texture.owner == termin::MaterialPipelineResourceOwner::Pass);
+    const auto& uniform = extra.resources.back();
+    CHECK(uniform.requirement.name == "cloud_projection");
+    CHECK(uniform.requirement.size == sizeof(termin::CloudProjection));
+    CHECK(uniform.owner == termin::MaterialPipelineResourceOwner::Pass);
+    color.cloud_shadow_res.clear();
+    CHECK(color.material_pass_contract().surface_consumer->source_identity == original.source_identity);
+}
+
+TEST_CASE("Sunlit atmosphere accounts for every sampled image in the selected profile") {
+    using Pass = termin::SunlitAtmospherePass;
+    tgfx::BackendCapabilities caps;
+    caps.backend = tgfx::BackendType::Vulkan;
+    caps.max_texture_units = 32;
+    caps.max_fragment_texture_units = 19;
+    CHECK(Pass::supports_profile(caps));
+    caps.max_fragment_texture_units = 18;
+    CHECK_FALSE(Pass::supports_profile(caps));
+    caps.max_fragment_texture_units = 32;
+    caps.max_texture_units = 18;
+    CHECK_FALSE(Pass::supports_profile(caps));
+    caps.max_texture_units = 32;
+    caps.max_shadow_maps = 8;
+    CHECK_FALSE(Pass::supports_profile(caps));
+    caps.backend = tgfx::BackendType::OpenGL;
+    caps.shader_artifact_target = tgfx::ShaderArtifactTarget::OpenGL330;
+    caps.max_fragment_texture_units = 11;
+    CHECK(Pass::supports_profile(caps));
+    caps.max_fragment_texture_units = 10;
+    CHECK_FALSE(Pass::supports_profile(caps));
+}
+
 TEST_CASE("Bloom prepares distinct fullscreen programs with internal and composite attachments") {
     tc_shader_init();
+    ensure_render_passes();
     for (int levels : {1, 5}) {
         termin::BloomPass pass;
         pass.mip_levels = levels;
@@ -831,6 +973,7 @@ TEST_CASE("Bloom prepares distinct fullscreen programs with internal and composi
 
 TEST_CASE("skybox scene preparation reuses a publication and refreshes the authored layout") {
     tc_shader_init();
+    ensure_render_passes();
     const auto source = tgfx::load_builtin_shader_program_from_catalog("termin-engine-skybox");
     REQUIRE(!source.source.empty());
     const auto prepare = [] {
