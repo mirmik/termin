@@ -51,16 +51,18 @@ struct TerminStandardGBufferOutput {
     float4 metal_emit : SV_Target2;
 };
 
+// A covered MSAA sample can belong to a triangle that misses the pixel
+// centre. Extrapolating its colour or normal there creates bright outliers.
 [shader("fragment")]
-TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
+TerminStandardGBufferOutput termin_standard_gbuffer_fs(centroid FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
-    , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+    , [[vk::location(6)]] centroid float2 lightmap_uv : TEXCOORD6
 #endif
 #ifdef TERMIN_VERTEX_COLOR
 #ifdef TERMIN_LIGHTMAPPED
-    , [[vk::location(7)]] float4 vertex_color : TEXCOORD7
+    , [[vk::location(7)]] centroid float4 vertex_color : TEXCOORD7
 #else
-    , [[vk::location(6)]] float4 vertex_color : TEXCOORD6
+    , [[vk::location(6)]] centroid float4 vertex_color : TEXCOORD6
 #endif
 #endif
 ) {
@@ -222,7 +224,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
         consumer.supports_vertex_color = true;
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v4";
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v5";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }

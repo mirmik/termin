@@ -387,6 +387,38 @@ def test_graph_and_its_lowered_pass_list_publish_equivalent_descriptors(tmp_path
         shutdown_player()
 
 
+def test_resource_scale_survives_graph_lowering(tmp_path: Path) -> None:
+    """A supersampled attachment must track the viewport through the pass-list boundary."""
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    bootstrap_player()
+    path = tmp_path / "supersampled.pipeline"
+    graph = {
+        "uuid": "supersampled-attachment",
+        "nodes": [
+            {"type": "FBO", "node_type": "resource", "name": "detail", "params": {"scale": 2.0}},
+            {"type": "ColorPass", "params": {"phase_mark": "opaque"}},
+            {"type": "PipelineOutput", "node_type": "pipeline_output"},
+        ],
+        "connections": [
+            {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+            {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "color"},
+        ],
+    }
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    manager = DefaultResourceManager()
+    try:
+        result = PipelineImportPlugin().preload(str(path))
+        assert result is not None
+        manager.register_file(result)
+        resource = manager.get_pipeline_asset("supersampled").canonical_resource
+        detail = next(item for item in resource.resources if item["name"] == "detail")
+        assert detail["scale"] == 2.0
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
 def test_color_overlay_after_postprocess_keeps_composed_input(tmp_path: Path) -> None:
     """A ColorPass input spec must not allocate over a generated FBO recipe."""
     from termin.bootstrap import bootstrap_player, shutdown_player
