@@ -1,6 +1,7 @@
 // navmesh_module.cpp - NavMesh bindings module
 
 #include "common.hpp"
+#include "termin/navmesh/detour_navmesh_asset_utils.hpp"
 #include "termin/navmesh/detour_pathfinding_world_component.hpp"
 #include "termin/navmesh/navmesh_bake_source.hpp"
 #include "termin/navmesh/navmesh_keeper_component.hpp"
@@ -184,6 +185,10 @@ namespace termin {
                 nb::arg("data"));
 
         m.attr("NavMeshHandle") = m.attr("TcNavMesh");
+
+        m.def("validate_detour_navmesh", [](const std::string& content) {
+            read_detour_navmesh(content, nullptr);
+        });
 
         m.def(
             "declare_navmesh_asset",

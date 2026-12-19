@@ -18,6 +18,9 @@ namespace termin {
     TERMIN_NAVMESH_COMPONENTS_API std::string json_escape(const std::string& value);
     TERMIN_NAVMESH_COMPONENTS_API std::string base64_encode(const unsigned char* data, int size);
     TERMIN_NAVMESH_COMPONENTS_API std::vector<unsigned char> base64_decode(const std::string& input);
+    // Read a baked, single-tile Detour v2/v3 document. A null destination validates
+    // the same content without touching the live resource registry.
+    TERMIN_NAVMESH_COMPONENTS_API void read_detour_navmesh(const std::string& content, tc_navmesh* destination);
     TERMIN_NAVMESH_COMPONENTS_API std::string sanitize_filename(std::string value);
     TERMIN_NAVMESH_COMPONENTS_API std::string stable_uuid(const std::string& seed);
     TERMIN_NAVMESH_COMPONENTS_API std::filesystem::path resolve_navmesh_output_path(const Entity& entity,

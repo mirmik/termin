@@ -54,14 +54,14 @@ def collect_refs_recursive(
     diagnostic_path: str = "scene.json",
 ) -> None:
     if isinstance(value, dict):
-        for kind, uid, name, _ in rig_references(value, diagnostics, f"{diagnostic_path}:{ref_path}"):
-            target = refs.animation_clips if kind == "animation_clip" else refs.skeletons
+        for kind, uid, name, _ in component_references(value, diagnostics, f"{diagnostic_path}:{ref_path}"):
+            target = {
+                "animation_clip": refs.animation_clips,
+                "skeleton": refs.skeletons,
+                "navmesh": refs.navmeshes,
+                "audio_clip": refs.audio_clips,
+            }[kind]
             target[uid] = name
-        if value.get("type") == "AudioSource":
-            clip = audio_source_clip_ref(value, diagnostics, f"{diagnostic_path}:{ref_path}.data.clip")
-            if clip is not None:
-                uuid, name = clip
-                refs.audio_clips[uuid] = name
         collect_pipeline_refs(value, refs, field_name)
         collect_typed_ref(value, refs, field_name, diagnostics, ref_path, diagnostic_path)
         for key, child in value.items():
@@ -92,16 +92,17 @@ def _component_resource_ref(ref: object) -> tuple[str, str] | None:
     return uid, name if isinstance(name, str) and name else uid
 
 
-def rig_references(
+def component_references(
     component: dict[str, Any],
     diagnostics: list[RuntimePackageExportDiagnostic] | None,
     context: str,
 ) -> Iterator[tuple[str, str, str, str]]:
-    """Rig references have no kind marker. Only interpret their owning component fields."""
+    """Only interpret references without a kind marker in their owning component fields."""
     data = component.get("data")
     if not isinstance(data, dict):
         return
-    if component.get("type") == "AnimationPlayer":
+    component_type = component.get("type")
+    if component_type == "AnimationPlayer":
         clips = data.get("clips", [])
         if not isinstance(clips, list):
             if diagnostics is not None:
@@ -111,9 +112,18 @@ def rig_references(
             return
         kind = "animation_clip"
         entries = [(f"clips[{i}]", clip) for i, clip in enumerate(clips)]
-    elif component.get("type") == "SkeletonController" and data.get("skeleton") is not None:
+    elif component_type == "SkeletonController" and data.get("skeleton") is not None:
         kind = "skeleton"
         entries = [("skeleton", data["skeleton"])]
+    elif component_type in ("NavMeshKeeperComponent", "DetourPathfindingWorldComponent"):
+        navmesh = data.get("navmesh")
+        if navmesh is None or navmesh == {} or navmesh == {"type": "none"}:
+            return
+        kind = "navmesh"
+        entries = [("navmesh", navmesh)]
+    elif component_type == "AudioSource" and data.get("clip") is not None:
+        kind = "audio_clip"
+        entries = [("clip", data["clip"])]
     else:
         return
     for field, ref in entries:
@@ -121,26 +131,12 @@ def rig_references(
         resource = _component_resource_ref(ref)
         if resource is None:
             if diagnostics is not None:
-                diagnostics.append(RuntimePackageExportDiagnostic("error", path, f"Invalid {kind} UUID"))
+                label = kind.replace("_", " ")
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", path, f"{component_type}.{field} requires a valid {label} UUID",
+                ))
             continue
         yield kind, resource[0], resource[1], path
-
-
-def audio_source_clip_ref(
-    component: dict[str, Any],
-    diagnostics: list[RuntimePackageExportDiagnostic] | None,
-    context: str,
-) -> tuple[str, str] | None:
-    # AudioSource serializes a nullable {uuid, name} without a type marker.
-    data = component.get("data")
-    if not isinstance(data, dict) or data.get("clip") is None:
-        return None
-    resource = _component_resource_ref(data["clip"])
-    if resource is None and diagnostics is not None:
-        diagnostics.append(RuntimePackageExportDiagnostic(
-            "error", context, "AudioSource.clip requires a valid audio clip UUID",
-        ))
-    return resource
 
 
 def collect_typed_ref(

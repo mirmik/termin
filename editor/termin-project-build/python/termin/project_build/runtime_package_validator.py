@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from termin.project_build.runtime_package.scene_refs import audio_source_clip_ref, rig_references
+from termin.project_build.runtime_package.scene_refs import component_references
 from termin.project_build.runtime_package_exporter import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package_resource_validator import (
     SceneComponentFactoryPolicy,
@@ -413,13 +413,8 @@ def _validate_scene_refs_recursive(
     context: str,
 ) -> None:
     if isinstance(value, dict):
-        for kind, uid, _, path in rig_references(value, diagnostics, context):
+        for kind, uid, _, path in component_references(value, diagnostics, context):
             _validate_resource_ref(uid, kind, resource_index, diagnostics, path)
-        if value.get("type") == "AudioSource":
-            clip_context = f"{context}.data.clip"
-            clip = audio_source_clip_ref(value, diagnostics, clip_context)
-            if clip is not None:
-                _validate_resource_ref(clip[0], "audio_clip", resource_index, diagnostics, clip_context)
         _validate_scene_typed_ref(value, resource_index, diagnostics, context)
         _validate_scene_pipeline_ref(value, resource_index, diagnostics, context)
         for key, child in value.items():

@@ -150,6 +150,7 @@ options.scene_extensions = termin::default_scene_extension_ids();
 | Геометрия и изображения | `mesh`, `texture` |
 | Звук | `audio_clip` |
 | Анимация персонажей | `skeleton`, `animation_clip` |
+| Навигация Detour | `navmesh` |
 | Спрайты и карты | `sprite_asset`, `sprite_animation_clip`, `tile_set_asset`, `tile_map_asset` |
 | Поверхности и проходы | `material`, [`pipeline`](../render/packet.md) |
 | Данные сцены и интерфейса | `foliage_data`, `ui_document` |
@@ -181,9 +182,18 @@ options.scene_extensions = termin::default_scene_extension_ids();
 дорожек с сущностями в сцене нужны исходные `AnimationPlayer.node_targets`
 и `SkeletonController.bone_entities`. Исходные GLB во время игры не нужны.
 
-Только после этого создаются сцены. Поэтому последняя сущность,
-показывавшая сетку, может исчезнуть, а сама сетка по-прежнему
-будет доступна другой сцене пакета.
+Сборщик находит запечённые сетки по полю `navmesh` компонентов
+`NavMeshKeeperComponent` и `DetourPathfindingWorldComponent`.
+Для каждого UUID из `.navmesh.meta` он проверяет и копирует один файл
+в `navmeshes/<uuid>.navmesh`. Поддерживаются файлы `termin.detour_navmesh`
+с одним тайлом в координатах `recast_y_up`. Версия 2 содержит данные Detour,
+версия 3 дополнительно хранит граф поверхности. Отсутствующий или повреждённый
+файл вызывает ошибку экспорта.
+
+Загрузчик с поддержкой навигации регистрирует сетки из каталога или контейнера
+до создания сцен. Сетка остаётся доступной всем сценам пакета до освобождения
+его ресурсов. Если UUID уже занят, загрузка завершается с ошибкой и сохраняет
+прежнюю регистрацию.
 
 ## Когда можно освободить пакет
 

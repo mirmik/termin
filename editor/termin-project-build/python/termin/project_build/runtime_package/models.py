@@ -39,6 +39,7 @@ class RuntimeRefs:
     audio_clips: dict[str, str] = field(default_factory=dict)
     animation_clips: dict[str, str] = field(default_factory=dict)
     skeletons: dict[str, str] = field(default_factory=dict)
+    navmeshes: dict[str, str] = field(default_factory=dict)
     pipelines: dict[str, str] = field(default_factory=dict)
     sprites: dict[str, str] = field(default_factory=dict)
     sprite_animation_clips: dict[str, str] = field(default_factory=dict)

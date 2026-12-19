@@ -42,6 +42,11 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 #include <vector>
 
 #include <components/collider_component.hpp>
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+#include <termin/navmesh/detour_pathfinding_world_component.hpp>
+#include <termin/navmesh/navmesh_keeper_component.hpp>
+#include <termin/navmesh/tc_navmesh_registry.h>
+#endif
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
 #include <termin/animation/animation_player.hpp>
 #include <termin/render/skeleton_controller.hpp>
@@ -620,6 +625,60 @@ TEST_CASE("RuntimePackageLoader minimal bootstrap loads core scenes and rejects 
 
     termin::bootstrap::shutdown_runtime();
 }
+
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+TEST_CASE("RuntimePackageLoader owns baked navigation across scene queries and failed loads") {
+    termin::bootstrap::shutdown_runtime();
+    const auto root = make_package_root();
+    write_text(root / "manifest.json", with_entity_classification(R"({
+  "version": 4,
+  "world_controller": null,
+  "entry_scene": "Floor.scene",
+  "scenes": [{"identity": "Floor.scene", "path": "scene.json"}],
+  "resources": [{"type": "navmesh", "uuid": "floor-id", "path": "floor.navmesh"}]
+})"));
+    write_text(root / "scene.json", R"({
+  "uuid": "floor-scene",
+  "entities": [{"name": "Ground", "uuid": "ground", "components": [
+    {"type": "NavMeshKeeperComponent", "data": {"navmesh": {"type": "uuid", "uuid": "floor-id"}}},
+    {"type": "DetourPathfindingWorldComponent", "data": {"navmesh": {"type": "uuid", "uuid": "floor-id"}}}
+  ]}]
+})");
+    const auto path = root / "floor.navmesh";
+    write_text(path, "{}");
+    auto invalid = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(invalid.ok);
+    CHECK_FALSE(tc_navmesh_contains("floor-id"));
+
+    // A flat 4 x 4 Recast floor with a single polygon and a baked surface graph.
+    const auto fixtures = std::filesystem::path(TERMIN_RUNTIME_READER_FIXTURE_ROOT).parent_path();
+    std::filesystem::copy_file(fixtures / "floor.navmesh", path, std::filesystem::copy_options::overwrite_existing);
+    auto result = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(result.ok);
+    auto* mesh = tc_navmesh_get(tc_navmesh_find("floor-id"));
+    REQUIRE(mesh != nullptr);
+    CHECK(mesh->surface != nullptr);
+    CHECK_EQ(std::string(mesh->agent_type), "Human");
+    auto entity = result.scene.find_entity_by_name("Ground");
+    REQUIRE(entity.valid());
+    auto* keeper = entity.get_component<termin::NavMeshKeeperComponent>();
+    auto* world = entity.get_component<termin::DetourPathfindingWorldComponent>();
+    REQUIRE(keeper != nullptr);
+    REQUIRE(world != nullptr);
+    CHECK_EQ(keeper->navmesh_uuid, "floor-id");
+    CHECK_EQ(world->navmesh_uuid, "floor-id");
+    auto duplicate = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(duplicate.ok);
+    CHECK(tc_navmesh_get(tc_navmesh_find("floor-id")) == mesh);
+    const auto route = world->find_detailed_path({-1, -1, 0.2f}, {1, 1, 0.2f});
+    CHECK(route.success);
+    CHECK_FALSE(route.partial);
+    CHECK(route.points.size() >= 2);
+    result.destroy();
+    CHECK_FALSE(tc_navmesh_contains("floor-id"));
+    termin::bootstrap::shutdown_runtime();
+}
+#endif
 
 TEST_CASE("RuntimePackageLoader restores OrbitCameraController horizon lock") {
     termin::bootstrap::shutdown_runtime();

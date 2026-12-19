@@ -34,6 +34,7 @@ from termin.project.scene_paths import project_scene_identity
 from termin.project.settings import load_project_settings
 from termin.project_build.runtime_package.audio import write_audio_clips
 from termin.project_build.runtime_package.includes import export_includes
+from termin.project_build.runtime_package.navmeshes import write_navmeshes
 from termin.project_build.runtime_package.models import (
     RuntimeRefs,
     RuntimePackageExportDiagnostic,
@@ -235,6 +236,7 @@ def export_runtime_package(
         diagnostics,
     )
     write_audio_clips(project_root_path, output_dir_path, refs.audio_clips, resources, diagnostics)
+    write_navmeshes(project_root_path, output_dir_path, refs.navmeshes, resources, diagnostics)
     _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics, glb.textures)
     compiled_pipelines = _write_pipelines(project_root_path, output_dir_path, refs.pipelines, resources, diagnostics)
     temporary_ui_assets = _stage_ui_documents_for_scene_analysis(output_dir_path, resources, diagnostics)

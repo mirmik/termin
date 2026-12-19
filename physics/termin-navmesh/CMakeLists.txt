@@ -122,6 +122,7 @@ if(TERMIN_HAS_RECAST)
         src/components_bootstrap.cpp
         src/detour_navmesh_build.cpp
         src/detour_navmesh_asset_utils.cpp
+        src/detour_navmesh_reader.cpp
         src/detour_pathfinding_world_component.cpp
         src/navmesh_bake_source.cpp
         src/detour_query_session.cpp

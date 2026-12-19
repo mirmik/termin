@@ -36,6 +36,9 @@
 #endif
 #include <termin/gui_native/ui_document_asset.hpp>
 #include <termin/image/image_decode.hpp>
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+#include <termin/navmesh/detour_navmesh_asset_utils.hpp>
+#endif
 #include <termin/render/render_pipeline.hpp>
 #include <termin/render/sprite_animation_clip.hpp>
 #include <termin/render/sprite_asset.hpp>
@@ -48,6 +51,38 @@ extern "C" {
 
 namespace termin::runtime {
 
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+    // Components keep just the UUID. TcNavMesh alone does not remove a registry
+    // entry when its last reference is released, so the package owns its slots.
+    struct PackageNavMeshes {
+        std::vector<tc_navmesh_handle> handles;
+
+        PackageNavMeshes() = default;
+        PackageNavMeshes(const PackageNavMeshes&) = delete;
+        PackageNavMeshes& operator=(const PackageNavMeshes&) = delete;
+
+        ~PackageNavMeshes() {
+            for (auto handle : handles) {
+                if (tc_navmesh_is_valid(handle) && !tc_navmesh_destroy(handle))
+                    tc_log_error("RuntimePackageLoader: failed to release packaged navmesh");
+            }
+        }
+
+        void load(const std::string& uuid, const std::string& content) {
+            if (uuid.empty() || uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos)
+                throw std::runtime_error("invalid navmesh UUID");
+            if (tc_navmesh_contains(uuid.c_str()))
+                throw std::runtime_error("navmesh UUID already registered: " + uuid);
+            handles.push_back(tc_navmesh_handle_invalid());
+            handles.back() = tc_navmesh_declare(uuid.c_str(), nullptr);
+            auto* resource = tc_navmesh_get(handles.back());
+            if (!resource)
+                throw std::runtime_error("cannot declare navmesh " + uuid);
+            read_detour_navmesh(content, resource);
+        }
+    };
+#endif
+
     struct RuntimePackageResourceKeepalive {
         std::shared_ptr<RuntimePackageReader> reader;
         std::vector<TcShader> shaders;
@@ -58,6 +93,9 @@ namespace termin::runtime {
         std::unordered_map<std::string, TcTexture> textures;
         std::vector<TcMaterial> materials;
         std::vector<TcMesh> meshes;
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+        PackageNavMeshes navmeshes;
+#endif
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
         std::vector<audio::TcAudioClip> audio_clips;
         detail::RigResources rigs;
@@ -1920,6 +1958,20 @@ namespace termin::runtime {
                 error = ex.what();
                 return false;
             }
+#endif
+        }
+        if (type == "navmesh") {
+#ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
+            try {
+                keepalive.navmeshes.load(string_field(entry, "uuid"), read_text_file(reader, rel_path));
+                return true;
+            } catch (const std::exception& ex) {
+                error = ex.what();
+                return false;
+            }
+#else
+            error = "runtime profile does not support Detour navmesh resources";
+            return false;
 #endif
         }
         if (type == "audio_clip") {

@@ -52,6 +52,7 @@ _NATIVE_EXPORT_NAMES = frozenset(
         "set_detour_navmesh_asset_data",
         "tc_navmesh_get_all_info",
         "unregister_navmesh_bake_visitor_owner",
+        "validate_detour_navmesh",
     }
 )
 
@@ -108,6 +109,7 @@ def _load_native_exports() -> dict[str, object]:
             tc_navmesh_get_all_info,
             set_navmesh_bake_visitor_registration_owner,
             unregister_navmesh_bake_visitor_owner,
+            validate_detour_navmesh,
         )
     except ImportError as exc:
         try:
@@ -149,6 +151,7 @@ def _load_native_exports() -> dict[str, object]:
         "set_detour_navmesh_asset_data": set_detour_navmesh_asset_data,
         "tc_navmesh_get_all_info": tc_navmesh_get_all_info,
         "unregister_navmesh_bake_visitor_owner": unregister_navmesh_bake_visitor_owner,
+        "validate_detour_navmesh": validate_detour_navmesh,
     }
     globals().update(exports)
     return exports
@@ -205,4 +208,5 @@ __all__ = [
     "set_detour_navmesh_asset_data",
     "tc_navmesh_get_all_info",
     "unregister_navmesh_bake_visitor_owner",
+    "validate_detour_navmesh",
 ]

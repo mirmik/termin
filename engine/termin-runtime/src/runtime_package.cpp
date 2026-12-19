@@ -230,13 +230,14 @@ namespace termin::runtime {
             }
             auto keepalive = detail::make_resource_keepalive(
                 reader, options.bootstrap_profile != bootstrap::RuntimeBootstrapProfile::Minimal);
-            constexpr std::array<const char*, 15> resource_order = {"shader",
+            constexpr std::array<const char*, 16> resource_order = {"shader",
                                                                    "shader_program",
                                                                    "mesh",
                                                                    "texture",
                                                                    "audio_clip",
                                                                    "skeleton",
                                                                    "animation_clip",
+                                                                   "navmesh",
                                                                    "sprite_asset",
                                                                    "sprite_animation_clip",
                                                                    "tile_set_asset",
