@@ -49,29 +49,27 @@ def test_player_backend_window_reports_unsupported_requested_mode():
         )
 
 
-def test_monitor_selector_accepts_indices_and_unique_names():
-    from termin.player.__main__ import _resolve_monitor
+def _mock_monitors(monkeypatch, names):
+    import termin.window
 
-    names = ["Desk", "Side", "Side"]
-    assert _resolve_monitor("Desk", names) == 0
-    assert _resolve_monitor("2", names) == 2
-    with pytest.raises(ValueError, match="Ambiguous"):
-        _resolve_monitor("Side", names)
-    for selector in ("3", "-1", "Missing"):
-        with pytest.raises(ValueError, match="Unknown monitor"):
-            _resolve_monitor(selector, names)
+    displays = [termin.window.MonitorInfo(name, 100 * i, 0, 100, 100) for i, name in enumerate(names)]
+    resolve = termin.window.resolve_monitor
+    monkeypatch.setattr(termin.window, "list_monitors", lambda: displays)
+    monkeypatch.setattr(
+        termin.window, "resolve_monitor",
+        lambda selector, monitors=displays: resolve(selector, monitors, (101, 0)),
+    )
+    return displays
 
 
 def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, capsys):
     import termin.player
-    import termin.window
     from termin.player.__main__ import main
     from termin.player.monitor_preference import monitor_preference_path, write_monitor_preference
 
     monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path))
     path = monitor_preference_path()
-    monitors = [SimpleNamespace(name="Side"), SimpleNamespace(name="Desk")]
-    monkeypatch.setattr(termin.window, "list_monitors", lambda: monitors)
+    monitors = _mock_monitors(monkeypatch, ["Side", "Desk"])
     window_monitors = []
     monkeypatch.setattr(
         termin.player, "run_project", lambda **kwargs: window_monitors.append(kwargs["monitor_index"]),
@@ -90,7 +88,8 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
         ])
         main()
 
-    play("--set-monitor", "0")
+    monkeypatch.setattr(sys, "argv", ["termin.player", "--set-monitor", "0"])
+    main()
     monitors.reverse()
     play("--use-saved-monitor")
     play("--use-saved-monitor", "--monitor", "0")
@@ -115,7 +114,6 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
     ("2", "Unknown monitor"),
 ])
 def test_unresolvable_index_keeps_previous_preference(tmp_path, monkeypatch, capsys, index, message):
-    import termin.window
     from termin.player.__main__ import main
     from termin.player.monitor_preference import (
         monitor_preference_path, read_monitor_preference, write_monitor_preference,
@@ -124,14 +122,66 @@ def test_unresolvable_index_keeps_previous_preference(tmp_path, monkeypatch, cap
     monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path))
     path = monitor_preference_path()
     write_monitor_preference(path, "Desk")
-    monitors = [SimpleNamespace(name="Side"), SimpleNamespace(name="Side")]
-    monkeypatch.setattr(termin.window, "list_monitors", lambda: monitors)
+    _mock_monitors(monkeypatch, ["Side", "Side"])
     monkeypatch.setattr(sys, "argv", ["termin.player", "--set-monitor", index])
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
     assert read_monitor_preference(path) == "Desk"
+
+
+def test_monitor_priority_persistence_and_disconnection(tmp_path, monkeypatch, capsys):
+    from termin.player import PlayerRuntime
+    from termin.player.monitor_preference import (
+        game_monitor_path, monitor_preference_path, save_monitor, select_monitor,
+    )
+
+    monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path / "config"))
+    displays = _mock_monitors(monkeypatch, ["Desk", "Side"])
+    project = tmp_path / "game"
+    project.mkdir()
+    (project / "Game.terminproj").write_text('{"name":"Game"}')
+    runtime = PlayerRuntime(project, "Main.scene")
+    path = game_monitor_path(runtime.application_id)
+    assert path.name == "monitor.json"
+    assert path.parent.name == "org.termin.builds.game"
+    save_monitor(monitor_preference_path(), "primary")
+
+    def play(explicit=None):
+        return select_monitor(explicit, path, use_play_default=True)
+
+    assert play() == 0
+    assert select_monitor(None, path, use_play_default=False) is None
+    runtime.set_preferred_monitor(1)
+    assert runtime.preferred_monitor == "Side"
+    assert play() == 1
+    assert select_monitor(None, path, use_play_default=False) == 1
+    assert play("primary") == 0
+    assert play("auto") is None
+    assert runtime.preferred_monitor == "Side"
+    displays.reverse()
+    assert play() == 0
+    displays.pop(0)
+    assert play() == 0
+    assert "Unknown monitor 'Side'" in capsys.readouterr().err
+    assert select_monitor(None, path, use_play_default=False) is None
+    assert runtime.preferred_monitor == "Side"
+    with pytest.raises(ValueError, match="Unknown monitor"):
+        play("Side")
+    displays.append(type(displays[0])("auto", 100, 0, 100, 100))
+    runtime.set_preferred_monitor("cursor")
+    assert play() == 1
+    runtime.set_preferred_monitor(1)
+    assert runtime.preferred_monitor == "name:auto"
+    assert play() == 1
+    runtime.set_preferred_monitor("auto")
+    assert play() is None
+    runtime.set_preferred_monitor(None)
+    assert runtime.preferred_monitor is None
+    assert play() == 0
+    with pytest.raises(ValueError, match="application.id"):
+        game_monitor_path("../other")
 
 
 @pytest.mark.parametrize("quit_code", [0, 7])
@@ -144,13 +194,16 @@ def test_windowed_player_propagates_exit_code_to_cli(tmp_path, monkeypatch, quit
             should_close=lambda: False,
             set_should_close=lambda value: None,
         )
+        runtime._engine = SimpleNamespace(target_fps=60.0, stop=lambda: None)
+        runtime._automation = SimpleNamespace(process_pending=lambda: None)
+        runtime._bridge = SimpleNamespace(run=run)
         return True
 
-    def tick(runtime):
+    def run(drain, handle_interrupt):
         assert request_quit(quit_code)
+        assert request_quit(0)
 
     monkeypatch.setattr(PlayerRuntime, "initialize", initialize)
-    monkeypatch.setattr(PlayerRuntime, "_tick", tick)
     monkeypatch.setattr(PlayerRuntime, "shutdown", lambda runtime: None)
     monkeypatch.setattr(sys, "argv", [
         "termin.player", str(tmp_path), "--scene", "Main.scene", "--no-stdlib-sync",

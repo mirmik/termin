@@ -43,12 +43,18 @@ NB_MODULE(_window_native, m) {
     nb::module_::import_("termin.graphics._graphics_native");
 
     nb::class_<termin::MonitorInfo>(m, "MonitorInfo")
+        .def(nb::init<std::string, int, int, int, int>())
         .def_ro("name", &termin::MonitorInfo::name)
         .def_ro("x", &termin::MonitorInfo::x)
         .def_ro("y", &termin::MonitorInfo::y)
         .def_ro("width", &termin::MonitorInfo::width)
         .def_ro("height", &termin::MonitorInfo::height);
     m.def("list_monitors", &termin::list_monitors);
+    m.def("resolve_monitor", [](const std::string& selector) { return termin::resolve_monitor(selector); });
+    m.def("resolve_monitor", [](const std::string& selector, const std::vector<termin::MonitorInfo>& monitors,
+                                 std::optional<std::pair<int, int>> cursor) {
+        return termin::resolve_monitor(selector, monitors, cursor);
+    }, nb::arg("selector"), nb::arg("monitors"), nb::arg("cursor") = nb::none());
 
     nb::enum_<tgfx::PresentationMode>(m, "PresentationMode")
         .value("VSYNC", tgfx::PresentationMode::VSync)

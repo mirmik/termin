@@ -49,6 +49,7 @@ namespace termin {
         // May be invoked from a producer. Signal a persistent event even
         // before wait_until starts. Do not call back into the engine here.
         std::function<void()> wake;
+        // Both loop variants report their frame interval after polling, before the tick.
         std::function<void(double)> before_frame;
         std::function<void()> after_frame;
         // Injectable monotonic clock for deterministic scheduling tests. When
@@ -197,6 +198,8 @@ namespace termin {
 
         bool begin_session_owned(WorldControllerInstance&& controller);
         bool session_mutation_is_safe() const noexcept;
+        void run_frame_driven(const EngineLoopClient& client,
+                              const std::shared_ptr<std::function<void()>>& frame_completion);
         void run_planned(const EngineLoopClient& client,
                          const std::shared_ptr<std::function<void()>>& frame_completion);
 

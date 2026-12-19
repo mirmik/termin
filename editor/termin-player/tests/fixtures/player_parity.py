@@ -1,0 +1,80 @@
+"""Game code copied verbatim into the source project and its desktop package."""
+
+import sys
+
+from termin.display import _viewport_get_input_manager
+from termin.engine import WorldController, require_world_context
+from termin.input import InputComponent
+from termin.player import active_runtime, request_quit
+from termin.project_modules import get_project_modules_runtime
+
+
+def record(*parts):
+    print("PARITY", *parts, flush=True)
+
+
+api = get_project_modules_runtime().bind_native_library("parity_native")
+api.parity_value.argtypes = []
+record("native", api.parity_value())
+
+
+class ParityDirector(WorldController):
+    def start(self, context):
+        record("start")
+        self.visits = 0
+        sys.setprofile(self.observe_host)
+
+    @staticmethod
+    def observe_host(frame, event, arg):
+        if event != "call":
+            return
+        code = frame.f_code
+        if code.co_name in {"_tick", "process_pending"} and "/termin/player/" in code.co_filename:
+            record("unexpected idle host call", code.co_qualname)
+
+    def stop(self, context):
+        sys.setprofile(None)
+        record("stop", api.parity_value())
+
+
+class ParityProbe(InputComponent):
+    def on_scene_active(self):
+        record("active", self.entity.name)
+        self.frames = 0
+
+    def on_scene_inactive(self):
+        record("inactive", self.entity.name)
+
+    def on_key(self, event):
+        record("key", self.entity.name, event.viewport.name, event.key, event.action)
+
+    def update(self, dt):
+        # Wait for the host to publish the newly activated scene after its zero step.
+        self.frames += 1
+        if self.frames != 3:
+            return
+
+        runtime = active_runtime()
+        camera = runtime.camera
+        record(
+            "frame", self.entity.name, runtime.scene_name,
+            f"same_scene={runtime.scene.uuid == self.scene.uuid}", runtime.viewport.name,
+            f"camera={camera.entity.name if camera is not None else None}",
+            f"dt={runtime.delta_time > 0}",
+        )
+        views = runtime.rendering_manager.topology.viewports(runtime.scene)
+        record("input", self.entity.name, *sorted(
+            view.name for view in views if _viewport_get_input_manager(*view._viewport_handle())
+        ))
+        runtime.display.dispatch_key(65, 0, 1, 0)
+        runtime.display.dispatch_key(65, 0, 0, 0)
+
+        context = require_world_context(self.scene, "ParityProbe.update")
+        context.controller.visits += 1
+        if context.controller.visits == 3:
+            request_quit(7)
+        else:
+            target = "B.scene" if self.entity.name == "A" else "A.scene"
+            if not context.transition_to(target):
+                record("transition failed", target)
+                request_quit(1)

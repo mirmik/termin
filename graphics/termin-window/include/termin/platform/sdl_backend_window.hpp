@@ -21,6 +21,13 @@ namespace termin {
 
     TERMIN_WINDOW_API std::vector<MonitorInfo> list_monitors();
 
+    // Resolve auto, primary, cursor, a zero-based index or an exact name.
+    // nullopt leaves placement to the window system. "name:" escapes reserved names.
+    TERMIN_WINDOW_API std::optional<int> resolve_monitor(const std::string& selector);
+    TERMIN_WINDOW_API std::optional<int> resolve_monitor(
+        const std::string& selector, const std::vector<MonitorInfo>& monitors,
+        std::optional<std::pair<int, int>> cursor);
+
     class TERMIN_WINDOW_API SDLBackendWindow : public BackendWindow {
     private:
         struct Impl;

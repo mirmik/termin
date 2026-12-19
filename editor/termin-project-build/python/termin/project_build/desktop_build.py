@@ -9,7 +9,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from termin.project.settings import ProjectSettings
+from termin.project.settings import load_project_settings
 from termin.project.world_controller_selection import ProjectWorldControllerSelection
 from termin.project_build.build_context import BuildContext, create_build_context
 from termin.project_build.capabilities import load_sdk_capabilities
@@ -187,7 +187,7 @@ def _package_desktop_target(
     )
     app_manifest_path = context.dist_dir / "app.json"
     module_descriptors = [f"package/modules/{module.descriptor}" for module in module_result.modules]
-    project_settings = _load_project_settings(context.project_root)
+    project_settings = load_project_settings(context.project_root)
     desktop_options = context.target_options["desktop"]
     if not isinstance(desktop_options, dict):
         raise TypeError("Desktop build target options must be an object")
@@ -214,6 +214,7 @@ def _package_desktop_target(
                 "arch": target_arch,
             },
             "project_name": context.project_name,
+            "application_id": project_settings.application.application_id,
             "package": {
                 "root": "package",
                 "manifest": "package/manifest.json",
@@ -357,9 +358,11 @@ class _DesktopRuntimeTypePreparer:
 
         try:
             if not use_editor_resources:
-                from termin.project_modules.runtime import ProjectModulesRuntime
+                from termin.project_modules.runtime import open_project_modules_runtime
 
-                self._runtime = ProjectModulesRuntime(use_project_venv=True)
+                # Imported factories can bind dependencies while the selected
+                # closure is loading. Their accessor must see this exact owner.
+                self._runtime = open_project_modules_runtime()
                 if not self._runtime.discover_project(self._project_root):
                     return [self._error(self._runtime.last_error)]
                 # load_module expects live dependencies. Keep unrelated project
@@ -511,25 +514,3 @@ def _write_app_manifest(path: Path, data: dict) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
-
-
-def _load_project_settings(project_root: Path) -> ProjectSettings:
-    settings_path = project_root / "project_settings" / "project.json"
-    if not settings_path.exists():
-        return ProjectSettings()
-
-    try:
-        with open(settings_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as exc:
-        from termin.base import log
-
-        log.error(f"[DesktopBuild] Failed to read project settings: {exc}")
-        return ProjectSettings()
-
-    if not isinstance(data, dict):
-        from termin.base import log
-
-        log.error("[DesktopBuild] Project settings root must be an object")
-        return ProjectSettings()
-    return ProjectSettings.from_dict(data)

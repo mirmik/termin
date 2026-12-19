@@ -35,88 +35,98 @@ def test_player_runtime_creates_standalone_owned_engine(monkeypatch):
     assert runtime._owns_engine
 
 
+@pytest.fixture
+def borrowed_engine():
+    pytest.importorskip("termin.player._player_native")
+    from termin.bootstrap import bootstrap_player, shutdown_player
+    from termin.engine import EngineCore
+
+    bootstrap_player()
+    engine = EngineCore()
+    try:
+        yield engine
+    finally:
+        engine.shutdown()
+        shutdown_player()
+
+
 @pytest.mark.parametrize("background", [True, False])
-def test_source_player_transfers_selected_controller_after_module_publication(monkeypatch, tmp_path, background):
-    import termin.player.runtime as player_runtime
-
-    events = []
-    module_runtime = object()
-    controller = object()
-
-    class _Engine:
-        def begin_session(self, selected):
-            events.append(("begin", selected))
-            return True
-
-    class _Runtime(PlayerRuntime):
-        def _load_modules(self):
-            events.append(("modules", None))
-            return module_runtime
-
-    def create_controller(project_path, *, log_prefix):
-        events.append(("create", (project_path, log_prefix)))
-        return controller
-
-    def install_provider(engine, project_path, *, background):
-        events.append(("provider", (engine, project_path, background)))
-
-    monkeypatch.setattr(player_runtime, "create_project_world_controller", create_controller)
-    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", install_provider)
-    if background:
-        settings = tmp_path / "project_settings" / "project.json"
-        settings.parent.mkdir()
-        settings.write_text('{"background_scene_loading": true}', encoding="utf-8")
-    runtime = _Runtime(tmp_path, "Main.scene", engine=_Engine())
-
-    runtime._start_project_session()
-
-    assert events == [
-        ("modules", None),
-        ("create", (runtime.project_path, "[PlayerRuntime]")),
-        ("begin", controller),
-        ("provider", (runtime._engine, runtime.project_path, background)),
-    ]
-    assert runtime._project_modules_runtime is module_runtime
-    assert runtime._session_started
-
-
-def test_provider_failure_ends_borrowed_session_before_closing_modules(monkeypatch):
+def test_source_player_loads_modules_before_controller_and_provider(
+    monkeypatch, tmp_path, background, borrowed_engine,
+):
     from termin.player import runtime as player_runtime
 
     events = []
     module_runtime = object()
 
-    class _RenderingManager:
-        def set_display_factory(self, factory):
-            pass
+    class _Runtime(PlayerRuntime):
+        def _load_modules(self):
+            events.append("modules")
+            return module_runtime
 
-    class _Engine:
-        rendering_manager = _RenderingManager()
+    def create_controller(project_path, *, log_prefix):
+        assert not borrowed_engine.has_runtime_session
+        events.append("create")
+        return None
 
-        def begin_session(self, controller):
-            events.append("begin")
-            return True
+    def install_provider(engine, project_path, *, background):
+        assert engine.has_runtime_session
+        events.append(("provider", engine, project_path, background))
 
-        def end_session(self):
-            events.append("end")
-            return True
+    monkeypatch.setattr(player_runtime, "create_project_world_controller", create_controller)
+    monkeypatch.setattr(player_runtime, "close_project_modules", lambda *args, **kwargs: events.append("close") or True)
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", install_provider)
+    if background:
+        settings = tmp_path / "project_settings" / "project.json"
+        settings.parent.mkdir()
+        settings.write_text('{"background_scene_loading": true}', encoding="utf-8")
+    for _ in range(2):
+        events.clear()
+        runtime = _Runtime(tmp_path, "Main.scene", engine=borrowed_engine)
+        runtime._start_project_session()
+        assert runtime._project_modules_runtime is module_runtime
+        runtime.shutdown()
+        assert not borrowed_engine.has_runtime_session
+        assert events == ["modules", "create", ("provider", borrowed_engine, tmp_path, background), "close"]
+
+
+def test_failed_start_does_not_end_an_existing_borrowed_session(borrowed_engine):
+    from termin.player._player_native import PlayerSession
+
+    assert borrowed_engine.begin_session()
+    session = PlayerSession(borrowed_engine)
+    with pytest.raises(RuntimeError, match="active RuntimeSession"):
+        session.start(lambda: pytest.fail("unexpected module load"), lambda: None)
+    assert session.end()
+    assert borrowed_engine.has_runtime_session
+    assert borrowed_engine.end_session()
+
+
+def test_provider_failure_ends_borrowed_session_before_closing_modules(monkeypatch, borrowed_engine):
+    from termin.player import runtime as player_runtime
+
+    events = []
+    module_runtime = object()
 
     def reject_provider(engine, project_path, *, background):
+        assert engine.has_runtime_session
         events.append("provider")
         raise RuntimeError("provider refused")
 
     def close_modules(modules, *, log_prefix):
         assert modules is module_runtime
         events.append("close modules")
+        return True
 
     monkeypatch.setattr(player_runtime, "create_project_world_controller", lambda *args, **kwargs: None)
     monkeypatch.setattr(player_runtime, "close_project_modules", close_modules)
     monkeypatch.setattr(runtime_scene, "install_project_scene_provider", reject_provider)
-    runtime = PlayerRuntime("/project", "Main.scene", engine=_Engine())
+    runtime = PlayerRuntime("/project", "Main.scene", engine=borrowed_engine)
     monkeypatch.setattr(runtime, "_load_modules", lambda: module_runtime)
 
     class Subscription:
         def close(self):
+            assert not borrowed_engine.has_runtime_session
             events.append("unsubscribe")
 
     runtime._prefab_reloads = Subscription()
@@ -126,27 +136,5 @@ def test_provider_failure_ends_borrowed_session_before_closing_modules(monkeypat
         runtime._start_project_session()
     runtime.shutdown()
 
-    assert events == ["begin", "provider", "end", "unsubscribe", "unsubscribe", "close modules"]
-    assert not runtime._session_started
+    assert events == ["provider", "unsubscribe", "unsubscribe", "close modules"]
     assert runtime._engine is None
-
-
-def test_diagnostics_wait_for_worker_while_player_keeps_ticking(monkeypatch):
-    from types import SimpleNamespace
-
-    import termin.engine
-    from termin.engine import SceneLoadState
-
-    events = []
-    status = SimpleNamespace(state=SceneLoadState.LOADING)
-    world = SimpleNamespace(scene_load_status=status)
-    monkeypatch.setattr(termin.engine, "require_world_context", lambda scene, consumer: world)
-    engine = SimpleNamespace(tick_and_render=lambda dt: events.append("tick"))
-    runtime = PlayerRuntime(".", "Main.scene", engine=engine)
-    runtime._background_scene_loading = True
-    runtime._mcp_executor = SimpleNamespace(process_pending=lambda: events.append("diagnostics"))
-    runtime._tick()
-    assert events == ["tick"]
-    status.state = SceneLoadState.READY
-    runtime._tick()
-    assert events == ["tick", "diagnostics", "tick"]

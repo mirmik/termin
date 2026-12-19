@@ -162,6 +162,7 @@ def test_build_desktop_project_writes_bundle_contract(
     _write_json(
         project / "project_settings" / "project.json",
         {
+            "application": {"id": "org.example.desktop"},
             "player_window": {
                 "width": 1366,
                 "height": 768,
@@ -306,6 +307,7 @@ def test_build_desktop_project_writes_bundle_contract(
                 "arch": "x86_64",
             },
         "project_name": "DesktopGame",
+        "application_id": "org.example.desktop",
         "package": {
             "root": "package",
             "manifest": "package/manifest.json",

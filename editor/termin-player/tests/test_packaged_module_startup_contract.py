@@ -59,23 +59,19 @@ def test_packaged_manifest_requires_matching_world_controller_metadata() -> None
 def test_packaged_player_starts_session_before_loading_scenes_and_uses_engine_safe_point() -> None:
     source = PLAYER_HOST_SOURCE.read_text(encoding="utf-8")
     run_body = _function_body(source, "int run(int argc, char** argv)")
-    begin_body = _function_body(source, "void begin_runtime_session()")
     register_body = _function_body(source, "void register_scenes()")
-    activate_body = _function_body(source, "void activate_initial_scene()")
+    session = PLAYER_HOST_SOURCE.with_name("player_session.cpp").read_text(encoding="utf-8")
+    start = _function_body(session, "void PlayerSession::start(")
+    activate = _function_body(session, "void PlayerSession::activate(")
 
-    assert run_body.index("load_project_modules();") < run_body.index("begin_runtime_session();")
-    assert run_body.index("begin_runtime_session();") < run_body.index("load_package();")
+    assert start.index("load_modules();") < start.index("create_controller();") < start.index("engine.begin_session(")
+    assert run_body.index("session->start(") < run_body.index("load_package();")
     assert run_body.index("load_package();") < run_body.index("register_scenes();")
-    assert run_body.index("initialize_window_and_rendering();") < run_body.index(
-        "activate_initial_scene();"
-    )
-    assert "WorldControllerInstance::create(" in begin_body
-    assert "selection.type.c_str(), selection.module.c_str()" in begin_body
-    assert "engine->begin_session()" in begin_body
+    assert run_body.index("initialize_window_and_rendering();") < run_body.index("session->activate(")
     assert "engine->bind_runtime_scene(packaged_scene.scene.handle())" in register_body
     assert "TC_SCENE_MODE_PLAY" not in register_body
-    assert "world_context.transition_to(scene_name, SceneResourcePolicy::skip())" in activate_body
-    assert "engine->tick_and_render(0.0)" in activate_body
+    assert activate.index("world.transition_to(") < activate.index("engine.tick_and_render(0.0)")
+    assert activate.index("engine.tick_and_render(0.0)") < activate.index("reconcile_active_scene();")
 
 
 def test_packaged_player_tears_down_project_objects_before_module_runtime() -> None:
@@ -83,7 +79,7 @@ def test_packaged_player_tears_down_project_objects_before_module_runtime() -> N
     shutdown_body = _function_body(source, "void shutdown()")
     unload_body = _function_body(source, "void unload_project_modules()")
 
-    end_session = shutdown_body.index("engine->end_session()")
+    end_session = shutdown_body.index("session->end()")
     destroy_package = shutdown_body.index("package.destroy();")
     shutdown_engine = shutdown_body.index("engine->shutdown()")
     unload_modules = shutdown_body.index("unload_project_modules();")

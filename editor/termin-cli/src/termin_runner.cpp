@@ -82,7 +82,7 @@ namespace {
             << "\n"
             << "  Example: termin play Scenes/Main.scene -- --title Demo\n"
             << "  Arguments following -- are passed directly to the player.\n"
-            << "  Press Ctrl+Shift+F12 in a source player window to exit.\n"
+            << "  Press Ctrl+Shift+F12 in a player window to exit.\n"
             << "\n"
             << "Run-only options:\n"
             << "  --profiles <file>         Override project_settings/build_profiles.json.\n"
@@ -106,11 +106,11 @@ namespace {
             << "  --title <text>            Forward to termin.player.\n"
             << "  --windowed                Forward to termin.player normal-window mode.\n"
             << "  --fullscreen              Start in desktop fullscreen mode.\n"
-            << "  --list-monitors           List available screens for play and exit (no project required).\n"
-            << "  --monitor <index|name>    Request a screen for play (Wayland windowed placement is compositor-controlled).\n"
-            << "  --set-monitor <index|name> Save by name for future play commands (index requires a connected display).\n"
-            << "  --show-monitor            Show the saved default screen.\n"
-            << "  --clear-monitor           Restore automatic screen selection.\n"
+            << "  --list-monitors           List screens and exit (play needs no project).\n"
+            << "  --monitor <selector>      Choose auto, primary, cursor, index or name for this launch.\n"
+            << "  --set-monitor <selector>  Save a play default (play) or a game preference (run).\n"
+            << "  --show-monitor            Show the corresponding saved preference.\n"
+            << "  --clear-monitor           Clear the corresponding saved preference.\n"
             << "  --mcp                     Enable player MCP diagnostics in windowed or fullscreen runs.\n"
             << "  --mcp-host <host>         Forward player MCP bind host.\n"
             << "  --mcp-port <port>         Forward player MCP bind port.\n"
@@ -193,7 +193,7 @@ namespace {
                                  "--mcp-session-file", "--width", "--height", "--title", "-W", "-H", "-t"}) {
             parser.on_value(name, [&, name](const std::string& value) { player_options.emplace_back(name, value); });
         }
-        if (play) {
+        {
             parser.on_value("--monitor", [&](const std::string& value) {
                 player_options.emplace_back("--monitor", value);
             });
@@ -246,7 +246,8 @@ namespace {
         const bool python_player = play || options.mode == "project";
         for (const auto& [name, value] : player_options) {
             if (value) {
-                append_player_value(options.player_args, name, *value, python_player);
+                append_player_value(options.player_args, name, *value,
+                                    python_player || name == "--monitor" || name == "--set-monitor");
             } else {
                 options.player_args.push_back(name);
             }

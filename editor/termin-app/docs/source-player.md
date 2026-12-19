@@ -52,7 +52,10 @@ termin run linux-dev --mode project --project "/work/Harbor town" --dry-run
 может понадобиться [окружение проекта](https://mirmik.github.io/termin/termin-modules/python-api/).
 В нашем проекте с одним таким модулем появился каталог `.venv`.
 
-Дальше возможны два режима. `PlayerRuntime` ведёт игру с окном.
+Дальше возможны два режима. Для игры с окном `PlayerRuntime` готовит
+исходный проект и передаёт управление в тот же C++-класс `PlayerSession`,
+что и [готовое приложение](app-run.md). Сцены из проекта загружаются
+по запросу, а поставка открывает заранее подготовленные сцены пакета.
 `HeadlessRuntime` выполняет [расчёт без графики](https://mirmik.github.io/termin/engine/headless/).
 Оба начинают с регистрации типов, загрузки модулей и выбора
 [контроллера мира](https://mirmik.github.io/termin/engine/world/). Если настройка `world_controller`
@@ -102,8 +105,7 @@ termin play Scenes/Winter.scene --headless --frames 4
 После запроса на переход плеер делает `tick_and_render(0)` и сверяет
 дескриптор основной сцены вместе с поколением. Без доступной области
 вывода инициализация не завершится. Одной камеры среди сущностей
-недостаточно. Сообщение `source player requires a saved runtime viewport
-configuration` указывает на эту стадию. Для обычной двумерной текстуры
+недостаточно. Для обычной двумерной текстуры
 с камерой можно [проверить цепочку ссылок](validation.md) ещё до запуска.
 
 `PlayerRuntime.viewport` указывает на первую область основной сцены.
@@ -119,12 +121,19 @@ configuration` указывает на эту стадию. Для обычно�
 игры. Сочетание работает и в полноэкранном режиме. Плеер обрабатывает
 его до передачи ввода сцене и штатно завершает сеанс.
 
-Оконный плеер измеряет время между началами кадров. Сначала он
-опрашивает окно и сверяет размер поверхности. Затем исполняет
-ожидающие команды MCP, передаёт прошедшее время в `tick_and_render`
-и проверяет, не сменилась ли основная сцена. При смене обновляет
-`scene`, `scene_name`, список областей и обработчики ввода.
-Наконец, показывает кадр и при наличии запаса времени ждёт до следующего.
+`EngineCore::run()` измеряет время между началами кадров. Перед опросом
+окна плеер проверяет основную сцену. Если изменился её дескриптор или
+поколение, плеер переключает ввод и публикует новые `scene`, `scene_name`
+и `viewport`. Затем сверяет размер поверхности. В `tick_and_render`
+движок получает тот же интервал, который игровой код читает через
+`active_runtime().delta_time`. Окно показывает каждый отрисованный кадр
+один раз.
+
+Пустая очередь MCP не вызывает Python. При поступлении запроса основной
+поток исполняет до восьми команд за один опрос. Остаток ждёт следующего
+опроса. Пока фоновый загрузчик занят, уведомление сохраняется.
+Игровые компоненты Python по-прежнему получают свои обновления.
+
 Начальная цель `target_fps` равна 60. Реальный интервал зависит от
 стоимости кадра и [режима показа](monitor.md).
 
@@ -144,6 +153,6 @@ configuration` указывает на эту стадию. Для обычно�
 
 [Выбор команды](https://github.com/mirmik/termin/blob/master/editor/termin-cli/src/termin_runner.cpp) ·
 [Точка входа](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/__main__.py) ·
-[Оконный цикл](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/runtime.py) ·
+[Оконный цикл](https://github.com/mirmik/termin/blob/master/editor/termin-player/src/player_session.cpp) ·
 [Работа с проектом](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/project_runtime_support.py) ·
 [Граница плеера и библиотеки](https://github.com/mirmik/termin/blob/master/docs/architecture/2026-07-15-player-and-runtime-boundary.md)

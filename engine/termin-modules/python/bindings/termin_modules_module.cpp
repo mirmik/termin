@@ -147,6 +147,14 @@ NB_MODULE(_termin_modules_native, m) {
         .def("release", &NativeModuleCall::release);
 
     nb::class_<NativeModuleSymbols>(m, "NativeModuleSymbols")
+        .def_static("_from_capsule", [](nb::capsule capsule) {
+            auto* symbols = static_cast<NativeModuleSymbols*>(
+                PyCapsule_GetPointer(capsule.ptr(), "termin.NativeModuleSymbols"));
+            if (!symbols) {
+                throw nb::python_error();
+            }
+            return *symbols;
+        })
         .def_prop_ro("valid", &NativeModuleSymbols::valid)
         .def("resolve", &NativeModuleSymbols::resolve, nb::arg("name"))
         .def("acquire", &NativeModuleSymbols::acquire, nb::arg("name"));

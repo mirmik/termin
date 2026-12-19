@@ -1316,7 +1316,7 @@ namespace termin {
             throw std::invalid_argument("EngineLoopClient requires all callbacks");
         }
         const bool planned = bool(client.plan_work) || bool(client.wait_until) || bool(client.wake) ||
-                             bool(client.before_frame) || bool(client.after_frame) || bool(client.monotonic_time);
+                             bool(client.monotonic_time);
         if (planned && (!client.plan_work || !client.wait_until || !client.wake)) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Incomplete planned loop contract");
             throw std::invalid_argument("planned loop requires plan_work, wait_until and wake");
@@ -1574,19 +1574,24 @@ namespace termin {
             frame_completion_callback = _frame_completion_state->callback;
         }
 
-        if (loop_client.plan_work) {
-            try {
+        try {
+            if (loop_client.plan_work) {
                 run_planned(loop_client, frame_completion_callback);
-            } catch (...) {
-                _loop_state->running.store(false);
-                tc_log(TC_LOG_ERROR, "[EngineCore] Event-driven loop failed");
-                loop_client.on_shutdown();
-                throw;
+            } else {
+                run_frame_driven(loop_client, frame_completion_callback);
             }
+        } catch (...) {
+            _loop_state->running.store(false);
+            tc_log(TC_LOG_ERROR, "[EngineCore] Main loop failed");
             loop_client.on_shutdown();
-            return;
+            throw;
         }
+        loop_client.on_shutdown();
+    }
 
+    void EngineCore::run_frame_driven(
+        const EngineLoopClient& loop_client,
+        const std::shared_ptr<std::function<void()>>& frame_completion_callback) {
         using clock = std::chrono::steady_clock;
         using duration = clock::duration;
 
@@ -1649,9 +1654,15 @@ namespace termin {
                     break;
                 }
 
+                if (loop_client.before_frame) {
+                    loop_client.before_frame(dt);
+                }
                 // Tick and render — opens its own sections inside the frame
                 // scope owned by this block.
-                tick_and_render(dt);
+                _last_frame_rendered = tick_and_render(dt);
+                if (loop_client.after_frame) {
+                    loop_client.after_frame();
+                }
             }
 
             if (frame_completion_callback) {
@@ -1676,11 +1687,6 @@ namespace termin {
         }
 
         tc_log(TC_LOG_INFO, "[EngineCore] Main loop stopped");
-
-        // Shutdown callback (cleanup)
-        if (loop_client.on_shutdown) {
-            loop_client.on_shutdown();
-        }
     }
 
 } // namespace termin

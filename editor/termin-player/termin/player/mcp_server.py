@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from termin.base import log
@@ -314,6 +316,60 @@ def start_player_mcp_server(
         log.error(f"[PlayerMCP] failed to start server: {exc}")
         return executor, None
     return executor, server
+
+
+class PlayerAutomation:
+    """Connect the MCP queue to one native player loop for the lifetime of a session."""
+
+    def __init__(
+        self,
+        runtime: "PlayerRuntime",
+        *,
+        explicit: bool,
+        manifest_options: dict[str, Any] | None,
+        wakeup: Callable[[], None],
+    ) -> None:
+        self._wakeup_lock = threading.Lock()
+        self._wakeup: Callable[[], None] | None = wakeup
+        self._executor, self._server = start_player_mcp_server(
+            runtime, explicit=explicit, manifest_options=manifest_options,
+        )
+        if self._executor is not None:
+            try:
+                # Installing a wakeup also signals requests received during server startup.
+                self._executor.set_wakeup(self._notify)
+            except BaseException:
+                self.close()
+                raise
+
+    def _notify(self) -> None:
+        # A sender can already have copied this callback when close() detaches it.
+        # Only the native flag setter runs under the lock, never a queued script.
+        with self._wakeup_lock:
+            if self._wakeup is not None:
+                self._wakeup()
+
+    def process_pending(self) -> int:
+        """Drain one bounded batch on the owner thread after it consumes the flag."""
+        executor = self._executor
+        if executor is None:
+            return 0
+        try:
+            return executor.process_pending()
+        finally:
+            if executor.has_pending:
+                self._notify()
+
+    def close(self) -> None:
+        with self._wakeup_lock:
+            self._wakeup = None
+        if self._executor is not None:
+            # Detach the callback and cancel waiters before joining the server thread.
+            self._executor.close()
+            self._executor = None
+        if self._server is not None:
+            self._server.stop()
+            self._server = None
 
 
 def _option_string(

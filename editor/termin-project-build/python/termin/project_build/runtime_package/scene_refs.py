@@ -35,8 +35,11 @@ def collect_runtime_refs(
     scene_data: dict[str, Any],
     diagnostics: list[RuntimePackageExportDiagnostic] | None = None,
     diagnostic_path: str = "scene.json",
+    *,
+    refs: RuntimeRefs | None = None,
 ) -> RuntimeRefs:
-    refs = RuntimeRefs()
+    if refs is None:
+        refs = RuntimeRefs()
     collect_refs_recursive(scene_data, refs, "", diagnostics, "$", diagnostic_path)
     return refs
 
@@ -50,6 +53,11 @@ def collect_refs_recursive(
     diagnostic_path: str = "scene.json",
 ) -> None:
     if isinstance(value, dict):
+        if value.get("type") == "AudioSource":
+            clip = audio_source_clip_ref(value, diagnostics, f"{diagnostic_path}:{ref_path}.data.clip")
+            if clip is not None:
+                uuid, name = clip
+                refs.audio_clips[uuid] = name
         collect_pipeline_refs(value, refs, field_name)
         collect_typed_ref(value, refs, field_name, diagnostics, ref_path, diagnostic_path)
         for key, child in value.items():
@@ -70,6 +78,27 @@ def collect_refs_recursive(
             )
 
 
+def audio_source_clip_ref(
+    component: dict[str, Any],
+    diagnostics: list[RuntimePackageExportDiagnostic] | None,
+    context: str,
+) -> tuple[str, str] | None:
+    # AudioSource serializes a nullable {uuid, name} without a type marker.
+    data = component.get("data")
+    if not isinstance(data, dict) or data.get("clip") is None:
+        return None
+    clip = data["clip"]
+    uuid = clip.get("uuid") if isinstance(clip, dict) else None
+    if not isinstance(uuid, str) or not uuid or any(c in uuid for c in "/\\:\0") or len(uuid.encode()) >= 64:
+        if diagnostics is not None:
+            diagnostics.append(RuntimePackageExportDiagnostic(
+                "error", context, "AudioSource.clip requires a valid audio clip UUID",
+            ))
+        return None
+    name = clip.get("name")
+    return uuid, name if isinstance(name, str) and name else uuid
+
+
 def collect_typed_ref(
     value: dict[str, Any],
     refs: RuntimeRefs,
@@ -87,6 +116,10 @@ def collect_typed_ref(
 
     name_value = value.get("name")
     name = name_value if isinstance(name_value, str) and name_value != "" else uuid_value
+
+    if value.get("kind") == "texture":
+        refs.textures[uuid_value] = name
+        return
 
     mesh_reason = resource_ref_match_reason(value, field_name, "mesh")
     if mesh_reason is not None:

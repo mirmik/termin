@@ -63,6 +63,48 @@ TEST_CASE("EngineCore atomically attaches and runs one complete loop client") {
     CHECK(connection.connected());
 }
 
+TEST_CASE("Frame-driven loop reports dt and releases a failed client for reuse") {
+    termin::EngineCore engine;
+    int shutdowns = 0;
+    int frames = 0;
+    auto connection = engine.attach_loop_client(termin::EngineLoopClient{
+        .poll_events = [] {},
+        .should_continue = [&] { return frames == 0; },
+        .on_shutdown = [&] { ++shutdowns; },
+        .before_frame = [&](double dt) {
+            CHECK(dt >= 0.0);
+            ++frames;
+            throw std::runtime_error("test frame failure");
+        },
+    });
+    CHECK(throws_as<std::runtime_error>([&] { engine.run(); }));
+    CHECK_FALSE(engine.is_running());
+    CHECK_EQ(shutdowns, 1);
+    engine.run();
+    CHECK_EQ(shutdowns, 2);
+    CHECK_EQ(frames, 1);
+}
+
+TEST_CASE("Frame-driven presentation observes the tick result and preserves scene callbacks") {
+    termin::EngineCore engine;
+    engine.set_target_fps(0);
+    int renders = 0, presentations = 0, frames = 0;
+    engine.scene_manager.set_on_after_render([&] { ++renders; });
+    auto connection = engine.attach_loop_client(termin::EngineLoopClient{
+        .poll_events = [] {},
+        .should_continue = [&] { return frames < 2; },
+        .on_shutdown = [] {},
+        .before_frame = [&](double) { if (++frames == 1) engine.scene_manager.request_render(); },
+        .after_frame = [&] {
+            if (engine.last_frame_rendered()) ++presentations;
+            CHECK_EQ(presentations, renders);
+        },
+    });
+    engine.run();
+    CHECK_EQ(presentations, 1);
+    CHECK_EQ(frames, 2);
+}
+
 TEST_CASE("EngineCore rejects incomplete loop clients without changing its connection") {
     termin::EngineCore engine;
     int polls = 0;

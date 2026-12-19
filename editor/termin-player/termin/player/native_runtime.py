@@ -7,15 +7,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from termin.base import log
-
 from termin.display import Display
 from termin.engine import _borrow_engine_core
-from termin.scene import TcScene
-from termin.viewport import Viewport
 
 from . import runtime as player_runtime
-from .mcp_server import start_player_mcp_server
+from .mcp_server import PlayerAutomation
 
 
 class NativePlayerWindow:
@@ -35,7 +31,7 @@ class NativePlayerWindow:
         self._bridge.set_window_should_close(bool(value))
 
 
-class NativePlayerRuntime:
+class NativePlayerRuntime(player_runtime.PlayerView):
     """Live, non-owning runtime context exposed to player MCP scripts."""
 
     def __init__(self, bridge: ModuleType) -> None:
@@ -50,26 +46,8 @@ class NativePlayerRuntime:
         self.display = Display.from_handle(display_index, display_generation)
 
         self.window = NativePlayerWindow(bridge)
-        self.camera = None
         self.project_path = Path(bridge.project_path())
-        self.delta_time = 0.0
-
-    @property
-    def scene(self):
-        """Return the primary packaged scene published by RuntimeSession."""
-        scene_index, scene_generation = self._bridge.scene_handle()
-        return TcScene.from_handle(scene_index, scene_generation)
-
-    @property
-    def viewport(self):
-        """Return the current primary scene's first packaged viewport."""
-        viewport_index, viewport_generation = self._bridge.viewport_handle()
-        return Viewport._from_handle((viewport_index, viewport_generation))
-
-    @property
-    def scene_name(self) -> str:
-        """Return the stable package identity of the primary scene."""
-        return str(self._bridge.scene_name())
+        self.application_id = bridge.application_id()
 
     @property
     def exit_code(self) -> int:
@@ -93,32 +71,24 @@ class NativePlayerSession:
         self._closed = False
         player_runtime._active_runtime = runtime
         try:
-            self._executor, self._server = start_player_mcp_server(
+            self._automation = PlayerAutomation(
                 runtime,
+                wakeup=runtime._bridge.notify_automation,
                 explicit=explicit_mcp,
                 manifest_options=manifest_options,
             )
         except BaseException:
             player_runtime._active_runtime = None
             raise
-        if self._executor is not None and self._server is None:
-            log.error("[NativePlayerSession] Player MCP server did not start")
 
     def process_pending(self) -> int:
-        if self._closed or self._executor is None:
-            return 0
-        return self._executor.process_pending()
+        return self._automation.process_pending()
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._executor is not None:
-            self._executor.close()
-        if self._server is not None:
-            self._server.stop()
-            self._server = None
-        self._executor = None
+        self._automation.close()
         if player_runtime._active_runtime is self.runtime:
             player_runtime._active_runtime = None
 

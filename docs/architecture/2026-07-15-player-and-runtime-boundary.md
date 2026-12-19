@@ -24,9 +24,24 @@ build plans explain how the repository reached it but do not redefine it.
 
 ## `termin-player`: editor-adjacent project host
 
-`termin-player` owns two deliberately separate host surfaces: the native
-`termin_player` packaged-runtime executable and the `python -m termin.player`
-source/headless development entrypoint.
+`termin-player` provides two entry points. The `termin_player` executable
+embeds Python and loads a desktop package. The SDK runs a source project
+through `python -m termin.player`, with optional headless execution.
+
+Both windowed entry points use the same C++ `PlayerSession`. The source
+frontend enters it through the private `termin.player._player_native` binding.
+The session borrows the engine and window, loads modules through the chosen
+frontend, creates the controller and starts one engine session. It activates
+the entry scene with a zero step. Subsequent transitions publish the primary
+scene and route input before the next event dispatch. `EngineCore::run()`
+owns frame timing. The loop connection scopes both polling and presentation.
+Shutdown ends only the session acquired by this host. The owner releases
+the engine and graphics resources before closing the project modules.
+
+The Python view resolves scene, viewport, camera and frame interval on demand.
+MCP producers notify the native loop only when work is queued. Python game
+components and source-project providers run when needed. Headless callers
+retain explicit `step(dt)` and frame counts without an SDL dependency.
 
 The player is allowed the same broad execution capabilities as editor Play
 Mode, including:

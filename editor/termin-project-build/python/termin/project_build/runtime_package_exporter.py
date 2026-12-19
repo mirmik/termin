@@ -11,7 +11,8 @@ The exporter writes the package contract consumed by termin-runtime:
     sprites/*.sprite.json
     tiles/*.{tilemap,tileset}
     textures/*.texture.json
-    textures/*.{png,jpg,jpeg,tga,bmp}
+    textures/*.{png,jpg,jpeg,webp}
+    audio/*.{wav,mp3,flac,ogg}
     shaders/*.shader.json
     shaders/*.shader-program.json
     shaders/vulkan/*.spv
@@ -31,7 +32,9 @@ from typing import Any
 
 from termin.project.scene_paths import project_scene_identity
 from termin.project.settings import load_project_settings
+from termin.project_build.runtime_package.audio import write_audio_clips
 from termin.project_build.runtime_package.models import (
+    RuntimeRefs,
     RuntimePackageExportDiagnostic,
     RuntimePackageExportResult,
     ShaderSpec as _ShaderSpec,
@@ -137,30 +140,18 @@ def export_runtime_package(
     diagnostics: list[RuntimePackageExportDiagnostic] = []
     scene_documents: dict[str, dict[str, Any]] = {}
     reader = PackageSceneReader(project_root_path)
-    refs = None
+    refs = RuntimeRefs()
     for identity, source_path in scene_paths.items():
         scene_data = reader.read(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
         resolve_named_pipeline_refs(project_root_path, scene_data, diagnostics)
         scene_documents[identity] = scene_data
-        scene_refs = _collect_runtime_refs(
+        _collect_runtime_refs(
             scene_data,
             diagnostics,
             _packaged_scene_path(identity),
+            refs=refs,
         )
-        if refs is None:
-            refs = scene_refs
-        else:
-            refs.meshes.update(scene_refs.meshes)
-            refs.materials.update(scene_refs.materials)
-            refs.textures.update(scene_refs.textures)
-            refs.pipelines.update(scene_refs.pipelines)
-            refs.sprites.update(scene_refs.sprites)
-            refs.sprite_animation_clips.update(scene_refs.sprite_animation_clips)
-            refs.tile_maps.update(scene_refs.tile_maps)
-            refs.ui_documents.update(scene_refs.ui_documents)
-    if refs is None:
-        raise ValueError("Runtime package must contain at least one scene root")
     _collect_project_material_refs(
         project_root_path, refs, diagnostics, excluded=reader.layer_materials.difference(refs.materials),
     )
@@ -237,6 +228,7 @@ def export_runtime_package(
         resources,
         diagnostics,
     )
+    write_audio_clips(project_root_path, output_dir_path, refs.audio_clips, resources, diagnostics)
     _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics, glb.textures)
     compiled_pipelines = _write_pipelines(project_root_path, output_dir_path, refs.pipelines, resources, diagnostics)
     temporary_ui_assets = _stage_ui_documents_for_scene_analysis(output_dir_path, resources, diagnostics)

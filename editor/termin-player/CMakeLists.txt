@@ -26,6 +26,19 @@ if(TARGET termin_modules_python AND _termin_player_has_sdl)
     if(NOT TARGET termin_python_host::termin_python_host)
         find_package(termin_python_host REQUIRED)
     endif()
+    add_library(termin_player_session STATIC src/player_session.cpp)
+    target_link_libraries(termin_player_session PUBLIC
+        termin_engine::termin_engine
+        termin_display::window
+        termin_render::termin_render
+    )
+    find_package(Python 3.14 COMPONENTS Interpreter Development.Module REQUIRED)
+    find_package(nanobind CONFIG REQUIRED)
+    nanobind_add_module(_player_native NB_SHARED src/player_bindings.cpp)
+    target_link_libraries(_player_native PRIVATE termin_player_session)
+    termin_set_rpath_python(_player_native)
+    install(TARGETS _player_native DESTINATION lib/python/termin/player)
+
     add_executable(termin_player
         src/app/termin_player.cpp
         src/player_runtime_host.cpp
@@ -36,6 +49,7 @@ if(TARGET termin_modules_python AND _termin_player_has_sdl)
         ${Python_INCLUDE_DIRS}
     )
     target_link_libraries(termin_player PRIVATE
+        termin_player_session
         Python::Python
         termin_python_host::termin_python_host
         termin_bootstrap::termin_bootstrap
@@ -77,3 +91,16 @@ elseif(NOT TARGET termin_modules_python)
 else()
     message(STATUS "termin_player disabled because termin_display was built without SDL")
 endif()
+
+if(TERMIN_BUILD_TESTS)
+    enable_testing()
+    add_executable(termin_player_session_test tests/native/test_player_session.cpp)
+    target_include_directories(termin_player_session_test PRIVATE
+        src ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_player_session_test PRIVATE termin_engine::termin_engine)
+    set_target_properties(termin_player_session_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME termin_player_session_test COMMAND termin_player_session_test)
+endif()
+
+termin_label_tests_in_directory("termin-player")

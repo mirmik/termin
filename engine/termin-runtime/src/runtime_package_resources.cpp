@@ -28,6 +28,7 @@
 #include <tgfx/tgfx_shader_program_handle.hpp>
 #include <tgfx/tgfx_texture_handle.hpp>
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
+#include <termin/audio/tc_audio_clip.hpp>
 #include <termin/foliage/foliage_data_registry.hpp>
 #endif
 #include <termin/gui_native/ui_document_asset.hpp>
@@ -55,6 +56,7 @@ namespace termin::runtime {
         std::vector<TcMaterial> materials;
         std::vector<TcMesh> meshes;
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
+        std::vector<audio::TcAudioClip> audio_clips;
         std::vector<TcFoliageData> foliage_data;
 #endif
         std::unordered_map<std::string, TcSpriteAsset> sprites;
@@ -1269,6 +1271,42 @@ namespace termin::runtime {
             return true;
         }
 
+#ifndef TERMIN_RUNTIME_RENDER_ONLY
+        bool load_audio_clip_resource(const RuntimePackageReader& reader,
+                                      const nos::trent& entry,
+                                      const std::string& path,
+                                      RuntimePackageResourceKeepalive& keepalive,
+                                      std::string& error) {
+            const auto uuid = string_field(entry, "uuid");
+            if (uuid.empty() || uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos) {
+                error = "audio_clip requires a valid manifest uuid";
+                return false;
+            }
+            if (!reader.contains(path)) {
+                error = "audio_clip source file not found: " + path;
+                return false;
+            }
+            const auto source = reader.materialized_path(path);
+            if (source.empty()) {
+                error = "audio_clip requires a filesystem-backed package: " + path;
+                return false;
+            }
+            // The registry is shared. Never redirect a live clip or reuse PCM from a different package.
+            auto clip = audio::TcAudioClip::from_uuid(uuid);
+            if (clip.is_valid() && !clip.source_path().empty() && clip.source_path() != source) {
+                error = "audio_clip '" + uuid + "' already has a different source";
+                return false;
+            }
+            clip = audio::TcAudioClip::declare(uuid, string_field(entry, "name", uuid), source);
+            if (!clip.is_valid() || clip.source_path() != source) {
+                error = "failed to declare audio_clip '" + uuid + "'";
+                return false;
+            }
+            keepalive.audio_clips.push_back(std::move(clip));
+            return true;
+        }
+#endif
+
         bool load_texture_resource(const RuntimePackageReader& reader,
                                    const nos::trent& entry,
                                    const std::string& spec_path,
@@ -1864,6 +1902,14 @@ namespace termin::runtime {
         }
         if (type == "texture") {
             return load_texture_resource(reader, entry, rel_path, keepalive, error);
+        }
+        if (type == "audio_clip") {
+#ifdef TERMIN_RUNTIME_RENDER_ONLY
+            error = "render runtime profile does not support audio_clip resources";
+            return false;
+#else
+            return load_audio_clip_resource(reader, entry, rel_path, keepalive, error);
+#endif
         }
         if (type == "foliage_data") {
 #ifdef TERMIN_RUNTIME_RENDER_ONLY

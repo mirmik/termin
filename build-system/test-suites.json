@@ -1273,6 +1273,15 @@
       ]
     },
     {
+      "id": "termin-player-tests-native",
+      "module": "termin-player",
+      "sdk_profiles": ["full"],
+      "executor": "ctest",
+      "roots": [
+        "editor/termin-player/tests/native"
+      ]
+    },
+    {
       "id": "termin-runtime-tests-native",
       "module": "termin-runtime",
       "sdk_profiles": ["full"],

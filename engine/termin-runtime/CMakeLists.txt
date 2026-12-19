@@ -72,8 +72,10 @@ else()
     find_package(termin_components_render REQUIRED)
 endif()
 if(NOT TERMIN_RUNTIME_RENDER_ONLY AND COMMAND termin_require_package)
+    termin_require_package(termin_audio termin_audio::termin_audio)
     termin_require_package(termin_components_foliage termin_components_foliage::termin_components_foliage)
 elseif(NOT TERMIN_RUNTIME_RENDER_ONLY)
+    find_package(termin_audio REQUIRED)
     find_package(termin_components_foliage REQUIRED)
 endif()
 if(COMMAND termin_require_package)
@@ -151,6 +153,8 @@ target_link_libraries(termin_runtime PUBLIC
 if(NOT TERMIN_RUNTIME_RENDER_ONLY)
 target_link_libraries(termin_runtime PUBLIC
         termin_components_foliage::termin_components_foliage
+    PRIVATE
+        termin_audio::termin_audio
 )
 endif()
 endif()
@@ -195,6 +199,11 @@ endif()
 
 if(TERMIN_BUILD_TESTS AND NOT TERMIN_RUNTIME_MINIMAL_ONLY)
     target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_image::termin_image)
+    if(NOT TERMIN_RUNTIME_RENDER_ONLY)
+        target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_audio::termin_audio)
+        target_compile_definitions(termin_runtime_package_loader_test PRIVATE
+            TERMIN_RUNTIME_TEST_TONE="${CMAKE_CURRENT_SOURCE_DIR}/../termin-audio/tests/fixtures/tone.ogg")
+    endif()
     find_package(Python REQUIRED COMPONENTS Interpreter)
     set(TERMIN_RUNTIME_READER_FIXTURE_BLOB
         "${CMAKE_CURRENT_BINARY_DIR}/reader-package.trpkg")

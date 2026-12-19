@@ -19,6 +19,8 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 
 #ifndef TERMIN_RUNTIME_MINIMAL_ONLY
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +34,10 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 #include <vector>
 
 #include <components/collider_component.hpp>
+#ifndef TERMIN_RUNTIME_RENDER_ONLY
+#include <termin/audio/tc_audio_clip.hpp>
+#include <termin/audio/tc_audio_engine.h>
+#endif
 #include <termin/camera/orbit_camera_controller.hpp>
 #include <termin/collision/collision_world.hpp>
 #include <termin/entity/entity.hpp>
@@ -1297,6 +1303,84 @@ TEST_CASE("RuntimePackageLoader rejects incomplete material target references") 
         CHECK(result.message.find("render_target") != std::string::npos);
     }
 }
+
+TEST_CASE("RuntimePackageLoader keeps a relocated metadata texture readable without a material") {
+    const auto root = make_package_root();
+    const auto package = root / "original";
+    std::filesystem::create_directories(package / "textures");
+    write_text(package / "manifest.json", with_entity_classification(R"({
+        "version": 4,
+        "world_controller": null,
+        "entry_scene": "Main.scene",
+        "scenes": [{"identity":"Main.scene","path":"scene.json"}],
+        "resources": [{"type":"texture","uuid":"runtime-loader-test-texture","path":"preview.json"}]
+    })"));
+    write_text(package / "scene.json", R"({
+        "uuid":"menu-scene", "entities":[], "metadata":{"missions":[
+            {"preview":{"type":"uuid","kind":"texture","uuid":"runtime-loader-test-texture"}}
+        ]}
+    })");
+    write_text(package / "preview.json", texture_spec());
+    const std::array<std::uint8_t, 4> pixel{12, 34, 56, 255};
+    write_binary(package / "textures/albedo.png", termin::image::encode_png_rgba8(pixel, 1, 1));
+    const auto moved = root / "moved";
+    std::filesystem::rename(package, moved);
+    auto result = termin::runtime::load_runtime_package(moved.string());
+    REQUIRE(result.ok);
+    const auto texture = termin::TcTexture::from_uuid(kTextureUuid);
+    REQUIRE(texture.is_valid());
+    CHECK_EQ(std::filesystem::path(texture.source_path()), moved / "textures/albedo.png");
+    const auto version = texture.read();
+    REQUIRE(version);
+    REQUIRE(version->data != nullptr);
+    CHECK_EQ(static_cast<const std::uint8_t*>(version->data)[1], 34);
+    result.destroy();
+}
+
+#ifndef TERMIN_RUNTIME_RENDER_ONLY
+TEST_CASE("RuntimePackageLoader plays a relocated audio clip on demand and releases it with the package") {
+    const auto root = make_package_root();
+    const auto package = root / "original";
+    std::filesystem::create_directories(package / "audio");
+    write_text(package / "manifest.json", with_entity_classification(R"({
+        "version": 4,
+        "world_controller": null,
+        "entry_scene": "Main.scene",
+        "scenes": [{"identity":"Main.scene","path":"scene.json"}],
+        "resources": [{"type":"audio_clip","uuid":"menu-tone","name":"Tone","path":"audio/tone.ogg"}]
+    })"));
+    write_text(package / "scene.json", R"({"uuid":"audio-scene","entities":[]})");
+    auto missing = termin::runtime::load_runtime_package(package.string());
+    CHECK_FALSE(missing.ok);
+    CHECK(missing.message.find("audio/tone.ogg") != std::string::npos);
+    std::filesystem::copy_file(TERMIN_RUNTIME_TEST_TONE, package / "audio/tone.ogg");
+    const auto moved = root / "moved";
+    std::filesystem::rename(package, moved);
+    auto result = termin::runtime::load_runtime_package(moved.string());
+    REQUIRE(result.ok);
+    auto config = tc_audio_engine_config_default();
+    config.no_device = true;
+    REQUIRE(tc_audio_engine_init(&config));
+    {
+        const auto clip = termin::audio::TcAudioClip::from_uuid("menu-tone");
+        REQUIRE(clip.is_valid());
+        CHECK_FALSE(clip.is_loaded());
+        CHECK_EQ(std::filesystem::path(clip.source_path()), moved / "audio/tone.ogg");
+        const auto voice = tc_audio_voice_create(clip.handle);
+        REQUIRE(tc_audio_voice_is_valid(voice));
+        tc_audio_voice_set_spatialization(voice, false);
+        REQUIRE(tc_audio_voice_start(voice));
+        std::array<float, 512 * 2> output{};
+        REQUIRE(tc_audio_engine_render(output.data(), 512));
+        CHECK(std::any_of(output.begin(), output.end(), [](float sample) { return sample != 0.0f; }));
+        REQUIRE(tc_audio_voice_destroy(voice));
+    }
+    tc_audio_engine_shutdown();
+    CHECK(termin::audio::TcAudioClip::from_uuid("menu-tone").is_valid());
+    result.destroy();
+    CHECK_FALSE(termin::audio::TcAudioClip::from_uuid("menu-tone").is_valid());
+}
+#endif
 
 TEST_CASE("RuntimePackageLoader loads packaged textures before dependent materials") {
     const std::filesystem::path root = make_package_root();

@@ -273,6 +273,53 @@ def test_native_additional_outputs_survive_partial_build_and_worker_warmup(nativ
     assert not runtime.needs_rebuild("probe")
 
 
+def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypatch):
+    owner = native_project.runtime
+    with pytest.raises(RuntimeError, match="already active"):
+        runtime_module._install_packaged_modules()
+    monkeypatch.setattr(runtime_module, "_instance", None)
+    assert owner.unload_module("client")
+    previous = None
+    for version in (11, 22):
+        if previous is not None:
+            native_project.compile_version(version)
+            assert owner.load_module("probe"), owner.last_error
+
+        session = runtime_module._install_packaged_modules()
+        try:
+            assert runtime_module.get_project_modules_runtime() is session
+            assert runtime_module._instance is None
+            assert "shutdown" not in dir(session)
+            assert "close" not in dir(session)
+            with pytest.raises(RuntimeError, match="already active"):
+                runtime_module._install_packaged_modules()
+            with pytest.raises(RuntimeError, match="Native module is not loaded"):
+                session.bind_native_library("probe")
+
+            # The process test covers capsule transport. Here use a real generation
+            # from the fixture's owner so both sessions run in the same interpreter.
+            session._symbols["probe"] = owner._runtime.native_symbols("probe")
+            api = session.bind_native_library("probe")
+            call = api.probe_value
+            call.argtypes = []
+            assert call() == version
+            if previous is not None:
+                previous_session, previous_call = previous
+                with pytest.raises(RuntimeError, match="session has ended"):
+                    previous_session.bind_native_library("probe")
+                with pytest.raises(RuntimeError, match="has been unloaded"):
+                    previous_call()
+            assert owner.unload_module("probe"), owner.last_error
+            assert not api.valid
+            with pytest.raises(RuntimeError, match="Native module is not loaded"):
+                session.bind_native_library("probe")
+            with pytest.raises(RuntimeError, match="has been unloaded"):
+                call()
+        finally:
+            session._detach()
+        previous = session, call
+
+
 def test_native_binding_follows_dependency_reload(native_project):
     runtime = native_project.runtime
     artifact = native_project.artifact

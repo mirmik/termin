@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -515,15 +516,19 @@ namespace termin {
     // Host graphics runtime
     // ---------------------------------------------------------------------------
 
-    std::vector<MonitorInfo> list_monitors() {
-        configure_sdl_window_hints();
-        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-            throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
-        }
+    namespace {
         struct VideoReference {
+            VideoReference() {
+                configure_sdl_window_hints();
+                if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+                    throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
+                }
+            }
             ~VideoReference() { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
-        } video_reference;
+        };
+    }
 
+    static std::vector<MonitorInfo> video_monitors() {
         const int count = SDL_GetNumVideoDisplays();
         if (count < 0) {
             throw std::runtime_error(std::string("SDL_GetNumVideoDisplays failed: ") + SDL_GetError());
@@ -538,6 +543,68 @@ namespace termin {
             monitors.push_back({name, bounds.x, bounds.y, bounds.w, bounds.h});
         }
         return monitors;
+    }
+
+    std::vector<MonitorInfo> list_monitors() {
+        VideoReference video;
+        return video_monitors();
+    }
+
+    std::optional<int> resolve_monitor(const std::string& selector, const std::vector<MonitorInfo>& monitors,
+                                       std::optional<std::pair<int, int>> cursor) {
+        if (selector == "auto") return std::nullopt;
+        if (selector == "cursor") {
+            if (cursor) {
+                const auto [x, y] = *cursor;
+                for (std::size_t i = 0; i < monitors.size(); ++i) {
+                    const auto& m = monitors[i];
+                    if (x >= m.x && y >= m.y && int64_t(x) - m.x < m.width && int64_t(y) - m.y < m.height) {
+                        return static_cast<int>(i);
+                    }
+                }
+            }
+            tc_log_warn("Cannot determine the monitor under the cursor. Using automatic monitor selection.");
+            return std::nullopt;
+        }
+        if (selector == "primary") {
+            if (monitors.empty()) throw std::invalid_argument("No primary monitor available");
+            return 0; // SDL2 lists the primary display first.
+        }
+        if (!selector.empty() && selector.find_first_not_of("0123456789") == std::string::npos) {
+            int index = 0;
+            const auto result = std::from_chars(selector.data(), selector.data() + selector.size(), index);
+            if (result.ec == std::errc{} && static_cast<std::size_t>(index) < monitors.size()) return index;
+        } else {
+            const std::string name = selector.starts_with("name:") ? selector.substr(5) : selector;
+            std::optional<int> match;
+            for (std::size_t i = 0; i < monitors.size(); ++i) {
+                if (monitors[i].name != name) continue;
+                if (match) {
+                    throw std::invalid_argument("Ambiguous monitor '" + name + "'; use an index from --list-monitors");
+                }
+                match = static_cast<int>(i);
+            }
+            if (match) return match;
+        }
+        throw std::invalid_argument("Unknown monitor '" + selector + "'; see --list-monitors");
+    }
+
+    std::optional<int> resolve_monitor(const std::string& selector) {
+        if (selector == "auto") return std::nullopt;
+        VideoReference video;
+        std::optional<std::pair<int, int>> cursor;
+        if (selector == "cursor") {
+            // SDL2 can return (0, 0) when global coordinates are unsupported.
+            // On native Wayland this would silently target an unrelated output.
+            const std::string driver = SDL_GetCurrentVideoDriver();
+            if (driver == "windows" || driver == "x11" || driver == "cocoa") {
+                int x = 0, y = 0;
+                SDL_ClearError();
+                SDL_GetGlobalMouseState(&x, &y);
+                if (!*SDL_GetError()) cursor = std::pair{x, y};
+            }
+        }
+        return resolve_monitor(selector, video_monitors(), cursor);
     }
 
     SDLWindowSystem::SDLWindowSystem()

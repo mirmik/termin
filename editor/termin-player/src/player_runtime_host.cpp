@@ -1,5 +1,6 @@
 #define PY_SSIZE_T_CLEAN
 #include "termin/player/player_runtime_host.hpp"
+#include "player_session.hpp"
 
 #include <Python.h>
 
@@ -28,7 +29,6 @@
 
 #include <termin/bootstrap/bootstrap.hpp>
 #include <termin/engine/engine_core.hpp>
-#include <termin/input/window_input_bridge.hpp>
 #include <termin/modules/term_modules_integration.hpp>
 #include <termin/platform/offscreen_render_surface.hpp>
 #include <termin/platform/sdl_backend_window.hpp>
@@ -48,9 +48,7 @@
 #include <termin_modules/module_python_backend.hpp>
 
 #include <core/tc_scene.h>
-#include <render/tc_render_target.h>
 #include <render/tc_viewport.h>
-#include <render/tc_viewport_input_manager.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -650,6 +648,7 @@ namespace termin::player {
             fs::path module_manifest_path;
             std::vector<std::string> runtime_backends;
             std::string project_name = "Termin Player";
+            std::string application_id;
             std::string mcp_options_json = "{}";
             PlayerWindowSettings window;
             std::optional<termin::runtime::RuntimePackageWorldControllerSelection> world_controller;
@@ -678,6 +677,7 @@ namespace termin::player {
             }
 
             manifest.project_name = string_field(root, "project_name", "Termin Player");
+            manifest.application_id = string_field(root, "application_id");
             manifest.window = player_window_settings_from_manifest(root);
 
             const nos::trent* package = dict_get(root, "package");
@@ -736,7 +736,10 @@ namespace termin::player {
         PyObject* native_window_should_close(PyObject*, PyObject*);
         PyObject* native_set_window_should_close(PyObject*, PyObject* args);
         PyObject* native_project_path(PyObject*, PyObject*);
+        PyObject* native_application_id(PyObject*, PyObject*);
         PyObject* native_scene_name(PyObject*, PyObject*);
+        PyObject* native_delta_time(PyObject*, PyObject*);
+        PyObject* native_notify_automation(PyObject*, PyObject*);
 
         PyMethodDef native_methods[] = {
             {"request_quit", native_request_quit, METH_VARARGS, "Request player shutdown."},
@@ -756,6 +759,9 @@ namespace termin::player {
              METH_VARARGS,
              "Set the live window close flag."},
             {"project_path", native_project_path, METH_NOARGS, "Return the packaged player bundle path."},
+            {"application_id", native_application_id, METH_NOARGS, "Return the game settings identity."},
+            {"notify_automation", native_notify_automation, METH_NOARGS, "Signal pending work."},
+            {"delta_time", native_delta_time, METH_NOARGS, "Return the current engine frame interval."},
             {"scene_name", native_scene_name, METH_NOARGS, "Return the active packaged scene identity."},
             {nullptr, nullptr, 0, nullptr},
         };
@@ -863,18 +869,18 @@ namespace termin::player {
         EngineFrameCompletionConnection remote_profiler_connection;
         std::unique_ptr<WindowedGraphicsSession> graphics_session;
         BackendWindowPtr window;
+        std::optional<int> monitor_index;
         std::optional<TcDisplay> display;
         termin::runtime::RuntimePackageLoadResult package;
         TcSceneRef scene;
         std::string scene_name;
-        WorldContext world_context;
+        std::unique_ptr<PlayerSession> session;
         std::vector<SceneKey> registered_scene_keys;
-        std::vector<tc_viewport_handle> viewports;
-        std::vector<tc_viewport_input_manager*> viewport_input_managers;
         std::vector<std::string> backend_attempts;
 
         termin_modules::ModuleRuntime modules_runtime;
         TermModulesIntegration modules_integration;
+        PyObject* packaged_modules = nullptr;
         bool modules_configured = false;
         bool module_live_scene_sync_enabled = false;
         bool modules_loaded = false;
@@ -893,8 +899,6 @@ namespace termin::player {
                 manifest = load_app_manifest(cli.app_manifest_override);
                 bundle_root = manifest.bundle_root;
 
-                configure_backend_attempts();
-
                 set_env_if_missing("TERMIN_SDK", bundle_root);
                 configure_bundle_runtime_paths(bundle_root, exe_dir);
                 g_requested_shutdown_signal.store(0);
@@ -905,6 +909,10 @@ namespace termin::player {
                 }
 
                 initialize_python();
+                if (auto status = prepare_monitor()) {
+                    return *status;
+                }
+                configure_backend_attempts();
                 install_player_signal_handlers();
                 bootstrap_python_player_runtime();
                 runtime_bootstrapped = true;
@@ -916,16 +924,19 @@ namespace termin::player {
                     remote_profiler_connection = engine->attach_frame_completion_callback(
                         [target = remote_profiler]() { target->pump_frame_thread(); });
                 }
-                load_project_modules();
-                begin_runtime_session();
+                session = std::make_unique<PlayerSession>(*engine);
+                session->start([this] { load_project_modules(); }, [this] { return create_controller(); });
                 load_package();
                 register_scenes();
                 enable_module_live_scene_sync();
                 initialize_window_and_rendering();
-                activate_initial_scene();
+                session->activate(scene_name, scene.handle(), *window, *display,
+                                  [this](tc_scene_handle handle) { return find_packaged_scene(handle) != nullptr; });
                 activate_native_bridge();
                 start_automation_session();
-                run_loop();
+                session->run([this] { process_automation_pending(); },
+                             [this] { return consume_shutdown_signal() || quit_requested.load(); },
+                             cli.exit_after_frames);
                 shutdown();
                 return exit_code.load();
             } catch (const std::exception& ex) {
@@ -1069,6 +1080,35 @@ print(json.dumps({
             }
         }
 
+        std::optional<int> prepare_monitor() {
+            // The shared argument parser sees the remaining player arguments
+            // in sys.argv. Management commands must not start game modules.
+            PythonGilScope gil;
+            PyObject* module = PyImport_ImportModule("termin.player.monitor_preference");
+            PyObject* result = module ? PyObject_CallMethod(
+                module, "prepare_packaged_monitor", "ss",
+                manifest.application_id.c_str(), manifest.project_name.c_str()) : nullptr;
+            Py_XDECREF(module);
+            PyObject* status = nullptr;
+            PyObject* index = nullptr;
+            const char* application_id = nullptr;
+            if (!result || !PyArg_ParseTuple(result, "OOs", &status, &index, &application_id)) {
+                Py_XDECREF(result);
+                PyErr_Print();
+                throw std::runtime_error("could not resolve player monitor settings");
+            }
+            manifest.application_id = application_id;
+            std::optional<int> early_exit;
+            if (status != Py_None) early_exit = static_cast<int>(PyLong_AsLong(status));
+            if (index != Py_None) monitor_index = static_cast<int>(PyLong_AsLong(index));
+            Py_DECREF(result);
+            if (PyErr_Occurred()) {
+                PyErr_Print();
+                throw std::runtime_error("invalid monitor selection result");
+            }
+            return early_exit;
+        }
+
         void activate_native_bridge() {
             std::lock_guard<std::mutex> lock(g_active_host_mutex);
             if (g_active_host != nullptr && g_active_host != this) {
@@ -1195,7 +1235,11 @@ print(json.dumps({
             if (!modules_configured) {
                 modules_runtime.register_backend(std::make_shared<termin_modules::CppModuleBackend>());
                 modules_runtime.register_backend(std::make_shared<termin_modules::PythonModuleBackend>());
-                modules_runtime.set_event_callback([](const termin_modules::ModuleEvent& event) {
+                modules_runtime.set_event_callback([this](const termin_modules::ModuleEvent& event) {
+                    if (event.kind == termin_modules::ModuleEventKind::Loaded &&
+                        modules_runtime.find(event.module_id)->spec.kind == termin_modules::ModuleKind::Cpp) {
+                        publish_native_module(event.module_id);
+                    }
                     if (event.kind == termin_modules::ModuleEventKind::Failed ||
                         event.kind == termin_modules::ModuleEventKind::CleanupFailed) {
                         tc_log_error("termin_player: module %s %s: %s",
@@ -1216,7 +1260,44 @@ print(json.dumps({
             module_live_scene_sync_enabled = sync_live_scenes;
         }
 
+        void install_packaged_modules() {
+            PythonGilScope gil;
+            PyObject* module = PyImport_ImportModule("termin.project_modules.runtime");
+            if (module) {
+                packaged_modules = PyObject_CallMethod(module, "_install_packaged_modules", nullptr);
+                Py_DECREF(module);
+            }
+            if (!packaged_modules) {
+                PyErr_Print();
+                throw std::runtime_error("failed to install packaged project module bindings");
+            }
+        }
+
+        void publish_native_module(const std::string& module_id) {
+            // Publish a weak view at Loaded, before a dependent's Python import.
+            // No Python code ever receives a pointer to the host or its mutable records.
+            using Symbols = termin_modules::NativeModuleSymbols;
+            auto symbols = std::make_unique<Symbols>(modules_runtime.native_symbols(module_id));
+            PythonGilScope gil;
+            PyObject* capsule = PyCapsule_New(symbols.get(), "termin.NativeModuleSymbols", [](PyObject* obj) {
+                delete static_cast<Symbols*>(PyCapsule_GetPointer(obj, "termin.NativeModuleSymbols"));
+            });
+            PyObject* result = nullptr;
+            if (capsule) {
+                symbols.release();
+                result = PyObject_CallMethod(packaged_modules, "_publish", "sO", module_id.c_str(), capsule);
+                Py_DECREF(capsule);
+            }
+            if (!result) {
+                PyErr_Print();
+                throw std::runtime_error("failed to publish packaged native module: " + module_id);
+            }
+            Py_DECREF(result);
+        }
+
         void load_project_modules() {
+            // Even a package with an empty closure must never lazily create an SDK runtime.
+            install_packaged_modules();
             if (manifest.world_controller.has_value() && !manifest.modules_enabled) {
                 throw std::runtime_error(
                     "selected WorldController '" + manifest.world_controller->type +
@@ -1259,18 +1340,10 @@ print(json.dumps({
             modules_loaded = true;
         }
 
-        void begin_runtime_session() {
-            if (!engine) {
-                throw std::runtime_error("cannot begin RuntimeSession without EngineCore");
-            }
+        PlayerSession::Controller create_controller() {
             if (!manifest.world_controller.has_value()) {
-                if (!engine->begin_session()) {
-                    throw std::runtime_error(
-                        "EngineCore refused to begin a controller-free RuntimeSession");
-                }
-                return;
+                return std::nullopt;
             }
-
             const auto& selection = *manifest.world_controller;
             PythonGilScope gil;
             std::string error;
@@ -1281,12 +1354,7 @@ print(json.dumps({
                     "failed to create selected WorldController '" + selection.type +
                     "' from module '" + selection.module + "': " + error);
             }
-            const bool started = engine->begin_session(std::move(controller));
-            if (!started) {
-                throw std::runtime_error(
-                    "EngineCore refused to start selected WorldController '" + selection.type +
-                    "' from module '" + selection.module + "'");
-            }
+            return controller;
         }
 
         void enable_module_live_scene_sync() {
@@ -1296,16 +1364,27 @@ print(json.dumps({
         }
 
         void unload_project_modules() {
-            if (!modules_configured) {
-                return;
-            }
-            if (!modules_runtime.shutdown()) {
+            if (modules_configured && !modules_runtime.shutdown()) {
                 tc_log_error(
                     "termin_player: project module shutdown failed: %s",
                     modules_runtime.last_error().c_str());
                 if (exit_code.load() == 0) {
                     exit_code.store(1);
                 }
+            }
+            modules_configured = false;
+            if (packaged_modules) {
+                PythonGilScope gil;
+                PyObject* result = PyObject_CallMethod(packaged_modules, "_detach", nullptr);
+                Py_CLEAR(packaged_modules);
+                if (!result) {
+                    PyErr_Print();
+                    tc_log_error("termin_player: failed to detach packaged project module bindings");
+                    if (exit_code.load() == 0) {
+                        exit_code.store(1);
+                    }
+                }
+                Py_XDECREF(result);
             }
             modules_loaded = false;
         }
@@ -1335,8 +1414,6 @@ print(json.dumps({
                         "' to the active RuntimeSession");
                 }
             }
-            world_context = WorldContext::require_from_scene(
-                scene.handle(), "packaged player entry scene");
         }
 
         tc_display_handle display_factory(const std::string& requested_name) {
@@ -1370,6 +1447,8 @@ print(json.dumps({
                         window_width,
                         window_height,
                         presentation_mode,
+                        monitor_index,
+                        fullscreen && monitor_index.has_value(),
                     });
                     graphics_session = std::move(candidate_session);
                     window = std::move(candidate_window);
@@ -1386,7 +1465,7 @@ print(json.dumps({
                     std::string(manifest.window.vsync ? "vsync" : "immediate") + "'");
             }
             engine->rendering_manager.render_engine()->set_graphics_host(graphics_session->graphics());
-            if (fullscreen) {
+            if (fullscreen && !monitor_index) {
                 window->set_fullscreen(true);
             }
 
@@ -1417,259 +1496,6 @@ print(json.dumps({
             return nullptr;
         }
 
-        void activate_initial_scene() {
-            if (!world_context || !scene.valid()) {
-                throw std::runtime_error(
-                    "cannot activate the packaged entry scene without a live WorldContext");
-            }
-            const tc_scene_handle entry = scene.handle();
-            if (!world_context.transition_to(scene_name, SceneResourcePolicy::skip())) {
-                throw std::runtime_error(
-                    "RuntimeSession refused packaged entry scene '" + scene_name + "'");
-            }
-
-            // Initial activation uses the same EngineCore safe point as every
-            // later controller/component request. The warm-up frame completes
-            // before the automation facade is published, so its live scene and
-            // viewport properties are valid from the first external request.
-            (void)engine->tick_and_render(0.0);
-            const tc_scene_handle primary = world_context.primary_scene();
-            if (!tc_scene_handle_eq(primary, entry) ||
-                !engine->render_topology.is_attached(entry) ||
-                tc_scene_get_mode(entry) != TC_SCENE_MODE_PLAY) {
-                throw std::runtime_error(
-                    "failed to activate packaged entry scene '" + scene_name +
-                    "' through EngineCore RuntimeSession");
-            }
-            reconcile_active_scene(true);
-        }
-
-        void reconcile_active_scene(bool required) {
-            const tc_scene_handle primary = world_context.primary_scene();
-            if (!tc_scene_handle_valid(primary)) {
-                if (required) {
-                    throw std::runtime_error(
-                        "RuntimeSession has no published primary packaged scene");
-                }
-                return;
-            }
-            if (scene.valid() && tc_scene_handle_eq(scene.handle(), primary) &&
-                !viewports.empty()) {
-                return;
-            }
-
-            const termin::runtime::RuntimePackageScene* packaged_scene =
-                find_packaged_scene(primary);
-            if (packaged_scene == nullptr) {
-                throw std::runtime_error(
-                    "RuntimeSession published a primary scene outside the packaged scene table");
-            }
-            if (!engine->render_topology.is_attached(primary)) {
-                throw std::runtime_error(
-                    "RuntimeSession primary scene '" + packaged_scene->identity +
-                    "' has no render attachment");
-            }
-
-            std::vector<tc_viewport_handle> next_viewports =
-                engine->render_topology.viewports(primary);
-            if (next_viewports.empty()) {
-                throw std::runtime_error(
-                    "RuntimeSession primary scene '" + packaged_scene->identity +
-                    "' has no attachable viewport config");
-            }
-            const std::size_t viewport_count = next_viewports.size();
-
-            clear_input();
-            disable_unrenderable_unused_render_targets(
-                engine->rendering_manager, next_viewports);
-            setup_input(engine->rendering_manager, next_viewports);
-
-            // The raw bridge may be queried by free-threaded Python while the
-            // frame thread publishes a completed RuntimeSession transition.
-            // Publish scene identity, handle and viewport as one snapshot, but
-            // never hold this mutex across lifecycle callbacks or render/input
-            // operations: project Python is allowed to call the bridge there.
-            {
-                std::lock_guard<std::mutex> lock(g_active_host_mutex);
-                scene = packaged_scene->scene;
-                scene_name = packaged_scene->identity;
-                viewports = std::move(next_viewports);
-            }
-            tc_log_info(
-                "termin_player: primary packaged scene is '%s': %zu viewport(s)",
-                packaged_scene->identity.c_str(),
-                viewport_count);
-        }
-
-        void setup_input(
-            RenderingManager& manager,
-            const std::vector<tc_viewport_handle>& active_scene_viewports) {
-            if (!display || !display->is_valid()) {
-                tc_log_error("termin_player: cannot set up input without display");
-                return;
-            }
-
-            tc_input_manager* router = manager.display_input_endpoint(display->handle());
-            if (router == nullptr) {
-                tc_log_error("termin_player: failed to create display input router");
-                return;
-            }
-
-            if (window) {
-                attach_window_input_display(*window, display->handle());
-            }
-
-            int active_viewports = 0;
-            for (tc_viewport_handle viewport : active_scene_viewports) {
-                if (!tc_viewport_handle_valid(viewport)) {
-                    continue;
-                }
-
-                const char* raw_mode = tc_viewport_get_input_mode(viewport);
-                std::string mode = raw_mode && raw_mode[0] != '\0' ? raw_mode : "simple";
-                if (mode == "none" || mode == "editor") {
-                    continue;
-                }
-                const char* viewport_name = tc_viewport_get_name(viewport);
-                if (mode != "simple" && mode != "basic") {
-                    tc_log_warn("termin_player: unknown viewport input mode '%s' for viewport '%s'",
-                                mode.c_str(),
-                                viewport_name ? viewport_name : "");
-                    continue;
-                }
-
-                if (tc_viewport_get_input_manager(viewport) != nullptr) {
-                    ++active_viewports;
-                    continue;
-                }
-
-                tc_viewport_input_manager* input = tc_viewport_input_manager_new(viewport);
-                if (input == nullptr) {
-                    tc_log_error("termin_player: failed to create input manager for viewport '%s'",
-                                 viewport_name ? viewport_name : "");
-                    continue;
-                }
-                viewport_input_managers.push_back(input);
-                ++active_viewports;
-            }
-
-            tc_log_info("termin_player: input configured for %d viewport(s)", active_viewports);
-        }
-
-        void clear_input() {
-            if (window) {
-                if (display && display->is_valid()) {
-                    tc_display_dispatch_focus_lost(display->handle());
-                    tc_display_set_input_platform_services(display->handle(), nullptr);
-                }
-                attach_window_input_display(*window, TC_DISPLAY_HANDLE_INVALID);
-            }
-            for (tc_viewport_input_manager* input : viewport_input_managers) {
-                tc_viewport_input_manager_free(input);
-            }
-            viewport_input_managers.clear();
-        }
-
-        void disable_unrenderable_unused_render_targets(
-            RenderingManager& manager,
-            const std::vector<tc_viewport_handle>& active_scene_viewports) {
-            std::vector<tc_render_target_handle> viewport_targets;
-            viewport_targets.reserve(active_scene_viewports.size());
-            for (tc_viewport_handle viewport : active_scene_viewports) {
-                tc_render_target_handle rt = tc_viewport_get_render_target(viewport);
-                if (tc_render_target_handle_valid(rt)) {
-                    viewport_targets.push_back(rt);
-                }
-            }
-
-            for (tc_render_target_handle rt : manager.managed_render_targets()) {
-                if (!tc_render_target_handle_valid(rt)) {
-                    continue;
-                }
-                bool used_by_viewport = std::any_of(
-                    viewport_targets.begin(), viewport_targets.end(), [rt](tc_render_target_handle candidate) {
-                        return tc_render_target_handle_eq(candidate, rt);
-                    });
-                if (used_by_viewport) {
-                    continue;
-                }
-                if (tc_render_target_get_camera(rt) != nullptr &&
-                    tc_pipeline_handle_valid(tc_render_target_get_pipeline(rt))) {
-                    continue;
-                }
-                tc_render_target_set_enabled(rt, false);
-                const char* name = tc_render_target_get_name(rt);
-                tc_log_warn("termin_player: disabled unused render target '%s' because it has no camera or pipeline",
-                            name ? name : "");
-            }
-        }
-
-        void sync_surface_size() {
-            if (!window || !display) {
-                return;
-            }
-            auto [width, height] = window->framebuffer_size();
-            if (width <= 0 || height <= 0) {
-                return;
-            }
-            auto [current_width, current_height] = display->get_size();
-            if (width == current_width && height == current_height) {
-                return;
-            }
-            if (!display->resize(width, height)) {
-                tc_log_error("termin_player: display surface resize failed");
-            }
-        }
-
-        void run_loop() {
-            auto loop_connection = engine->attach_loop_client(EngineLoopClient{
-                .poll_events =
-                    [this]() {
-                        if (consume_shutdown_signal() || quit_requested.load()) {
-                            return;
-                        }
-                        reconcile_active_scene(true);
-                        if (window) {
-                            window->poll_events();
-                        }
-                        sync_surface_size();
-                        process_automation_pending();
-                    },
-                .should_continue =
-                    [this]() {
-                        consume_shutdown_signal();
-                        return !quit_requested.load() && window && !window->should_close();
-                    },
-                .on_shutdown = []() {},
-            });
-            engine->scene_manager.request_render();
-
-            int presented_frames = 0;
-            engine->scene_manager.set_on_after_render([this, &presented_frames]() {
-                render_present();
-                if (cli.exit_after_frames > 0) {
-                    // Test harness hook: let packaged runtime prove that rendering
-                    // and shutdown work without relying on an external SIGTERM.
-                    ++presented_frames;
-                    if (presented_frames >= cli.exit_after_frames) {
-                        request_quit(0);
-                    }
-                }
-            });
-
-            tc_log_info("termin_player: starting native C++ runtime host");
-            engine->run();
-            render_present();
-            loop_connection.detach();
-        }
-
-        void render_present() {
-            if (!window || !display || !display->is_valid()) {
-                return;
-            }
-            window->present(tgfx::TextureHandle{display->color_texture_id()});
-        }
-
         void shutdown() {
             remote_profiler_connection.detach();
             if (remote_profiler) {
@@ -1685,26 +1511,16 @@ print(json.dumps({
             }
 
             RenderingManager* manager = engine ? &engine->rendering_manager : nullptr;
-            if (manager != nullptr) {
-                clear_input();
-            }
-
-            if (engine && engine->has_runtime_session()) {
-                bool clean = false;
-                if (python_initialized) {
-                    PythonGilScope gil;
-                    clean = engine->end_session();
-                } else {
-                    clean = engine->end_session();
-                }
-                if (!clean) {
+            if (session) {
+                PythonGilScope gil;
+                if (!session->end()) {
                     tc_log_error("termin_player: RuntimeSession shutdown reported lifecycle failures");
                     if (exit_code.load() == 0) {
                         exit_code.store(1);
                     }
                 }
+                session.reset();
             }
-            world_context = WorldContext();
 
             if (manager != nullptr) {
                 manager->set_display_factory(nullptr);
@@ -1726,12 +1542,10 @@ print(json.dumps({
             registered_scene_keys.clear();
             scene = TcSceneRef();
             scene_name.clear();
-            viewports.clear();
             package.destroy();
             tgfx::set_builtin_shader_root(nullptr);
 
             if (engine) {
-                engine->scene_manager.set_on_after_render(nullptr);
                 if (!engine->shutdown()) {
                     tc_log_error("termin_player: EngineCore shutdown reported lifecycle failures");
                     if (exit_code.load() == 0) {
@@ -1741,10 +1555,6 @@ print(json.dumps({
                 engine.reset();
             }
 
-            // Project code remains loaded until its controller, scenes,
-            // components and engine-owned render objects are all gone.
-            unload_project_modules();
-
             if (window) {
                 window->close();
                 window.reset();
@@ -1753,6 +1563,10 @@ print(json.dumps({
                 graphics_session->close();
                 graphics_session.reset();
             }
+
+            // Keep module code alive through the release of all project
+            // components, render resources and the graphics session.
+            unload_project_modules();
 
             if (runtime_bootstrapped) {
                 termin::bootstrap::shutdown_runtime();
@@ -1808,11 +1622,11 @@ print(json.dumps({
 
         PyObject* native_scene_handle(PyObject*, PyObject*) {
             std::lock_guard<std::mutex> lock(g_active_host_mutex);
-            if (g_active_host == nullptr || !g_active_host->scene.valid()) {
+            const auto handle = g_active_host ? g_active_host->session->primary().scene : TC_SCENE_HANDLE_INVALID;
+            if (!tc_scene_handle_valid(handle)) {
                 PyErr_SetString(PyExc_RuntimeError, "native player scene is not available");
                 return nullptr;
             }
-            const tc_scene_handle handle = g_active_host->scene.handle();
             return Py_BuildValue("(II)", handle.index, handle.generation);
         }
 
@@ -1828,12 +1642,11 @@ print(json.dumps({
 
         PyObject* native_viewport_handle(PyObject*, PyObject*) {
             std::lock_guard<std::mutex> lock(g_active_host_mutex);
-            if (g_active_host == nullptr || g_active_host->viewports.empty() ||
-                !tc_viewport_handle_valid(g_active_host->viewports.front())) {
+            const auto handle = g_active_host ? g_active_host->session->primary().viewport : TC_VIEWPORT_HANDLE_INVALID;
+            if (!tc_viewport_handle_valid(handle)) {
                 PyErr_SetString(PyExc_RuntimeError, "native player viewport is not available");
                 return nullptr;
             }
-            const tc_viewport_handle handle = g_active_host->viewports.front();
             return Py_BuildValue("(II)", handle.index, handle.generation);
         }
 
@@ -1870,6 +1683,15 @@ print(json.dumps({
             Py_RETURN_NONE;
         }
 
+        PyObject* native_application_id(PyObject*, PyObject*) {
+            std::lock_guard lock(g_active_host_mutex);
+            if (!g_active_host) {
+                PyErr_SetString(PyExc_RuntimeError, "native player host is not available");
+                return nullptr;
+            }
+            return PyUnicode_FromString(g_active_host->manifest.application_id.c_str());
+        }
+
         PyObject* native_project_path(PyObject*, PyObject*) {
             std::lock_guard<std::mutex> lock(g_active_host_mutex);
             if (g_active_host == nullptr) {
@@ -1885,7 +1707,20 @@ print(json.dumps({
                 PyErr_SetString(PyExc_RuntimeError, "native player host is not available");
                 return nullptr;
             }
-            return PyUnicode_FromString(g_active_host->scene_name.c_str());
+            return PyUnicode_FromString(g_active_host->session->primary().identity.c_str());
+        }
+
+        PyObject* native_delta_time(PyObject*, PyObject*) {
+            std::lock_guard lock(g_active_host_mutex);
+            return PyFloat_FromDouble(g_active_host ? g_active_host->session->delta_time() : 0.0);
+        }
+
+        PyObject* native_notify_automation(PyObject*, PyObject*) {
+            std::lock_guard lock(g_active_host_mutex);
+            if (g_active_host) {
+                g_active_host->session->notify_automation();
+            }
+            Py_RETURN_NONE;
         }
 
     } // namespace
