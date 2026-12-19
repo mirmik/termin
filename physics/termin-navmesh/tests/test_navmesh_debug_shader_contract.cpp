@@ -54,6 +54,19 @@ namespace {
         return collection;
     }
 
+    termin::RenderItemCollection check_link_picking(termin::OffMeshLinkComponent& link,
+                                                     const tc_render_item_collect_context& context) {
+        CHECK(enumerate_materials(link, context).empty());
+        termin::RenderItemCollection collection;
+        REQUIRE(termin::collect_drawable_render_items(link.tc_component_ptr(), context, collection));
+        REQUIRE_EQ(collection.items.size(), 1u);
+        const auto& item = collection.items.front();
+        CHECK_FALSE(item.flags & TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE);
+        CHECK(tc_material_handle_is_invalid(item.material));
+        CHECK(item.material_phase == nullptr);
+        return collection;
+    }
+
     void check_keeper_cache(termin::NavMeshKeeperComponent& keeper,
                             termin::RecastNavMeshBuilderComponent& builder,
                             tc_navmesh_handle handle,
@@ -248,22 +261,27 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     tc_shader_shutdown();
 }
 
-TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without refreshing payloads") {
+TEST_CASE("OffMeshLink without a debug pass prepares no material and keeps picking geometry fresh") {
     tc_shader_init();
     tc_material_init();
     tc_mesh_init();
     {
         CountingOffMeshLink link;
         tc_render_item_collect_context context{};
-        context.phase = TC_PHASE_ID;
+        const auto shaders = tc_shader_count();
+        const auto materials = tc_material_count();
+        const auto meshes = tc_mesh_count();
+        context.phase = TC_PHASE_OPAQUE;
+        for (int frame = 0; frame < 3; ++frame) {
+            link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
+            CHECK(check_materials_match_render_items(link, context).items.empty());
+        }
+        CHECK_EQ(tc_mesh_count(), meshes);
+        context.phase = TC_PHASE_NONE;
         context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
         CHECK(enumerate_materials(link, context).empty());
-        link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
-        auto materials = enumerate_materials(link, context);
-        REQUIRE_EQ(materials.size(), 1u);
         CHECK_EQ(link.model_queries, 0u);
-        auto items = check_materials_match_render_items(link, context);
-        REQUIRE_EQ(items.items.size(), 1u);
+        auto items = check_link_picking(link, context);
         const auto& payload = items.items[0].payload.mesh;
         const tc_mesh* mesh = payload.geometry;
         REQUIRE(mesh != nullptr);
@@ -272,8 +290,7 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         CHECK_EQ(submesh->draw_mode, TC_DRAW_LINES);
         const uint32_t version = mesh->header.version;
         link.end_local = {2.0, 3.0, 4.0};
-        materials = enumerate_materials(link, context);
-        REQUIRE_EQ(materials.size(), 1u);
+        CHECK(enumerate_materials(link, context).empty());
         CHECK_EQ(mesh->header.version, version);
         CHECK_EQ(link.model_queries, 1u);
         link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
@@ -288,7 +305,10 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
         CHECK_EQ(tc_mesh_version(payload.mesh_handle), refreshed_version);
         link.enabled = false;
-        check_materials_match_render_items(link, context);
+        context.phase = TC_PHASE_ID;
+        check_link_picking(link, context);
+        CHECK_EQ(tc_material_count(), materials);
+        CHECK_EQ(tc_shader_count(), shaders);
         context.phase = TC_PHASE_OPAQUE;
         CHECK(enumerate_materials(link, context).empty());
         check_materials_match_render_items(link, context);
@@ -372,6 +392,7 @@ TEST_CASE("NavMesh registry setting controls native overlays while preserving li
     auto check_visible = [&](bool visible) {
         const size_t count = visible ? 1u : 0u;
         keeper->prepare_render(RenderPrepareContext(scene.handle()));
+        link->prepare_render(RenderPrepareContext(scene.handle()));
         context.phase = TC_PHASE_EDITOR_DEBUG;
         const auto generated = check_materials_match_render_items(*builder, context);
         REQUIRE_EQ(generated.items.size(), count * 2u);
@@ -419,9 +440,7 @@ TEST_CASE("NavMesh registry setting controls native overlays while preserving li
     context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
     for (const auto phase : {TC_PHASE_ID, TC_PHASE_NONE}) {
         context.phase = phase;
-        const auto collection = check_materials_match_render_items(*link, context);
-        REQUIRE_EQ(collection.items.size(), 1u);
-        CHECK_FALSE(collection.items[0].flags & TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE);
+        check_link_picking(*link, context);
     }
 
     scene.destroy();

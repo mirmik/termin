@@ -12,6 +12,7 @@
 #include "termin/render/tgfx2_bridge.hpp"
 
 #include "shadow_bindings.hpp"
+#include "static_surface_usages.hpp"
 #include "surface_atmosphere.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/render_context.hpp"
@@ -535,26 +536,14 @@ FragmentOutput termin_standard_pbr_forward(centroid FragmentInput input
                 return true;
             }
 
-            if (auto* surfaces = dynamic_cast<StaticSurfaceUsageProvider*>(CxxComponent::from_tc(tc))) {
-                surfaces->collect_static_surfaces([&](tc_material_handle handle, bool lightmapped) {
-                    const auto material = TcMaterialRead::read(handle);
-                    const auto* phase = material ? material.find_phase(data->phase_mark) : nullptr;
-                    if (!phase || (lightmapped && !data->lightmapped))
-                        return;
-                    const TcShader source(phase->shader);
-                    if (!source.has_surface_producer() ||
-                        !material_pipeline_pass_accepts_shader(data->variants.contract(), source))
-                        return;
-                    auto& batch = lightmapped ? *data->lightmapped : data->variants;
-                    const auto shader = batch.resolve(source, VertexTransformKind::StaticMesh, "ColorPass/ShaderUsage");
-                    if (shader.is_valid()) {
-                        (*data->emit)(shader);
-                        if (data->selection)
-                            data->surfaces.push_back({tc->owner, shader, ColorState(phase->state, data->wireframe),
-                                                      lightmapped});
-                    }
+            detail::collect_static_surface_variants(
+                tc, data->phase_mark, data->variants, data->lightmapped, "ColorPass/ShaderUsage",
+                [&](const TcShader& shader, const tc_material_phase& phase, bool lightmapped) {
+                    (*data->emit)(shader);
+                    if (data->selection)
+                        data->surfaces.push_back({tc->owner, shader, ColorState(phase.state, data->wireframe),
+                                                  lightmapped});
                 });
-            }
             if (!tc_phase_mask_contains(tc_component_phase_mask(tc), data->phase)) {
                 return true;
             }

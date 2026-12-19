@@ -9,6 +9,16 @@
 
 namespace termin {
 
+    void OffMeshLinkComponent::prepare_render(const RenderPrepareContext& context) {
+        // Picking needs only line geometry. Refresh it once allocated, but
+        // publish a material dependency only for the enabled NavMesh overlay.
+        const bool overlay = enabled && navmesh_debug_geometry_enabled(context.scene());
+        if (!overlay && !_debug_mesh.is_valid())
+            return;
+        if (ensure_debug_mesh() && overlay)
+            ensure_debug_material();
+    }
+
     OffMeshLinkComponent::CollectionMode
     OffMeshLinkComponent::collection_mode(const tc_render_item_collect_context& context) const {
         const bool snapshot = context.phase == TC_PHASE_NONE;

@@ -106,17 +106,16 @@ namespace termin {
             return TC_PHASE_EDITOR_DEBUG_TRANSPARENT | TC_PHASE_ID;
         }
 
-        // Geometry is refreshed once before dependency planning, never by enumeration.
-        void prepare_render(const RenderPrepareContext&) override {
-            ensure_debug_resources();
-        }
+        void prepare_render(const RenderPrepareContext& context) override;
 
         bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink) override {
             if (!sink.emit) {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] cannot emit materials: sink callback is null");
                 return false;
             }
-            return visit_material_phases(collection_mode(context), [&](const tc_mesh&, const tc_material_phase*) {
+            if (collection_mode(context) != CollectionMode::Debug)
+                return true;
+            return visit_material_phases(CollectionMode::Debug, [&](const tc_mesh&, const tc_material_phase*) {
                 return sink.emit(_debug_material.handle, sink.user_data);
             });
         }
@@ -127,7 +126,7 @@ namespace termin {
                 return false;
             }
             const CollectionMode mode = collection_mode(context);
-            if (mode == CollectionMode::None || !ensure_debug_resources()) {
+            if (mode == CollectionMode::None || (mode == CollectionMode::Picking && !ensure_debug_mesh())) {
                 return true;
             }
             return visit_material_phases(mode, [&](const tc_mesh& mesh, const tc_material_phase* phase) {
@@ -136,7 +135,7 @@ namespace termin {
                 item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
                 item.geometry_id = 0;
                 item.material_phase = phase;
-                item.material = _debug_material.handle;
+                item.material = phase ? _debug_material.handle : tc_material_handle_invalid();
                 item.material_phase_index = SIZE_MAX;
                 if (phase) {
                     item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
@@ -154,17 +153,16 @@ namespace termin {
     private:
         template <typename Visit>
         bool visit_material_phases(CollectionMode mode, Visit&& visit) {
-            if (mode == CollectionMode::None) {
-                return true;
-            }
             const auto mesh = _debug_mesh.read();
-            const auto material = _debug_material.read_loaded();
-            if (!mesh || mesh->index_count == 0 || !material) {
+            if (!mesh || mesh->index_count == 0) {
                 return true;
             }
             if (mode == CollectionMode::Picking) {
                 return visit(*mesh, nullptr);
             }
+            const auto material = _debug_material.read_loaded();
+            if (!material)
+                return true;
             const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
             const size_t count = tc_material_get_phases_for_phase(
                 material.get(), TC_PHASE_EDITOR_DEBUG_TRANSPARENT, phases, TC_MATERIAL_MAX_PHASES);
@@ -183,10 +181,6 @@ namespace termin {
                 return Vec3{value.x, value.y, value.z};
             }
             return ent.transform().transform_point(Vec3{value.x, value.y, value.z});
-        }
-
-        bool ensure_debug_resources() const {
-            return ensure_debug_mesh() && ensure_debug_material();
         }
 
         bool ensure_debug_mesh() const {
