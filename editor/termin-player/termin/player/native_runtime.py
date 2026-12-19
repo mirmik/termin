@@ -9,6 +9,7 @@ from typing import Any
 
 from termin.display import Display
 from termin.engine import _borrow_engine_core
+from termin_assets import get_resource_manager
 
 from . import runtime as player_runtime
 from .mcp_server import PlayerAutomation
@@ -38,9 +39,9 @@ class NativePlayerRuntime(player_runtime.PlayerView):
         self._bridge = bridge
         self._engine = _borrow_engine_core(bridge.engine_capsule())
         self.rendering_manager = self._engine.rendering_manager
-        from termin.default_assets.resource_manager import DefaultResourceManager
-
-        self.resource_manager = DefaultResourceManager.instance()
+        self.resource_manager = get_resource_manager()
+        if self.resource_manager is None:
+            raise RuntimeError("Native player has no active resource catalog")
 
         display_index, display_generation = bridge.display_handle()
         self.display = Display.from_handle(display_index, display_generation)

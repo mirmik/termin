@@ -329,6 +329,27 @@ namespace {
         return probe.success;
     }
 
+    void test_dedicated_loader_replacement() {
+        tc_navmesh_init();
+        NavMeshLoadProbe probe;
+        probe.replace = true;
+        probe.success = true;
+        probe.original = tc_navmesh_declare_with_loader(
+            "navmesh-loader-identity", "deferred", replace_navmesh_during_load, &probe);
+        require(!tc_navmesh_ensure_loaded(probe.original), "replacement cannot satisfy the original load");
+        require(tc_navmesh_is_valid(probe.replacement), "dedicated loader must create a replacement");
+        require(!tc_navmesh_is_loaded(probe.replacement), "new generation must remain unloaded");
+        bool source_called = false;
+        tc_resource_set_loader([](const char*, void* user) {
+            *static_cast<bool*>(user) = true;
+            return true;
+        }, &source_called);
+        require(tc_navmesh_ensure_loaded(probe.replacement), "cannot load replacement");
+        tc_resource_clear_loader();
+        require(source_called, "recycled navmesh slot retained its old callback");
+        tc_navmesh_shutdown();
+    }
+
     void test_lazy_load_identity() {
         for (const bool replace : {false, true}) {
             for (const bool success : {false, true}) {
@@ -358,5 +379,6 @@ int main() {
     test_resource_metadata();
     test_resource_reload();
     test_lazy_load_identity();
+    test_dedicated_loader_replacement();
     return 0;
 }

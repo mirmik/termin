@@ -87,8 +87,6 @@ def _bridge() -> SimpleNamespace:
 def test_native_player_session_exposes_live_host_context_and_closes(
     monkeypatch, cli_options, expected_options,
 ) -> None:
-    import termin.default_assets.resource_manager as resource_manager_module
-
     bridge = _bridge()
     engine = SimpleNamespace(rendering_manager="rendering-manager")
     resource_manager = object()
@@ -97,11 +95,7 @@ def test_native_player_session_exposes_live_host_context_and_closes(
     start_calls = []
 
     monkeypatch.setattr(native_runtime, "_borrow_engine_core", lambda capsule: engine)
-    monkeypatch.setattr(
-        resource_manager_module,
-        "DefaultResourceManager",
-        SimpleNamespace(instance=lambda: resource_manager),
-    )
+    monkeypatch.setattr(native_runtime, "get_resource_manager", lambda: resource_manager)
     monkeypatch.setattr(
         termin.scene,
         "TcScene",
@@ -164,6 +158,14 @@ def test_native_player_session_exposes_live_host_context_and_closes(
     assert server.stopped
     assert player_runtime.active_runtime() is None
     assert session.process_pending() == 0
+
+
+def test_native_player_does_not_create_a_source_catalog(monkeypatch) -> None:
+    engine = SimpleNamespace(rendering_manager="rendering-manager")
+    monkeypatch.setattr(native_runtime, "_borrow_engine_core", lambda capsule: engine)
+    monkeypatch.setattr(native_runtime, "get_resource_manager", lambda: None)
+    with pytest.raises(RuntimeError, match="no active resource catalog"):
+        native_runtime.NativePlayerRuntime(_bridge())
 
 
 def test_native_player_session_rejects_non_object_manifest_options() -> None:

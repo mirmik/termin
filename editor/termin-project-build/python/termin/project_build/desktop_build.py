@@ -245,6 +245,7 @@ def _package_desktop_target(
                 },
                 "native_library_dirs": _runtime_native_library_dirs(context.dist_dir, runtime_result),
                 "window": project_settings.player_window.to_dict(),
+                "background_scene_loading": project_settings.background_scene_loading,
                 "render_phase_names": list(project_settings.render_phase_names),
                 "world_controller": (
                     context.world_controller.to_dict()

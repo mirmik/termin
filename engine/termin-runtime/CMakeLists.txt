@@ -97,6 +97,12 @@ include(TerminRpath)
 set(TERMIN_RUNTIME_SOURCES
     src/runtime_package.cpp
     src/runtime_package_resources.cpp
+    src/runtime_package_geometry.cpp
+    src/runtime_package_2d.cpp
+    src/runtime_package_ui.cpp
+    src/runtime_package_providers.cpp
+    src/runtime_package_pipeline_plan.cpp
+    src/runtime_package_scene_assets.cpp
     src/runtime_package_reader.cpp
     src/runtime_shader_inference.cpp
 )

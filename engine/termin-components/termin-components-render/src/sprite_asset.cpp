@@ -1,8 +1,7 @@
 #include <termin/render/sprite_asset.hpp>
+#include "asset_2d_registry.hpp"
 
 #include <cmath>
-#include <mutex>
-#include <unordered_map>
 #include <utility>
 
 #include <tcbase/tc_log.h>
@@ -10,15 +9,7 @@
 namespace termin {
     namespace {
 
-        std::mutex& sprite_registry_mutex() {
-            static std::mutex mutex;
-            return mutex;
-        }
-
-        std::unordered_map<std::string, std::shared_ptr<SpriteAsset>>& sprite_registry() {
-            static std::unordered_map<std::string, std::shared_ptr<SpriteAsset>> registry;
-            return registry;
-        }
+        detail::Asset2dRegistry<SpriteAsset, TcSpriteAsset> sprites;
 
         bool valid_region(const SpriteRegion& region) {
             return region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0;
@@ -87,8 +78,8 @@ namespace termin {
                          ptr->uuid.c_str());
             return false;
         }
-        if (source_width <= 0 || source_height <= 0 || region.x + region.width > source_width ||
-            region.y + region.height > source_height) {
+        if (source_width <= 0 || source_height <= 0 || region.x > source_width - region.width ||
+            region.y > source_height - region.height) {
             tc_log_error("[SpriteAsset] region exceeds source size %dx%d for sprite '%s'",
                          source_width,
                          source_height,
@@ -120,44 +111,20 @@ namespace termin {
 
     TcSpriteAsset
     TcSpriteAsset::declare(const std::string& uuid, const std::string& name, const std::string& source_path) {
-        if (uuid.empty()) {
-            tc_log_error("[SpriteAsset] cannot declare asset with empty UUID");
-            return {};
-        }
-
-        std::lock_guard<std::mutex> lock(sprite_registry_mutex());
-        auto& registry = sprite_registry();
-        auto it = registry.find(uuid);
-        if (it != registry.end()) {
-            if (!name.empty()) {
-                it->second->name = name;
-            }
-            if (!source_path.empty()) {
-                it->second->source_path = source_path;
-            }
-            return TcSpriteAsset(it->second);
-        }
-
-        auto asset = std::make_shared<SpriteAsset>();
-        asset->uuid = uuid;
-        asset->name = name.empty() ? uuid : name;
-        asset->source_path = source_path;
-        registry.emplace(uuid, asset);
-        return TcSpriteAsset(std::move(asset));
+        return TcSpriteAsset(sprites.declare(uuid, name, source_path));
     }
 
     TcSpriteAsset TcSpriteAsset::from_uuid(const std::string& uuid) {
-        if (uuid.empty()) {
-            return {};
-        }
-        std::lock_guard<std::mutex> lock(sprite_registry_mutex());
-        auto it = sprite_registry().find(uuid);
-        return it == sprite_registry().end() ? TcSpriteAsset{} : TcSpriteAsset{it->second};
+        return sprites.find(uuid);
+    }
+
+    std::shared_ptr<Asset2dSource<TcSpriteAsset>> TcSpriteAsset::provide(
+        const std::string& uuid, const std::string& name, std::function<void(TcSpriteAsset&)> initialize) {
+        return sprites.provide(uuid, name, std::move(initialize));
     }
 
     void TcSpriteAsset::clear_registry_for_tests() {
-        std::lock_guard<std::mutex> lock(sprite_registry_mutex());
-        sprite_registry().clear();
+        sprites.clear_declared();
     }
 
 } // namespace termin

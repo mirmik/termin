@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -71,12 +72,21 @@ namespace termin::runtime::detail {
             }
         };
 
-        animation::TcAnimationClip load_clip(RigReader& reader, const std::string& uuid, const std::string& name) {
+        struct ClipDraft {
+            std::vector<tc_animation_track_desc> tracks;
+            std::vector<std::vector<double>> times, values;
+
+            explicit ClipDraft(size_t count) : tracks(count), times(count), values(count) {}
+        };
+
+        PackageRigPublication prepare_clip(RigReader& reader, const std::string& uuid, const std::string& name,
+                                           std::stop_token stop) {
             const size_t count = reader.header("TRA1", 18);
-            std::vector<tc_animation_track_desc> tracks(count);
-            std::vector<std::vector<double>> times(count), values(count);
+            auto draft = std::make_shared<ClipDraft>(count);
             for (size_t i = 0; i < count; ++i) {
-                auto& track = tracks[i];
+                if (stop.stop_requested())
+                    return {};
+                auto& track = draft->tracks[i];
                 track.target_node_index = reader.read<int32_t>();
                 const auto path = reader.read<uint8_t>();
                 const auto interpolation = reader.read<uint8_t>();
@@ -87,29 +97,40 @@ namespace termin::runtime::detail {
                 track.components = reader.read<uint32_t>();
                 track.key_count = reader.read<uint32_t>();
                 track.value_count = reader.read<uint32_t>();
-                times[i] = reader.numbers(track.key_count);
-                values[i] = reader.numbers(track.value_count);
-                track.times = times[i].data();
-                track.values = values[i].data();
+                draft->times[i] = reader.numbers(track.key_count);
+                draft->values[i] = reader.numbers(track.value_count);
+                track.times = draft->times[i].data();
+                track.values = draft->values[i].data();
             }
             reader.finish();
             // The GLB importer uses seconds and enables looping for every clip.
-            animation::TcAnimationClip clip(
-                tc_animation_publish_tracks(uuid.c_str(), name.c_str(), 1.0, true, tracks.data(), count));
-            if (!clip.is_valid())
-                throw std::runtime_error("failed to publish animation tracks");
-            return clip;
+            return [draft, uuid, name]() -> PackageRig {
+                animation::TcAnimationClip clip(tc_animation_publish_tracks(
+                    uuid.c_str(), name.c_str(), 1.0, true, draft->tracks.data(), draft->tracks.size()));
+                if (!clip.is_valid())
+                    throw std::runtime_error("failed to publish animation tracks for " + uuid);
+                return clip;
+            };
         }
 
-        TcSkeleton load_skeleton(RigReader& reader, const std::string& uuid, const std::string& name) {
+        struct SkeletonDraft {
+            std::vector<tc_skeleton_bone_desc> bones;
+            std::vector<std::string> names;
+
+            explicit SkeletonDraft(size_t count) : bones(count), names(count) {}
+        };
+
+        PackageRigPublication prepare_skeleton(RigReader& reader, const std::string& uuid, const std::string& name,
+                                               std::stop_token stop) {
             const size_t count = reader.header("TRS1", 8 + 26 * sizeof(double));
-            std::vector<tc_skeleton_bone_desc> bones(count);
-            std::vector<std::string> names(count);
+            auto draft = std::make_shared<SkeletonDraft>(count);
             for (size_t i = 0; i < count; ++i) {
-                auto& bone = bones[i];
+                if (stop.stop_requested())
+                    return {};
+                auto& bone = draft->bones[i];
                 bone.parent_index = reader.read<int32_t>();
-                names[i] = reader.name();
-                bone.name = names[i].c_str();
+                draft->names[i] = reader.name();
+                bone.name = draft->names[i].c_str();
                 for (auto& value : bone.inverse_bind_matrix.m)
                     value = reader.read<double>();
                 bone.bind_translation = {reader.read<double>(), reader.read<double>(), reader.read<double>()};
@@ -118,24 +139,32 @@ namespace termin::runtime::detail {
                 bone.bind_scale = {reader.read<double>(), reader.read<double>(), reader.read<double>()};
             }
             reader.finish();
-            auto skeleton = TcSkeleton::from_reference(uuid.c_str(), name.c_str());
-            if (!skeleton.replace_bones(bones.data(), count))
-                throw std::runtime_error("failed to publish skeleton bones");
-            return skeleton;
+            return [draft, uuid, name]() -> PackageRig {
+                auto skeleton = TcSkeleton::from_reference(uuid.c_str(), name.c_str());
+                if (!skeleton.replace_bones(draft->bones.data(), draft->bones.size()))
+                    throw std::runtime_error("failed to publish skeleton bones for " + uuid);
+                return skeleton;
+            };
         }
 
     } // namespace
 
-    void RigResources::load(const std::string& type, const std::string& uuid, const std::string& name,
-                            std::span<const uint8_t> bytes) {
+    PackageRigPublication prepare_package_rig(const std::string& type, const std::string& uuid, const std::string& name,
+                                              std::span<const uint8_t> bytes, std::stop_token stop) {
         if (uuid.empty() || uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos ||
             name.empty() || name.find('\0') != std::string::npos)
             throw std::runtime_error("invalid rig resource UUID or name");
         RigReader reader(bytes);
         if (type == "animation_clip")
-            clips.push_back(load_clip(reader, uuid, name));
-        else
-            skeletons.push_back(load_skeleton(reader, uuid, name));
+            return prepare_clip(reader, uuid, name, stop);
+        if (type == "skeleton")
+            return prepare_skeleton(reader, uuid, name, stop);
+        throw std::runtime_error("unknown rig resource type: " + type);
+    }
+
+    void RigResources::load(const std::string& type, const std::string& uuid, const std::string& name,
+                            std::span<const uint8_t> bytes) {
+        handles.push_back(prepare_package_rig(type, uuid, name, bytes)());
     }
 
 } // namespace termin::runtime::detail

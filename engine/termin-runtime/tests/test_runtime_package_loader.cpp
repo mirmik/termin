@@ -33,9 +33,11 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -55,6 +57,7 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 #endif
 #include <termin/camera/orbit_camera_controller.hpp>
 #include <termin/collision/collision_world.hpp>
+#include <termin/engine/scene_resources.hpp>
 #include <termin/entity/entity.hpp>
 #include <termin/gui_native/ui_document_asset.hpp>
 #include <termin/image/image_decode.hpp>
@@ -346,9 +349,9 @@ void main() {
   ],
   "resources": [
     {"type": "material", "uuid": "runtime-loader-test-material", "path": "materials/test.tmat.json"},
-    {"type": "texture", "uuid": "runtime-loader-test-texture", "path": "textures/test.texture.json"},
-    {"type": "mesh", "uuid": "runtime-loader-test-mesh", "path": "meshes/test.tmesh.json"},
-    {"type": "shader", "uuid": "shader-phase-12beb2a809af29f7", "path": "shaders/test.shader.json"},
+    {"type": "texture", "uuid": "runtime-loader-test-texture", "name": "RuntimeLoaderTestTexture", "path": "textures/test.texture.json"},
+    {"type": "mesh", "uuid": "runtime-loader-test-mesh", "name": "RuntimeLoaderTestMesh", "path": "meshes/test.tmesh.json"},
+    {"type": "shader", "uuid": "shader-phase-12beb2a809af29f7", "program_uuid": "runtime-loader-test-program", "path": "shaders/test.shader.json"},
     {"type": "shader_program", "uuid": "runtime-loader-test-program", "path": "shaders/test.shader-program.json"}
   ]
 }
@@ -510,6 +513,55 @@ void main() {
             0x80,
         };
         write_binary(root / "textures" / "albedo.png", termin::image::encode_png_rgba8(rgba, 2, 1));
+    }
+
+    class CountingReader final : public termin::runtime::RuntimePackageReader {
+        std::shared_ptr<RuntimePackageReader> directory_;
+        mutable std::mutex mutex_;
+        mutable std::vector<std::string> reads_;
+
+    public:
+        explicit CountingReader(const std::filesystem::path& root)
+            : directory_(termin::runtime::open_runtime_package_directory(root.string())) {}
+
+        termin::runtime::RuntimePackageBytes read(std::string_view path) const override {
+            {
+                std::lock_guard lock(mutex_);
+                reads_.emplace_back(path);
+            }
+            return directory_->read(path);
+        }
+        bool contains(std::string_view path) const override {
+            return directory_->contains(path);
+        }
+        std::string describe(std::string_view path) const override {
+            return directory_->describe(path);
+        }
+        std::string materialized_path(std::string_view path) const override {
+            return directory_->materialized_path(path);
+        }
+        size_t count(std::string_view path) const {
+            std::lock_guard lock(mutex_);
+            return std::count(reads_.begin(), reads_.end(), path);
+        }
+    };
+
+    termin::runtime::RuntimePackageLoadResult open_on_demand(const std::shared_ptr<CountingReader>& reader) {
+        termin::runtime::RuntimePackageLoadOptions options;
+        options.on_demand = true;
+        return termin::runtime::RuntimePackageLoader{}.load(reader, options);
+    }
+
+    tc_resource_load_result preload_scene(const termin::runtime::RuntimePackageLoadResult& package,
+                                          tc_scene_handle scene) {
+        auto resources = termin::collect_scene_resources(scene);
+        auto work = package.plan_scene_resources(scene, resources);
+        auto preload = termin::preload_resources(resources);
+        if (work) {
+            if (auto publish = work({}))
+                publish();
+        }
+        return preload.wait();
     }
 
     const tc_uniform_value* require_uniform(const tc_material_phase* phase, const char* name, tc_uniform_type type) {
@@ -675,6 +727,35 @@ TEST_CASE("RuntimePackageLoader owns baked navigation across scene queries and f
     CHECK_FALSE(route.partial);
     CHECK(route.points.size() >= 2);
     result.destroy();
+    CHECK_FALSE(tc_navmesh_contains("floor-id"));
+
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    CHECK_EQ(reader->count("floor.navmesh"), 0u);
+    CHECK_FALSE(tc_navmesh_is_loaded(tc_navmesh_find("floor-id")));
+    auto floor = termin::TcSceneRef::create("floor");
+    package.populate_scene(package.entry_scene_identity, floor.handle(), {});
+    termin::ResourceSet additions;
+    auto work = package.plan_scene_resources(floor.handle(), additions);
+    REQUIRE(static_cast<bool>(work));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    CHECK_FALSE(work(cancelled.get_token()));
+    CHECK_EQ(reader->count("floor.navmesh"), 0u);
+    auto publish = std::async(std::launch::async, work, std::stop_token{}).get();
+    REQUIRE(static_cast<bool>(publish));
+    CHECK_FALSE(tc_navmesh_is_loaded(tc_navmesh_find("floor-id")));
+    publish();
+    CHECK_EQ(reader->count("floor.navmesh"), 1u);
+    REQUIRE(tc_navmesh_is_loaded(tc_navmesh_find("floor-id")));
+    auto ground = floor.find_entity_by_name("Ground");
+    REQUIRE(ground.valid());
+    auto* loaded_world = ground.get_component<termin::DetourPathfindingWorldComponent>();
+    REQUIRE(loaded_world != nullptr);
+    CHECK(loaded_world->find_detailed_path({-1, -1, 0.2f}, {1, 1, 0.2f}).success);
+    floor.destroy();
+    package.destroy();
     CHECK_FALSE(tc_navmesh_contains("floor-id"));
     termin::bootstrap::shutdown_runtime();
 }
@@ -918,16 +999,14 @@ TEST_CASE("RuntimePackageLoader exposes packaged builtin shader root") {
     CHECK(result.shader_runtime.builtin_shader_root == (root / "builtin_shaders").string());
 }
 
-TEST_CASE("RuntimePackageLoader releases compiled pipelines for a repeated runtime session") {
-    const std::filesystem::path root = make_package_root();
-    constexpr const char* pipeline_uuid = "runtime-loader-compiled-pipeline";
-
+static void write_compiled_pipeline(const std::filesystem::path& root,
+                                    const tc_pipeline_template_pass_desc* pass = nullptr) {
     const tc_pipeline_template_payload_desc descriptor = {
         TC_PIPELINE_TEMPLATE_DESCRIPTOR_VERSION,
         TC_PIPELINE_EXECUTION_SINGLE_VIEW,
         "Runtime Compiled Pipeline",
-        nullptr,
-        0,
+        pass,
+        pass ? 1u : 0u,
         nullptr,
         0,
         nullptr,
@@ -947,6 +1026,12 @@ TEST_CASE("RuntimePackageLoader releases compiled pipelines for a repeated runti
     REQUIRE(tc_pipeline_template_remove(source_handle));
 
     write_binary(root / "pipelines" / "compiled.pipeline-template", payload);
+}
+
+TEST_CASE("RuntimePackageLoader releases compiled pipelines for a repeated runtime session") {
+    const std::filesystem::path root = make_package_root();
+    constexpr const char* pipeline_uuid = "runtime-loader-compiled-pipeline";
+    write_compiled_pipeline(root);
     write_text(root / "manifest.json", with_entity_classification(R"({
   "version": 4,
   "world_controller": null,
@@ -1000,6 +1085,48 @@ TEST_CASE("RuntimePackageLoader releases compiled pipelines for a repeated runti
     REQUIRE(resumed.ok);
     CHECK(tc_pipeline_template_is_valid(tc_pipeline_template_find(pipeline_uuid)));
     resumed.destroy();
+}
+
+TEST_CASE("On-demand scene planning adds a material referenced only by a render target pass") {
+    termin::bootstrap::shutdown_runtime();
+    termin::bootstrap::bootstrap_runtime();
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    const tc_pipeline_template_pass_desc pass = {
+        "MaterialPass", "overlay", R"({"material":{"uuid":"runtime-loader-test-material"}})", "main"};
+    write_compiled_pipeline(root, &pass);
+    write_text(root / "manifest.json", replace_once(manifest_with_packaged_texture(),
+        R"("resources": [)",
+        R"("resources": [
+    {"type":"pipeline","uuid":"overlay-pipeline","path":"pipelines/compiled.pipeline-template"},)"));
+    write_text(root / "scene.json", R"({
+        "uuid":"target-only","entities":[],
+        "extensions":{"render_mount":{"render_target_configs":[
+            {"name":"Window","pipeline_uuid":"overlay-pipeline"}
+        ]}}
+    })");
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    auto scene = termin::TcSceneRef::create("target");
+    package.populate_scene(package.entry_scene_identity, scene.handle(), {});
+    REQUIRE_EQ(tc_scene_render_target_config_count(scene.handle()), 1u);
+    {
+        auto resources = termin::collect_scene_resources(scene.handle());
+        auto material = termin::TcMaterial::from_uuid(kMaterialUuid);
+        REQUIRE(material.is_valid());
+        CHECK_FALSE(resources.contains(material));
+        CHECK_FALSE(package.plan_scene_resources(scene.handle(), resources));
+        CHECK(resources.contains(material));
+        CHECK_EQ(reader->count("materials/test.tmat.json"), 0u);
+        REQUIRE(termin::preload_resources(resources).wait() == TC_LOAD_LOADED);
+        CHECK(material.is_loaded());
+        CHECK_EQ(reader->count("textures/albedo.png"), 1u);
+        CHECK_EQ(reader->count("meshes/test.tmesh.json"), 0u);
+    }
+    scene.destroy();
+    package.destroy();
+    termin::bootstrap::shutdown_runtime();
 }
 
 TEST_CASE("RuntimePackageLoader owns native UI document registrations until the last package is destroyed") {
@@ -1056,6 +1183,24 @@ root:
     overlapping.destroy();
     CHECK_FALSE(asset.valid());
     CHECK_FALSE(termin::gui_native::TcUiDocumentAsset::from_uuid(ui_uuid).valid());
+
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    auto deferred = termin::gui_native::TcUiDocumentAsset::from_uuid(ui_uuid);
+    REQUIRE(deferred.valid());
+    CHECK_FALSE(deferred.is_loaded());
+    CHECK_EQ(deferred.name(), "Runtime UI");
+    CHECK_EQ(reader->count("ui/runtime.ui-document.json"), 0u);
+    auto instance = deferred.instantiate();
+    CHECK_EQ(instance.root().type_name, "termin.gui.Panel");
+    REQUIRE(deferred.is_loaded());
+    const auto resolved = deferred.resolve();
+    REQUIRE(resolved != nullptr);
+    CHECK_EQ(resolved->source_identity(), "UI/runtime.uiscript");
+    CHECK_EQ(reader->count("ui/runtime.ui-document.json"), 1u);
+    package.destroy();
+    CHECK_FALSE(deferred.valid());
 
     const std::string changed = termin::gui_native::TcUiDocumentAsset::compile_source_json(
         ui_uuid, "Updated Runtime UI", "UI/runtime.uiscript", source);
@@ -1262,6 +1407,93 @@ TEST_CASE("RuntimePackageLoader preserves strict optional WorldController select
     CHECK(malformed.message.find("non-empty trimmed strings") != std::string::npos);
 }
 
+TEST_CASE("On-demand package preloads only the active scene and its transitive resources") {
+    termin::bootstrap::shutdown_runtime();
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    write_text(root / "menu.json", R"({"uuid":"menu-scene","entities":[]})");
+    write_text(root / "manifest.json", replace_once(manifest_with_packaged_texture(),
+        R"("entry_scene": "Scenes/Main.scene",
+  "scenes": [)",
+        R"("entry_scene": "Scenes/Menu.scene",
+  "scenes": [
+    {"identity": "Scenes/Menu.scene", "path": "menu.json"},)"));
+
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    CHECK_EQ(reader->count("manifest.json"), 1u);
+    CHECK_EQ(reader->count("menu.json"), 0u);
+    auto mesh = tc_mesh_find_by_name(kMeshName);
+    auto texture = tc_texture_find_by_name(kTextureName);
+    REQUIRE(tc_mesh_is_valid(mesh));
+    REQUIRE(tc_texture_is_valid(texture));
+    CHECK(tc_handle_eq(mesh, tc_mesh_find(kMeshUuid)));
+    CHECK(tc_handle_eq(texture, tc_texture_find(kTextureUuid)));
+    CHECK_FALSE(tc_mesh_is_loaded(mesh));
+    CHECK_FALSE(tc_texture_is_loaded(texture));
+    // Older v4 catalogs omit the name. UUID references must still resolve.
+    REQUIRE(tc_material_is_valid(tc_material_find(kMaterialUuid)));
+    CHECK_FALSE(tc_material_is_loaded(tc_material_find(kMaterialUuid)));
+    auto menu = termin::TcSceneRef::create("menu");
+    package.populate_scene(package.entry_scene_identity, menu.handle(), {});
+    REQUIRE(preload_scene(package, menu.handle()) == TC_LOAD_LOADED);
+    CHECK_EQ(reader->count("menu.json"), 1u);
+    CHECK_EQ(reader->count("scene.json"), 0u);
+    const char* payloads[] = {
+        "meshes/test.tmesh.json", "materials/test.tmat.json", "textures/test.texture.json", "textures/albedo.png",
+        "shaders/test.frag", "shaders/test.shader.json", "shaders/test.shader-program.json"};
+    for (const char* path : payloads)
+        CHECK_EQ(reader->count(path), 0u);
+    menu.destroy();
+
+    for (int visit = 1; visit <= 2; ++visit) {
+        auto scene = termin::TcSceneRef::create("main");
+        package.populate_scene("Scenes/Main.scene", scene.handle(), {});
+        REQUIRE(preload_scene(package, scene.handle()) == TC_LOAD_LOADED);
+        CHECK_EQ(reader->count("scene.json"), static_cast<size_t>(visit));
+        for (const char* path : payloads)
+            CHECK_EQ(reader->count(path), 1u);
+        CHECK(tc_mesh_is_loaded(tc_mesh_find(kMeshUuid)));
+        CHECK(tc_material_is_loaded(tc_material_find(kMaterialUuid)));
+        CHECK(tc_texture_is_loaded(tc_texture_find(kTextureUuid)));
+        auto material = termin::TcMaterial::from_uuid(kMaterialUuid).read_loaded();
+        REQUIRE(material);
+        const auto* binding = require_texture(material.default_phase(), "u_albedo_texture");
+        auto pixels = termin::TcTextureRead::read(binding->texture);
+        REQUIRE(pixels);
+        CHECK_EQ(std::string(pixels->uuid), std::string(kTextureUuid));
+        REQUIRE(pixels->data != nullptr);
+        REQUIRE(pixels->width == 2 && pixels->height == 1 && pixels->channels == 4);
+        CHECK_EQ(static_cast<const uint8_t*>(pixels->data)[7], 0x80);
+        scene.destroy();
+    }
+    package.destroy();
+    CHECK_FALSE(tc_mesh_contains(kMeshUuid));
+    CHECK_FALSE(tc_material_contains(kMaterialUuid));
+    CHECK_FALSE(tc_texture_contains(kTextureUuid));
+    termin::bootstrap::shutdown_runtime();
+}
+
+TEST_CASE("On-demand package reports a missing material texture when its scene is prepared") {
+    termin::bootstrap::shutdown_runtime();
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    REQUIRE(std::filesystem::remove(root / "textures" / "albedo.png"));
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    CHECK_EQ(reader->count("textures/albedo.png"), 0u);
+    auto scene = termin::TcSceneRef::create("main");
+    package.populate_scene(package.entry_scene_identity, scene.handle(), {});
+    CHECK(preload_scene(package, scene.handle()) == TC_LOAD_FAILED);
+    CHECK_EQ(reader->count("textures/test.texture.json"), 1u);
+    CHECK_FALSE(tc_texture_is_loaded(tc_texture_find(kTextureUuid)));
+    scene.destroy();
+    package.destroy();
+    termin::bootstrap::shutdown_runtime();
+}
+
 TEST_CASE("RuntimePackageLoader resolves and transitions between packaged scene identities") {
     const std::filesystem::path root = make_package_root();
     write_test_package(root);
@@ -1455,28 +1687,71 @@ TEST_CASE("RuntimePackageLoader restores a GLB track and applies it to a package
     for (double value : {0., 1., 0., 0., 2., 4., 0., 2.})
         append(clip, value);
     write_binary(root / "walk.bin", clip);
+    auto check_walk = [](const termin::TcSceneRef& scene) {
+        auto actor = scene.find_entity_by_name("Actor");
+        auto joint = scene.find_entity_by_name("Joint");
+        REQUIRE(actor.valid());
+        REQUIRE(joint.valid());
+        auto* controller = actor.get_component<termin::SkeletonController>();
+        auto* player = actor.get_component<termin::AnimationPlayer>();
+        REQUIRE(controller != nullptr);
+        REQUIRE(player != nullptr);
+        REQUIRE(controller->skeleton.is_loaded());
+        REQUIRE(controller->skeleton.bone_count() == 1);
+        CHECK_EQ(controller->get_skeleton()->bones[0].bind_translation.z, 2.0);
+        player->set_current("Walk");
+        REQUIRE(player->current() != nullptr);
+        REQUIRE(tc_animation_is_loaded(player->current()->handle));
+        player->update_bones_at_time(0.5);
+        REQUIRE(player->target_skeleton() != nullptr);
+        CHECK_EQ(joint.transform().local_position().x, 2.0);
+        CHECK_EQ(joint.transform().local_position().z, 2.0);
+    };
     auto result = termin::runtime::load_runtime_package(root.string());
     REQUIRE(result.ok);
-    auto actor = result.scene.find_entity_by_name("Actor");
-    auto joint = result.scene.find_entity_by_name("Joint");
-    REQUIRE(actor.valid());
-    REQUIRE(joint.valid());
-    auto* controller = actor.get_component<termin::SkeletonController>();
-    auto* player = actor.get_component<termin::AnimationPlayer>();
-    REQUIRE(controller != nullptr);
-    REQUIRE(player != nullptr);
-    REQUIRE(controller->skeleton.is_loaded());
-    REQUIRE(controller->skeleton.bone_count() == 1);
-    CHECK_EQ(controller->get_skeleton()->bones[0].bind_translation.z, 2.0);
-    player->set_current("Walk");
-    REQUIRE(player->current() != nullptr);
-    REQUIRE(tc_animation_is_loaded(player->current()->handle));
-    player->update_bones_at_time(0.5);
-    REQUIRE(player->target_skeleton() != nullptr);
-    CHECK_EQ(joint.transform().local_position().x, 2.0);
-    CHECK_EQ(joint.transform().local_position().z, 2.0);
+    check_walk(result.scene);
     result.destroy();
     CHECK_FALSE(tc_animation_contains("walk"));
+    CHECK_FALSE(tc_skeleton_contains("rig"));
+
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    CHECK_EQ(reader->count("rig.bin"), 0u);
+    CHECK_EQ(reader->count("walk.bin"), 0u);
+    CHECK_FALSE(tc_skeleton_is_loaded(tc_skeleton_find("rig")));
+    CHECK_FALSE(tc_animation_is_loaded(tc_animation_find("walk")));
+    auto scene = termin::TcSceneRef::create("actor");
+    package.populate_scene(package.entry_scene_identity, scene.handle(), {});
+    termin::ResourceSet additions;
+    auto work = package.plan_scene_resources(scene.handle(), additions);
+    REQUIRE(static_cast<bool>(work));
+    auto publish = std::async(std::launch::async, work, std::stop_token{}).get();
+    REQUIRE(static_cast<bool>(publish));
+    CHECK_FALSE(tc_animation_is_loaded(tc_animation_find("walk")));
+    publish();
+    CHECK_FALSE(package.plan_scene_resources(scene.handle(), additions));
+    CHECK_EQ(reader->count("rig.bin"), 1u);
+    CHECK_EQ(reader->count("walk.bin"), 1u);
+    check_walk(scene);
+    termin::TcSkeleton held(tc_skeleton_find("rig"));
+    scene.destroy();
+    package.destroy();
+    CHECK_FALSE(tc_animation_contains("walk"));
+    CHECK_FALSE(tc_skeleton_contains("rig"));
+    REQUIRE(held.is_loaded());
+    CHECK_EQ(held.bone_count(), 1);
+    auto reopened = open_on_demand(reader);
+    REQUIRE(reopened.ok);
+    const auto fresh = tc_skeleton_find("rig");
+    REQUIRE(tc_skeleton_is_valid(fresh));
+    CHECK_FALSE(tc_handle_eq(held.native_handle(), fresh));
+    held = {};
+    CHECK(tc_handle_eq(tc_skeleton_find("rig"), fresh));
+    REQUIRE(tc_skeleton_ensure_loaded(fresh));
+    CHECK_EQ(reader->count("rig.bin"), 2u);
+    CHECK_EQ(reader->count("walk.bin"), 1u);
+    reopened.destroy();
     CHECK_FALSE(tc_skeleton_contains("rig"));
 
     clip.pop_back();
@@ -1735,6 +2010,7 @@ TEST_CASE("RuntimePackageLoader diagnoses invalid packaged texture resources") {
 }
 
 TEST_CASE("RuntimePackageLoader loads textures, sprites and flipbook frames in dependency order") {
+    termin::bootstrap::shutdown_runtime();
     const std::filesystem::path root = make_package_root();
     write_test_package_with_texture(root);
     std::filesystem::create_directories(root / "sprites");
@@ -1765,6 +2041,25 @@ TEST_CASE("RuntimePackageLoader loads textures, sprites and flipbook frames in d
                                               clip_entry + sprite_entry + "    {\"type\": \"material\"");
     write_text(root / "manifest.json", manifest);
 
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    CHECK_EQ(reader->count("sprites/idle.spriteclip"), 0u);
+    CHECK_EQ(reader->count("sprites/hero.sprite.json"), 0u);
+    auto idle = termin::TcSpriteAnimationClip::from_uuid("runtime-loader-test-clip");
+    REQUIRE(idle.is_loaded());
+    REQUIRE_EQ(idle.get()->frames.size(), 1u);
+    auto hero = termin::TcSpriteAsset::from_uuid(idle.get()->frames.front().sprite_uuid);
+    REQUIRE(hero.is_loaded());
+    CHECK_EQ(hero.get()->texture_uuid, std::string(kTextureUuid));
+    CHECK_EQ(reader->count("sprites/idle.spriteclip"), 1u);
+    CHECK_EQ(reader->count("sprites/hero.sprite.json"), 1u);
+    CHECK_EQ(reader->count("textures/albedo.png"), 0u);
+    package.destroy();
+    CHECK_FALSE(termin::TcSpriteAnimationClip::from_uuid("runtime-loader-test-clip").is_valid());
+    CHECK_FALSE(termin::TcSpriteAsset::from_uuid("runtime-loader-test-sprite").is_valid());
+    CHECK(hero.is_loaded());
+
     termin::runtime::RuntimePackageLoadResult result = termin::runtime::load_runtime_package(root.string());
     REQUIRE(result.ok);
     termin::TcSpriteAsset sprite = termin::TcSpriteAsset::from_uuid("runtime-loader-test-sprite");
@@ -1788,7 +2083,7 @@ TEST_CASE("RuntimePackageLoader loads textures, sprites and flipbook frames in d
     CHECK(missing_sprite.message.find("missing packaged sprite 'runtime-loader-test-sprite'") != std::string::npos);
     const std::string texture_entry =
         "    {\"type\": \"texture\", \"uuid\": \"runtime-loader-test-texture\", "
-        "\"path\": \"textures/test.texture.json\"},\n";
+        "\"name\": \"RuntimeLoaderTestTexture\", \"path\": \"textures/test.texture.json\"},\n";
     write_text(root / "manifest.json", replace_once(manifest, texture_entry, ""));
     auto missing_texture = termin::runtime::load_runtime_package(root.string());
     CHECK_FALSE(missing_texture.ok);
@@ -1796,6 +2091,7 @@ TEST_CASE("RuntimePackageLoader loads textures, sprites and flipbook frames in d
 }
 
 TEST_CASE("RuntimePackageLoader resolves tile maps through their packaged tileset, sprite, and texture") {
+    termin::bootstrap::shutdown_runtime();
     const auto root = make_package_root();
     write_test_package_with_texture(root);
     write_text(root / "grass.sprite.json", R"({
@@ -1829,6 +2125,25 @@ TEST_CASE("RuntimePackageLoader resolves tile maps through their packaged tilese
     const std::string manifest = replace_once(manifest_with_packaged_texture(), "    {\"type\": \"material\"",
                                               map_entry + set_entry + sprite_entry + "    {\"type\": \"material\"");
     write_text(root / "manifest.json", manifest);
+
+    auto reader = std::make_shared<CountingReader>(root);
+    auto package = open_on_demand(reader);
+    REQUIRE(package.ok);
+    const char* paths[] = {"level.tilemap", "level.tileset", "grass.sprite.json"};
+    for (const char* path : paths)
+        CHECK_EQ(reader->count(path), 0u);
+    auto level = termin::TcTileMapAsset::from_uuid("tile-package-map");
+    REQUIRE(level.is_loaded());
+    REQUIRE(level.cell(0, {-1, 32}) != nullptr);
+    CHECK_EQ(level.cell(0, {-1, 32})->tile, "grass");
+    for (const char* path : paths)
+        CHECK_EQ(reader->count(path), 1u);
+    CHECK_EQ(reader->count("textures/albedo.png"), 0u);
+    package.destroy();
+    CHECK_FALSE(termin::TcTileMapAsset::from_uuid("tile-package-map").is_valid());
+    CHECK_FALSE(termin::TcTileSetAsset::from_uuid("tile-package-set").is_valid());
+    CHECK_FALSE(termin::TcSpriteAsset::from_uuid("tile-package-grass-sprite").is_valid());
+    CHECK(level.is_loaded());
 
     auto result = termin::runtime::load_runtime_package(root.string());
     REQUIRE(result.ok);

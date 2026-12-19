@@ -709,6 +709,28 @@ TEST_CASE("animation lazy loading reacquires the generation and identity after c
     }
 }
 
+TEST_CASE("dedicated animation loader survives pool growth without rebinding the source loader") {
+    AnimationRegistryScope registry;
+    int source_loads = 0;
+    tc_resource_set_loader([](const char*, void* data) {
+        ++*static_cast<int*>(data);
+        return true;
+    }, &source_loads);
+    AnimationLoaderProbe probe{tc_animation_handle_invalid(), tc_animation_handle_invalid(), LoadAction::Grow};
+    probe.original = tc_animation_declare_with_loader(
+        "animation-lazy-original", "lazy", grow_animation_pool, &probe);
+    REQUIRE(tc_animation_is_valid(probe.original));
+    REQUIRE(tc_animation_ensure_loaded(probe.original));
+    CHECK(probe.uuid_stable);
+    CHECK(probe.calls == 1);
+    CHECK(source_loads == 0);
+    REQUIRE(tc_animation_destroy(probe.original));
+    const auto source = tc_animation_declare("animation-lazy-original", "source");
+    REQUIRE(tc_animation_ensure_loaded(source));
+    CHECK(source_loads == 1);
+    CHECK(probe.calls == 1);
+}
+
 TEST_CASE("animation sample_into returns safely when error callbacks destroy its registry") {
     AnimationRegistryScope registry;
     auto clip = termin::animation::TcAnimationClip::create("sampling", "sampling-callback-destroy");

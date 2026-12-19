@@ -70,7 +70,9 @@ namespace termin::runtime {
 
         TcSceneRef load_runtime_scene(const std::shared_ptr<RuntimePackageReader>& reader,
                                       const std::string& rel_path,
-                                      const RuntimePackageLoadOptions& options) {
+                                      const RuntimePackageLoadOptions& options,
+                                      TcSceneRef scene = {},
+                                      std::stop_token stop = {}) {
             const std::string scene_json = read_text_file(*reader, rel_path);
             nos::trent scene_data;
             try {
@@ -81,7 +83,14 @@ namespace termin::runtime {
             if (options.bootstrap_profile == bootstrap::RuntimeBootstrapProfile::Minimal) {
                 validate_minimal_scene(scene_data, rel_path);
             }
-            TcSceneRef scene = TcSceneRef::create("runtime-scene", string_field(scene_data, "uuid"));
+            if (stop.stop_requested())
+                return {};
+            const bool owned = !scene.valid();
+            const auto uuid = string_field(scene_data, "uuid");
+            if (owned)
+                scene = TcSceneRef::create("runtime-scene", uuid);
+            else if (!uuid.empty())
+                scene.set_uuid(uuid);
             if (!scene.valid()) {
                 throw std::runtime_error("failed to create runtime scene");
             }
@@ -101,13 +110,34 @@ namespace termin::runtime {
                 scene.set_source_path(reader->describe(rel_path));
                 scene.load_from_data(scene_data);
             } catch (...) {
-                scene.destroy();
+                if (owned)
+                    scene.destroy();
                 throw;
             }
             return scene;
         }
 
     } // namespace
+
+    void RuntimePackageLoadResult::populate_scene(const std::string& identity,
+                                                  tc_scene_handle handle,
+                                                  std::stop_token stop) const {
+        TcSceneRef target(handle);
+        if (!resources || !detail::package_options(*resources).on_demand || !target.valid())
+            throw std::runtime_error("package population requires an open catalog and a valid target scene");
+        for (const auto& entry : scenes) {
+            if (entry.identity == identity) {
+                if (!stop.stop_requested())
+                    load_runtime_scene(detail::package_reader(*resources),
+                                       entry.package_path,
+                                       detail::package_options(*resources),
+                                       target,
+                                       stop);
+                return;
+            }
+        }
+        throw std::runtime_error("unknown packaged scene '" + identity + "'");
+    }
 
     TcSceneRef RuntimePackageLoadResult::find_scene(const std::string& identity) const {
         for (const RuntimePackageScene& packaged_scene : scenes) {
@@ -147,10 +177,9 @@ namespace termin::runtime {
             }
 
             const nos::trent manifest = nos::json::parse(read_text_file(*reader, "manifest.json"));
-            if (number_field(manifest, "version", 0.0) !=
-                static_cast<double>(RUNTIME_PACKAGE_SCHEMA_VERSION)) {
-                result.message = "runtime package manifest requires version " +
-                                 std::to_string(RUNTIME_PACKAGE_SCHEMA_VERSION);
+            if (number_field(manifest, "version", 0.0) != static_cast<double>(RUNTIME_PACKAGE_SCHEMA_VERSION)) {
+                result.message =
+                    "runtime package manifest requires version " + std::to_string(RUNTIME_PACKAGE_SCHEMA_VERSION);
                 tc_log_error("RuntimePackageLoader: %s", result.message.c_str());
                 return result;
             }
@@ -228,24 +257,23 @@ namespace termin::runtime {
                 tc_log_error("RuntimePackageLoader: %s", result.message.c_str());
                 return result;
             }
-            auto keepalive = detail::make_resource_keepalive(
-                reader, options.bootstrap_profile != bootstrap::RuntimeBootstrapProfile::Minimal);
+            auto keepalive = detail::make_resource_keepalive(reader, options);
             constexpr std::array<const char*, 16> resource_order = {"shader",
-                                                                   "shader_program",
-                                                                   "mesh",
-                                                                   "texture",
-                                                                   "audio_clip",
-                                                                   "skeleton",
-                                                                   "animation_clip",
-                                                                   "navmesh",
-                                                                   "sprite_asset",
-                                                                   "sprite_animation_clip",
-                                                                   "tile_set_asset",
-                                                                   "tile_map_asset",
-                                                                   "material",
-                                                                   "pipeline",
-                                                                   "foliage_data",
-                                                                   "ui_document"};
+                                                                    "shader_program",
+                                                                    "mesh",
+                                                                    "texture",
+                                                                    "audio_clip",
+                                                                    "skeleton",
+                                                                    "animation_clip",
+                                                                    "navmesh",
+                                                                    "sprite_asset",
+                                                                    "sprite_animation_clip",
+                                                                    "tile_set_asset",
+                                                                    "tile_map_asset",
+                                                                    "material",
+                                                                    "pipeline",
+                                                                    "foliage_data",
+                                                                    "ui_document"};
             const auto& resource_list = resources->as_list();
             auto load_entry = [&](const nos::trent& resource) -> bool {
                 std::string resource_error;
@@ -314,21 +342,22 @@ namespace termin::runtime {
                 result.scenes.push_back(RuntimePackageScene{
                     identity,
                     scene_path,
-                    load_runtime_scene(reader, scene_path, options),
+                    options.on_demand ? TcSceneRef{} : load_runtime_scene(reader, scene_path, options),
                 });
             }
             result.scene = result.find_scene(result.entry_scene_identity);
-            if (!result.scene.valid()) {
+            if (!scene_identities.contains(result.entry_scene_identity)) {
                 throw std::runtime_error("entry scene '" + result.entry_scene_identity +
                                          "' is absent from manifest scenes");
             }
-            result.ok = result.scene.valid();
+            detail::start_package_providers(*keepalive);
+            result.ok = options.on_demand || result.scene.valid();
             result.message = result.ok ? "ok" : "scene is invalid";
             if (result.ok) {
                 result.resources = std::move(keepalive);
-                tc_log_info("RuntimePackageLoader: loaded package '%s' entities=%zu",
+                tc_log_info("RuntimePackageLoader: opened package '%s' scenes=%zu",
                             reader->describe("manifest.json").c_str(),
-                            result.scene.entity_count());
+                            result.scenes.size());
             }
         } catch (const std::exception& ex) {
             result.destroy();

@@ -5,6 +5,7 @@
 #include <string>
 
 #include <termin/export.hpp>
+#include <termin/render/asset_2d_source.hpp>
 
 namespace termin {
 
@@ -37,6 +38,7 @@ namespace termin {
     };
 
     class ENTITY_API TcSpriteAsset {
+        friend class detail::Asset2dRegistry<SpriteAsset, TcSpriteAsset>;
     public:
         std::shared_ptr<SpriteAsset> ptr;
 
@@ -63,6 +65,8 @@ namespace termin {
         static TcSpriteAsset
         declare(const std::string& uuid, const std::string& name, const std::string& source_path = {});
         static TcSpriteAsset from_uuid(const std::string& uuid);
+        static std::shared_ptr<Asset2dSource<TcSpriteAsset>> provide(
+            const std::string& uuid, const std::string& name, std::function<void(TcSpriteAsset&)> initialize);
         static void clear_registry_for_tests();
     };
 

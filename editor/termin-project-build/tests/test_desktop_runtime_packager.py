@@ -349,6 +349,7 @@ def test_build_desktop_project_writes_bundle_contract(
                 "fullscreen": False,
                 "vsync": vsync,
             },
+            "background_scene_loading": False,
             "render_phase_names": project_render_phase_names,
             "world_controller": None,
             "mcp": {
@@ -436,7 +437,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
     selection = {"module": "game", "type": "ProjectDirector"}
     _write_json(
         project / "project_settings" / "project.json",
-        {"world_controller": selection},
+        {"world_controller": selection, "background_scene_loading": True},
     )
     _write_json(
         project / "ControllerGame.terminproj",
@@ -475,6 +476,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
     app_manifest = json.loads(result.app_manifest_path.read_text(encoding="utf-8"))
     assert package_manifest["world_controller"] == selection
     assert app_manifest["runtime"]["world_controller"] == selection
+    assert app_manifest["runtime"]["background_scene_loading"] is True
     assert result.module_result.roots == ("game",)
     assert [module.name for module in result.module_result.modules] == ["game"]
 

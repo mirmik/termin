@@ -312,6 +312,14 @@ def write_shader_programs(
 ) -> None:
     shader_dir = package_dir / "shaders"
     shader_dir.mkdir(parents=True, exist_ok=True)
+    # Program phases publish atomically. Record their owner so opening the
+    # catalog never has to read their source or reconstruct a UUID convention.
+    phase_owners = {
+        phase["shader"]: uuid for uuid, program in shader_programs.items() for phase in program["phases"]
+    }
+    for entry in resources:
+        if entry["type"] == "shader" and entry["uuid"] in phase_owners:
+            entry["program_uuid"] = phase_owners[entry["uuid"]]
     for program_uuid, spec in sorted(shader_programs.items()):
         path = shader_dir / f"{program_uuid}.shader-program.json"
         write_json(path, spec)
@@ -319,6 +327,7 @@ def write_shader_programs(
             {
                 "type": "shader_program",
                 "uuid": program_uuid,
+                "name": spec["name"],
                 "path": f"shaders/{program_uuid}.shader-program.json",
             }
         )

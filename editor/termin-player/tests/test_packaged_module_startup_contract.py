@@ -26,6 +26,7 @@ def test_packaged_module_failures_abort_before_package_loading() -> None:
     run_body = _function_body(source, "int run(int argc, char** argv)")
     load_modules_body = _function_body(source, "void load_project_modules()")
 
+    assert run_body.index("initialize_package_catalog();") < run_body.index("load_project_modules();")
     assert run_body.index("load_project_modules();") < run_body.index("load_package();")
     assert "if (!fs::is_directory(manifest.project_modules_root))" in load_modules_body
     assert "if (!fs::is_regular_file(manifest.module_manifest_path))" in load_modules_body
@@ -59,17 +60,28 @@ def test_packaged_manifest_requires_matching_world_controller_metadata() -> None
 def test_packaged_player_starts_session_before_loading_scenes_and_uses_engine_safe_point() -> None:
     source = PLAYER_HOST_SOURCE.read_text(encoding="utf-8")
     run_body = _function_body(source, "int run(int argc, char** argv)")
-    register_body = _function_body(source, "void register_scenes()")
+    load_package = _function_body(source, "void load_package()")
+    install = _function_body(source, "void install_package_scene_provider()")
     session = PLAYER_HOST_SOURCE.with_name("player_session.cpp").read_text(encoding="utf-8")
     start = _function_body(session, "void PlayerSession::start(")
     activate = _function_body(session, "void PlayerSession::activate(")
 
     assert start.index("load_modules();") < start.index("create_controller();") < start.index("engine.begin_session(")
     assert run_body.index("session->start(") < run_body.index("load_package();")
-    assert run_body.index("load_package();") < run_body.index("register_scenes();")
-    assert run_body.index("initialize_window_and_rendering();") < run_body.index("session->activate(")
-    assert "engine->bind_runtime_scene(packaged_scene.scene.handle())" in register_body
-    assert "TC_SCENE_MODE_PLAY" not in register_body
+    assert run_body.index("load_package();") < run_body.index("install_package_scene_provider();")
+    assert run_body.index("install_package_scene_provider();") < run_body.index("initialize_window_and_rendering();")
+    entry_load = run_body.index("engine->load_initial_scene(package.entry_scene_identity)")
+    assert run_body.index("initialize_window_and_rendering();") < entry_load < run_body.index("session->activate(")
+    assert "plan_scene_resources(" not in run_body
+    assert "options.on_demand = true;" in load_package
+    assert install.index("configure_entity_classification(") < install.index("engine->set_scene_load_provider(")
+    assert "manifest.background_scene_loading" in install
+    assert "EngineCore::SceneLoadExecution::Background" in install
+    assert "EngineCore::SceneLoadExecution::Inline" in install
+    assert "package.populate_scene(" in install
+    assert "package.plan_scene_resources(" in install
+    assert "bind_runtime_scene(" not in source
+    assert "register_scene(" not in source
     assert activate.index("world.transition_to(") < activate.index("engine.tick_and_render(0.0)")
     assert activate.index("engine.tick_and_render(0.0)") < activate.index("reconcile_active_scene();")
 
@@ -83,5 +95,6 @@ def test_packaged_player_tears_down_project_objects_before_module_runtime() -> N
     destroy_package = shutdown_body.index("package.destroy();")
     shutdown_engine = shutdown_body.index("engine->shutdown()")
     unload_modules = shutdown_body.index("unload_project_modules();")
-    assert end_session < destroy_package < shutdown_engine < unload_modules
+    shutdown_catalog = shutdown_body.index("shutdown_package_catalog();")
+    assert end_session < shutdown_catalog < destroy_package < shutdown_engine < unload_modules
     assert "modules_runtime.shutdown()" in unload_body

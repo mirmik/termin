@@ -1,6 +1,8 @@
 // tc_skeleton_registry.h - Global skeleton storage with pool + hash table
 #pragma once
 
+#include <tcbase/tc_resource.h>
+
 #include "resources/tc_skeleton.h"
 
 #ifdef __cplusplus
@@ -32,6 +34,12 @@ TC_API tc_skeleton_handle tc_skeleton_get_or_create(const char* uuid);
 
 // Declare a skeleton that will be loaded lazily
 TC_API tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name);
+
+// Declare a new UUID with a dedicated loader, bypassing the process-wide bridge.
+// The caller owns user_data until the resource is unpublished or destroyed.
+// An existing UUID is never rebound.
+TC_API tc_skeleton_handle tc_skeleton_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data);
 
 // Get skeleton data by handle
 TC_API tc_skeleton* tc_skeleton_get(tc_skeleton_handle h);

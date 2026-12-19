@@ -1,12 +1,15 @@
 """Game code copied verbatim into the source project and its desktop package."""
 
 import sys
+import threading
 
 from termin.display import _viewport_get_input_manager
+from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.engine import WorldController, require_world_context
 from termin.input import InputComponent
 from termin.player import active_runtime, request_quit
 from termin.project_modules import get_project_modules_runtime
+from termin_assets import get_resource_manager
 
 
 def record(*parts):
@@ -20,8 +23,11 @@ record("native", api.parity_value())
 
 class ParityDirector(WorldController):
     def start(self, context):
+        self.catalog = DefaultResourceManager.instance()
+        assert get_resource_manager() is self.catalog
         record("start")
         self.visits = 0
+        ParityProbe.created = 0
         sys.setprofile(self.observe_host)
 
     @staticmethod
@@ -38,8 +44,18 @@ class ParityDirector(WorldController):
 
 
 class ParityProbe(InputComponent):
+    created = 0
+
+    def __init__(self):
+        super().__init__()
+        ParityProbe.created += 1
+        self.created_in_background = threading.get_ident() != threading.main_thread().ident
+
     def on_scene_active(self):
-        record("active", self.entity.name)
+        record(
+            "active", self.entity.name,
+            f"created={ParityProbe.created}", f"background={self.created_in_background}",
+        )
         self.frames = 0
 
     def on_scene_inactive(self):
@@ -70,6 +86,7 @@ class ParityProbe(InputComponent):
         runtime.display.dispatch_key(65, 0, 0, 0)
 
         context = require_world_context(self.scene, "ParityProbe.update")
+        assert context.controller.catalog is runtime.resource_manager
         context.controller.visits += 1
         if context.controller.visits == 3:
             request_quit(7)

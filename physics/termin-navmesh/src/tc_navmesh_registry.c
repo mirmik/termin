@@ -9,6 +9,14 @@
 #include <tcbase/tc_resource_map.h>
 #include <tcbase/tc_string.h>
 
+// Keep loader state private to the pool. The resource is the first member
+// so existing resource pointers and the public resource layout stay unchanged.
+typedef struct {
+    tc_navmesh resource;
+    tc_resource_loader_fn loader;
+    void* user_data;
+} navmesh_slot;
+
 static tc_pool g_navmesh_pool;
 static tc_pool_generation_epoch g_navmesh_generation_epoch;
 static tc_resource_map* g_uuid_to_index = NULL;
@@ -64,7 +72,7 @@ static void navmesh_init_slot(tc_navmesh* navmesh, tc_handle h, const char* uuid
 void tc_navmesh_init(void) {
     if (g_initialized)
         return;
-    if (!tc_pool_init_rebootstrap(&g_navmesh_pool, sizeof(tc_navmesh), 32, &g_navmesh_generation_epoch)) {
+    if (!tc_pool_init_rebootstrap(&g_navmesh_pool, sizeof(navmesh_slot), 32, &g_navmesh_generation_epoch)) {
         tc_log(TC_LOG_ERROR, "tc_navmesh_init: failed to init pool");
         return;
     }
@@ -165,14 +173,20 @@ tc_navmesh_handle tc_navmesh_get_or_create(const char* uuid) {
     return tc_navmesh_handle_is_invalid(h) ? tc_navmesh_create(uuid) : h;
 }
 
-tc_navmesh_handle tc_navmesh_declare(const char* uuid, const char* name) {
+static tc_navmesh_handle navmesh_declare(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
     if (!g_initialized)
         tc_navmesh_init();
     if (!uuid || uuid[0] == '\0')
         return tc_navmesh_handle_invalid();
     tc_navmesh_handle existing = tc_navmesh_find(uuid);
-    if (!tc_navmesh_handle_is_invalid(existing))
+    if (!tc_navmesh_handle_is_invalid(existing)) {
+        if (loader) {
+            tc_log_error("tc_navmesh_declare_with_loader: UUID '%s' already registered", uuid);
+            return tc_navmesh_handle_invalid();
+        }
         return existing;
+    }
 
     tc_handle h = tc_pool_alloc(&g_navmesh_pool);
     if (tc_handle_is_invalid(h)) {
@@ -180,7 +194,10 @@ tc_navmesh_handle tc_navmesh_declare(const char* uuid, const char* name) {
         return tc_navmesh_handle_invalid();
     }
 
-    tc_navmesh* navmesh = (tc_navmesh*)tc_pool_get(&g_navmesh_pool, h);
+    navmesh_slot* slot = (navmesh_slot*)tc_pool_get(&g_navmesh_pool, h);
+    slot->loader = loader;
+    slot->user_data = user_data;
+    tc_navmesh* navmesh = &slot->resource;
     navmesh_init_slot(navmesh, h, uuid, false);
     if (name && name[0] != '\0') {
         navmesh->name = tc_intern_string(name);
@@ -192,6 +209,19 @@ tc_navmesh_handle tc_navmesh_declare(const char* uuid, const char* name) {
         return tc_navmesh_handle_invalid();
     }
     return h;
+}
+
+tc_navmesh_handle tc_navmesh_declare(const char* uuid, const char* name) {
+    return navmesh_declare(uuid, name, NULL, NULL);
+}
+
+tc_navmesh_handle tc_navmesh_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
+    if (!loader || !uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log_error("tc_navmesh_declare_with_loader: invalid loader or UUID");
+        return tc_navmesh_handle_invalid();
+    }
+    return navmesh_declare(uuid, name, loader, user_data);
 }
 
 tc_navmesh* tc_navmesh_get(tc_navmesh_handle h) {
@@ -236,7 +266,8 @@ bool tc_navmesh_ensure_loaded(tc_navmesh_handle h) {
         return true;
     char uuid[TC_UUID_SIZE];
     memcpy(uuid, navmesh->uuid, sizeof(uuid));
-    if (!tc_resource_request_load(uuid)) {
+    const navmesh_slot* slot = (const navmesh_slot*)navmesh;
+    if (!(slot->loader ? slot->loader(uuid, slot->user_data) : tc_resource_request_load(uuid))) {
         tc_log_error("tc_navmesh_ensure_loaded: resource loader failed for '%s'", uuid);
         return false;
     }

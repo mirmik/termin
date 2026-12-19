@@ -183,6 +183,7 @@ def write_materials(
             {
                 "type": "material",
                 "uuid": uuid_value,
+                "name": material_spec.get("name") or uuid_value,
                 "path": f"materials/{uuid_value}.tmat.json",
             }
         )

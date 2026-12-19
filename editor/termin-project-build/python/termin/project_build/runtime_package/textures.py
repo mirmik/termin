@@ -97,6 +97,7 @@ def write_textures(
             {
                 "type": "texture",
                 "uuid": uuid_value,
+                "name": name or uuid_value,
                 "path": spec_rel_path,
             }
         )

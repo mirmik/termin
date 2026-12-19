@@ -11,6 +11,14 @@
 #include <tcbase/tc_resource_map.h>
 #include <tcbase/tc_string.h>
 
+// Keep loader state private to the pool. The resource is the first member
+// so existing resource pointers and the public resource layout stay unchanged.
+typedef struct {
+    tc_skeleton resource;
+    tc_resource_loader_fn loader;
+    void* user_data;
+} skeleton_slot;
+
 static tc_pool g_skeleton_pool;
 static tc_pool_generation_epoch g_skeleton_generation_epoch;
 static tc_resource_map* g_uuid_to_index = NULL;
@@ -43,7 +51,7 @@ static bool skeleton_destroy_unreferenced(tc_skeleton_handle h, tc_skeleton* ske
 void tc_skeleton_init(void) {
     TC_REGISTRY_INIT_GUARD(g_initialized, "tc_skeleton");
 
-    if (!tc_pool_init_rebootstrap(&g_skeleton_pool, sizeof(tc_skeleton), 32, &g_skeleton_generation_epoch)) {
+    if (!tc_pool_init_rebootstrap(&g_skeleton_pool, sizeof(skeleton_slot), 32, &g_skeleton_generation_epoch)) {
         tc_log_error("tc_skeleton_init: failed to init pool");
         return;
     }
@@ -180,7 +188,8 @@ tc_skeleton_handle tc_skeleton_get_or_create(const char* uuid) {
     return tc_skeleton_create(normalized_uuid);
 }
 
-tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
+static tc_skeleton_handle skeleton_declare(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
     if (!g_initialized) {
         tc_skeleton_init();
     }
@@ -193,6 +202,10 @@ tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
 
     tc_skeleton_handle existing = tc_skeleton_find(normalized_uuid);
     if (!tc_skeleton_handle_is_invalid(existing)) {
+        if (loader) {
+            tc_log_error("tc_skeleton_declare_with_loader: UUID '%s' already registered", uuid);
+            return tc_skeleton_handle_invalid();
+        }
         tc_skeleton* skeleton = tc_skeleton_get(existing);
         if (skeleton && interned_name)
             skeleton->header.name = interned_name;
@@ -205,7 +218,10 @@ tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
         return tc_skeleton_handle_invalid();
     }
 
-    tc_skeleton* skeleton = (tc_skeleton*)tc_pool_get(&g_skeleton_pool, h);
+    skeleton_slot* slot = (skeleton_slot*)tc_pool_get(&g_skeleton_pool, h);
+    slot->loader = loader;
+    slot->user_data = user_data;
+    tc_skeleton* skeleton = &slot->resource;
     memset(skeleton, 0, sizeof(tc_skeleton));
     tc_resource_header_set_uuid(&skeleton->header, normalized_uuid, "tc_skeleton_declare");
     skeleton->header.version = 0;
@@ -223,6 +239,19 @@ tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
     return h;
 }
 
+tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
+    return skeleton_declare(uuid, name, NULL, NULL);
+}
+
+tc_skeleton_handle tc_skeleton_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
+    if (!loader || !uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log_error("tc_skeleton_declare_with_loader: invalid loader or UUID");
+        return tc_skeleton_handle_invalid();
+    }
+    return skeleton_declare(uuid, name, loader, user_data);
+}
+
 tc_skeleton* tc_skeleton_get(tc_skeleton_handle h) {
     if (!g_initialized)
         return NULL;
@@ -233,6 +262,9 @@ bool tc_skeleton_unpublish(tc_skeleton_handle h) {
     tc_skeleton* resource = tc_skeleton_get(h);
     if (!resource || !tc_handle_eq(tc_skeleton_find(resource->header.uuid), h))
         return false;
+    skeleton_slot* slot = (skeleton_slot*)resource;
+    slot->loader = NULL;
+    slot->user_data = NULL;
     return tc_resource_map_remove(g_uuid_to_index, resource->header.uuid);
 }
 
@@ -324,7 +356,8 @@ bool tc_skeleton_ensure_loaded(tc_skeleton_handle h) {
         tc_log_error("tc_skeleton_ensure_loaded: unpublished skeleton '%s'", uuid);
         return false;
     }
-    if (!tc_resource_request_load(uuid)) {
+    const skeleton_slot* slot = (const skeleton_slot*)skeleton;
+    if (!(slot->loader ? slot->loader(uuid, slot->user_data) : tc_resource_request_load(uuid))) {
         tc_log_error("tc_skeleton_ensure_loaded: resource loader failed for '%s'", uuid);
         return false;
     }

@@ -48,6 +48,7 @@ def write_meshes(
             {
                 "type": "mesh",
                 "uuid": uuid_value,
+                "name": mesh_spec.get("name") or name or uuid_value,
                 "path": f"meshes/{uuid_value}.tmesh.json",
             }
         )

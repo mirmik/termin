@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,7 @@
 
 #include <termin/bootstrap/bootstrap.hpp>
 #include <termin/engine/engine_core.hpp>
+#include <termin/engine/scene_resources.hpp>
 #include <termin/modules/term_modules_integration.hpp>
 #include <termin/platform/offscreen_render_surface.hpp>
 #include <termin/platform/sdl_backend_window.hpp>
@@ -82,6 +84,26 @@ namespace termin::player {
 
         private:
             PyGILState_STATE state_;
+        };
+
+        // The scene worker can enter Python while the frame thread is in the
+        // native loop, or while that thread is joining it on cancellation.
+        class PythonDetachScope {
+        public:
+            PythonDetachScope()
+                : state_(PyThreadState_GetUnchecked() ? PyEval_SaveThread() : nullptr) {}
+
+            ~PythonDetachScope() {
+                if (state_) {
+                    PyEval_RestoreThread(state_);
+                }
+            }
+
+            PythonDetachScope(const PythonDetachScope&) = delete;
+            PythonDetachScope& operator=(const PythonDetachScope&) = delete;
+
+        private:
+            PyThreadState* state_;
         };
 
         const char* native_build_type() {
@@ -223,14 +245,6 @@ namespace termin::player {
                 return def;
             }
             return value->as_string();
-        }
-
-        bool bool_field(const nos::trent& t, const char* key, bool def = false) {
-            const nos::trent* value = dict_get(t, key);
-            if (!value || !value->is_bool()) {
-                return def;
-            }
-            return value->as_bool();
         }
 
         std::optional<termin::runtime::RuntimePackageWorldControllerSelection>
@@ -598,7 +612,7 @@ namespace termin::player {
             return static_cast<int>(parsed);
         }
 
-        bool window_bool_field(const nos::trent& t, const char* key, bool def, const char* context) {
+        bool bool_field(const nos::trent& t, const char* key, bool def, const char* context) {
             const nos::trent* value = dict_get(t, key);
             if (!value) {
                 return def;
@@ -633,8 +647,8 @@ namespace termin::player {
 
             settings.width = positive_window_int_field(*window, "width", settings.width, "runtime.window");
             settings.height = positive_window_int_field(*window, "height", settings.height, "runtime.window");
-            settings.fullscreen = window_bool_field(*window, "fullscreen", settings.fullscreen, "runtime.window");
-            settings.vsync = window_bool_field(*window, "vsync", settings.vsync, "runtime.window");
+            settings.fullscreen = bool_field(*window, "fullscreen", settings.fullscreen, "runtime.window");
+            settings.vsync = bool_field(*window, "vsync", settings.vsync, "runtime.window");
             return settings;
         }
 
@@ -652,6 +666,7 @@ namespace termin::player {
             std::string mcp_options_json = "{}";
             PlayerWindowSettings window;
             std::optional<termin::runtime::RuntimePackageWorldControllerSelection> world_controller;
+            bool background_scene_loading = false;
             bool modules_enabled = false;
         };
 
@@ -692,6 +707,7 @@ namespace termin::player {
                 throw std::runtime_error("app manifest field 'runtime' must be an object");
             }
             manifest.runtime_backends = required_backend_list(*runtime, "backends", "app manifest runtime.backends");
+            manifest.background_scene_loading = bool_field(*runtime, "background_scene_loading", false, "runtime");
             manifest.world_controller = required_world_controller_selection(
                 *runtime, "app manifest runtime.world_controller");
             const nos::trent* mcp = dict_get(*runtime, "mcp");
@@ -715,7 +731,7 @@ namespace termin::player {
             }
             const nos::trent* modules = runtime && runtime->is_dict() ? dict_get(*runtime, "modules") : nullptr;
             if (modules && modules->is_dict()) {
-                manifest.modules_enabled = bool_field(*modules, "enabled", false);
+                manifest.modules_enabled = bool_field(*modules, "enabled", false, "runtime.modules");
                 manifest.project_modules_root =
                     relative_to_root(manifest.bundle_root, string_field(*modules, "root", "package/modules"));
                 manifest.project_python_root = manifest.project_modules_root / "python";
@@ -872,10 +888,7 @@ namespace termin::player {
         std::optional<int> monitor_index;
         std::optional<TcDisplay> display;
         termin::runtime::RuntimePackageLoadResult package;
-        TcSceneRef scene;
-        std::string scene_name;
         std::unique_ptr<PlayerSession> session;
-        std::vector<SceneKey> registered_scene_keys;
         std::vector<std::string> backend_attempts;
 
         termin_modules::ModuleRuntime modules_runtime;
@@ -885,6 +898,7 @@ namespace termin::player {
         bool module_live_scene_sync_enabled = false;
         bool modules_loaded = false;
         bool runtime_bootstrapped = false;
+        PyObject* package_catalog = nullptr;
         PyObject* automation_session = nullptr;
 
         int run(int argc, char** argv) {
@@ -916,6 +930,7 @@ namespace termin::player {
                 install_player_signal_handlers();
                 bootstrap_python_player_runtime();
                 runtime_bootstrapped = true;
+                initialize_package_catalog();
 
                 engine = std::make_unique<EngineCore>();
                 remote_profiler =
@@ -927,16 +942,32 @@ namespace termin::player {
                 session = std::make_unique<PlayerSession>(*engine);
                 session->start([this] { load_project_modules(); }, [this] { return create_controller(); });
                 load_package();
-                register_scenes();
+                install_package_scene_provider();
                 enable_module_live_scene_sync();
                 initialize_window_and_rendering();
-                session->activate(scene_name, scene.handle(), *window, *display,
-                                  [this](tc_scene_handle handle) { return find_packaged_scene(handle) != nullptr; });
+                const auto entry = engine->load_initial_scene(package.entry_scene_identity);
+                if (!tc_scene_alive(entry)) {
+                    throw std::runtime_error(
+                        "failed to load packaged entry scene '" + package.entry_scene_identity + "'");
+                }
+                auto reader = termin::runtime::scene_package_reader(entry);
+                if (!reader) {
+                    throw std::runtime_error("packaged entry scene has no package reader");
+                }
+                // As in project play, entry activation skips preloading. Cold
+                // handles resolve via their registry on the first actual use.
+                session->activate(package.entry_scene_identity, entry, *window, *display,
+                                  [reader = std::move(reader)](tc_scene_handle handle) {
+                                      return termin::runtime::scene_package_reader(handle) == reader;
+                                  });
                 activate_native_bridge();
                 start_automation_session();
-                session->run([this] { process_automation_pending(); },
-                             [this] { return consume_shutdown_signal() || quit_requested.load(); },
-                             cli.exit_after_frames);
+                {
+                    PythonDetachScope detached;
+                    session->run([this] { process_automation_pending(); },
+                                 [this] { return consume_shutdown_signal() || quit_requested.load(); },
+                                 cli.exit_after_frames);
+                }
                 shutdown();
                 return exit_code.load();
             } catch (const std::exception& ex) {
@@ -1109,6 +1140,36 @@ print(json.dumps({
             return early_exit;
         }
 
+        void initialize_package_catalog() {
+            PythonGilScope gil;
+            PyObject* module = PyImport_ImportModule("termin.default_assets.resource_manager");
+            PyObject* manager = module ? PyObject_GetAttrString(module, "DefaultResourceManager") : nullptr;
+            Py_XDECREF(module);
+            package_catalog = manager ? PyObject_CallMethod(manager, "initialize_for_package", nullptr) : nullptr;
+            Py_XDECREF(manager);
+            if (!package_catalog) {
+                PyErr_Print();
+                throw std::runtime_error("failed to initialize the packaged Python resource catalog");
+            }
+        }
+
+        void shutdown_package_catalog() {
+            if (!package_catalog) {
+                return;
+            }
+            PythonGilScope gil;
+            PyObject* result = PyObject_CallMethod(package_catalog, "shutdown_instance", nullptr);
+            Py_CLEAR(package_catalog);
+            if (!result) {
+                PyErr_Print();
+                tc_log_error("termin_player: failed to release the packaged Python resource catalog");
+                if (exit_code.load() == 0) {
+                    exit_code.store(1);
+                }
+            }
+            Py_XDECREF(result);
+        }
+
         void activate_native_bridge() {
             std::lock_guard<std::mutex> lock(g_active_host_mutex);
             if (g_active_host != nullptr && g_active_host != this) {
@@ -1186,7 +1247,7 @@ print(json.dumps({
             tgfx::set_builtin_shader_root(nullptr);
             termin::runtime::RuntimePackageLoader loader;
             termin::runtime::RuntimePackageLoadOptions options;
-            options.scene_extensions = termin::default_scene_extension_ids();
+            options.on_demand = true;
             package = loader.load(manifest.package_root.string(), options);
             if (!package.ok) {
                 throw std::runtime_error("failed to load runtime package: " + package.message);
@@ -1201,11 +1262,6 @@ print(json.dumps({
                 package.shader_runtime.cache_root,
                 package.shader_runtime.compiler_path,
                 package.shader_runtime.dev_compile_enabled);
-            scene = package.scene;
-            if (!scene.valid()) {
-                throw std::runtime_error("runtime package returned invalid scene");
-            }
-            scene_name = package.entry_scene_identity;
         }
 
         termin_modules::ModuleEnvironment make_module_environment(bool sync_live_scenes) const {
@@ -1389,7 +1445,7 @@ print(json.dumps({
             modules_loaded = false;
         }
 
-        void register_scenes() {
+        void install_package_scene_provider() {
             SceneManager* manager = &engine->scene_manager;
             std::string classification_error;
             if (!manager->configure_entity_classification(
@@ -1397,22 +1453,24 @@ print(json.dumps({
                 throw std::runtime_error(
                     "failed to configure packaged entity classification: " + classification_error);
             }
-            for (const termin::runtime::RuntimePackageScene& packaged_scene : package.scenes) {
-                const SceneKey key{packaged_scene.identity, SceneRole::Runtime};
-                if (!manager->register_scene(key, packaged_scene.scene.handle())) {
-                    throw std::runtime_error(
-                        "failed to register packaged scene '" + packaged_scene.identity + "'");
-                }
-                manager->set_scene_path(key, packaged_scene.scene.source_path());
-                manager->set_mode(key, TC_SCENE_MODE_INACTIVE);
-                registered_scene_keys.push_back(key);
-            }
-            for (const termin::runtime::RuntimePackageScene& packaged_scene : package.scenes) {
-                if (!engine->bind_runtime_scene(packaged_scene.scene.handle())) {
-                    throw std::runtime_error(
-                        "failed to bind packaged scene '" + packaged_scene.identity +
-                        "' to the active RuntimeSession");
-                }
+            const auto execution = manifest.background_scene_loading
+                ? EngineCore::SceneLoadExecution::Background
+                : EngineCore::SceneLoadExecution::Inline;
+            if (!engine->set_scene_load_provider(
+                    [this](const SceneKey& key, tc_scene_handle scene, std::stop_token stop) {
+                        PythonGilScope gil;
+                        package.populate_scene(key.identity, scene, stop);
+                    },
+                    execution, termin::default_scene_extension_ids(),
+                    [](std::jthread& worker) {
+                        PythonDetachScope detached;
+                        worker.join();
+                    },
+                    [this](tc_scene_handle scene, ResourceSet& additions) {
+                        PythonGilScope gil;
+                        return package.plan_scene_resources(scene, additions);
+                    })) {
+                throw std::runtime_error("failed to install packaged scene provider");
             }
         }
 
@@ -1486,16 +1544,6 @@ print(json.dumps({
             manager.set_pipeline_factory(nullptr);
         }
 
-        const termin::runtime::RuntimePackageScene* find_packaged_scene(
-            tc_scene_handle handle) const noexcept {
-            for (const termin::runtime::RuntimePackageScene& packaged_scene : package.scenes) {
-                if (tc_scene_handle_eq(packaged_scene.scene.handle(), handle)) {
-                    return &packaged_scene;
-                }
-            }
-            return nullptr;
-        }
-
         void shutdown() {
             remote_profiler_connection.detach();
             if (remote_profiler) {
@@ -1534,14 +1582,7 @@ print(json.dumps({
             }
             display.reset();
 
-            if (engine) {
-                for (const SceneKey& registered_key : registered_scene_keys) {
-                    engine->scene_manager.unregister_scene(registered_key);
-                }
-            }
-            registered_scene_keys.clear();
-            scene = TcSceneRef();
-            scene_name.clear();
+            shutdown_package_catalog();
             package.destroy();
             tgfx::set_builtin_shader_root(nullptr);
 

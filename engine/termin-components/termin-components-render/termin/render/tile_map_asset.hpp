@@ -9,6 +9,7 @@
 
 #include <tcbase/trent/trent.h>
 #include <termin/export.hpp>
+#include <termin/render/asset_2d_source.hpp>
 #include <termin/geom/vec2.hpp>
 
 namespace termin {
@@ -72,6 +73,7 @@ namespace termin {
     ENTITY_API TileMapAsset parse_tile_map(const nos::trent& descriptor);
 
     class ENTITY_API TcTileSetAsset {
+        friend class detail::Asset2dRegistry<TileSetAsset, TcTileSetAsset>;
         std::shared_ptr<TileSetAsset> asset_;
         explicit TcTileSetAsset(std::shared_ptr<TileSetAsset> asset) : asset_(std::move(asset)) {}
 
@@ -79,6 +81,9 @@ namespace termin {
         TcTileSetAsset() = default;
         static TcTileSetAsset declare(const std::string& uuid, const std::string& name, const std::string& source_path = {});
         static TcTileSetAsset from_uuid(const std::string& uuid);
+        static std::shared_ptr<Asset2dSource<TcTileSetAsset>> provide(
+            const std::string& uuid, const std::string& name, std::function<void(TcTileSetAsset&)> initialize);
+        void update(TileSetAsset parsed);
         const TileSetAsset* get() const { return asset_.get(); }
         bool is_valid() const { return bool(asset_); }
         bool is_loaded() const { return asset_ && asset_->loaded; }
@@ -88,6 +93,7 @@ namespace termin {
     };
 
     class ENTITY_API TcTileMapAsset {
+        friend class detail::Asset2dRegistry<TileMapAsset, TcTileMapAsset>;
         std::shared_ptr<TileMapAsset> asset_;
         explicit TcTileMapAsset(std::shared_ptr<TileMapAsset> asset) : asset_(std::move(asset)) {}
         bool can_edit(size_t layer, const TileCell& value) const;
@@ -96,6 +102,9 @@ namespace termin {
         TcTileMapAsset() = default;
         static TcTileMapAsset declare(const std::string& uuid, const std::string& name, const std::string& source_path = {});
         static TcTileMapAsset from_uuid(const std::string& uuid);
+        static std::shared_ptr<Asset2dSource<TcTileMapAsset>> provide(
+            const std::string& uuid, const std::string& name, std::function<void(TcTileMapAsset&)> initialize);
+        void update(TileMapAsset parsed);
         const TileMapAsset* get() const { return asset_.get(); }
         bool is_valid() const { return bool(asset_); }
         bool is_loaded() const { return asset_ && asset_->loaded; }

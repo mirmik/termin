@@ -12,6 +12,14 @@
 #include <tcbase/tc_resource_map.h>
 #include <tcbase/tc_string.h>
 
+// Keep loader state private to the pool. The resource is the first member
+// so existing resource pointers and the public resource layout stay unchanged.
+typedef struct {
+    tc_animation resource;
+    tc_resource_loader_fn loader;
+    void* user_data;
+} animation_slot;
+
 static tc_pool g_animation_pool;
 static tc_pool_generation_epoch g_animation_generation_epoch;
 static tc_resource_map* g_uuid_to_index = NULL;
@@ -75,7 +83,7 @@ static void animation_free_data(tc_animation* animation) {
 void tc_animation_init(void) {
     TC_REGISTRY_INIT_GUARD(g_initialized, "tc_animation");
 
-    if (!tc_pool_init_rebootstrap(&g_animation_pool, sizeof(tc_animation), 64, &g_animation_generation_epoch)) {
+    if (!tc_pool_init_rebootstrap(&g_animation_pool, sizeof(animation_slot), 64, &g_animation_generation_epoch)) {
         tc_log_error("tc_animation_init: failed to init pool");
         return;
     }
@@ -212,13 +220,18 @@ tc_animation_handle tc_animation_get_or_create(const char* uuid) {
     return tc_animation_create(uuid);
 }
 
-tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
+static tc_animation_handle animation_declare(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
     if (!g_initialized) {
         tc_animation_init();
     }
 
     tc_animation_handle existing = tc_animation_find(uuid);
     if (!tc_animation_handle_is_invalid(existing)) {
+        if (loader) {
+            tc_log_error("tc_animation_declare_with_loader: UUID '%s' already registered", uuid);
+            return tc_animation_handle_invalid();
+        }
         if (name && *name) {
             const char* interned_name = tc_intern_string(name);
             tc_animation* animation = tc_animation_get(existing);
@@ -234,7 +247,10 @@ tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
         return tc_animation_handle_invalid();
     }
 
-    tc_animation* animation = (tc_animation*)tc_pool_get(&g_animation_pool, h);
+    animation_slot* slot = (animation_slot*)tc_pool_get(&g_animation_pool, h);
+    slot->loader = loader;
+    slot->user_data = user_data;
+    tc_animation* animation = &slot->resource;
     memset(animation, 0, sizeof(tc_animation));
     tc_resource_header_set_uuid(&animation->header, uuid, "tc_animation_declare");
     animation->header.pool_index = h.index;
@@ -257,6 +273,19 @@ tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
     return h;
 }
 
+tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
+    return animation_declare(uuid, name, NULL, NULL);
+}
+
+tc_animation_handle tc_animation_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data) {
+    if (!loader || !uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log_error("tc_animation_declare_with_loader: invalid loader or UUID");
+        return tc_animation_handle_invalid();
+    }
+    return animation_declare(uuid, name, loader, user_data);
+}
+
 tc_animation* tc_animation_get(tc_animation_handle h) {
     if (!g_initialized)
         return NULL;
@@ -267,6 +296,9 @@ bool tc_animation_unpublish(tc_animation_handle h) {
     tc_animation* resource = tc_animation_get(h);
     if (!resource || !tc_handle_eq(tc_animation_find(resource->header.uuid), h))
         return false;
+    animation_slot* slot = (animation_slot*)resource;
+    slot->loader = NULL;
+    slot->user_data = NULL;
     return tc_resource_map_remove(g_uuid_to_index, resource->header.uuid);
 }
 
@@ -321,7 +353,8 @@ bool tc_animation_ensure_loaded(tc_animation_handle h) {
         tc_log_error("tc_animation_ensure_loaded: unpublished animation '%s'", uuid);
         return false;
     }
-    if (!tc_resource_request_load(uuid)) {
+    const animation_slot* slot = (const animation_slot*)animation;
+    if (!(slot->loader ? slot->loader(uuid, slot->user_data) : tc_resource_request_load(uuid))) {
         tc_log_error("tc_animation_ensure_loaded: resource loader failed for '%s'", uuid);
         return false;
     }

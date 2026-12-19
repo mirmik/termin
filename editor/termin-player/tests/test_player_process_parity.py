@@ -13,7 +13,7 @@ import pytest
 from termin.project import make_default_scene
 
 
-def _write_project(project: Path) -> None:
+def _write_project(project: Path, *, background: bool) -> None:
     (project / "probe").mkdir(parents=True)
     shutil.copytree(Path(__file__).parent / "fixtures" / "player_parity_native", project / "native")
     (project / "Probe.terminproj").write_text('{"name":"Probe","version":1}')
@@ -28,6 +28,7 @@ def _write_project(project: Path) -> None:
     settings.mkdir()
     (settings / "project.json").write_text(json.dumps({
         "entry_scene": "A.scene",
+        "background_scene_loading": background,
         "application": {"id": "org.example.parity"},
         "world_controller": {"module": "probe", "type": "ParityDirector"},
     }))
@@ -86,11 +87,12 @@ def _exercise_player(command, cwd: Path, env: dict[str, str]) -> list[str]:
 
 
 @pytest.mark.full
+@pytest.mark.parametrize("background", [False, True])
 @pytest.mark.skipif(
     sys.platform != "linux" or platform.machine() != "x86_64",
     reason="This test builds and runs a Linux x86_64 desktop package",
 )
-def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path):
+def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path, background: bool):
     for tool in ("xvfb-run", "Xvfb", "xauth"):
         if not shutil.which(tool):
             pytest.skip(f"Player parity test requires {tool}")
@@ -99,7 +101,7 @@ def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path):
         pytest.skip("Player parity test requires Mesa lavapipe")
 
     project = tmp_path / "Probe"
-    _write_project(project)
+    _write_project(project, background=background)
     cli = Path(sys.executable).with_name("termin")
     env = dict(os.environ)
     env.pop("TERMIN_PYTHON_OVERLAY", None)
@@ -141,9 +143,11 @@ def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path):
     )
 
     expected = ["PARITY_NATIVE init", "PARITY native 42", "PARITY start"]
-    for name in ("A", "B", "A"):
+    # B is first constructed at the transition. Returning to A reuses the
+    # original instance in the same RuntimeSession.
+    for name, created in (("A", 1), ("B", 2), ("A", 2)):
         expected.extend([
-            f"PARITY active {name}",
+            f"PARITY active {name} created={created} background={background and name == 'B'}",
             f"PARITY frame {name} {name}.scene same_scene=True {name}View camera={name} dt=True",
             f"PARITY input {name} {name}View",
             f"PARITY key {name} {name}View 65 1",

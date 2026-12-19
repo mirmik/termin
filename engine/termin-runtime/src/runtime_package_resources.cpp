@@ -1,4 +1,10 @@
 #include "runtime_package_resources.hpp"
+#include "runtime_package_2d.hpp"
+#include "runtime_package_geometry.hpp"
+#include "runtime_package_pipeline_plan.hpp"
+#include "runtime_package_providers.hpp"
+#include "runtime_package_scene_assets.hpp"
+#include "runtime_package_ui.hpp"
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
 #include "runtime_package_rigs.hpp"
 #endif
@@ -35,15 +41,11 @@
 #include <termin/foliage/foliage_data_registry.hpp>
 #endif
 #include <termin/gui_native/ui_document_asset.hpp>
-#include <termin/image/image_decode.hpp>
 #ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 #endif
 #include <termin/render/render_pipeline.hpp>
-#include <termin/render/sprite_animation_clip.hpp>
-#include <termin/render/sprite_asset.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
-#include <termin/render/tile_map_asset.hpp>
 
 extern "C" {
 #include <render/tc_pass.h>
@@ -83,12 +85,15 @@ namespace termin::runtime {
     };
 #endif
 
+    struct PackageShaders {
+        std::vector<TcShader> shaders;
+        // Hold phase drafts privately until the program validates their UBOs.
+        std::unordered_map<std::string, TcShaderEdit> pending_shaders;
+    };
+
     struct RuntimePackageResourceKeepalive {
         std::shared_ptr<RuntimePackageReader> reader;
-        std::vector<TcShader> shaders;
-        // Hold package shaders privately until program properties have been
-        // checked against their UBOs. Unclaimed shaders publish afterwards.
-        std::unordered_map<std::string, TcShaderEdit> pending_shaders;
+        PackageShaders shader_data;
         std::vector<TcShaderProgram> shader_programs;
         std::unordered_map<std::string, TcTexture> textures;
         std::vector<TcMaterial> materials;
@@ -101,12 +106,15 @@ namespace termin::runtime {
         detail::RigResources rigs;
         std::vector<TcFoliageData> foliage_data;
 #endif
-        std::unordered_map<std::string, TcSpriteAsset> sprites;
-        std::vector<TcSpriteAnimationClip> sprite_animation_clips;
-        std::unordered_map<std::string, TcTileSetAsset> tile_sets;
-        std::vector<TcTileMapAsset> tile_maps;
+        std::unique_ptr<detail::Package2dAssets> assets2d;
+        std::unique_ptr<detail::PackageUiDocuments> lazy_ui;
         std::vector<TcPipelineTemplate> pipeline_templates;
         std::vector<gui_native::UiDocumentAssetLease> ui_documents;
+        RuntimePackageLoadOptions options;
+        detail::PackagePipelinePlan pipelines;
+        std::unique_ptr<detail::PackageSceneAssets> scene_assets;
+        // Last member so all jobs finish before dependencies are released.
+        std::unique_ptr<detail::PackageProviders> providers;
     };
 
     namespace {
@@ -160,7 +168,7 @@ namespace termin::runtime {
         TcTexture runtime_builtin_texture(const std::string& name, tc_texture_encoding expected_encoding) {
             if (name == "white") {
                 return expected_encoding == TC_TEXTURE_ENCODING_SRGB ? TcTexture::white_1x1_srgb()
-                                                                      : TcTexture::white_1x1();
+                                                                     : TcTexture::white_1x1();
             }
             if (name == "normal") {
                 if (expected_encoding != TC_TEXTURE_ENCODING_LINEAR) {
@@ -763,7 +771,7 @@ namespace termin::runtime {
         bool load_shader_resource(const RuntimePackageReader& reader,
                                   const std::string& spec_path,
                                   const nos::trent& spec,
-                                  RuntimePackageResourceKeepalive& keepalive,
+                                  PackageShaders& keepalive,
                                   std::string& error) {
             const std::string uuid = string_field(spec, "uuid");
             if (uuid.empty()) {
@@ -968,17 +976,20 @@ namespace termin::runtime {
             return true;
         }
 
-        bool load_shader_program_resource(const nos::trent& entry,
-                                          const nos::trent& spec,
-                                          RuntimePackageResourceKeepalive& keepalive,
-                                          std::string& error) {
+        bool prepare_shader_program(const std::string& manifest_uuid,
+                                    const nos::trent& spec,
+                                    PackageShaders& keepalive,
+                                    tc_shader_program_handle handle,
+                                    uint32_t expected,
+                                    tc_shader_program_edit*& result,
+                                    std::string& error) {
             if (uint32_field(spec, "schema_version", 0) != 1) {
                 error = "shader program resource requires schema_version 1";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
             const std::string uuid = string_field(spec, "uuid");
-            if (uuid.empty() || uuid != string_field(entry, "uuid")) {
+            if (uuid.empty() || uuid != manifest_uuid) {
                 error = "shader program resource manifest UUID does not match its payload";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
@@ -1124,8 +1135,10 @@ namespace termin::runtime {
                     for (const auto& option : alternatives->as_list()) {
                         tc_render_state state{};
                         if (!option.is_dict() || !read_phase_state(option, state) ||
-                            !tc_phase_options_add(&desc.alternatives, string_field(option, "phase_mark").c_str(),
-                                                  static_cast<int32_t>(number_field(option, "priority", 0)), state)) {
+                            !tc_phase_options_add(&desc.alternatives,
+                                                  string_field(option, "phase_mark").c_str(),
+                                                  static_cast<int32_t>(number_field(option, "priority", 0)),
+                                                  state)) {
                             error = "invalid shader phase alternative in '" + uuid + "'";
                             tc_log_error("RuntimePackageLoader: %s", error.c_str());
                             return false;
@@ -1136,7 +1149,6 @@ namespace termin::runtime {
                 phase_shader_uuids.push_back(shader_uuid);
             }
 
-            TcShaderProgram program = TcShaderProgram::declare(uuid, name);
             tc_shader_program_payload_desc payload{};
             const std::string source_path = string_field(spec, "source_path");
             payload.name = name.c_str();
@@ -1148,8 +1160,7 @@ namespace termin::runtime {
             payload.phases = phases.data();
             payload.phase_count = static_cast<uint32_t>(phases.size());
             std::unique_ptr<tc_shader_program_edit, decltype(&tc_shader_program_edit_discard)> draft(
-                tc_shader_program_edit_begin(program.handle, program.version(), &payload),
-                tc_shader_program_edit_discard);
+                tc_shader_program_edit_begin(handle, expected, &payload), tc_shader_program_edit_discard);
             if (!draft) {
                 error = "failed to publish shader program '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -1175,6 +1186,22 @@ namespace termin::runtime {
                 (void)it->second.release();
                 keepalive.pending_shaders.erase(it);
             }
+            result = draft.release();
+            return true;
+        }
+
+        bool load_shader_program_resource(const nos::trent& entry,
+                                          const nos::trent& spec,
+                                          RuntimePackageResourceKeepalive& keepalive,
+                                          std::string& error) {
+            const auto uuid = string_field(entry, "uuid");
+            auto program = TcShaderProgram::declare(uuid, string_field(spec, "name", uuid));
+            tc_shader_program_edit* edit = nullptr;
+            if (!prepare_shader_program(
+                    uuid, spec, keepalive.shader_data, program.handle, program.version(), edit, error))
+                return false;
+            std::unique_ptr<tc_shader_program_edit, decltype(&tc_shader_program_edit_discard)> draft(
+                edit, tc_shader_program_edit_discard);
             if (!tc_shader_program_edit_commit(draft.get())) {
                 error = "failed to commit shader program '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -1203,113 +1230,14 @@ namespace termin::runtime {
                 return false;
             }
 
-            draft->header.name = name.c_str();
-            const std::string program_uuid = string_field(spec, "shader_program");
-            TcShaderProgram program;
-            if (!program_uuid.empty()) {
-                program = TcShaderProgram::find(program_uuid).pinned();
-                if (!program.is_valid()) {
-                    error = "material '" + uuid + "' references missing shader program '" + program_uuid + "'";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                termin::detail::copy_c_string_truncated(draft->shader_program_uuid, program_uuid.c_str());
-                draft->shader_program_version = program.version();
-            }
-
-            const nos::trent* phases = dict_get(spec, "phases");
-            if (!phases || !phases->is_list()) {
-                error = "material '" + uuid + "' has no phases list";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+            if (!detail::fill_package_material(spec, draft, name, error))
                 return false;
-            }
-
-            for (const nos::trent& phase_spec : phases->as_list()) {
-                const std::string shader_uuid = string_field(phase_spec, "shader");
-                if (shader_uuid.empty()) {
-                    error = "material '" + uuid + "' phase has no shader";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                TcShader shader = TcShader::from_uuid(shader_uuid);
-                if (!shader.is_valid()) {
-                    error = "material '" + uuid + "' references missing shader '" + shader_uuid + "'";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                const std::string mark = string_field(phase_spec, "mark", "opaque");
-                const int priority = static_cast<int>(number_field(phase_spec, "priority", 0.0));
-                tc_material_phase* phase = draft.add_phase(shader, mark.c_str(), priority);
-                if (!phase) {
-                    error = "failed to add phase '" + mark + "' to material '" + uuid + "'";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                // Materials may override the routing mark of a shader program phase.
-                if (auto source = program.read()) {
-                    for (uint32_t i = 0; i < source->phase_count; ++i) {
-                        if (tc_shader_handle_eq(source->phases[i].shader, shader.handle)) {
-                            const auto& original = source->phases[i];
-                            phase->options = original.options;
-                            if (!tc_material_phase_select_mark(phase, mark.c_str())) {
-                                error = "invalid phase mark '" + mark + "' in material '" + uuid + "'";
-                                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                                return false;
-                            }
-                            if (dict_get(phase_spec, "priority"))
-                                phase->priority = priority;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (program.is_valid() && !configure_material_texture_slots(draft.get(), program, uuid, error)) {
-                return false;
-            }
-            if (!apply_material_uniforms(draft.get(), dict_get(spec, "uniforms"), program, uuid, error)) {
-                return false;
-            }
-            if (!apply_material_textures(draft.get(), dict_get(spec, "textures"), uuid, error)) {
-                return false;
-            }
-
             if (!draft.commit()) {
                 error = "failed to publish material '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
             keepalive.materials.push_back(std::move(material));
-            return true;
-        }
-
-        bool required_bool_field(const nos::trent& object,
-                                 const char* field_name,
-                                 bool& value,
-                                 std::string& error,
-                                 const std::string& context) {
-            const nos::trent* field = dict_get(object, field_name);
-            if (!field || !field->is_bool()) {
-                error = context + " field '" + field_name + "' must be boolean";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            value = field->as_bool();
-            return true;
-        }
-
-        bool required_string_field(const nos::trent& object,
-                                   const char* field_name,
-                                   std::string& value,
-                                   std::string& error,
-                                   const std::string& context) {
-            const nos::trent* field = dict_get(object, field_name);
-            if (!field || !field->is_string()) {
-                error = context + " field '" + field_name + "' must be a string";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            value = field->as_string();
             return true;
         }
 
@@ -1369,108 +1297,13 @@ namespace termin::runtime {
                 return false;
             }
             const auto expected = texture.revision();
-            const nos::trent spec = nos::json::parse(read_text_file(reader, spec_path));
-            if (!spec.is_dict()) {
-                error = "texture spec must be an object";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            const std::string spec_uuid = string_field(spec, "uuid");
-            const std::string name = string_field(spec, "name");
-            const std::string source_rel_path = string_field(spec, "source_path");
-            if (spec_uuid.empty() || name.empty() || source_rel_path.empty()) {
-                error = "texture resource requires uuid, name and source_path";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            if (uuid != spec_uuid) {
-                error = "texture resource manifest uuid does not match spec uuid '" + spec_uuid + "'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            const nos::trent* import_settings = dict_get(spec, "import_settings");
-            if (!import_settings || !import_settings->is_dict()) {
-                error = "texture '" + uuid + "' import_settings must be an object";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            tc_texture_desc desc{};
-            desc.sampler = tc_sampler_desc_default();
-            const std::string settings_context = "texture '" + uuid + "' import_settings";
-            if (!required_bool_field(*import_settings, "flip_x", desc.flip_x, error, settings_context) ||
-                !required_bool_field(*import_settings, "flip_y", desc.flip_y, error, settings_context) ||
-                !required_bool_field(*import_settings, "transpose", desc.transpose, error, settings_context)) {
-                return false;
-            }
-            std::string encoding_name;
-            if (!required_string_field(*import_settings, "encoding", encoding_name, error, settings_context)) {
-                return false;
-            }
-            if (encoding_name == "srgb") {
-                desc.encoding = TC_TEXTURE_ENCODING_SRGB;
-            } else if (encoding_name == "linear") {
-                desc.encoding = TC_TEXTURE_ENCODING_LINEAR;
-            } else {
-                error = settings_context + " field 'encoding' must be 'srgb' or 'linear'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            if (dict_get(*import_settings, "mipmaps") &&
-                !required_bool_field(*import_settings, "mipmaps", desc.mipmap, error, settings_context)) {
-                return false;
-            }
-            if (dict_get(*import_settings, "filter")) {
-                const auto filter = string_field(*import_settings, "filter");
-                if (filter != "linear" && filter != "nearest") {
-                    error = settings_context + " field 'filter' must be 'linear' or 'nearest'";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                desc.sampler.min_filter = desc.sampler.mag_filter = desc.sampler.mip_filter =
-                    filter == "nearest" ? TC_SAMPLER_FILTER_NEAREST : TC_SAMPLER_FILTER_LINEAR;
-            }
-            if (dict_get(*import_settings, "wrap")) {
-                const auto wrap = string_field(*import_settings, "wrap");
-                if (wrap != "clamp" && wrap != "repeat") {
-                    error = settings_context + " field 'wrap' must be 'clamp' or 'repeat'";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                desc.sampler.address_u = desc.sampler.address_v = desc.sampler.address_w =
-                    wrap == "clamp" ? TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE : TC_SAMPLER_ADDRESS_REPEAT;
-            }
-
             try {
-                if (!reader.contains(source_rel_path)) {
-                    error = "texture '" + uuid + "' source file not found: " + reader.describe(source_rel_path);
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
+                auto* draft = detail::prepare_package_texture(reader, spec_path, uuid, texture.handle, expected);
+                if (!tc_texture_commit(draft)) {
+                    throw std::runtime_error("failed to publish texture '" + uuid + "' from " +
+                                             reader.describe(spec_path));
                 }
-                const RuntimePackageBytes encoded = read_binary_file(reader, source_rel_path);
-                const std::string source_path = reader.describe(source_rel_path);
-                const image::DecodedImage decoded = image::decode_rgba8(encoded.view(), source_path);
-                if (decoded.width <= 0 || decoded.height <= 0 || decoded.channels != 4) {
-                    error = "texture '" + uuid + "' decoder returned an invalid RGBA8 image";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-
-                desc.pixels = {decoded.pixels.data(),
-                               decoded.pixels.size(),
-                               static_cast<std::uint32_t>(decoded.width),
-                               static_cast<std::uint32_t>(decoded.height),
-                               static_cast<std::uint8_t>(decoded.channels)};
-                desc.name = name.c_str();
-                desc.source_path = source_path.c_str();
-                if (!tc_texture_publish(texture.handle, expected, &desc)) {
-                    error = "failed to publish texture '" + uuid + "' from " + reader.describe(spec_path);
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
+                keepalive.assets2d->add_texture(uuid);
                 keepalive.textures.insert_or_assign(uuid, std::move(texture));
                 return true;
             } catch (const std::exception& ex) {
@@ -1480,156 +1313,27 @@ namespace termin::runtime {
             }
         }
 
-        tc_draw_mode parse_draw_mode(const std::string& value) {
-            if (value == "lines") {
-                return TC_DRAW_LINES;
-            }
-            return TC_DRAW_TRIANGLES;
-        }
-
-        bool parse_mesh_submeshes(const nos::trent* submesh_spec,
-                                  size_t index_count,
-                                  tc_draw_mode default_draw_mode,
-                                  std::vector<tc_submesh>& submeshes,
-                                  std::string& error,
-                                  const std::string& uuid) {
-            if (!submesh_spec) {
-                return true;
-            }
-            if (!submesh_spec->is_list()) {
-                error = "mesh '" + uuid + "' submeshes must be a list";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            for (const nos::trent& item : submesh_spec->as_list()) {
-                if (!item.is_dict()) {
-                    error = "mesh '" + uuid + "' has invalid submesh entry";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                tc_submesh submesh{};
-                submesh.first_index = static_cast<uint32_t>(number_field(item, "first_index", 0.0));
-                submesh.index_count = static_cast<uint32_t>(number_field(item, "index_count", 0.0));
-                submesh.vertex_offset = static_cast<int32_t>(number_field(item, "vertex_offset", 0.0));
-                submesh.material_slot = static_cast<uint32_t>(number_field(item, "material_slot", 0.0));
-                submesh.draw_mode = static_cast<uint8_t>(parse_draw_mode(
-                    string_field(item, "draw_mode", default_draw_mode == TC_DRAW_LINES ? "lines" : "triangles")));
-                const std::string name = string_field(item, "name");
-                if (!name.empty()) {
-                    std::snprintf(submesh.name, sizeof(submesh.name), "%s", name.c_str());
-                }
-                if (submesh.index_count == 0 || static_cast<size_t>(submesh.first_index) > index_count ||
-                    static_cast<size_t>(submesh.index_count) > index_count - static_cast<size_t>(submesh.first_index)) {
-                    error = "mesh '" + uuid + "' has invalid submesh range";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                submeshes.push_back(submesh);
-            }
-            return true;
-        }
-
         bool
         load_mesh_resource(const nos::trent& spec, RuntimePackageResourceKeepalive& keepalive, std::string& error) {
-            const std::string uuid = string_field(spec, "uuid");
-            const std::string name = string_field(spec, "name", uuid);
-            if (uuid.empty() || name.empty()) {
-                error = "mesh resource requires uuid and name";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            const nos::trent* layout_spec = dict_get(spec, "layout");
-            const nos::trent* vertex_spec = dict_get(spec, "vertices");
-            const nos::trent* index_spec = dict_get(spec, "indices");
-            if (!layout_spec || !layout_spec->is_list() || !vertex_spec || !vertex_spec->is_list() || !index_spec ||
-                !index_spec->is_list()) {
-                error = "mesh '" + uuid + "' requires layout, vertices and indices";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            tc_vertex_layout layout;
-            tc_vertex_layout_init(&layout);
-            size_t floats_per_vertex = 0;
-            for (const nos::trent& attrib : layout_spec->as_list()) {
-                const std::string attr_name = string_field(attrib, "name");
-                const std::string attr_type = string_field(attrib, "type", "float32");
-                const int components = static_cast<int>(number_field(attrib, "components", 0.0));
-                const int location = static_cast<int>(number_field(attrib, "location", 0.0));
-                if (attr_name.empty() || attr_type != "float32" || components <= 0) {
-                    error = "mesh '" + uuid + "' has unsupported vertex layout";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
+            try {
+                TcMeshDraft draft;
+                detail::prepare_package_mesh(spec, &draft.data);
+                const auto uuid = string_field(spec, "uuid");
+                const auto name = string_field(spec, "name", uuid);
+                auto mesh = TcMesh::get_or_create(uuid);
+                // Keep an existing publication, including one that won a concurrent first commit.
+                if (!mesh.is_valid() ||
+                    (!mesh.version() && !tc_mesh_data_builder_commit(mesh.handle, 0, &draft.data, name.c_str()) &&
+                     !mesh.version())) {
+                    throw std::runtime_error("failed to create mesh '" + uuid + "'");
                 }
-                tc_vertex_layout_add(
-                    &layout, attr_name.c_str(), components, TC_ATTRIB_FLOAT32, static_cast<uint8_t>(location));
-                floats_per_vertex += static_cast<size_t>(components);
-            }
-            if (floats_per_vertex == 0) {
-                error = "mesh '" + uuid + "' has empty vertex layout";
+                keepalive.meshes.push_back(std::move(mesh));
+                return true;
+            } catch (const std::exception& ex) {
+                error = ex.what();
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
-
-            std::vector<float> vertices;
-            vertices.reserve(vertex_spec->as_list().size());
-            for (const nos::trent& v : vertex_spec->as_list()) {
-                if (!v.is_numer()) {
-                    error = "mesh '" + uuid + "' has non-numeric vertex data";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                vertices.push_back(static_cast<float>(v.as_numer()));
-            }
-            if (vertices.size() % floats_per_vertex != 0) {
-                error = "mesh '" + uuid + "' vertex data does not match layout";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            std::vector<uint32_t> indices;
-            indices.reserve(index_spec->as_list().size());
-            for (const nos::trent& idx : index_spec->as_list()) {
-                if (!idx.is_numer() || idx.as_numer() < 0) {
-                    error = "mesh '" + uuid + "' has invalid index data";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-                indices.push_back(static_cast<uint32_t>(idx.as_numer()));
-            }
-            if (indices.empty()) {
-                error = "mesh '" + uuid + "' has no indices";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-
-            const size_t vertex_count = vertices.size() / floats_per_vertex;
-            tc_draw_mode draw_mode = parse_draw_mode(string_field(spec, "draw_mode", "triangles"));
-            std::vector<tc_submesh> submeshes;
-            if (!parse_mesh_submeshes(dict_get(spec, "submeshes"), indices.size(), draw_mode, submeshes, error, uuid)) {
-                return false;
-            }
-
-            TcMeshCreateInfo create_info;
-            create_info.data =
-                TcMeshInterleavedDataView{vertices.data(), vertex_count, indices.data(), indices.size(), &layout};
-            if (!submeshes.empty()) {
-                create_info.submeshes = submeshes.data();
-                create_info.submesh_count = submeshes.size();
-            }
-            create_info.name = name;
-            create_info.uuid_hint = uuid;
-            create_info.draw_mode = draw_mode;
-            TcMesh mesh = TcMesh::from_interleaved(create_info);
-            if (!mesh.is_valid()) {
-                error = "failed to create mesh '" + uuid + "'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            keepalive.meshes.push_back(std::move(mesh));
-            return true;
         }
 
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
@@ -1658,7 +1362,7 @@ namespace termin::runtime {
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
-            if (!foliage.ensure_loaded()) {
+            if (!keepalive.providers && !foliage.ensure_loaded()) {
                 error = "failed to load foliage asset '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
@@ -1667,189 +1371,6 @@ namespace termin::runtime {
             return true;
         }
 #endif
-
-        bool load_sprite_asset_resource(const nos::trent& entry,
-                                        const nos::trent& spec,
-                                        RuntimePackageResourceKeepalive& keepalive,
-                                        std::string& error) {
-            const std::string uuid = string_field(spec, "uuid", string_field(entry, "uuid"));
-            const std::string name = string_field(spec, "name", string_field(entry, "name", uuid));
-            const nos::trent* texture = dict_get(spec, "texture");
-            std::string texture_uuid;
-            if (texture && texture->is_string()) {
-                texture_uuid = texture->as_string();
-            } else if (texture && texture->is_dict()) {
-                texture_uuid = string_field(*texture, "uuid");
-            }
-            const nos::trent* region_value = dict_get(spec, "region");
-            const nos::trent* source_size_value = dict_get(spec, "source_size");
-            if (uuid.empty() || texture_uuid.empty() || !region_value || !region_value->is_list() ||
-                !source_size_value || !source_size_value->is_list() || region_value->as_list().size() != 4 ||
-                source_size_value->as_list().size() != 2) {
-                error = "sprite_asset requires uuid, texture, region[4], and source_size[2]";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            const auto& region_list = region_value->as_list();
-            const auto& size_list = source_size_value->as_list();
-            for (const nos::trent& value : region_list) {
-                if (!value.is_numer()) {
-                    error = "sprite_asset region values must be numbers";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-            }
-            for (const nos::trent& value : size_list) {
-                if (!value.is_numer()) {
-                    error = "sprite_asset source_size values must be numbers";
-                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                    return false;
-                }
-            }
-            float pivot_x = 0.5f;
-            float pivot_y = 0.5f;
-            const nos::trent* pivot = dict_get(spec, "pivot");
-            if (pivot && pivot->is_list() && pivot->as_list().size() == 2 && pivot->as_list()[0].is_numer() &&
-                pivot->as_list()[1].is_numer()) {
-                pivot_x = static_cast<float>(pivot->as_list()[0].as_numer());
-                pivot_y = static_cast<float>(pivot->as_list()[1].as_numer());
-            }
-            const std::string sampling_name = detail::lowercase_copy(string_field(spec, "sampling", "linear"));
-            if (sampling_name != "linear" && sampling_name != "nearest") {
-                error = "sprite_asset sampling must be 'linear' or 'nearest'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            if (!TcTexture::from_uuid(texture_uuid).is_valid()) {
-                error = "sprite_asset '" + uuid + "' references missing texture '" + texture_uuid + "'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            TcSpriteAsset sprite = TcSpriteAsset::declare(uuid, name);
-            if (!sprite.update(texture_uuid,
-                               SpriteRegion{
-                                   static_cast<int32_t>(region_list[0].as_numer()),
-                                   static_cast<int32_t>(region_list[1].as_numer()),
-                                   static_cast<int32_t>(region_list[2].as_numer()),
-                                   static_cast<int32_t>(region_list[3].as_numer()),
-                               },
-                               static_cast<int32_t>(size_list[0].as_numer()),
-                               static_cast<int32_t>(size_list[1].as_numer()),
-                               pivot_x,
-                               pivot_y,
-                               static_cast<float>(number_field(spec, "pixels_per_unit", 100.0)),
-                               sampling_name == "nearest" ? SpriteSampling::Nearest : SpriteSampling::Linear)) {
-                error = "failed to initialize sprite_asset '" + uuid + "'";
-                tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                return false;
-            }
-            keepalive.sprites.insert_or_assign(uuid, std::move(sprite));
-            return true;
-        }
-
-        bool load_sprite_animation_clip(const nos::trent& entry,
-                                        const nos::trent& spec,
-                                        RuntimePackageResourceKeepalive& keepalive,
-                                        std::string& error) {
-            const std::string uuid = string_field(entry, "uuid");
-            if (uuid.empty()) {
-                error = "sprite_animation_clip resource requires a UUID";
-                return false;
-            }
-            auto frames = parse_sprite_animation_clip(spec);
-            for (const auto& frame : frames) {
-                const auto sprite = keepalive.sprites.find(frame.sprite_uuid);
-                if (sprite == keepalive.sprites.end()) {
-                    error = "sprite_animation_clip '" + uuid + "' references missing packaged sprite '" +
-                            frame.sprite_uuid + "'";
-                    return false;
-                }
-                const auto& texture = sprite->second.get()->texture_uuid;
-                if (!keepalive.textures.contains(texture)) {
-                    error = "sprite_animation_clip '" + uuid + "' frame '" + frame.sprite_uuid +
-                            "' requires missing packaged texture '" + texture + "'";
-                    return false;
-                }
-            }
-            auto clip = TcSpriteAnimationClip::declare(uuid, string_field(entry, "name", uuid));
-            if (!clip.update(std::move(frames))) {
-                error = "failed to register sprite_animation_clip '" + uuid + "'";
-                return false;
-            }
-            keepalive.sprite_animation_clips.push_back(std::move(clip));
-            return true;
-        }
-
-        bool load_tile_set_resource(const nos::trent& entry,
-                                    const nos::trent& spec,
-                                    const std::string& spec_text,
-                                    RuntimePackageResourceKeepalive& keepalive,
-                                    std::string& error) {
-            const std::string uuid = string_field(entry, "uuid");
-            if (uuid.empty()) {
-                error = "tile_set_asset resource requires a UUID";
-                return false;
-            }
-            const auto tileset = parse_tile_set(spec);
-            for (const auto& [id, tile] : tileset.tiles) {
-                const auto sprite = keepalive.sprites.find(tile.sprite_uuid);
-                if (sprite == keepalive.sprites.end()) {
-                    error = "tile_set_asset '" + uuid + "' tile '" + id + "' references missing packaged sprite '" +
-                            tile.sprite_uuid + "'";
-                    return false;
-                }
-                const auto& texture = sprite->second.get()->texture_uuid;
-                if (!keepalive.textures.contains(texture)) {
-                    error = "tile_set_asset '" + uuid + "' tile '" + id + "' requires missing packaged texture '" +
-                            texture + "'";
-                    return false;
-                }
-            }
-            auto asset = TcTileSetAsset::declare(uuid, string_field(entry, "name", uuid));
-            if (!asset.load_json(spec_text)) {
-                error = "failed to initialize tile_set_asset '" + uuid + "'";
-                return false;
-            }
-            keepalive.tile_sets.insert_or_assign(uuid, std::move(asset));
-            return true;
-        }
-
-        bool load_tile_map_resource(const nos::trent& entry,
-                                    const nos::trent& spec,
-                                    const std::string& spec_text,
-                                    RuntimePackageResourceKeepalive& keepalive,
-                                    std::string& error) {
-            const std::string uuid = string_field(entry, "uuid");
-            if (uuid.empty()) {
-                error = "tile_map_asset resource requires a UUID";
-                return false;
-            }
-            const auto map = parse_tile_map(spec);
-            const auto tileset = keepalive.tile_sets.find(map.tileset_uuid);
-            if (tileset == keepalive.tile_sets.end()) {
-                error = "tile_map_asset '" + uuid + "' references missing packaged tileset '" + map.tileset_uuid + "'";
-                return false;
-            }
-            const auto& tiles = tileset->second.get()->tiles;
-            for (const auto& layer : map.layers) {
-                for (const auto& [chunk_position, chunk] : layer.chunks) {
-                    for (const auto& [cell_position, cell] : chunk.cells) {
-                        if (!tiles.contains(cell.tile)) {
-                            error = "tile_map_asset '" + uuid + "' references unknown tile '" + cell.tile +
-                                    "' in tileset '" + map.tileset_uuid + "'";
-                            return false;
-                        }
-                    }
-                }
-            }
-            auto asset = TcTileMapAsset::declare(uuid, string_field(entry, "name", uuid));
-            if (!asset.load_json(spec_text)) {
-                error = "failed to initialize tile_map_asset '" + uuid + "'";
-                return false;
-            }
-            keepalive.tile_maps.push_back(std::move(asset));
-            return true;
-        }
 
         bool load_pipeline_resource(const RuntimePackageReader& reader,
                                     const nos::trent& entry,
@@ -1887,6 +1408,13 @@ namespace termin::runtime {
                     return false;
                 }
             }
+            if (keepalive.providers) {
+                if (!definition)
+                    throw std::runtime_error("missing pipeline definition for '" + uuid + "'");
+                keepalive.pipelines.index(entry, *definition);
+                keepalive.pipeline_templates.push_back(std::move(pipeline_template));
+                return true;
+            }
             try {
                 RenderPipeline validation_instance(pipeline_template);
                 validation_instance.destroy();
@@ -1901,12 +1429,144 @@ namespace termin::runtime {
 
     } // namespace
 
+    tc_shader_program_edit* detail::prepare_package_program(const RuntimePackageReader& reader,
+                                                            const tc_resource_load_context& context,
+                                                            const nos::trent& spec,
+                                                            const PackagePhases& phases) {
+        PackageShaders drafts;
+        std::string error;
+        for (const auto& [uuid, phase] : phases) {
+            const auto shader = nos::json::parse(read_text_file(reader, phase.path));
+            if (string_field(shader, "uuid") != uuid || !tc_handle_eq(tc_shader_find(uuid.c_str()), phase.handle))
+                throw std::runtime_error("inconsistent shader declaration in " + phase.path);
+            if (!load_shader_resource(reader, phase.path, shader, drafts, error))
+                throw std::runtime_error(error);
+        }
+        tc_shader_program_edit* edit = nullptr;
+        if (!prepare_shader_program(context.uuid, spec, drafts, context.handle, context.expected_version, edit, error))
+            throw std::runtime_error(error);
+        if (!drafts.pending_shaders.empty()) {
+            tc_shader_program_edit_discard(edit);
+            throw std::runtime_error("shader phase missing from program");
+        }
+        return edit;
+    }
+
+    bool detail::fill_package_material(const nos::trent& spec,
+                                       TcMaterialEdit& draft,
+                                       const std::string& name,
+                                       std::string& error) {
+        const std::string uuid = string_field(spec, "uuid");
+        draft->header.name = name.c_str();
+        const std::string program_uuid = string_field(spec, "shader_program");
+        TcShaderProgram program;
+        if (!program_uuid.empty()) {
+            program = TcShaderProgram::find(program_uuid).pinned();
+            if (!program.is_valid()) {
+                error = "material '" + uuid + "' references missing shader program '" + program_uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            termin::detail::copy_c_string_truncated(draft->shader_program_uuid, program_uuid.c_str());
+            draft->shader_program_version = program.version();
+        }
+
+        const nos::trent* phases = dict_get(spec, "phases");
+        if (!phases || !phases->is_list()) {
+            error = "material '" + uuid + "' has no phases list";
+            tc_log_error("RuntimePackageLoader: %s", error.c_str());
+            return false;
+        }
+
+        for (const nos::trent& phase_spec : phases->as_list()) {
+            const std::string shader_uuid = string_field(phase_spec, "shader");
+            if (shader_uuid.empty()) {
+                error = "material '" + uuid + "' phase has no shader";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            TcShader shader = TcShader::from_uuid(shader_uuid);
+            if (!shader.is_valid()) {
+                error = "material '" + uuid + "' references missing shader '" + shader_uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            const std::string mark = string_field(phase_spec, "mark", "opaque");
+            const int priority = static_cast<int>(number_field(phase_spec, "priority", 0.0));
+            tc_material_phase* phase = draft.add_phase(shader, mark.c_str(), priority);
+            if (!phase) {
+                error = "failed to add phase '" + mark + "' to material '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            // Materials may override the routing mark of a shader program phase.
+            if (auto source = program.read()) {
+                for (uint32_t i = 0; i < source->phase_count; ++i) {
+                    if (tc_shader_handle_eq(source->phases[i].shader, shader.handle)) {
+                        const auto& original = source->phases[i];
+                        phase->options = original.options;
+                        if (!tc_material_phase_select_mark(phase, mark.c_str())) {
+                            error = "invalid phase mark '" + mark + "' in material '" + uuid + "'";
+                            tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                            return false;
+                        }
+                        if (dict_get(phase_spec, "priority"))
+                            phase->priority = priority;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (program.is_valid() && !configure_material_texture_slots(draft.get(), program, uuid, error)) {
+            return false;
+        }
+        if (!apply_material_uniforms(draft.get(), dict_get(spec, "uniforms"), program, uuid, error)) {
+            return false;
+        }
+        if (!apply_material_textures(draft.get(), dict_get(spec, "textures"), uuid, error)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    const RuntimePackageLoadOptions& detail::package_options(const RuntimePackageResourceKeepalive& keepalive) {
+        return keepalive.options;
+    }
+
+    const std::shared_ptr<RuntimePackageReader>&
+    detail::package_reader(const RuntimePackageResourceKeepalive& keepalive) {
+        return keepalive.reader;
+    }
+
+    void detail::start_package_providers(RuntimePackageResourceKeepalive& keepalive) {
+        if (keepalive.providers)
+            keepalive.providers->start();
+    }
+
+    EngineCore::SceneResourceWork RuntimePackageLoadResult::plan_scene_resources(tc_scene_handle scene,
+                                                                                 ResourceSet& additions) const {
+        if (!resources || !resources->scene_assets)
+            throw std::runtime_error("package planning requires an open catalog");
+        resources->pipelines.collect(scene, additions);
+        return resources->scene_assets->plan_scene(scene);
+    }
+
     std::shared_ptr<RuntimePackageResourceKeepalive>
-    detail::make_resource_keepalive(const std::shared_ptr<RuntimePackageReader>& reader, bool load_builtin_textures) {
+    detail::make_resource_keepalive(const std::shared_ptr<RuntimePackageReader>& reader,
+                                    const RuntimePackageLoadOptions& options) {
         auto keepalive = std::make_shared<RuntimePackageResourceKeepalive>();
         keepalive->reader = reader;
+        keepalive->options = options;
+        keepalive->assets2d = std::make_unique<Package2dAssets>(reader);
+        if (options.on_demand) {
+            keepalive->providers = std::make_unique<PackageProviders>(reader);
+            keepalive->lazy_ui = std::make_unique<PackageUiDocuments>(reader);
+            keepalive->scene_assets = std::make_unique<PackageSceneAssets>(reader);
+        }
         // The registry holds one pin per built-in until graphics shutdown.
-        if (load_builtin_textures &&
+        if (options.bootstrap_profile != bootstrap::RuntimeBootstrapProfile::Minimal &&
             (tc_texture_handle_is_invalid(tc_texture_get_white_1x1()) ||
              tc_texture_handle_is_invalid(tc_texture_get_white_1x1_srgb()) ||
              tc_texture_handle_is_invalid(tc_texture_get_normal_1x1()))) {
@@ -1916,14 +1576,14 @@ namespace termin::runtime {
     }
 
     bool detail::publish_standalone_shaders(RuntimePackageResourceKeepalive& keepalive, std::string& error) {
-        for (auto& [uuid, edit] : keepalive.pending_shaders) {
+        for (auto& [uuid, edit] : keepalive.shader_data.pending_shaders) {
             if (!edit.commit()) {
                 error = "failed to publish package shader '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
         }
-        keepalive.pending_shaders.clear();
+        keepalive.shader_data.pending_shaders.clear();
         return true;
     }
 
@@ -1939,6 +1599,69 @@ namespace termin::runtime {
             return false;
         }
 
+        if (keepalive.providers && type == "shader" && !string_field(entry, "program_uuid").empty()) {
+            const auto uuid = string_field(entry, "uuid");
+            auto shader = TcShader::declare(uuid);
+            if (uuid.empty() || !shader.is_valid() || shader.version())
+                throw std::runtime_error("cannot declare shader phase '" + uuid + "'");
+            keepalive.providers->add_phase(string_field(entry, "program_uuid"), uuid, rel_path, shader.handle);
+            keepalive.shader_data.shaders.push_back(std::move(shader));
+            return true;
+        }
+        // Older v4 packages do not associate phase shaders with their owner.
+        // They still use the eager shader group to preserve atomic publication.
+        if (keepalive.providers && type == "shader_program" &&
+            keepalive.providers->has_phases(string_field(entry, "uuid"))) {
+            const auto uuid = string_field(entry, "uuid");
+            auto program = TcShaderProgram::declare(uuid, string_field(entry, "name", uuid));
+            if (!program.is_valid() || program.version() != 1)
+                throw std::runtime_error("cannot declare shader program '" + uuid + "'");
+            keepalive.providers->add(type, uuid, rel_path, program.handle);
+            keepalive.shader_programs.push_back(std::move(program));
+            return true;
+        }
+        if (keepalive.providers && (type == "mesh" || type == "texture" || type == "material")) {
+            const auto uuid = string_field(entry, "uuid");
+            const auto name = string_field(entry, "name", uuid);
+            if (uuid.empty() || uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos)
+                throw std::runtime_error("invalid " + type + " manifest uuid");
+            auto index = [&](const auto& asset, auto loaded) {
+                if (!asset.is_valid() || loaded(asset.handle))
+                    throw std::runtime_error("cannot declare package " + type + " '" + uuid + "'");
+                keepalive.providers->add(type, uuid, rel_path, asset.handle);
+            };
+            if (type == "mesh") {
+                auto mesh = TcMesh::adopt(tc_mesh_declare(uuid.c_str(), name.c_str()));
+                index(mesh, tc_mesh_is_loaded);
+                keepalive.meshes.push_back(std::move(mesh));
+            } else if (type == "texture") {
+                auto texture = TcTexture::adopt(tc_texture_declare(uuid.c_str(), name.c_str()));
+                index(texture, tc_texture_is_loaded);
+                keepalive.assets2d->add_texture(uuid);
+                keepalive.textures.emplace(uuid, std::move(texture));
+            } else {
+                auto material = TcMaterial::adopt(tc_material_declare(uuid.c_str(), name.c_str()));
+                index(material, tc_material_is_loaded);
+                keepalive.materials.push_back(std::move(material));
+            }
+            return true;
+        }
+        if (keepalive.scene_assets && (type == "animation_clip" || type == "skeleton" || type == "navmesh")) {
+            keepalive.scene_assets->declare(entry);
+            return true;
+        }
+        if (type == "sprite_asset" || type == "sprite_animation_clip" || type == "tile_set_asset" ||
+            type == "tile_map_asset") {
+            if (keepalive.providers)
+                keepalive.assets2d->declare(entry);
+            else
+                keepalive.assets2d->load(entry);
+            return true;
+        }
+        if (keepalive.lazy_ui && type == "ui_document") {
+            keepalive.lazy_ui->declare(entry);
+            return true;
+        }
         if (type == "pipeline") {
             return load_pipeline_resource(reader, entry, keepalive, error);
         }
@@ -1996,7 +1719,7 @@ namespace termin::runtime {
         const std::string spec_text = read_text_file(reader, spec_path);
         const nos::trent spec = nos::json::parse(spec_text);
         if (type == "shader") {
-            return load_shader_resource(reader, spec_path, spec, keepalive, error);
+            return load_shader_resource(reader, spec_path, spec, keepalive.shader_data, error);
         }
         if (type == "shader_program") {
             return load_shader_program_resource(entry, spec, keepalive, error);
@@ -2006,26 +1729,6 @@ namespace termin::runtime {
         }
         if (type == "mesh") {
             return load_mesh_resource(spec, keepalive, error);
-        }
-        if (type == "sprite_asset") {
-            return load_sprite_asset_resource(entry, spec, keepalive, error);
-        }
-        if (type == "sprite_animation_clip") {
-            try {
-                return load_sprite_animation_clip(entry, spec, keepalive, error);
-            } catch (const std::invalid_argument& ex) {
-                error = ex.what();
-                return false;
-            }
-        }
-        if (type == "tile_set_asset" || type == "tile_map_asset") {
-            try {
-                return type == "tile_set_asset" ? load_tile_set_resource(entry, spec, spec_text, keepalive, error)
-                                                : load_tile_map_resource(entry, spec, spec_text, keepalive, error);
-            } catch (const std::invalid_argument& ex) {
-                error = ex.what();
-                return false;
-            }
         }
         if (type == "ui_document") {
             const std::string uuid = string_field(entry, "uuid");

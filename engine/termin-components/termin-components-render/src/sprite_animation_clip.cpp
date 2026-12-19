@@ -1,17 +1,15 @@
 #include <termin/render/sprite_animation_clip.hpp>
+#include "asset_2d_registry.hpp"
 
 #include <cmath>
-#include <mutex>
 #include <stdexcept>
-#include <unordered_map>
 
 #include <tcbase/tc_log.h>
 #include <tcbase/trent/json.h>
 
 namespace termin {
     namespace {
-        std::unordered_map<std::string, std::shared_ptr<SpriteAnimationClip>> clips;
-        std::mutex clips_mutex;
+        detail::Asset2dRegistry<SpriteAnimationClip, TcSpriteAnimationClip> clips;
 
         void validate_frames(const std::vector<SpriteAnimationFrame>& frames, std::vector<double>* ends = nullptr) {
             if (frames.empty())
@@ -59,28 +57,16 @@ namespace termin {
 
     TcSpriteAnimationClip
     TcSpriteAnimationClip::declare(const std::string& uuid, const std::string& name, const std::string& source_path) {
-        if (uuid.empty()) {
-            tc_log_error("[SpriteAnimationClip] cannot declare clip with empty UUID");
-            return {};
-        }
-        std::lock_guard lock(clips_mutex);
-        auto& asset = clips[uuid];
-        if (!asset) {
-            asset = std::make_shared<SpriteAnimationClip>();
-            asset->uuid = uuid;
-            asset->name = uuid;
-        }
-        if (!name.empty())
-            asset->name = name;
-        if (!source_path.empty())
-            asset->source_path = source_path;
-        return TcSpriteAnimationClip(asset);
+        return TcSpriteAnimationClip(clips.declare(uuid, name, source_path));
     }
 
     TcSpriteAnimationClip TcSpriteAnimationClip::from_uuid(const std::string& uuid) {
-        std::lock_guard lock(clips_mutex);
-        const auto it = clips.find(uuid);
-        return it == clips.end() ? TcSpriteAnimationClip{} : TcSpriteAnimationClip(it->second);
+        return clips.find(uuid);
+    }
+
+    std::shared_ptr<Asset2dSource<TcSpriteAnimationClip>> TcSpriteAnimationClip::provide(
+        const std::string& uuid, const std::string& name, std::function<void(TcSpriteAnimationClip&)> initialize) {
+        return clips.provide(uuid, name, std::move(initialize));
     }
 
     void TcSpriteAnimationClip::replace_frames(std::vector<SpriteAnimationFrame> frames) {
