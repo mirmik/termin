@@ -1,4 +1,7 @@
 #include "runtime_package_resources.hpp"
+#ifndef TERMIN_RUNTIME_RENDER_ONLY
+#include "runtime_package_rigs.hpp"
+#endif
 
 #include "runtime_package_manifest.hpp"
 #include "runtime_shader_inference.hpp"
@@ -57,6 +60,7 @@ namespace termin::runtime {
         std::vector<TcMesh> meshes;
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
         std::vector<audio::TcAudioClip> audio_clips;
+        detail::RigResources rigs;
         std::vector<TcFoliageData> foliage_data;
 #endif
         std::unordered_map<std::string, TcSpriteAsset> sprites;
@@ -1902,6 +1906,21 @@ namespace termin::runtime {
         }
         if (type == "texture") {
             return load_texture_resource(reader, entry, rel_path, keepalive, error);
+        }
+        if (type == "animation_clip" || type == "skeleton") {
+#ifdef TERMIN_RUNTIME_RENDER_ONLY
+            error = "render runtime profile does not support " + type + " resources";
+            return false;
+#else
+            const std::string uuid = string_field(entry, "uuid");
+            try {
+                keepalive.rigs.load(type, uuid, string_field(entry, "name", uuid), reader.read(rel_path).view());
+                return true;
+            } catch (const std::exception& ex) {
+                error = ex.what();
+                return false;
+            }
+#endif
         }
         if (type == "audio_clip") {
 #ifdef TERMIN_RUNTIME_RENDER_ONLY

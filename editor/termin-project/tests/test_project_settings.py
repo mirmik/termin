@@ -11,6 +11,7 @@ from termin.project.settings import (
     ProjectSettings,
     ProjectSettingsManager,
     RenderSyncMode,
+    load_project_settings,
 )
 from termin.project.world_controller_selection import (
     ProjectWorldControllerSelection,
@@ -18,7 +19,6 @@ from termin.project.world_controller_selection import (
     create_selected_world_controller,
 )
 from termin.player.project_settings import ProjectRuntimeSettings
-from termin.project_build.desktop_build import _load_project_settings
 from termin.render import (
     PROJECT_RENDER_PHASE_CAPACITY,
     RenderSyncMode as CRenderSyncMode,
@@ -180,7 +180,7 @@ def test_ignored_resource_path_contract_is_shared_by_editor_build_and_player(tmp
     settings_path = project / "project_settings" / "project.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(json.dumps(data), encoding="utf-8")
-    build_settings = _load_project_settings(project)
+    build_settings = load_project_settings(project)
 
     assert editor_settings.ignored_resource_paths == expected
     assert list(player_settings.ignored_resource_paths) == expected

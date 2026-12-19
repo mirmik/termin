@@ -51,7 +51,7 @@ def write_project(project):
 
 
 class ColorProbe(PlayerRuntime):
-    def _tick(self):
+    def capture_poses(self):
         asset = GLBAsset(source_path=self.project_path.parent / "colors.glb", name="Colors")
         asset.set_resource_manager(self.resource_manager)
         assert asset.ensure_loaded()
@@ -61,18 +61,25 @@ class ColorProbe(PlayerRuntime):
         player.playing = False
         for index, seconds in enumerate((0.0, 0.75)):
             player.update_bones_at_time(seconds)
-            for _ in range(3):
-                super()._tick()
+            # PlayerSession owns the continuous loop. Render each sampled pose
+            # explicitly so the probe cannot wait for an obsolete Python hook.
+            self.scene.request_render()
+            assert self._engine.tick_and_render(0.0)
             width, height = self.display.framebuffer_size()
             pixels = np.empty((height, width, 4), dtype=np.float32)
             device = self.rendering_manager.render_engine.tgfx2_device
             assert device.read_texture_rgba_float(self.display.color_tex, pixels.ravel())
             np.save(self.project_path.parent / f"frame{index}.npy", pixels[:, :, :3])
-        self.request_quit()
 
 
 if __name__ == "__main__":
     path = Path(sys.argv[1]) / "project"
     write_project(path)
     sync_stdlib(path)
-    raise SystemExit(ColorProbe(path, "Main.scene", width=384, height=256, fullscreen=False).run())
+    probe = ColorProbe(path, "Main.scene", width=384, height=256, fullscreen=False)
+    try:
+        assert probe.initialize()
+        probe.capture_poses()
+    finally:
+        probe.shutdown()
+    raise SystemExit(probe.exit_code)

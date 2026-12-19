@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,9 @@ def collect_refs_recursive(
     diagnostic_path: str = "scene.json",
 ) -> None:
     if isinstance(value, dict):
+        for kind, uid, name, _ in rig_references(value, diagnostics, f"{diagnostic_path}:{ref_path}"):
+            target = refs.animation_clips if kind == "animation_clip" else refs.skeletons
+            target[uid] = name
         if value.get("type") == "AudioSource":
             clip = audio_source_clip_ref(value, diagnostics, f"{diagnostic_path}:{ref_path}.data.clip")
             if clip is not None:
@@ -78,6 +82,50 @@ def collect_refs_recursive(
             )
 
 
+def _component_resource_ref(ref: object) -> tuple[str, str] | None:
+    if not isinstance(ref, dict):
+        return None
+    uid = ref.get("uuid")
+    if not isinstance(uid, str) or not uid or any(c in uid for c in "/\\:\0") or len(uid.encode()) >= 64:
+        return None
+    name = ref.get("name")
+    return uid, name if isinstance(name, str) and name else uid
+
+
+def rig_references(
+    component: dict[str, Any],
+    diagnostics: list[RuntimePackageExportDiagnostic] | None,
+    context: str,
+) -> Iterator[tuple[str, str, str, str]]:
+    """Rig references have no kind marker. Only interpret their owning component fields."""
+    data = component.get("data")
+    if not isinstance(data, dict):
+        return
+    if component.get("type") == "AnimationPlayer":
+        clips = data.get("clips", [])
+        if not isinstance(clips, list):
+            if diagnostics is not None:
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", f"{context}.data.clips", "AnimationPlayer.clips must be a list",
+                ))
+            return
+        kind = "animation_clip"
+        entries = [(f"clips[{i}]", clip) for i, clip in enumerate(clips)]
+    elif component.get("type") == "SkeletonController" and data.get("skeleton") is not None:
+        kind = "skeleton"
+        entries = [("skeleton", data["skeleton"])]
+    else:
+        return
+    for field, ref in entries:
+        path = f"{context}.data.{field}"
+        resource = _component_resource_ref(ref)
+        if resource is None:
+            if diagnostics is not None:
+                diagnostics.append(RuntimePackageExportDiagnostic("error", path, f"Invalid {kind} UUID"))
+            continue
+        yield kind, resource[0], resource[1], path
+
+
 def audio_source_clip_ref(
     component: dict[str, Any],
     diagnostics: list[RuntimePackageExportDiagnostic] | None,
@@ -87,16 +135,12 @@ def audio_source_clip_ref(
     data = component.get("data")
     if not isinstance(data, dict) or data.get("clip") is None:
         return None
-    clip = data["clip"]
-    uuid = clip.get("uuid") if isinstance(clip, dict) else None
-    if not isinstance(uuid, str) or not uuid or any(c in uuid for c in "/\\:\0") or len(uuid.encode()) >= 64:
-        if diagnostics is not None:
-            diagnostics.append(RuntimePackageExportDiagnostic(
-                "error", context, "AudioSource.clip requires a valid audio clip UUID",
-            ))
-        return None
-    name = clip.get("name")
-    return uuid, name if isinstance(name, str) and name else uuid
+    resource = _component_resource_ref(data["clip"])
+    if resource is None and diagnostics is not None:
+        diagnostics.append(RuntimePackageExportDiagnostic(
+            "error", context, "AudioSource.clip requires a valid audio clip UUID",
+        ))
+    return resource
 
 
 def collect_typed_ref(

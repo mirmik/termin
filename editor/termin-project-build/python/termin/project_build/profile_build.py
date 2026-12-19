@@ -247,6 +247,7 @@ def execute_profile_build_request_result(
             python_package_policy=request.python_package_policy,
             python_requirements=request.python_requirements,
             modules=request.modules,
+            resource_includes=request.resource_includes,
         )
     if request.target == "android":
         if request.abi is None or request.platform is None:

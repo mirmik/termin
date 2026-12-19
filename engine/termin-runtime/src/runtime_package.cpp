@@ -68,10 +68,10 @@ namespace termin::runtime {
             }
         }
 
-        TcSceneRef load_runtime_scene(const RuntimePackageReader& reader,
+        TcSceneRef load_runtime_scene(const std::shared_ptr<RuntimePackageReader>& reader,
                                       const std::string& rel_path,
                                       const RuntimePackageLoadOptions& options) {
-            const std::string scene_json = read_text_file(reader, rel_path);
+            const std::string scene_json = read_text_file(*reader, rel_path);
             nos::trent scene_data;
             try {
                 scene_data = nos::json::parse(scene_json);
@@ -97,7 +97,8 @@ namespace termin::runtime {
                                                  std::to_string(type_id) + ") to packaged scene '" + rel_path + "'");
                     }
                 }
-                scene.set_source_path(reader.describe(rel_path));
+                detail::attach_package_reader(scene.handle(), reader);
+                scene.set_source_path(reader->describe(rel_path));
                 scene.load_from_data(scene_data);
             } catch (...) {
                 scene.destroy();
@@ -229,11 +230,13 @@ namespace termin::runtime {
             }
             auto keepalive = detail::make_resource_keepalive(
                 reader, options.bootstrap_profile != bootstrap::RuntimeBootstrapProfile::Minimal);
-            constexpr std::array<const char*, 13> resource_order = {"shader",
+            constexpr std::array<const char*, 15> resource_order = {"shader",
                                                                    "shader_program",
                                                                    "mesh",
                                                                    "texture",
                                                                    "audio_clip",
+                                                                   "skeleton",
+                                                                   "animation_clip",
                                                                    "sprite_asset",
                                                                    "sprite_animation_clip",
                                                                    "tile_set_asset",
@@ -310,7 +313,7 @@ namespace termin::runtime {
                 result.scenes.push_back(RuntimePackageScene{
                     identity,
                     scene_path,
-                    load_runtime_scene(*reader, scene_path, options),
+                    load_runtime_scene(reader, scene_path, options),
                 });
             }
             result.scene = result.find_scene(result.entry_scene_identity);

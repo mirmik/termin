@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
+from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic, RuntimeRefs
+from termin.project_build.runtime_package.rigs import RigSources
 from termin.project_build.runtime_package.textures import SUPPORTED_TEXTURE_SUFFIXES, iter_project_asset_paths
 
 if TYPE_CHECKING:
+    from termin.glb.native import NativeGLBDocument
     from termin.mesh import TcMesh
 
 
@@ -20,13 +22,24 @@ class GLBSources:
     # Keep native resources alive through shader usage collection.
     meshes: dict[str, TcMesh] = field(default_factory=dict)
     textures: dict[str, tuple[Path, dict]] = field(default_factory=dict)
+    rigs: RigSources = field(default_factory=RigSources)
+
+
+def _select_children(children: dict, requested: dict[str, str]) -> dict[str, str]:
+    selected = {}
+    for key, uid in children.items():
+        if uid in requested:
+            if uid in selected:
+                raise ValueError(f"duplicate child UUID '{uid}'")
+            selected[uid] = key
+    return selected
 
 
 def collect_glb_sources(
-    project_root: Path, meshes: dict[str, str], diagnostics: list[RuntimePackageExportDiagnostic],
+    project_root: Path, refs: RuntimeRefs, diagnostics: list[RuntimePackageExportDiagnostic],
 ) -> GLBSources:
     sources = GLBSources()
-    if not meshes:
+    if not (refs.meshes or refs.animation_clips or refs.skeletons):
         return sources
     for path in iter_project_asset_paths(project_root):
         if path.suffix.lower() != ".glb":
@@ -41,17 +54,25 @@ def collect_glb_sources(
             aliases = resources.get("mesh_aliases", {})
             by_uuid = {value: key for key, value in children.items()}
             selected = {
-                uid: by_uuid[aliases.get(uid, uid)] for uid in meshes if aliases.get(uid, uid) in by_uuid
+                uid: by_uuid[aliases.get(uid, uid)] for uid in refs.meshes if aliases.get(uid, uid) in by_uuid
             }
+            clips = _select_children(resources.get("animations", {}), refs.animation_clips)
+            skeletons = _select_children(resources.get("skeletons", {}), refs.skeletons)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             diagnostics.append(RuntimePackageExportDiagnostic(
                 "warning", sidecar.relative_to(project_root).as_posix(), f"Invalid GLB metadata: {exc}",
             ))
             continue
-        if not selected or spec.get("import_backend", "cgltf") != "cgltf":
+        if not (selected or clips or skeletons) or spec.get("import_backend", "cgltf") != "cgltf":
             continue
         try:
-            _collect_model(project_root, path, spec, selected, sources)
+            from termin.glb.native import NativeGLBDocument
+
+            document = NativeGLBDocument(path)
+            if clips or skeletons:
+                sources.rigs.collect(document, spec, clips, skeletons)
+            if selected:
+                _collect_meshes(project_root, document, spec, selected, sources)
         except Exception as exc:
             diagnostics.append(RuntimePackageExportDiagnostic(
                 "error", path.relative_to(project_root).as_posix(), f"Cannot export GLB: {exc}",
@@ -59,13 +80,13 @@ def collect_glb_sources(
     return sources
 
 
-def _collect_model(root: Path, path: Path, spec: dict, selected: dict[str, str], sources: GLBSources) -> None:
+def _collect_meshes(
+    root: Path, document: NativeGLBDocument, spec: dict, selected: dict[str, str], sources: GLBSources,
+) -> None:
     from termin.glb.loader import GLBSceneData
-    from termin.glb.native import NativeGLBDocument
     from termin.glb_adapters.instantiator import external_texture_sources
     from termin.mesh import TcMesh, tc_mesh_is_loaded
 
-    document = NativeGLBDocument(path)
     for texture in document.textures:
         image = document.images[texture.image_index]
         if image.source_path is None:

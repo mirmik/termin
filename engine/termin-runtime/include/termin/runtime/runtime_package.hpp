@@ -55,6 +55,10 @@ namespace termin::runtime {
     open_runtime_package_blob(std::shared_ptr<const std::vector<std::uint8_t>> blob,
                               std::string label = "runtime-package.blob");
 
+    // The package that owns this scene, or null for a source-project scene.
+    // The returned reader remains usable independently of the scene lifetime.
+    TERMIN_RUNTIME_API std::shared_ptr<RuntimePackageReader> scene_package_reader(tc_scene_handle scene);
+
     struct RuntimePackageLoadOptions {
         // Extensions required by the runtime host. They are attached to every
         // packaged scene before components are deserialized.

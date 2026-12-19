@@ -13,7 +13,14 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
     REQUIRE(result.ok);
     CHECK_EQ(result.entry_scene_identity, "Main.scene");
     CHECK_EQ(result.scene.uuid(), "runtime-reader-fixture-scene");
+    auto reader = termin::runtime::scene_package_reader(result.scene.handle());
+    REQUIRE(reader != nullptr);
+    auto source = termin::TcSceneRef::create("source");
+    CHECK_FALSE(termin::runtime::scene_package_reader(source.handle()));
+    source.destroy();
     result.destroy();
+    CHECK(reader->read("manifest.json").size > 0);
+    reader.reset();
     termin::bootstrap::shutdown_runtime();
 }
 
@@ -21,6 +28,7 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +43,8 @@ TEST_CASE("RuntimePackageLoader preserves the packaged scene UUID in the core pr
 
 #include <components/collider_component.hpp>
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
+#include <termin/animation/animation_player.hpp>
+#include <termin/render/skeleton_controller.hpp>
 #include <termin/audio/tc_audio_clip.hpp>
 #include <termin/audio/tc_audio_engine.h>
 #endif
@@ -1338,6 +1348,94 @@ TEST_CASE("RuntimePackageLoader keeps a relocated metadata texture readable with
 }
 
 #ifndef TERMIN_RUNTIME_RENDER_ONLY
+TEST_CASE("RuntimePackageLoader restores a GLB track and applies it to a packaged bone") {
+    termin::bootstrap::shutdown_runtime();
+    const auto root = make_package_root();
+    write_text(root / "manifest.json", with_entity_classification(R"({
+        "version": 4,
+        "world_controller": null,
+        "entry_scene": "Actor.scene",
+        "scenes": [{"identity":"Actor.scene","path":"scene.json"}],
+        "resources": [
+            {"type":"animation_clip","uuid":"walk","name":"Walk","path":"walk.bin"},
+            {"type":"skeleton","uuid":"rig","name":"Rig","path":"rig.bin"}
+        ]
+    })"));
+    write_text(root / "scene.json", R"({
+        "uuid":"scene","entities":[{"uuid":"actor","name":"Actor","components":[
+            {"type":"SkeletonController","data":{"skeleton":{"uuid":"rig"},"bone_entities":[{"uuid":"joint"}]}},
+            {"type":"AnimationPlayer","data":{"clips":[{"type":"uuid","uuid":"walk","name":"Walk"}],
+                "node_targets":[{"uuid":"joint"}]}}
+        ],"children":[{"uuid":"joint","name":"Joint","components":[]}]}]
+    })");
+    // Same one-joint GLB as test_runtime_package_rigs.py, with Y converted to Z.
+    auto append = [](std::vector<uint8_t>& bytes, auto value) {
+        auto raw = std::bit_cast<std::array<uint8_t, sizeof(value)>>(value);
+        if constexpr (std::endian::native == std::endian::big)
+            std::reverse(raw.begin(), raw.end());
+        bytes.insert(bytes.end(), raw.begin(), raw.end());
+    };
+    std::vector<uint8_t> skin{'T', 'R', 'S', '1'};
+    append(skin, uint32_t{1});
+    append(skin, int32_t{-1});
+    append(skin, uint32_t{5});
+    skin.insert(skin.end(), {'J', 'o', 'i', 'n', 't'});
+    const tc_mat44 inverse_bind = tc_mat44_identity();
+    for (double value : inverse_bind.m)
+        append(skin, value);
+    for (double value : {0., 0., 2., 0., 0., 0., 1., 1., 1., 1.})
+        append(skin, value);
+    write_binary(root / "rig.bin", skin);
+    std::vector<uint8_t> clip{'T', 'R', 'A', '1'};
+    append(clip, uint32_t{1});
+    append(clip, int32_t{0});
+    append(clip, uint8_t{0});
+    append(clip, uint8_t{0});
+    for (uint32_t count : {3u, 2u, 6u})
+        append(clip, count);
+    for (double value : {0., 1., 0., 0., 2., 4., 0., 2.})
+        append(clip, value);
+    write_binary(root / "walk.bin", clip);
+    auto result = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(result.ok);
+    auto actor = result.scene.find_entity_by_name("Actor");
+    auto joint = result.scene.find_entity_by_name("Joint");
+    REQUIRE(actor.valid());
+    REQUIRE(joint.valid());
+    auto* controller = actor.get_component<termin::SkeletonController>();
+    auto* player = actor.get_component<termin::AnimationPlayer>();
+    REQUIRE(controller != nullptr);
+    REQUIRE(player != nullptr);
+    REQUIRE(controller->skeleton.is_loaded());
+    REQUIRE(controller->skeleton.bone_count() == 1);
+    CHECK_EQ(controller->get_skeleton()->bones[0].bind_translation.z, 2.0);
+    player->set_current("Walk");
+    REQUIRE(player->current() != nullptr);
+    REQUIRE(tc_animation_is_loaded(player->current()->handle));
+    player->update_bones_at_time(0.5);
+    REQUIRE(player->target_skeleton() != nullptr);
+    CHECK_EQ(joint.transform().local_position().x, 2.0);
+    CHECK_EQ(joint.transform().local_position().z, 2.0);
+    result.destroy();
+    CHECK_FALSE(tc_animation_contains("walk"));
+    CHECK_FALSE(tc_skeleton_contains("rig"));
+
+    clip.pop_back();
+    write_binary(root / "walk.bin", clip);
+    auto failed = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(failed.ok);
+    CHECK(failed.message.find("walk.bin") != std::string::npos);
+    CHECK_FALSE(tc_animation_contains("walk"));
+    CHECK_FALSE(tc_skeleton_contains("rig"));
+    skin.push_back(0);
+    write_binary(root / "rig.bin", skin);
+    auto invalid_skin = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(invalid_skin.ok);
+    CHECK(invalid_skin.message.find("rig.bin") != std::string::npos);
+    CHECK_FALSE(tc_skeleton_contains("rig"));
+    termin::bootstrap::shutdown_runtime();
+}
+
 TEST_CASE("RuntimePackageLoader plays a relocated audio clip on demand and releases it with the package") {
     const auto root = make_package_root();
     const auto package = root / "original";
@@ -1805,6 +1903,11 @@ TEST_CASE("RuntimePackageLoader validates the same package through directory and
     termin::runtime::RuntimePackageLoadResult packed =
         loader.load(termin::runtime::open_runtime_package_blob(blob, "reader-test-blob"));
     REQUIRE(packed.ok);
+    auto scene_reader = termin::runtime::scene_package_reader(packed.scene.handle());
+    REQUIRE(scene_reader != nullptr);
+    CHECK_EQ(scene_reader->describe("manifest.json"), "reader-test-blob#manifest.json");
+    CHECK(scene_reader->read("scenes/Main.scene.json").size > 0);
+    scene_reader.reset();
     CHECK_EQ(packed.entry_scene_identity, directory.entry_scene_identity);
     CHECK_EQ(packed.scenes.size(), directory.scenes.size());
     CHECK_EQ(directory.scene.uuid(), "runtime-reader-fixture-scene");

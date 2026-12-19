@@ -129,13 +129,14 @@ def test_package_collects_glb_mesh_and_external_texture_without_editor(
 
 def test_glb_dependency_diagnostics_do_not_use_a_live_mesh_to_mask_missing_files(tmp_path: Path) -> None:
     from termin.project_build.runtime_package.glb import collect_glb_sources
+    from termin.project_build.runtime_package.models import RuntimeRefs
 
     project = tmp_path / "Game"
     project.mkdir()
     for uri, reason in (("Paint.png", "Paint.png"), ("../outside.png", "inside the project")):
         _write_textured_glb(project / "Ship.glb", uri, "body")
         diagnostics = []
-        sources = collect_glb_sources(project, {"body": "Body"}, diagnostics)
+        sources = collect_glb_sources(project, RuntimeRefs(meshes={"body": "Body"}), diagnostics)
         assert not sources.meshes and not sources.textures
         assert len(diagnostics) == 1
         assert diagnostics[0].level == "error" and diagnostics[0].path == "Ship.glb"

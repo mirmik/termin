@@ -81,6 +81,7 @@ def build_desktop_project(
     python_requirements: Iterable[str] | None = None,
     modules: Iterable[str] | None = None,
     use_editor_resources: bool = False,
+    resource_includes: Iterable[str] = (),
 ) -> DesktopBuildResult:
     selected_modules = tuple(modules or ())
     sdk_capabilities = load_sdk_capabilities(sdk_root=sdk_root)
@@ -132,6 +133,7 @@ def build_desktop_project(
         default_shader_language=default_shader_language,
         shader_targets=runtime_backends,
         target_platform=(resolved_target_os, resolved_target_arch),
+        resource_includes=resource_includes,
         component_types=lambda: module_preparation.component_types(use_editor_resources),
         validate_package=module_preparation.validate_package,
         initialize_runtime_state=initialize_project_build_player_runtime_state,

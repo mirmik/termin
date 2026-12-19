@@ -99,6 +99,7 @@ def run_project_build_pipeline(
     cleanup_runtime_state: RuntimeStateCleanup = cleanup_project_build_runtime_state,
     use_editor_resources: bool = False,
     component_types: Callable[[], AbstractContextManager[None]] = nullcontext,
+    resource_includes: Iterable[str] = (),
 ) -> ProjectBuildPipelineResult[PreflightPayloadT, TargetPayloadT]:
     """Borrow the editor's open project or own a standalone build's resource lifecycle."""
     project_preflight_result = preflight_project_build_context(
@@ -123,6 +124,8 @@ def run_project_build_pipeline(
             shader_targets=shader_targets,
             resource_policy=context.resource_policy,
         )
+        if resource_includes:
+            export_kwargs["resource_includes"] = tuple(resource_includes)
         if target_platform is not None:
             export_kwargs["target_platform"] = target_platform
         if fxc is not None:

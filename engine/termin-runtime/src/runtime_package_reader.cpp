@@ -1,6 +1,9 @@
 #include <termin/runtime/runtime_package.hpp>
 
+#include "runtime_package_manifest.hpp"
+
 #include <algorithm>
+#include <new>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -271,6 +274,29 @@ namespace termin::runtime {
                                      "], no matching backend for " + std::string(os) + "/" + std::string(arch));
         }
         return candidates;
+    }
+
+    namespace {
+        using SceneReader = std::shared_ptr<RuntimePackageReader>;
+        constexpr auto reader_slot = TC_SCENE_EXT_TYPE_RUNTIME_PACKAGE;
+    }
+
+    void detail::attach_package_reader(tc_scene_handle scene, const SceneReader& reader) {
+        if (!tc_scene_ext_is_registered(reader_slot)) {
+            tc_scene_ext_vtable table{};
+            table.create = [](tc_scene_handle, void*) -> void* { return new (std::nothrow) SceneReader; };
+            table.destroy = [](void* instance, void*) { delete static_cast<SceneReader*>(instance); };
+            if (!tc_scene_ext_register(reader_slot, "runtime_package", "", &table, nullptr))
+                throw std::runtime_error("failed to register runtime package scene extension");
+        }
+        if (!tc_scene_ext_attach(scene, reader_slot))
+            throw std::runtime_error("failed to attach runtime package reader");
+        *static_cast<SceneReader*>(tc_scene_ext_get(scene, reader_slot)) = reader;
+    }
+
+    std::shared_ptr<RuntimePackageReader> scene_package_reader(tc_scene_handle scene) {
+        const auto* reader = static_cast<const SceneReader*>(tc_scene_ext_get(scene, reader_slot));
+        return reader ? *reader : nullptr;
     }
 
     std::shared_ptr<RuntimePackageReader> open_runtime_package_directory(const std::string& root_path) {

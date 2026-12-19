@@ -137,6 +137,10 @@ def main():
     args = parser.parse_args()
     if args.monitor is not None and args.headless:
         parser.error("--monitor requires a window")
+    if args.frames is not None and args.frames < 0:
+        parser.error("--frames must be non-negative")
+    if not math.isfinite(args.dt) or args.dt < 0.0:
+        parser.error("--dt must be finite and non-negative")
     if args.project is not None and not Path(args.project).is_dir():
         print(f"Error: Project path does not exist: {args.project}", file=sys.stderr)
         sys.exit(1)
@@ -163,11 +167,6 @@ def main():
     mcp_options = _mcp_options_from_args(args)
     if args.headless and (args.mcp or mcp_options):
         parser.error("Player MCP options require a window and cannot be used with --headless")
-
-    if args.frames is not None and args.frames < 0:
-        parser.error("--frames must be non-negative")
-    if not math.isfinite(args.dt) or args.dt < 0.0:
-        parser.error("--dt must be finite and non-negative")
 
     if args.project is None:
         parser.error("project is required")

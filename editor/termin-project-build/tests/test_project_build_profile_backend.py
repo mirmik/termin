@@ -302,7 +302,7 @@ def test_profile_build_routes_desktop_typed_request(tmp_path: Path, monkeypatch)
         python={"requirements": ["python-chess"]},
         scenes=["Scenes/Main.scene", "Scenes/Menu.scene"],
         modules=["gameplay"],
-        resources={"policy": "dev_smoke", "include": []},
+        resources={"policy": "dev_smoke", "include": ["game.resources.json"]},
     )
     _write_profiles(profiles_path, {"dev": profile_data})
     calls: list[dict] = []
@@ -354,6 +354,7 @@ def test_profile_build_routes_desktop_typed_request(tmp_path: Path, monkeypatch)
             "target_arch": "x86_64",
             "configuration": "dev",
             "resource_policy": "dev_smoke",
+            "resource_includes": ("game.resources.json",),
             "python_package_policy": "sdk_broad_copy",
             "use_editor_resources": False,
             "python_requirements": ("python-chess",),

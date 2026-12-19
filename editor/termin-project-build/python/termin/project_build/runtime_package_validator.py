@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from termin.project_build.runtime_package.scene_refs import audio_source_clip_ref
+from termin.project_build.runtime_package.scene_refs import audio_source_clip_ref, rig_references
 from termin.project_build.runtime_package_exporter import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package_resource_validator import (
     SceneComponentFactoryPolicy,
@@ -48,6 +48,16 @@ def validate_runtime_package(
         return diagnostics
 
     _validate_version(manifest, diagnostics)
+    data_files = manifest.get("data_files", [])
+    if not isinstance(data_files, list):
+        diagnostics.append(RuntimePackageExportDiagnostic("error", "data_files", "expected a list"))
+    else:
+        for index, name in enumerate(data_files):
+            context = f"data_files[{index}]"
+            if not isinstance(name, str) or not name.startswith("data/") or not name.endswith(".json"):
+                diagnostics.append(RuntimePackageExportDiagnostic("error", context, "expected data/*.json"))
+                continue
+            _validate_relative_existing_path(package_root, name, context, diagnostics)
     _validate_world_controller(manifest, diagnostics)
     _validate_entity_classification(manifest, diagnostics)
     scenes = _validate_scenes(package_root, manifest, diagnostics)
@@ -403,6 +413,8 @@ def _validate_scene_refs_recursive(
     context: str,
 ) -> None:
     if isinstance(value, dict):
+        for kind, uid, _, path in rig_references(value, diagnostics, context):
+            _validate_resource_ref(uid, kind, resource_index, diagnostics, path)
         if value.get("type") == "AudioSource":
             clip_context = f"{context}.data.clip"
             clip = audio_source_clip_ref(value, diagnostics, clip_context)

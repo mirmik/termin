@@ -72,9 +72,13 @@ else()
     find_package(termin_components_render REQUIRED)
 endif()
 if(NOT TERMIN_RUNTIME_RENDER_ONLY AND COMMAND termin_require_package)
+    termin_require_package(termin_animation termin_animation::termin_animation)
+    termin_require_package(termin_skeleton termin_skeleton::termin_skeleton)
     termin_require_package(termin_audio termin_audio::termin_audio)
     termin_require_package(termin_components_foliage termin_components_foliage::termin_components_foliage)
 elseif(NOT TERMIN_RUNTIME_RENDER_ONLY)
+    find_package(termin_animation REQUIRED)
+    find_package(termin_skeleton REQUIRED)
     find_package(termin_audio REQUIRED)
     find_package(termin_components_foliage REQUIRED)
 endif()
@@ -151,9 +155,12 @@ target_link_libraries(termin_runtime PUBLIC
         termin_image::termin_image
 )
 if(NOT TERMIN_RUNTIME_RENDER_ONLY)
+target_sources(termin_runtime PRIVATE src/runtime_package_rigs.cpp)
 target_link_libraries(termin_runtime PUBLIC
         termin_components_foliage::termin_components_foliage
     PRIVATE
+        termin_animation::termin_animation
+        termin_skeleton::termin_skeleton
         termin_audio::termin_audio
 )
 endif()

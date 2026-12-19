@@ -33,6 +33,7 @@ from typing import Any
 from termin.project.scene_paths import project_scene_identity
 from termin.project.settings import load_project_settings
 from termin.project_build.runtime_package.audio import write_audio_clips
+from termin.project_build.runtime_package.includes import export_includes
 from termin.project_build.runtime_package.models import (
     RuntimeRefs,
     RuntimePackageExportDiagnostic,
@@ -121,6 +122,7 @@ def export_runtime_package(
     target_platform: tuple[str, str] | None = None,
     builtin_shader_artifact_root: str | Path | None = None,
     shader_artifact_cache_dir: str | Path | None = None,
+    resource_includes: Iterable[str] = (),
 ) -> RuntimePackageExportResult:
     _validate_resource_policy(resource_policy)
     requested_shader_targets = _normalize_shader_targets(shader_targets)
@@ -155,7 +157,7 @@ def export_runtime_package(
     _collect_project_material_refs(
         project_root_path, refs, diagnostics, excluded=reader.layer_materials.difference(refs.materials),
     )
-    glb = collect_glb_sources(project_root_path, refs.meshes, diagnostics)
+    glb = collect_glb_sources(project_root_path, refs, diagnostics)
     for texture_uuid, (path, _) in glb.textures.items():
         refs.textures.setdefault(texture_uuid, path.stem)
     try:
@@ -177,6 +179,9 @@ def export_runtime_package(
         )
 
     _write_clean_package_dir(output_dir_path)
+    data_files = export_includes(
+        project_root_path, output_dir_path, resource_includes, scene_documents, refs.textures, diagnostics,
+    )
     packaged_scene_paths: dict[str, Path] = {}
     for identity, scene_data in scene_documents.items():
         packaged_path = output_dir_path / _packaged_scene_path(identity)
@@ -186,6 +191,7 @@ def export_runtime_package(
     scene_path = packaged_scene_paths[entry_identity]
 
     resources: list[dict[str, str]] = []
+    glb.rigs.write(output_dir_path, refs, resources, diagnostics)
     shaders: dict[str, _ShaderSpec] = {}
     shader_programs: dict[str, dict[str, Any]] = {}
     pipeline_shader_requirements: list[dict[str, Any]] = []
@@ -302,6 +308,8 @@ def export_runtime_package(
             for identity in scene_documents
         ],
     }
+    if data_files:
+        manifest["data_files"] = data_files
     if requested_shader_targets is not None or target_platform is not None:
         target_requirements: dict[str, Any] = {}
         if target_platform is not None:
