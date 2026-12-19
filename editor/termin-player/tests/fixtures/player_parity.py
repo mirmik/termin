@@ -77,6 +77,7 @@ class ParityProbe(InputComponent):
             f"same_scene={runtime.scene.uuid == self.scene.uuid}", runtime.viewport.name,
             f"camera={camera.entity.name if camera is not None else None}",
             f"dt={runtime.delta_time > 0}",
+            f"fps={runtime._engine.target_fps:g}",
         )
         views = runtime.rendering_manager.topology.viewports(runtime.scene)
         record("input", self.entity.name, *sorted(

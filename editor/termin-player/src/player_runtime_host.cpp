@@ -9,6 +9,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -592,24 +593,21 @@ namespace termin::player {
             int height = 720;
             bool fullscreen = true;
             bool vsync = true;
+            int target_fps = 0;
         };
 
-        int positive_window_int_field(const nos::trent& t, const char* key, int def, const char* context) {
+        int window_int_field(const nos::trent& t, const char* key, int def, int minimum) {
             const nos::trent* value = dict_get(t, key);
             if (!value) {
                 return def;
             }
-            if (!value->is_numer()) {
-                tc_log_warn("termin_player: %s.%s must be a positive integer, using %d", context, key, def);
+            const double numeric = value->as_numer_default(-1);
+            if (!value->is_numer() || !std::isfinite(numeric) || numeric < minimum ||
+                numeric > INT32_MAX || std::trunc(numeric) != numeric) {
+                tc_log_warn("termin_player: runtime.window.%s must be an integer >= %d, using %d", key, minimum, def);
                 return def;
             }
-            const double numeric = value->as_numer_default(def);
-            const int64_t parsed = value->as_integer_default(def);
-            if (static_cast<double>(parsed) != numeric || parsed <= 0 || parsed > INT32_MAX) {
-                tc_log_warn("termin_player: %s.%s must be a positive integer, using %d", context, key, def);
-                return def;
-            }
-            return static_cast<int>(parsed);
+            return static_cast<int>(numeric);
         }
 
         bool bool_field(const nos::trent& t, const char* key, bool def, const char* context) {
@@ -645,8 +643,9 @@ namespace termin::player {
                 return settings;
             }
 
-            settings.width = positive_window_int_field(*window, "width", settings.width, "runtime.window");
-            settings.height = positive_window_int_field(*window, "height", settings.height, "runtime.window");
+            settings.width = window_int_field(*window, "width", settings.width, 1);
+            settings.height = window_int_field(*window, "height", settings.height, 1);
+            settings.target_fps = window_int_field(*window, "target_fps", settings.target_fps, 0);
             settings.fullscreen = bool_field(*window, "fullscreen", settings.fullscreen, "runtime.window");
             settings.vsync = bool_field(*window, "vsync", settings.vsync, "runtime.window");
             return settings;
@@ -933,6 +932,7 @@ namespace termin::player {
                 initialize_package_catalog();
 
                 engine = std::make_unique<EngineCore>();
+                engine->set_target_fps(manifest.window.target_fps);
                 remote_profiler =
                     profiler_remote::start_desktop_target_from_environment("termin_player", native_build_type());
                 if (remote_profiler) {

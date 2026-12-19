@@ -205,6 +205,17 @@ def test_background_scene_loading_requires_explicit_opt_in(value, expected):
     assert ProjectRuntimeSettings.from_dict(editor.to_dict()).background_scene_loading is expected
 
 
+@pytest.mark.parametrize("value,expected", [
+    (0, 0), (120, 120), (-1, 0), (True, 0), ("60", 0), (1.5, 0), (2**31, 0), (None, 0),
+])
+def test_player_fps_has_one_project_and_runtime_contract(value, expected):
+    data = {"player_window": {"target_fps": value}} if value is not None else {}
+    settings = ProjectSettings.from_dict(data)
+    assert settings.player_window.target_fps == expected
+    assert settings.to_dict()["player_window"]["target_fps"] == expected
+    assert ProjectRuntimeSettings.from_dict(data).player_window == settings.player_window
+
+
 def test_project_settings_normalizes_player_window() -> None:
     settings = ProjectSettings.from_dict(
         {

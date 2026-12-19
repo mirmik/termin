@@ -8,6 +8,7 @@ import os
 import sys
 import signal
 import threading
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
@@ -18,10 +19,8 @@ from termin.player.project_runtime_support import (
     register_project_runtime_resources,
     scan_project_assets,
 )
-from termin.player.project_settings import (
-    ProjectPlayerWindowSettings,
-    load_project_runtime_settings,
-)
+from termin.player.project_settings import load_project_runtime_settings
+from termin.project.player_window import ProjectPlayerWindowSettings
 
 _active_runtime: "PlayerRuntime | None" = None
 
@@ -49,23 +48,18 @@ def request_quit(exit_code: int = 0) -> bool:
 
 
 def _resolve_player_window_settings(
-    project_path: Path,
+    base: ProjectPlayerWindowSettings,
     *,
     width: int | None,
     height: int | None,
     fullscreen: bool | None,
-):
-    base = _load_project_player_window_settings(project_path)
-    return ProjectPlayerWindowSettings(
+) -> ProjectPlayerWindowSettings:
+    return replace(
+        base,
         width=_resolve_positive_window_int(width, base.width, "width"),
         height=_resolve_positive_window_int(height, base.height, "height"),
         fullscreen=_resolve_window_bool(fullscreen, base.fullscreen, "fullscreen"),
-        vsync=base.vsync,
     )
-
-
-def _load_project_player_window_settings(project_path: Path):
-    return load_project_runtime_settings(project_path).player_window
 
 
 def _create_player_backend_window(
@@ -194,8 +188,9 @@ class PlayerRuntime(PlayerView):
     ):
         self.project_path = Path(project_path)
         self._entry_scene_name = scene_name
+        runtime_settings = load_project_runtime_settings(self.project_path)
         window_settings = _resolve_player_window_settings(
-            self.project_path,
+            runtime_settings.player_window,
             width=width,
             height=height,
             fullscreen=fullscreen,
@@ -208,7 +203,7 @@ class PlayerRuntime(PlayerView):
         self.fullscreen_override = fullscreen
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
-        runtime_settings = load_project_runtime_settings(self.project_path)
+        self._target_fps = float(window_settings.target_fps)
         self._background_scene_loading = runtime_settings.background_scene_loading
         self.render_phase_names = runtime_settings.render_phase_names
         self.layer_names = runtime_settings.layer_names
@@ -224,7 +219,6 @@ class PlayerRuntime(PlayerView):
         self._owns_engine = engine is None
         self._project_modules_runtime = None
         self._bootstrap_started = False
-        self._target_fps = 60.0
         self._display = None
         self._automation = None
         self._resource_manager = None

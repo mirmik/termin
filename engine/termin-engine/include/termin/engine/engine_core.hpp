@@ -192,7 +192,7 @@ namespace termin {
         friend class engine_detail::RuntimeSession;
         std::unique_ptr<engine_detail::SceneLoader> _scene_loader;
         std::unique_ptr<engine_detail::RuntimeSession> _runtime_session;
-        std::atomic<double> _target_fps{60.0};
+        std::atomic<double> _target_fps{0.0};
         bool _profile_ui = false;
         bool _shutdown = false;
         bool _last_frame_rendered = false;

@@ -25,6 +25,7 @@ from termin.project.application_identity import (
     ProjectApplicationIdentity,
     default_project_application_identity,
 )
+from termin.project.player_window import ProjectPlayerWindowSettings
 from termin.project.render_phases import (
     PROJECT_RENDER_PHASE_CAPACITY,
     RenderPhaseNameError,
@@ -45,10 +46,7 @@ from termin.project.world_controller_selection import (
     ProjectWorldControllerSelection,
     WorldControllerSelectionError,
 )
-DEFAULT_PLAYER_WINDOW_WIDTH = 1280
-DEFAULT_PLAYER_WINDOW_HEIGHT = 720
-DEFAULT_PLAYER_WINDOW_FULLSCREEN = True
-DEFAULT_PLAYER_WINDOW_VSYNC = True
+
 ENTITY_CLASSIFICATION_CAPACITY = 64
 
 
@@ -81,54 +79,6 @@ class RenderSyncMode(Enum):
 class ProjectClassificationMigrationError(ValueError):
     """A legacy scene classification registry cannot be migrated safely."""
 
-
-@dataclass
-class ProjectPlayerWindowSettings:
-    """Default standalone player window settings for this project."""
-
-    width: int = DEFAULT_PLAYER_WINDOW_WIDTH
-    height: int = DEFAULT_PLAYER_WINDOW_HEIGHT
-    fullscreen: bool = DEFAULT_PLAYER_WINDOW_FULLSCREEN
-    vsync: bool = DEFAULT_PLAYER_WINDOW_VSYNC
-
-    def to_dict(self) -> dict:
-        return {
-            "width": self.width,
-            "height": self.height,
-            "fullscreen": self.fullscreen,
-            "vsync": self.vsync,
-        }
-
-    @staticmethod
-    def from_dict(data: object) -> "ProjectPlayerWindowSettings":
-        if data is None:
-            return ProjectPlayerWindowSettings()
-        if not isinstance(data, dict):
-            log.warning("[ProjectSettings] player_window must be an object, using defaults")
-            return ProjectPlayerWindowSettings()
-
-        return ProjectPlayerWindowSettings(
-            width=_positive_int_field(
-                data.get("width"),
-                default=DEFAULT_PLAYER_WINDOW_WIDTH,
-                field_name="player_window.width",
-            ),
-            height=_positive_int_field(
-                data.get("height"),
-                default=DEFAULT_PLAYER_WINDOW_HEIGHT,
-                field_name="player_window.height",
-            ),
-            fullscreen=_bool_field(
-                data.get("fullscreen"),
-                default=DEFAULT_PLAYER_WINDOW_FULLSCREEN,
-                field_name="player_window.fullscreen",
-            ),
-            vsync=_bool_field(
-                data.get("vsync"),
-                default=DEFAULT_PLAYER_WINDOW_VSYNC,
-                field_name="player_window.vsync",
-            ),
-        )
 
 @dataclass
 class ProjectSettings:
@@ -531,30 +481,16 @@ class ProjectSettingsManager:
         height: int,
         fullscreen: bool,
         vsync: bool,
+        target_fps: int | None = None,
     ) -> None:
         """Set standalone player window defaults and save."""
-        self._settings.player_window = ProjectPlayerWindowSettings(
-            width=_positive_int_field(
-                width,
-                default=DEFAULT_PLAYER_WINDOW_WIDTH,
-                field_name="player_window.width",
-            ),
-            height=_positive_int_field(
-                height,
-                default=DEFAULT_PLAYER_WINDOW_HEIGHT,
-                field_name="player_window.height",
-            ),
-            fullscreen=_bool_field(
-                fullscreen,
-                default=DEFAULT_PLAYER_WINDOW_FULLSCREEN,
-                field_name="player_window.fullscreen",
-            ),
-            vsync=_bool_field(
-                vsync,
-                default=DEFAULT_PLAYER_WINDOW_VSYNC,
-                field_name="player_window.vsync",
-            ),
-        )
+        self._settings.player_window = ProjectPlayerWindowSettings.from_dict({
+            "width": width,
+            "height": height,
+            "fullscreen": fullscreen,
+            "vsync": vsync,
+            "target_fps": self._settings.player_window.target_fps if target_fps is None else target_fps,
+        })
         self.save()
 
     def set_application_identity(
@@ -834,15 +770,6 @@ def _normalize_project_relative_paths(value: object, *, field_name: str) -> list
         field_name=field_name,
         warning=lambda message: log.warning(f"[ProjectSettings] {message}"),
     )
-
-
-def _positive_int_field(value: object, *, default: int, field_name: str) -> int:
-    if value is None:
-        return default
-    if type(value) is not int or value <= 0:
-        log.warning(f"[ProjectSettings] {field_name} must be a positive integer, using {default}")
-        return default
-    return value
 
 
 def _bool_field(value: object, *, default: bool, field_name: str) -> bool:

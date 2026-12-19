@@ -41,6 +41,7 @@ def test_project_settings_controller_persists_normalizes_and_notifies(tmp_path):
             player_height=1080,
             player_fullscreen=False,
             player_vsync=False,
+            player_target_fps=120,
             ignored_resource_paths=(" cache ", "cache", "generated/assets"),
             render_phase_names=initial.render_phase_names,
         )
@@ -60,6 +61,7 @@ def test_project_settings_controller_persists_normalizes_and_notifies(tmp_path):
     assert saved.player_height == 1080
     assert not saved.player_fullscreen
     assert not saved.player_vsync
+    assert saved.player_target_fps == 120
     assert saved.ignored_resource_paths == ("cache", "generated/assets")
     assert resource_changes == [True]
     assert render_changes == [True]
@@ -73,7 +75,9 @@ def test_project_settings_controller_player_window_does_not_notify_resources(tmp
         on_resource_settings_changed=lambda: resource_changes.append(True),
     )
 
+    controller.set_player_window(1280, 720, True, True, 90)
     snapshot = controller.set_player_window(800, 600, False, False)
+    assert snapshot.player_target_fps == 90
 
     assert (
         snapshot.player_width,

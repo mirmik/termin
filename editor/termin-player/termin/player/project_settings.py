@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from termin.project.player_window import ProjectPlayerWindowSettings
 from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY, normalize_render_phase_names
 from termin.project.resource_paths import (
     DEFAULT_BUILD_OUTPUT_DIR,
@@ -18,49 +19,8 @@ from termin.project.resource_paths import (
     normalize_build_output_dir,
     normalize_project_resource_paths,
 )
-DEFAULT_PLAYER_WINDOW_WIDTH = 1280
-DEFAULT_PLAYER_WINDOW_HEIGHT = 720
-DEFAULT_PLAYER_WINDOW_FULLSCREEN = True
-DEFAULT_PLAYER_WINDOW_VSYNC = True
+
 ENTITY_CLASSIFICATION_NAME_COUNT = 64
-
-
-@dataclass(frozen=True)
-class ProjectPlayerWindowSettings:
-    width: int = DEFAULT_PLAYER_WINDOW_WIDTH
-    height: int = DEFAULT_PLAYER_WINDOW_HEIGHT
-    fullscreen: bool = DEFAULT_PLAYER_WINDOW_FULLSCREEN
-    vsync: bool = DEFAULT_PLAYER_WINDOW_VSYNC
-
-    @staticmethod
-    def from_dict(data: object) -> "ProjectPlayerWindowSettings":
-        if data is None:
-            return ProjectPlayerWindowSettings()
-        if not isinstance(data, dict):
-            _log_warning("[PlayerProjectSettings] player_window must be an object, using defaults")
-            return ProjectPlayerWindowSettings()
-        return ProjectPlayerWindowSettings(
-            width=_positive_int_field(
-                data.get("width"),
-                default=DEFAULT_PLAYER_WINDOW_WIDTH,
-                field_name="player_window.width",
-            ),
-            height=_positive_int_field(
-                data.get("height"),
-                default=DEFAULT_PLAYER_WINDOW_HEIGHT,
-                field_name="player_window.height",
-            ),
-            fullscreen=_bool_field(
-                data.get("fullscreen"),
-                default=DEFAULT_PLAYER_WINDOW_FULLSCREEN,
-                field_name="player_window.fullscreen",
-            ),
-            vsync=_bool_field(
-                data.get("vsync"),
-                default=DEFAULT_PLAYER_WINDOW_VSYNC,
-                field_name="player_window.vsync",
-            ),
-        )
 
 
 @dataclass(frozen=True)
@@ -131,21 +91,6 @@ def _classification_names(value: object, field_name: str) -> tuple[str, ...]:
     if any(not isinstance(name, str) for name in value):
         raise ValueError(f"{field_name} entries must be strings")
     return tuple(name.strip() for name in value)
-
-
-def _positive_int_field(value: object, *, default: int, field_name: str) -> int:
-    if isinstance(value, bool):
-        _log_warning(f"[PlayerProjectSettings] {field_name} must be a positive integer, using {default}")
-        return default
-    try:
-        parsed = int(value) if value is not None else default
-    except (TypeError, ValueError):
-        _log_warning(f"[PlayerProjectSettings] {field_name} must be a positive integer, using {default}")
-        return default
-    if parsed <= 0:
-        _log_warning(f"[PlayerProjectSettings] {field_name} must be a positive integer, using {default}")
-        return default
-    return parsed
 
 
 def _bool_field(value: object, *, default: bool, field_name: str) -> bool:
