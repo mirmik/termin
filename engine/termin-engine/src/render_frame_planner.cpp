@@ -591,6 +591,13 @@ namespace termin::rendering_manager_detail {
 
             prepare_job_scratch(jobs.size());
 
+            // A snapshot is an explicit root, not a persistent viewport or
+            // material dependency. Its request already advanced the output revision.
+            for (const ProducerEntry& producer : producers) {
+                if (tc_render_target_take_snapshot_request(producer.target))
+                    roots[producer.job] = 1;
+            }
+
             for (size_t i = 0; i < topology->viewport_attachment_count(); ++i) {
                 const RenderTopology::ViewportAttachment* attachment = topology->viewport_attachment_at(i);
                 if (!attachment || !tc_viewport_handle_valid(attachment->viewport))

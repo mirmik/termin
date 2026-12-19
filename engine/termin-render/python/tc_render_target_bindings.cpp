@@ -36,6 +36,10 @@ void bind_tc_render_target(nb::module_& m) {
         .def_prop_ro("valid", [](const tc_render_target_handle& h) { return tc_render_target_handle_valid(h); })
         .def_prop_ro("alive", [](const tc_render_target_handle& h) { return tc_render_target_alive(h); })
         .def("request_render", &tc_render_target_request_render)
+        .def("request_snapshot", &tc_render_target_request_snapshot,
+             "Render this managed target once in the next frame, without a viewport. Returns false if disabled or expired.")
+        .def_prop_ro("snapshot_pending", &tc_render_target_snapshot_pending,
+                     "True until the render planner picks up the request or the target is disabled.")
         .def_prop_rw(
             "name",
             [](const tc_render_target_handle& h) -> std::string {

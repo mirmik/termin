@@ -722,6 +722,18 @@ int main() {
         std::fprintf(stderr, "unchanged output dependency closure was rebuilt\n");
         return 1;
     }
+    // A cached target without a viewport can be refreshed independently.
+    // Two requests in one frame must not advance the revision twice.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto revision = tc_render_target_render_revision(unattached);
+        if (!tc_render_target_request_snapshot(unattached) || !tc_render_target_request_snapshot(unattached) ||
+            tc_render_target_render_revision(unattached) != revision + 1 ||
+            !cached_plan() || recorder.job_count != 1 || !find_target_job(recorder, unattached) ||
+            !cached_plan() || recorder.job_count != 0) {
+            std::fprintf(stderr, "snapshot failed to refresh only the requested cached target\n");
+            return 1;
+        }
+    }
     tc_render_target_request_render(consumer);
     if (!cached_plan() || recorder.job_count != 1 || !find_target_job(recorder, consumer)) {
         std::fprintf(stderr, "dirty consumer did not reuse its initialized producer\n");
@@ -1001,6 +1013,21 @@ int main() {
     set_params(consumer, consumer_params, 3);
     tc_component_detach_capability(&dependency_component, tc_drawable_capability_id());
     tc_entity_pool_remove_component(scene_pool, dependency_entity, &dependency_component);
+
+    if (!tc_render_target_request_snapshot(unused) || !tc_render_target_request_snapshot(unused) ||
+        !tc_render_target_snapshot_pending(unused) || !execute_plan(planner, topology, recorder, active_display) ||
+        recorder.job_count != 3 || !find_target_job(recorder, unused) || tc_render_target_snapshot_pending(unused) ||
+        !execute_plan(planner, topology, recorder, active_display) || find_target_job(recorder, unused)) {
+        std::fprintf(stderr, "hidden target snapshot must run exactly once\n");
+        return 1;
+    }
+    tc_render_target_request_snapshot(unused);
+    tc_render_target_set_enabled(unused, false);
+    if (tc_render_target_snapshot_pending(unused) || tc_render_target_request_snapshot(unused)) {
+        std::fprintf(stderr, "disabled target retained or accepted a snapshot\n");
+        return 1;
+    }
+    tc_render_target_set_enabled(unused, true);
 
     const OffscreenRenderDemand debugger_demand{unused_viewport, unused};
     if (!execute_plan(planner, topology, recorder, active_display, &debugger_demand, 1) || recorder.job_count != 3 ||
