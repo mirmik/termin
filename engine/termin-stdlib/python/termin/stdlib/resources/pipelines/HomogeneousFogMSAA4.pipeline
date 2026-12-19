@@ -24,7 +24,7 @@
     {"type": "ResolvePass", "name": "Resolve", "x": 1585, "y": 15},
     {"type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 1585, "y": 305,
      "params": {"format": "rgba16f", "has_depth": false}},
-    {"type": "TonemapPass", "name": "Tonemap", "x": 1915, "y": 15},
+    {"type": "ColorGradingPass", "name": "ColorGrading", "x": 1915, "y": 15},
     {"type": "PipelineOutput", "node_type": "pipeline_output", "x": 2225, "y": 15,
      "params": {"color_content": "display_linear"}}
   ],

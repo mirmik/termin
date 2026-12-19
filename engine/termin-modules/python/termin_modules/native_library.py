@@ -15,13 +15,21 @@ class NativeFunction:
         self._name = name
         self.argtypes = None
         self.restype = ctypes.c_int
+        self._prototype = None
 
     def __call__(self, *args):
         if self.argtypes is None:
             raise TypeError(f"Set argtypes before calling {self._name}")
         call = self._symbols.acquire(self._name)
         try:
-            function = ctypes.PYFUNCTYPE(self.restype, *self.argtypes)(call.address)
+            # PYFUNCTYPE creates a new cyclic class on every call. Keep only the
+            # current signature on this binding, never a module address.
+            signature = (self.restype, *self.argtypes)
+            cached = self._prototype
+            if cached is None or cached[0] != signature:
+                cached = (signature, ctypes.PYFUNCTYPE(*signature))
+                self._prototype = cached
+            function = cached[1](call.address)
             return function(*args)
         finally:
             call.release()

@@ -111,6 +111,7 @@ from termin.editor_native.frame_profiler import (
 from termin.editor_native.pipeline_editor import (
     build_native_pipeline_editor,
     connect_pipeline_editor_command,
+    pipeline_preview_targets,
 )
 from termin.editor_native.pipeline_inspector import build_native_pipeline_inspector
 from termin.editor_native.tool_inspector import build_native_tool_inspector
@@ -567,7 +568,9 @@ def _compose_native_editor(
     suppress_scene_inspector = False
     inspector_model = InspectorModel(resource_manager)
     inspector_model.set_scene(initial_scene)
-    pipeline_editor_controller = PipelineEditorController()
+    pipeline_editor_controller = PipelineEditorController(
+        preview_targets=lambda: pipeline_preview_targets(engine.rendering_manager, native_viewport),
+    )
     inspector_resource_catalog = InspectorResourceCatalog(
         resource_manager,
         scene_getter=lambda: active_scene[0],

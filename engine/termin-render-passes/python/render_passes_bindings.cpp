@@ -34,6 +34,9 @@ extern "C" {
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <termin/render/tonemap_pass.hpp>
+#include <termin/render/color_grading_pass.hpp>
+#include <termin/render/color_grading_component.hpp>
+#include <termin/bindings/entity_helpers.hpp>
 #include <termin/render/ui_widget_pass.hpp>
 #include <termin/render/world2d_pass.hpp>
 
@@ -944,6 +947,83 @@ namespace termin {
         m.attr("TonemapPass").attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         m.attr("TonemapPass").attr("node_inplace_pairs") =
             nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
+
+        auto camera_grade = nb::class_<ColorGradingComponent, CxxComponent>(m, "ColorGradingComponent");
+        camera_grade.def("__init__", [](nb::handle self) { cxx_component_init<ColorGradingComponent>(self); })
+            .def("request_render", &ColorGradingComponent::request_render)
+            .def_static("_from_c_component_ptr", [](uintptr_t ptr) -> nb::object {
+                if (!ptr)
+                    return nb::none();
+                auto* raw = reinterpret_cast<tc_component*>(ptr);
+                if (raw->native_language == TC_LANGUAGE_PYTHON && raw->body)
+                    return nb::borrow<nb::object>(reinterpret_cast<PyObject*>(raw->body));
+                return nb::cast(dynamic_cast<ColorGradingComponent*>(CxxComponent::from_tc(raw)),
+                                nb::rv_policy::reference);
+            });
+        auto camera_parameter = [&]<class T>(const char* name, T ColorGradingComponent::*member) {
+            camera_grade.def_prop_rw(name,
+                [member](const ColorGradingComponent& self) { return self.*member; },
+                [member](ColorGradingComponent& self, T value) {
+                    self.*member = std::move(value);
+                    self.request_render();
+                });
+        };
+        camera_parameter("target_name", &ColorGradingComponent::target_name);
+        camera_parameter("pass_name", &ColorGradingComponent::pass_name);
+
+        auto grading = nb::class_<ColorGradingPass, CxxFramePass>(m, "ColorGradingPass");
+        auto multiview = nb::class_<MultiviewColorGradingPass, ColorGradingPass>(m, "MultiviewColorGradingPass");
+        auto configure_grading = []<class Pass, class Base>(nb::class_<Pass, Base>& cls, const char* type,
+                                                             const char* name, const char* output,
+                                                             const char* input_kind, const char* output_kind) {
+            cls.def("__init__",
+                    [type](Pass* self, const std::string& input_res, const std::string& output_res,
+                           const std::string& pass_name, float exposure_ev, int method) {
+                        new (self) Pass(input_res, output_res, exposure_ev, method);
+                        if (!pass_name.empty())
+                            self->set_pass_name(pass_name);
+                        init_pass_from_python(self, type);
+                    },
+                    nb::arg("input_res") = "color", nb::arg("output_res") = output, nb::arg("pass_name") = name,
+                    nb::arg("exposure_ev") = 0.0f, nb::arg("method") = 0);
+            cls.attr("category") = "Effects";
+            cls.attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", input_kind),
+                                                      nb::make_tuple("output_res_target", output_kind));
+            cls.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", output_kind));
+            cls.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
+        };
+        configure_grading(grading, "ColorGradingPass", "ColorGrading", "color", "fbo", "fbo");
+        configure_grading(multiview, "MultiviewColorGradingPass", "MultiviewColorGrading", "XR_MULTIVIEW_TARGET",
+                          "multiview_fbo", "external_xr_multiview_fbo");
+        nb::class_<ColorGradingSettings> settings(m, "ColorGradingSettings");
+        auto grade_parameter = [&]<class T>(const char* name, T ColorGradingSettings::*member) {
+            settings.def_ro(name, member);
+            camera_parameter(name, static_cast<T ColorGradingComponent::*>(member));
+            grading.def_rw(name, static_cast<T ColorGradingPass::*>(member));
+        };
+        grade_parameter("exposure_ev", &ColorGradingSettings::exposure_ev);
+        grade_parameter("temperature", &ColorGradingSettings::temperature);
+        grade_parameter("tint", &ColorGradingSettings::tint);
+        grade_parameter("contrast", &ColorGradingSettings::contrast);
+        grade_parameter("saturation", &ColorGradingSettings::saturation);
+        grade_parameter("lift", &ColorGradingSettings::lift);
+        grade_parameter("gamma", &ColorGradingSettings::gamma);
+        grade_parameter("gain", &ColorGradingSettings::gain);
+        grade_parameter("method", &ColorGradingSettings::method);
+        grade_parameter("lut_weight", &ColorGradingSettings::lut_weight);
+        grading
+            .def_prop_ro("effective_settings", &ColorGradingPass::effective_settings)
+            .def_rw("input_res", &ColorGradingPass::input_res)
+            .def_rw("output_res", &ColorGradingPass::output_res)
+            .def_rw("output_res_target", &ColorGradingPass::output_res_target)
+            .def_prop_rw("lut", &ColorGradingPass::lut, &ColorGradingPass::set_lut)
+            .def_static("validate_lut", &ColorGradingPass::validate_lut, nb::arg("data"))
+            .def("compute_reads", &ColorGradingPass::compute_reads)
+            .def("compute_writes", &ColorGradingPass::compute_writes)
+            .def("get_inplace_aliases", &ColorGradingPass::get_inplace_aliases)
+            .def_prop_ro("reads", &ColorGradingPass::compute_reads)
+            .def_prop_ro("writes", &ColorGradingPass::compute_writes)
+            .def("destroy", &ColorGradingPass::destroy);
 
         m.attr("TONEMAP_ACES") = 0;
         m.attr("TONEMAP_REINHARD") = 1;

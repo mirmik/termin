@@ -6,6 +6,7 @@ import pytest
 
 from termin.engine import EngineCore
 from termin.render_passes import (
+    ColorGradingPass,
     EnvironmentLightingPass,
     ResolvePass,
     UIWidgetPass,
@@ -62,19 +63,31 @@ def test_builtin_default_pipeline_resolves_msaa_before_postfx(rendering_manager)
 
     assert "ResolvePass" in pass_types
     assert "World2DPass" in pass_types
-    assert "TonemapPass" in pass_types
+    assert "ColorGradingPass" in pass_types
     assert "OutputTransformPass" not in pass_types
     assert "EnvironmentLightingPass" in pass_types
     assert pass_names.index("EnvironmentLighting") < pass_names.index("Color")
     assert pass_names.index("World2D") < pass_names.index("Resolve")
     assert pass_names.index("Resolve") < pass_names.index("Bloom")
-    assert pass_names.index("Bloom") < pass_names.index("Tonemap")
-    assert pass_names.index("Tonemap") < pass_names.index("UIWidgets")
+    assert pass_names.index("Bloom") < pass_names.index("ColorGrading")
+    assert pass_names.index("ColorGrading") < pass_names.index("UIWidgets")
     environment = next(
         frame_pass for frame_pass in pipeline.passes
         if frame_pass.type_name == "EnvironmentLightingPass"
     )
     assert isinstance(environment.to_python(), EnvironmentLightingPass)
+
+
+def test_default_grading_is_local_to_each_pipeline_and_precedes_the_hud(rendering_manager):
+    first = rendering_manager.create_pipeline("Default")
+    second = rendering_manager.create_pipeline("Default")
+    grading = first.get_pass("ColorGrading")
+    assert isinstance(grading.to_python(), ColorGradingPass)
+    assert grading.get_field("input_res") == first.get_pass("Bloom").get_field("output_res")
+    assert grading.get_field("output_res") == first.get_pass("UIWidgets").get_field("input_res")
+    grading.set_field("exposure_ev", -1.5)
+    assert first.get_pass("ColorGrading").to_python().exposure_ev == -1.5
+    assert second.get_pass("ColorGrading").get_field("exposure_ev") == 0
 
 
 def test_builtin_default_pipeline_uses_native_ui_widget_pass_projection(rendering_manager):

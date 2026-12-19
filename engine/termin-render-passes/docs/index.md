@@ -12,6 +12,15 @@ consume these passes through the public C++ headers under `<termin/render/...>`
 or Python package `termin.render_passes`, not compile pass sources from
 `termin-app`.
 
+## Camera grading
+
+Attach `ColorGradingComponent` to a camera entity to override the scalar
+and RGB settings of one named `ColorGradingPass` for that camera. Set
+`pass_name` to the graph node name and use `target_name` when more than
+one matching target exists. The pass owns the LUT. The component controls
+its weight. A disabled or detached component leaves the authored values
+in effect. See the [camera example](https://github.com/mirmik/termin/blob/master/examples/color_grading/README.md).
+
 ## Color pipeline contract
 
 `ColorPass` loads the existing color and depth from its shared input/output
@@ -26,10 +35,10 @@ The built-in default and editor pipelines keep every internal scene and
 post-processing color resource in linear `RGBA16F`. Their terminal path is:
 
 ```text
-linear HDR scene -> bloom -> TonemapPass -> linear UI -> PipelineColorExport(DisplayLinear)
-                                                            |
-                                                            v
-                                                   physical ColorTarget
+linear HDR scene -> bloom -> ColorGradingPass -> linear UI -> PipelineColorExport(DisplayLinear)
+                                                                      |
+                                                                      v
+                                                             physical ColorTarget
 ```
 
 `BloomPass` records the entire pyramid in one frame. Each fullscreen draw
@@ -38,8 +47,8 @@ depends on the level and the blur direction. Rewriting a shared buffer
 between draws would give earlier draws the final step on Vulkan, where
 device uploads run before the draw commands.
 
-`TonemapPass` owns exposure and the selected tone curve (ACES by default). Its
-result is still linear; it never performs gamma or sRGB encoding.
+`ColorGradingPass` owns color grading, exposure in EV and the selected tone
+curve (ACES by default). It emits linear color for composition with the UI.
 The render executor binds the semantic pipeline export to the caller-owned
 physical target. In a graph that renders into the viewport, connect
 `RenderTargetInput.color → ColorPass.input_res` and

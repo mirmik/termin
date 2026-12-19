@@ -137,7 +137,7 @@ def graph(resources, path, samples, *, bypass=False, lit=False, opaque_only=Fals
             p["data"]["shadow_res"] = ""
     fog = next(p for p in passes if p["type"] in ("HomogeneousFogPass", "SunlitAtmospherePass"))
     transparent = next(p for p in passes if p["pass_name"] == "Forward Transparent")
-    tone = next(p for p in passes if p["type"] == "TonemapPass")
+    tone = next(p for p in passes if p["type"] == "ColorGradingPass")
     tone["data"]["method"] = int(TONEMAP_NONE)
     if lit:
         cloud = next(p for p in passes if p["type"] == "CloudShadowPass")
@@ -155,7 +155,7 @@ def graph(resources, path, samples, *, bypass=False, lit=False, opaque_only=Fals
         tone["data"]["input_res"] = transparent["data"]["output_res"]
     if bypass:
         # Keep the identical opaque and transparent phases, with their original
-        # shared depth, and go directly to the ordinary resolve or tonemap.
+        # shared depth, and go directly to the ordinary resolve or grading.
         transparent["data"].update(input_res=fog["data"]["input_res"], fog_res="", atmosphere_res="")
         opaque = next(p for p in passes if p["type"] == "ColorPass" and p["data"]["phase_mark"] == "opaque")
         passes = [p for i, p in enumerate(passes)

@@ -85,7 +85,7 @@ def reference(x, y, gap_x, height=0, slope=0):
 def configure(resources, name, stack):
     graph = resources.get_pipeline_asset(name).pipeline
     stack.callback(graph.destroy)
-    graph.get_pass("Tonemap").set_field("method", int(TONEMAP_NONE))
+    graph.get_pass("ColorGrading").set_field("method", int(TONEMAP_NONE))
     volume = graph.get_pass("Atmosphere")
     volume.set_field("step_size", 0.125)
     volume.set_field("light_steps", 128)

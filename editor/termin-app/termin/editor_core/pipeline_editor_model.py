@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, Callable, Iterable
 
 from termin.nodegraph.controller import GraphController
 from termin.nodegraph.model import Graph, Node, Socket
@@ -66,6 +66,8 @@ def _default_for_param_kind(kind: str, choices) -> object:
         return 0
     if kind == "float":
         return 0.0
+    if kind == "vec3":
+        return [0.0, 0.0, 0.0]
     if kind == "tc_material":
         return ""
     return ""
@@ -177,12 +179,19 @@ def _add_node_param(
     elif choices:
         kind = "enum"
     if name not in node.params:
-        node.params[name] = default
+        # Native Vec3 instances must cross the graph boundary as JSON arrays.
+        node.params[name] = list(default) if kind == "vec3" else default
     specs = node.data.get("param_specs")
     if not isinstance(specs, dict):
         specs = {}
         node.data["param_specs"] = specs
     spec: dict[str, Any] = {"label": label or name, "kind": kind}
+    if name == "lut" and node.data.get("graph_type") in ("ColorGradingPass", "MultiviewColorGradingPass"):
+        # A cube can contain millions of samples. Use the import action,
+        # never materialize its full contents in a single-line text widget.
+        spec["hidden"] = True
+    if kind == "vec3" and name in ("lift", "gamma", "gain", "scattering_color"):
+        spec["components"] = "RGB"
     if choices:
         items = []
         for choice in choices:
@@ -733,10 +742,36 @@ class PipelineConnectionValidator(ConnectionValidator):
         return graph_socket_type_assignable(src_type, dst_type)
 
 
+_GRADING_TYPES = ("ColorGradingPass", "MultiviewColorGradingPass")
+_GRADING_PARAMS = (
+    "exposure_ev", "temperature", "tint", "contrast", "saturation",
+    "lift", "gamma", "gain", "method", "lut", "lut_weight",
+)
+
+
+@dataclass(frozen=True)
+class PreviewDestination:
+    target_id: tuple[int, int]
+    pipeline_id: tuple[int, int]
+    pass_name: str
+    pass_type: str
+    label: str
+
+
+@dataclass
+class _GradingPreview:
+    node_id: str
+    destination: PreviewDestination
+    original: dict[str, Any]
+
+
 class PipelineEditorController:
     """Own current pipeline graph, file identity, node factory and persistence."""
 
-    def __init__(self, graph: Graph | None = None) -> None:
+    def __init__(self, graph: Graph | None = None, *,
+                 preview_targets: Callable[[], Iterable[Any]] = tuple) -> None:
+        self._preview_targets = preview_targets
+        self.preview: _GradingPreview | None = None
         self.graph = graph or Graph()
         self.graph_controller = GraphController(
             self.graph,
@@ -751,7 +786,59 @@ class PipelineEditorController:
         self.graph_changed = Signal()
         self.status_changed = Signal()
 
+    def preview_destinations(self, node: Node) -> Iterable[PreviewDestination]:
+        kind = node.data.get("graph_type")
+        if kind not in _GRADING_TYPES:
+            return
+        for target in self._preview_targets():
+            pipeline = target.pipeline
+            if pipeline is None:
+                continue
+            handle = pipeline._pipeline_handle
+            for ref in pipeline.passes:
+                if ref.type_name == kind:
+                    yield PreviewDestination(
+                        (target.index, target.generation), (handle.index, handle.generation),
+                        ref.pass_name, kind, f"{target.name} / {ref.pass_name}",
+                    )
+
+    def _apply_preview(self, destination: PreviewDestination, params: dict) -> bool:
+        # Never retain a borrowed pass across events or restore onto a reloaded graph.
+        for target in self._preview_targets():
+            if (target.index, target.generation) != destination.target_id:
+                continue
+            pipeline = target.pipeline
+            if pipeline is None:
+                break
+            handle = pipeline._pipeline_handle
+            if (handle.index, handle.generation) != destination.pipeline_id:
+                break
+            ref = pipeline.get_pass(destination.pass_name)
+            if not ref.valid() or ref.type_name != destination.pass_type:
+                break
+            for key, value in params.items():
+                if key not in self.preview.original:
+                    self.preview.original[key] = ref.get_field(key)
+                ref.set_field(key, value)
+            target.request_render()
+            return True
+        _logger.info("Preview destination was replaced: %s", destination.label)
+        return False
+
+    def start_preview(self, node: Node, destination: PreviewDestination) -> None:
+        self.stop_preview()
+        self.preview = _GradingPreview(node.id, destination, {})
+        values = {key: node.params[key] for key in _GRADING_PARAMS if key in node.params}
+        if not self._apply_preview(destination, values):
+            self.preview = None
+
+    def stop_preview(self) -> None:
+        if self.preview is not None:
+            self._apply_preview(self.preview.destination, self.preview.original)
+            self.preview = None
+
     def set_graph(self, graph: Graph) -> None:
+        self.stop_preview()
         self.graph = graph
         self.graph_controller.replace_graph(graph)
         self.graph_changed.emit(graph)
@@ -779,6 +866,7 @@ class PipelineEditorController:
             file_uuid = data.get("uuid")
             if file_uuid is not None and not isinstance(file_uuid, str):
                 raise ValueError("pipeline uuid must be a string")
+            self.stop_preview()
             self.graph_controller.replace_graph(graph)
             self.graph = graph
             self.file_uuid = file_uuid
@@ -957,15 +1045,20 @@ class PipelineEditorController:
     def set_param(self, node: Node, name: str, value: object) -> None:
         if not self.graph_controller.set_node_param(node.id, name, value):
             raise KeyError(node.id)
-        self.synchronize_param(self.graph.nodes[node.id])
+        self.synchronize_param(self.graph.nodes[node.id], name)
         self.notify_graph_changed()
 
-    def synchronize_param(self, node: Node) -> None:
+    def synchronize_param(self, node: Node, name: str = "") -> None:
         if node.id not in self.graph.nodes:
             raise KeyError(node.id)
         sync_material_pass_inputs(self.graph_controller, self.graph.nodes[node.id])
+        if self.preview and self.preview.node_id == node.id and name in _GRADING_PARAMS:
+            if not self._apply_preview(self.preview.destination, {name: node.params[name]}):
+                self.preview = None
 
     def remove_node(self, node_id: str) -> bool:
+        if self.preview and self.preview.node_id == node_id:
+            self.stop_preview()
         if not self.graph_controller.remove_node(node_id):
             return False
         self.graph_changed.emit(self.graph)
@@ -978,6 +1071,8 @@ class PipelineEditorController:
         return True
 
     def notify_graph_changed(self) -> None:
+        if self.preview and self.preview.node_id not in self.graph.nodes:
+            self.stop_preview()
         self.graph_changed.emit(self.graph)
 
     def available_passes(self) -> tuple[tuple[str, str, str], ...]:
@@ -986,7 +1081,10 @@ class PipelineEditorController:
         )
         from termin.render_framework import tc_pass_registry_get_class
 
-        effect_classes = {"BloomPass", "GrayscalePass", "HighlightPass", "MaterialPass", "TonemapPass"}
+        effect_classes = {
+            "BloomPass", "TonemapPass", "ColorGradingPass", "GrayscalePass", "HighlightPass", "MaterialPass",
+            "MultiviewColorGradingPass",
+        }
         result = []
         class_names = {
             class_name

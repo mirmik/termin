@@ -58,7 +58,7 @@ def run(output):
         def graph(name):
             pipeline = resources.get_pipeline_asset(name).pipeline
             stack.callback(pipeline.destroy)
-            pipeline.get_pass("Tonemap").set_field("method", int(TONEMAP_NONE))
+            pipeline.get_pass("ColorGrading").set_field("method", int(TONEMAP_NONE))
             return pipeline
 
         sampled = graph("Atmosphere")

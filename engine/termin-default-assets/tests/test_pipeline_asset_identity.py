@@ -231,6 +231,83 @@ def test_pipeline_rejects_mixed_or_unknown_authored_format(tmp_path: Path) -> No
         manager.clear_runtime_state()
 
 
+@pytest.mark.parametrize("kind,field,value", [
+    ("TonemapPass", "exposure", 0.5),
+    ("ColorGradingPass", "exposure_ev", -1.0),
+])
+def test_pipeline_preserves_authored_pass_type_and_exposure(tmp_path, kind, field, value):
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    method = 1
+    bootstrap_player()
+    path = tmp_path / "legacy.pipeline"
+    path.write_text(json.dumps({
+        "uuid": f"authored-type-{kind}",
+        "nodes": [
+            {"type": "FBO", "node_type": "resource", "name": "hdr"},
+            {"type": kind, "name": "Snow", "params": {field: value, "method": method}},
+            {"type": "PipelineOutput", "node_type": "pipeline_output"},
+        ],
+        "connections": [
+            {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+            {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "color"},
+        ],
+    }))
+    manager = DefaultResourceManager()
+    try:
+        manager.register_file(PipelineImportPlugin().preload(str(path)))
+        asset = manager.get_pipeline_asset("legacy")
+        assert asset.ensure_loaded()
+        desc = next(p for p in asset.canonical_resource.passes if p["name"] == "Snow")
+        assert desc["type"] == kind
+        assert json.loads(desc["parameters"])[field] == value
+        pipeline = asset.pipeline
+        try:
+            restored = next(p for p in pipeline.serialize()["passes"] if p["pass_name"] == "Snow")
+            assert restored["type"] == kind
+            assert restored["data"]["method"] == method
+            assert restored["data"][field] == value
+        finally:
+            pipeline.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
+@pytest.mark.parametrize("prefix", ["", "Multiview"])
+@pytest.mark.parametrize("name,params", [
+    ("Tonemap", {"exposure": 4}),
+    ("ColorGrading", {
+        "exposure_ev": -2, "temperature": 0.25, "tint": -0.5,
+        "lift": [0.125, 0, 0.25], "gamma": [1, 2, 1], "gain": [1, 1, 0.5],
+        "contrast": 1.25, "saturation": 0.5, "lut_weight": 0.75,
+        "lut": "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    }),
+])
+def test_pass_list_preserves_type_default_curve_and_parameters(prefix, name, params):
+    from termin.bootstrap import bootstrap_player, shutdown_player
+    from termin.render_framework import RenderPipeline
+
+    bootstrap_player()
+    manager = DefaultResourceManager()
+    original = {"type": f"{prefix}{name}Pass", "data": dict(params)}
+    try:
+        pipeline = RenderPipeline.deserialize({"passes": [original]}, manager)
+        try:
+            restored, = pipeline.serialize()["passes"]
+            assert restored["type"] == f"{prefix}{name}Pass"
+            assert restored["pass_name"] == f"{prefix}{name}"
+            assert restored["data"]["method"] == 0
+            for key, value in params.items():
+                assert restored["data"][key] == value
+            assert original["data"] == params
+        finally:
+            pipeline.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
 def test_pass_list_resource_instantiates_independent_execution_passes(tmp_path: Path) -> None:
     from termin.bootstrap import bootstrap_player, shutdown_player
 

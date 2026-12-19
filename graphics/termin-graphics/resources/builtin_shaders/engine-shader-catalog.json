@@ -1029,6 +1029,18 @@
       }
     },
     {
+      "uuid": "termin-engine-color-grading",
+      "name": "ColorGradingEngineFS",
+      "language": "slang",
+      "runtime_sources": ["termin_color_grading.slang", "termin_prelude.slang"],
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-color-grading.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-output-transform",
       "name": "OutputTransformEngineFS",
       "language": "slang",
@@ -1046,6 +1058,18 @@
       "stages": {
         "fragment": {
           "path": "termin-engine-multiview-tonemap.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
+      "uuid": "termin-engine-multiview-color-grading",
+      "name": "MultiviewColorGradingEngineFS",
+      "language": "slang",
+      "runtime_sources": ["termin_color_grading.slang", "termin_prelude.slang"],
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-multiview-color-grading.frag.slang",
           "entry": "fs_main"
         }
       }

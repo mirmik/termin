@@ -106,6 +106,8 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/surface_bake_pass.cpp
     src/tc_picking.c
     src/tonemap_pass.cpp
+    src/color_grading_pass.cpp
+    src/color_grading_component.cpp
     src/transform_gizmo.cpp
     src/ui_widget_pass.cpp
     src/world2d_pass.cpp
@@ -129,6 +131,8 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/resolve_pass.cpp
         src/skybox_pass.cpp
         src/tonemap_pass.cpp
+        src/color_grading_pass.cpp
+        src/color_grading_component.cpp
         src/lighting_ubo.cpp
         src/shadow_camera.cpp
         src/shadow_pass.cpp
@@ -175,6 +179,9 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/standard_gbuffer_pass.hpp
     include/termin/render/surface_bake_pass.hpp
     include/termin/render/tonemap_pass.hpp
+    include/termin/render/color_grading_pass.hpp
+    include/termin/render/color_grading_component.hpp
+    include/termin/render/color_grading_settings.hpp
     include/termin/render/ui_widget_pass.hpp
     include/termin/render/world2d_pass.hpp
     include/tc_picking.h
@@ -678,6 +685,20 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
             SKIP_REGULAR_EXPRESSION
                 "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found")
         termin_add_test_labels(termin_render_passes_atmosphere_pixel_smoke "termin:capability:vulkan")
+
+        add_executable(termin_render_passes_color_grading_pixel_smoke tests/test_color_grading_pixel_smoke.cpp)
+        target_link_libraries(termin_render_passes_color_grading_pixel_smoke PRIVATE termin_render_passes)
+        add_dependencies(termin_render_passes_color_grading_pixel_smoke termin_shaderc)
+        target_compile_definitions(termin_render_passes_color_grading_pixel_smoke PRIVATE
+            TERMIN_COLOR_GRADING_SHADERC="$<TARGET_FILE:termin_shaderc>")
+        set_target_properties(termin_render_passes_color_grading_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_render_passes_color_grading_pixel_smoke COMMAND termin_render_passes_color_grading_pixel_smoke)
+        set_tests_properties(termin_render_passes_color_grading_pixel_smoke PROPERTIES
+            TIMEOUT 30
+            SKIP_REGULAR_EXPRESSION
+                "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found")
+        termin_add_test_labels(termin_render_passes_color_grading_pixel_smoke "termin:capability:vulkan")
     endif()
 
     add_executable(termin_render_passes_bloom_pass_pixel_smoke

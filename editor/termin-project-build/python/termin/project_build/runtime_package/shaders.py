@@ -72,10 +72,12 @@ ENGINE_BLOOM_BLUR_VERTICAL_SHADER_UUID = "termin-engine-bloom-blur-vertical"
 ENGINE_BLOOM_UPSAMPLE_SHADER_UUID = "termin-engine-bloom-upsample"
 ENGINE_BLOOM_COMPOSITE_SHADER_UUID = "termin-engine-bloom-composite"
 ENGINE_TONEMAP_SHADER_UUID = "termin-engine-tonemap"
+ENGINE_COLOR_GRADING_SHADER_UUID = "termin-engine-color-grading"
 ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting"
 ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4"
 ENGINE_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-output-transform"
 ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID = "termin-engine-multiview-tonemap"
+ENGINE_MULTIVIEW_COLOR_GRADING_SHADER_UUID = "termin-engine-multiview-color-grading"
 ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-multiview-output-transform"
 ENGINE_CANVAS2D_SOLID_SHADER_UUID = "termin-engine-canvas2d-solid"
 ENGINE_CANVAS2D_TEXTURE_SHADER_UUID = "termin-engine-canvas2d-texture"
@@ -798,8 +800,10 @@ def default_pipeline_engine_shaders() -> list[EngineShaderArtifact]:
         builtin_engine_shader_artifact(ENGINE_BLOOM_UPSAMPLE_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_BLOOM_COMPOSITE_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_TONEMAP_SHADER_UUID),
+        builtin_engine_shader_artifact(ENGINE_COLOR_GRADING_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_OUTPUT_TRANSFORM_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID),
+        builtin_engine_shader_artifact(ENGINE_MULTIVIEW_COLOR_GRADING_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_CANVAS2D_SOLID_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_CANVAS2D_TEXTURE_SHADER_UUID),

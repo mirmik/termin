@@ -15,6 +15,7 @@
 #include <termin/materials/surface_contract_registry.h>
 #include <termin/render/builtin_passes.hpp>
 #include <termin/render/components_bootstrap.hpp>
+#include <termin/render/color_grading_component.hpp>
 #include <termin/render/frame_graph_resource_registry.hpp>
 #include <termin/render_passes/bootstrap.hpp>
 #include <termin/ui/components_bootstrap.hpp>
@@ -164,6 +165,7 @@ namespace termin::bootstrap {
             }
             register_builtin_mesh_component_types();
             register_builtin_render_component_types();
+            ColorGradingComponent::register_type();
             register_builtin_ui_component_types();
 #ifdef TERMIN_BOOTSTRAP_HAS_RIGID_BODY
             register_builtin_collision_component_types();

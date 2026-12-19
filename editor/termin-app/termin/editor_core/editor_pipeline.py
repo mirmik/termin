@@ -36,11 +36,11 @@ def _scene_passes():
 
 
 def _output_passes(input_res: str):
-    from termin.render_passes import BloomPass, TonemapPass
+    from termin.render_passes import BloomPass, ColorGradingPass
 
     return [
         BloomPass(input_res=input_res, output_res="color_bloom"),
-        TonemapPass(input_res="color_bloom", output_res="color_tonemapped", pass_name="Tonemap", method=0),
+        ColorGradingPass(input_res="color_bloom", output_res="color_tonemapped", pass_name="ColorGrading"),
     ]
 
 

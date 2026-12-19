@@ -33,12 +33,25 @@ def _check_graph():
         original = frame(pipeline)
         assert np.isfinite(original).all()
 
-        # Wire Opaque directly into Tonemap, with no fog or depth draws.
+        # Exposure belongs to a live instance. The second graph still uses
+        # the template's neutral grading, even before restoring the first.
+        second = asset.pipeline
+        cleanup.callback(second.destroy)
+        grade = pipeline.get_pass("ColorGrading")
+        grade.set_field("exposure_ev", -2.0)
+        dark = frame(pipeline)
+        assert np.mean(original[..., :3] - dark[..., :3]) > 0.05
+        np.testing.assert_array_equal(frame(second), original)
+        assert asset.canonical_resource.version == version
+        grade.set_field("exposure_ev", 0.0)
+        np.testing.assert_array_equal(frame(pipeline), original)
+
+        # Wire Opaque directly into ColorGrading, with no fog or depth draws.
         data = pipeline.serialize()
         data["passes"] = [p for p in data["passes"] if p["type"] not in ("HomogeneousFogPass", "DepthPass")]
-        tonemap = next(p for p in data["passes"] if p["type"] == "TonemapPass")
-        assert tonemap["data"]["input_res"] == fog.get_field("output_res")
-        tonemap["data"]["input_res"] = fog.get_field("input_res")
+        grading = next(p for p in data["passes"] if p["type"] == "ColorGradingPass")
+        assert grading["data"]["input_res"] == fog.get_field("output_res")
+        grading["data"]["input_res"] = fog.get_field("input_res")
         baseline = RenderPipeline.deserialize(data, resources)
         cleanup.callback(baseline.destroy)
         clear = frame(baseline)

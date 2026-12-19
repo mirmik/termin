@@ -43,19 +43,19 @@ def configure(graph, mode):
 
 def count_steps(frame, graph):
     """Read the actual number of camera samples, including early exits."""
-    tone = graph.get_pass("Tonemap")
+    tone = graph.get_pass("ColorGrading")
     air = graph.get_pass("Atmosphere")
     method = tone.get_field("method")
-    exposure = tone.get_field("exposure")
+    exposure_ev = tone.get_field("exposure_ev")
     tone.set_field("method", int(TONEMAP_NONE))
-    tone.set_field("exposure", 1.0)
+    tone.set_field("exposure_ev", 0.0)
     air.set_field("show_sample_count", True)
     try:
         diagnostic = frame(graph)
     finally:
         air.set_field("show_sample_count", False)
         tone.set_field("method", method)
-        tone.set_field("exposure", exposure)
+        tone.set_field("exposure_ev", exposure_ev)
     count = np.rint(255 * diagnostic[..., 0]) + 256 * np.rint(255 * diagnostic[..., 1])
     return {"mean": float(count.mean()), "max": int(count.max()), "sum": int(count.sum(dtype=np.float64)),
             "p95": float(np.percentile(count, 95)), "empty": int((count == 0).sum())}

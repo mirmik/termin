@@ -50,7 +50,7 @@ sdk/bin/termin_python -I examples/atmosphere/render.py build/atmosphere-demo.png
 ## Подключение в графе
 
 В [графе](frame-graph.md) узел `HomogeneousFogPass` стоит между
-`ColorPass` для непрозрачных объектов и `TonemapPass`. Цвет неба
+`ColorPass` для непрозрачных объектов и `ColorGradingPass`. Цвет неба
 уже лежит в той же текстуре, что и освещённые поверхности.
 
 | Разъём | Что подключить |
@@ -93,7 +93,7 @@ fog.set_field("fog_enabled", True)
 
 Выключение через `fog_enabled` сохраняет выход и все связи графа.
 Чтобы полностью убрать затраты на эффект, соедините выход `ColorPass`
-с `TonemapPass` напрямую и уберите лишний проход глубины.
+с `ColorGradingPass` напрямую и уберите лишний проход глубины.
 Стандартный конвейер `Default` туман не добавляет.
 Если плотность зависит от высоты, координат и ветра, выберите
 [граф Atmosphere](clouds.md). Он использует тот же отрезок луча и те

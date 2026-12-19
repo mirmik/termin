@@ -11,6 +11,7 @@ from termin_assets.builtin_types import BuiltinTypeSpec, collect_builtin_type_sp
 
 _DEFAULT_COMPONENT_PROVIDER_MODULES = (
     "termin_render_component_specs",
+    "termin_render_pass_specs",
     "termin_ui_component_specs",
     "termin_skeleton_component_specs",
     "termin_animation_component_specs",

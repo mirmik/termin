@@ -2,6 +2,8 @@
 
 #include "termin/render/debug_geometry.hpp"
 #include "termin/render/render_export.hpp"
+#include <render/tc_render_target_pool.h>
+#include <span>
 
 extern "C" {
 #include "core/tc_render_lifecycle.h"
@@ -14,13 +16,18 @@ namespace termin {
     class RENDER_API RenderPrepareContext {
     private:
         tc_scene_handle scene_ = TC_SCENE_HANDLE_INVALID;
+        std::span<const tc_render_target_handle> targets_;
 
     public:
-        explicit RenderPrepareContext(tc_scene_handle scene)
-            : scene_(scene) {}
+        explicit RenderPrepareContext(tc_scene_handle scene, std::span<const tc_render_target_handle> targets = {})
+            : scene_(scene), targets_(targets) {}
 
         tc_scene_handle scene() const {
             return scene_;
+        }
+        // Borrowed from this scene's topology for the duration of prepare_render.
+        std::span<const tc_render_target_handle> render_targets() const {
+            return targets_;
         }
         DebugGeometryDrawer debug_geometry(tc_debug_geometry_type_id type_id) const;
         DebugGeometryDrawer debug_geometry(const char* stable_id) const;

@@ -68,7 +68,7 @@ def run(output):
     with offscreen(WIDTH, HEIGHT, setup) as (resources, frame):
         pipeline = resources.get_pipeline_asset("SunlitAtmosphere").pipeline
         try:
-            pipeline.get_pass("Tonemap").set_field("method", int(TONEMAP_NONE))
+            pipeline.get_pass("ColorGrading").set_field("method", int(TONEMAP_NONE))
             node = pipeline.get_pass("Atmosphere")
             node.set_field("max_distance", DISTANCE)
             node.set_field("light_distance", 14)

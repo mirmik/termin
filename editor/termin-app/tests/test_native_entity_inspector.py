@@ -184,6 +184,50 @@ def test_native_entity_inspector_selection_edit_undo_and_paint():
     tc_ui_document_destroy(document)
 
 
+def test_native_camera_grading_fields_roundtrip_and_undo():
+    from termin.render_components import CameraComponent
+    from termin.render_passes import ColorGradingComponent, TONEMAP_ACES, TONEMAP_NONE
+
+    scene = TcScene.create("camera-grading-inspector")
+    document = tc_ui_document_create()
+    try:
+        camera = scene.create_entity("Camera")
+        camera.add_component(CameraComponent())
+        stack = UndoStack()
+        controller = EntityInspectorController(undo_handler=stack.push)
+        controller.set_scene(scene)
+        inspector = build_native_entity_inspector(
+            document, controller, request_render=lambda: None,
+            viewport=lambda: Rect(0.0, 0.0, 460.0, 800.0),
+        )
+        inspector.set_target(camera)
+        assert any(t.type_name == "ColorGradingComponent" and t.category == "Rendering"
+                   for t in controller.available_component_types())
+        controller.add_component("ColorGradingComponent")
+        grade = camera.get_component(ColorGradingComponent)
+        assert grade.pass_name == "ColorGrading" and grade.target_name == ""
+        fields = inspector.fields.field_widgets
+        assert fields["method"].selected_index == TONEMAP_ACES
+        assert fields["method"].item_text(TONEMAP_NONE) == "None"
+        fields["method"].selected_index = TONEMAP_NONE
+        assert grade.method == TONEMAP_NONE
+        stack.undo()
+        controller.refresh()
+        assert grade.method == TONEMAP_ACES
+        inspector.fields.field_widgets["exposure_ev"].value = -1.5
+        inspector.fields.field_widgets["gain"][2].value = 1.25
+        assert grade.exposure_ev == -1.5 and grade.gain.z == 1.25
+        data = grade.serialize_data()
+        assert data["gain"] == [1, 1, 1.25]
+        assert data["exposure_ev"] == -1.5
+        other = ColorGradingComponent()
+        other.deserialize_data(data)
+        assert other.serialize_data() == data
+    finally:
+        tc_ui_document_destroy(document)
+        scene.destroy()
+
+
 def test_native_scene_override_actions_show_local_and_base_values():
     scene = TcScene.create("native-derived-scene-inspector")
     document = tc_ui_document_create()

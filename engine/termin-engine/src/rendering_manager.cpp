@@ -1141,7 +1141,7 @@ namespace termin {
                     [job](tc_scene_handle scene) { return tc_scene_handle_eq(scene, job->scene); });
                 if (!prepared && tc_scene_handle_valid(job->scene)) {
                     const tc::ProfilerScope scope("Scene render prepare");
-                    RenderPrepareContext context(job->scene);
+                    RenderPrepareContext context(job->scene, manager.topology_.render_targets(job->scene));
                     tc_scene_render_mount_prepare(job->scene,
                         reinterpret_cast<const tc_render_prepare_context*>(&context));
                     planned.prepared_scenes.push_back(job->scene);

@@ -1,6 +1,7 @@
 #include <termin/nodegraph/view.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <exception>
 #include <map>
@@ -375,7 +376,8 @@ namespace termin::nodegraph {
                 auto& control = builder.make<gui_native::ComboBox>();
                 std::vector<std::string> values;
                 int selected = -1;
-                const std::string current = value.as_string();
+                const bool integer = value.is_integer();
+                const std::string current = integer ? std::to_string(value.as_integer()) : value.as_string();
                 for (const ParameterChoice& choice : descriptor.choices) {
                     values.push_back(choice.value);
                     control.add_item(choice.label);
@@ -389,12 +391,23 @@ namespace termin::nodegraph {
                 }
                 control.set_selected_index(selected);
                 control.changed().connect(
-                    [this, node_handle = node.handle, name = descriptor.name, values = std::move(values)](
+                    [this, node_handle = node.handle, name = descriptor.name, integer, values = std::move(values)](
                         gui_native::ComboBox&, int index, const std::string& text) {
                         const std::string next = index >= 0 && index < static_cast<int>(values.size())
                                                      ? values[static_cast<std::size_t>(index)]
                                                      : text;
-                        set_parameter(node_handle, name, tc::trent(next));
+                        if (integer) {
+                            std::int64_t number;
+                            const auto end = next.data() + next.size();
+                            const auto parsed = std::from_chars(next.data(), end, number);
+                            if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                                tc::Log::error("[termin-nodegraph/view] invalid integer choice for '%s'", name.c_str());
+                                return;
+                            }
+                            set_parameter(node_handle, name, tc::trent(number));
+                        } else {
+                            set_parameter(node_handle, name, tc::trent(next));
+                        }
                     });
                 widget = &control;
             } else if (kind == ParameterEditorKind::Integer) {
@@ -432,9 +445,26 @@ namespace termin::nodegraph {
                 control.set_step(descriptor.step);
                 control.set_decimals(descriptor.decimals);
                 control.set_value(value.as_numer());
-                control.changed().connect([this, node_handle = node.handle, name = descriptor.name](
-                                              gui_native::SpinBox&, double number) {
-                    set_parameter(node_handle, name, tc::trent(number));
+                control.changed().connect([this, node_handle = node.handle, name = descriptor.name,
+                                           component = descriptor.component](gui_native::SpinBox&, double number) {
+                    if (!component) {
+                        set_parameter(node_handle, name, tc::trent(number));
+                        return;
+                    }
+                    // A sibling widget may already have edited this list.
+                    // Read the current snapshot before replacing one channel.
+                    Graph* graph = projection.graph();
+                    if (!open() || !graph)
+                        return;
+                    const auto current = graph->node(node_handle);
+                    const auto vector = current ? current->params.view().get(component->parameter) : tc::trent_view{};
+                    if (!vector.is_list() || vector.size() != 3) {
+                        tc::Log::error("[termin-nodegraph/view] missing vector parameter '%s'", name.c_str());
+                        return;
+                    }
+                    auto updated = tc::trent::copy_of(vector.raw());
+                    updated[component->index] = number;
+                    set_parameter(node_handle, component->parameter, std::move(updated));
                 });
                 widget = &control;
             } else {
@@ -462,7 +492,7 @@ namespace termin::nodegraph {
                 return false;
             for (const Node& node : graph->nodes()) {
                 for (const ParameterEditorDescriptor& descriptor : projection.parameter_editors(node.handle)) {
-                    const tc::trent_view value = node.params.view().get(descriptor.name);
+                    const tc::trent_view value = descriptor.value(node);
                     gui_native::Widget* widget = create_parameter_widget(node, descriptor, value);
                     if (widget == nullptr)
                         return false;

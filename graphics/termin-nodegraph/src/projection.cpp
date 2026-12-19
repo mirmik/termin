@@ -718,8 +718,9 @@ namespace termin::nodegraph {
             std::set<std::string> parameter_names;
             for (const ParameterEditorDescriptor& descriptor : parameter_descriptors) {
                 if (!valid_parameter_descriptor(descriptor) || !parameter_names.insert(descriptor.name).second ||
-                    !node.params.contains(descriptor.name))
-                    return fail("parameter presentation contains an invalid or duplicate name");
+                    !descriptor.value(node) ||
+                    (descriptor.component && descriptor.kind != ParameterEditorKind::FloatingPoint))
+                    return fail("parameter presentation contains an invalid value or duplicate name");
             }
             const std::optional<NodeBodyLayout> body_layout = impl_->body_layout(node);
             if (body_layout && !valid_body_layout(*body_layout, node.width))

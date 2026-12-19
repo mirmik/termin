@@ -20,7 +20,7 @@
      "params": {"fog_enabled": true, "max_distance": 120.0, "step_size": 0.5}},
     {"type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 80, "y": 290,
      "params": {"format": "rgba16f", "has_depth": false}},
-    {"type": "TonemapPass", "name": "Tonemap", "x": 430, "y": -140},
+    {"type": "ColorGradingPass", "name": "ColorGrading", "x": 430, "y": -140},
     {"type": "PipelineOutput", "node_type": "pipeline_output", "x": 750, "y": -140,
      "params": {"color_content": "display_linear"}}
   ],

@@ -43,6 +43,13 @@ namespace termin::rendering_manager_detail {
         }
     }
 
+    static void add_color_grading(tc_pipeline_handle pipeline, const char* input) {
+        if (tc_pass* pass = create_and_configure_pass(
+                "ColorGradingPass", "ColorGrading", {{"input_res", input}, {"output_res", "color_tonemapped"}})) {
+            adopt_default_pass(pipeline, pass);
+        }
+    }
+
     static void add_ui_widgets(tc_pipeline_handle pipeline) {
         if (tc_pass* pass = create_and_configure_pass(
                 "UIWidgetPass", "UIWidgets", {{"input_res", "color_tonemapped"}, {"output_res", "color+widgets"}})) {
@@ -88,17 +95,14 @@ namespace termin::rendering_manager_detail {
         constexpr bool use_msaa = false;
 #endif
         add_world_2d(ph);
-        const char* tonemap_input = use_msaa ? "color_resolved" : "color_world2d";
+        const char* grading_input = use_msaa ? "color_resolved" : "color_world2d";
         if (use_msaa) {
             if (tc_pass* p = create_and_configure_pass(
-                    "ResolvePass", "Resolve", {{"input_res", "color_world2d"}, {"output_res", tonemap_input}})) {
+                    "ResolvePass", "Resolve", {{"input_res", "color_world2d"}, {"output_res", grading_input}})) {
                 adopt_default_pass(ph, p);
             }
         }
-        if (tc_pass* p = create_and_configure_pass(
-                "TonemapPass", "Tonemap", {{"input_res", tonemap_input}, {"output_res", "color_tonemapped"}})) {
-            adopt_default_pass(ph, p);
-        }
+        add_color_grading(ph, grading_input);
         const auto add_color = [&](const char* name, int samples) {
             ResourceSpec spec;
             spec.resource = name;
@@ -109,7 +113,7 @@ namespace termin::rendering_manager_detail {
         for (const char* name : {"empty", "skybox", "color", "color_world2d"})
             add_color(name, use_msaa ? 4 : 1);
         if (use_msaa)
-            add_color(tonemap_input, 1);
+            add_color(grading_input, 1);
         add_color("color_tonemapped", 1);
         add_ui_widgets(ph);
         add_color("color+widgets", 1);
@@ -156,15 +160,7 @@ namespace termin::rendering_manager_detail {
             adopt_default_pass(ph, p);
         }
 
-        if (tc_pass* p = create_and_configure_pass("TonemapPass",
-                                                   "Tonemap",
-                                                   {
-                                                       {"input_res", "color_bloom"},
-                                                       {"output_res", "color_tonemapped"},
-                                                   })) {
-            adopt_default_pass(ph, p);
-        }
-
+        add_color_grading(ph, "color_bloom");
         add_ui_widgets(ph);
 
         const char* color_resources[] = {

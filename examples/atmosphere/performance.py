@@ -37,7 +37,7 @@ def no_atmosphere(resources, template):
     data["name"] = "LighthouseWithoutAtmosphere"
     data["passes"] = [p for p in data["passes"] if p["type"] not in ("DepthPass", "SunlitAtmospherePass")]
     color = next(p for p in data["passes"] if p["type"] == "ColorPass")
-    tone = next(p for p in data["passes"] if p["type"] == "TonemapPass")
+    tone = next(p for p in data["passes"] if p["type"] == "ColorGradingPass")
     tone["data"]["input_res"] = color["data"]["output_res"]
     data["pipeline_specs"] = [s for s in data["pipeline_specs"] if s["resource"] not in ("linear_depth", "fog_hdr")]
     return RenderPipeline.deserialize(data, resources)

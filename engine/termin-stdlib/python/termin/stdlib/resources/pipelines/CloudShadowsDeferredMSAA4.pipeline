@@ -38,7 +38,7 @@
     {"type": "ResolvePass", "name": "Resolve", "x": 2655, "y": 15},
     {"type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 2655, "y": 305,
      "params": {"format": "rgba16f", "has_depth": false}},
-    {"type": "TonemapPass", "name": "Tonemap", "x": 2985, "y": 15},
+    {"type": "ColorGradingPass", "name": "ColorGrading", "x": 2985, "y": 15},
     {"type": "PipelineOutput", "node_type": "pipeline_output", "x": 3295, "y": 15,
      "params": {"color_content": "display_linear"}},
     {"type": "CloudShadowPass", "name": "Cloud Shadows", "x": -60, "y": -440,

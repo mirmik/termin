@@ -159,7 +159,7 @@ def run(directory):
         # The auxiliary depth pass traverses the same triangles independently.
         pipeline = resources.get_pipeline_asset("HomogeneousFog").pipeline
         try:
-            pipeline.get_pass("Tonemap").set_field("method", int(TONEMAP_NONE))
+            pipeline.get_pass("ColorGrading").set_field("method", int(TONEMAP_NONE))
             fog = pipeline.get_pass("Fog")
             fog.set_field("scattering_color", [1., 1., 1.])
             fog.set_field("max_distance", 12.)

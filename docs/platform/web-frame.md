@@ -70,11 +70,11 @@
 
 Если `supports_hdr_msaa4` включён, для первых цветовых буферов
 `Default` отводит по четыре отсчёта на пиксель. `ResolvePass`
-объединяет их в `color_resolved` перед `TonemapPass`. Начиная
+объединяет их в `color_resolved` перед `ColorGradingPass`. Начиная
 с этого места у цвета снова один отсчёт. В WebGPU флаг включён.
 В WebGL2 нужны четыре отсчёта сразу у `GL_RGBA16F` и
 `GL_DEPTH_COMPONENT32F`. Если хотя бы один формат их не поддерживает,
-`TonemapPass` получает напрямую `color_world2d`.
+`ColorGradingPass` получает напрямую `color_world2d`.
 
 У создаваемого контекста WebGL2 при этом стоит `antialias = false`.
 Так отключено дополнительное сглаживание буфера браузера.

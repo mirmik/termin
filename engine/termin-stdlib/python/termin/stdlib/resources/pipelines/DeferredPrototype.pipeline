@@ -52,7 +52,7 @@
       "type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 1720, "y": 350,
       "params": {"format": "rgba16f", "has_depth": false}
     },
-    {"type": "TonemapPass", "name": "Tonemap", "x": 2020, "y": 30},
+    {"type": "ColorGradingPass", "name": "ColorGrading", "x": 2020, "y": 30},
     {"type": "UIWidgetPass", "name": "UIWidgets", "x": 2320, "y": 30},
     {
       "type": "PipelineOutput", "node_type": "pipeline_output", "x": 2620, "y": 30,

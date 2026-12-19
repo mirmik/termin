@@ -300,6 +300,67 @@ def test_pipeline_editor_graph_replacement_preserves_controller_and_validator():
     assert graph_controller.validator is validator
 
 
+@pytest.fixture
+def registered_render_passes():
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    bootstrap_player()
+    try:
+        yield
+    finally:
+        shutdown_player()
+
+
+def test_pipeline_editor_preserves_authored_tonemap(tmp_path: Path, registered_render_passes):
+    source = tmp_path / "legacy.pipeline"
+    connections = [
+        {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+        {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "color"},
+    ]
+    source.write_text(json.dumps({
+        "uuid": "legacy-tonemap-graph",
+        "nodes": [
+            {"type": "FBO", "name": "hdr", "node_type": "resource"},
+            {"type": "TonemapPass", "name": "Snow", "params": {"exposure": 0.5, "method": 1}},
+            {"type": "PipelineOutput", "node_type": "pipeline_output"},
+        ],
+        "connections": connections,
+    }))
+    controller = PipelineEditorController()
+    graph = controller.load(source)
+    node = graph.nodes["node_1"]
+    assert node.data["graph_type"] == "TonemapPass"
+    assert node.params["exposure"] == 0.5
+    assert node.params["method"] == 1
+    assert "exposure_ev" not in node.params
+    saved = tmp_path / "converted.pipeline"
+    controller.save(saved)
+    converted = json.loads(saved.read_text())
+    assert converted["connections"] == connections
+    assert converted["nodes"][1]["type"] == "TonemapPass"
+    assert converted["nodes"][1]["name"] == "Snow"
+    assert controller.load(saved).nodes["node_1"].params["exposure"] == 0.5
+
+
+def test_pass_list_editor_preserves_original_tonemap_envelope(tmp_path: Path, registered_render_passes):
+    source = tmp_path / "legacy-list.pipeline"
+    source.write_text(json.dumps({
+        "uuid": "legacy-tonemap-list",
+        "passes": [{
+            "type": "TonemapPass",
+            "pass_name": "Snow",
+            "enabled": False,
+            "other": {"keep": True},
+            "data": {"method": 2, "exposure": 4.0},
+        }],
+    }))
+    controller = PipelineEditorController()
+    original = json.loads(source.read_text())
+    controller.load(source)
+    controller.save()
+    assert json.loads(source.read_text()) == original
+
+
 def test_pipeline_editor_preserves_pass_list_authored_format(tmp_path: Path):
     source = tmp_path / "debug.pipeline"
     source.write_text(

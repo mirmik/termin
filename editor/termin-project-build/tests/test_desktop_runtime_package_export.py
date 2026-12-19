@@ -13,6 +13,7 @@ from termin.project_build.runtime_package_validator import validate_runtime_pack
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
     write_json as _write_json,
+    write_rig,
     write_target_marking_shader_compiler as _write_target_marking_shader_compiler,
 )
 
@@ -98,6 +99,11 @@ def test_export_runtime_package_writes_builtin_shader_catalog_artifacts(
         "kind": "texture",
         "scope": "transient",
     } in tonemap_layout["resources"]
+    for mode in ("", "multiview-"):
+        source = result.package_dir / "shaders" / "vulkan" / f"termin-engine-{mode}color-grading.frag.slang"
+        assert 'include "termin_color_grading.slang"' in source.read_text(encoding="utf-8")
+    grading_source = result.package_dir / "builtin_shaders" / "termin_color_grading.slang"
+    assert "TerminTexel2D u_lut" in grading_source.read_text(encoding="utf-8")
 
     grayscale_layout = json.loads(
         (
@@ -846,6 +852,7 @@ def test_export_runtime_package_collects_non_color_skinned_pipeline_shader_usage
     material_uuid = "skinned-depth-material-uuid"
     shader_uuid = "skinned-depth-shader-uuid"
     skeleton_uuid = "skinned-depth-skeleton-uuid"
+    write_rig(project, skeleton_uuid)
 
     layout = TcVertexLayout()
     layout.add("position", 3, TcAttribType.FLOAT32, 0)
@@ -1206,6 +1213,7 @@ def test_export_runtime_package_includes_project_texture_referenced_by_material(
     assert {
         "type": "texture",
         "uuid": texture_uuid,
+        "name": "Albedo",
         "path": f"textures/{texture_uuid}.texture.json",
     } in manifest["resources"]
     assert result.diagnostics == []

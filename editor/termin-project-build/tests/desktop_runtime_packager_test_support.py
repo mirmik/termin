@@ -1,4 +1,5 @@
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,38 @@ full_runtime_package_exporter = pytest.mark.full(
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def write_rig(project: Path, skeleton_uuid: str = "rig") -> None:
+    binary = struct.pack("<8f", 0, 1, 0, 2, 0, 4, 2, 0)
+    document = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Joint", "translation": [0, 2, 0]}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 8, "byteLength": 24},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+        ],
+        "skins": [{"name": "Rig", "joints": [0]}],
+        "animations": [{
+            "name": name, "samplers": [{"input": 0, "output": 1}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+        } for name in ("Unused", "Walk")],
+    }
+    header = json.dumps(document).encode()
+    header += b" " * (-len(header) % 4)
+    (project / "Actor.glb").write_bytes(
+        struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A)
+        + header + struct.pack("<II", len(binary), 0x004E4942) + binary
+    )
+    (project / "Actor.glb.meta").write_text(json.dumps({
+        "uuid": "model", "convert_to_z_up": True,
+        "resources": {"animations": {"Walk": "walk", "Unused": "unused"}, "skeletons": {"skeleton": skeleton_uuid}},
+    }))
 
 
 def write_target_marking_shader_compiler(tmp_path: Path) -> Path:

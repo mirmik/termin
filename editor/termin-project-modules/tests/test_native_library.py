@@ -1,6 +1,7 @@
 """Real native/Python cascade reload, including retained stale Python references."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sysconfig
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -318,6 +320,27 @@ def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypa
         finally:
             session._detach()
         previous = session, call
+
+
+def test_native_call_reuses_prototype_until_signature_changes(native_project):
+    value = native_project.runtime.bind_native_library("probe").probe_value
+    with patch("ctypes.PYFUNCTYPE", wraps=ctypes.PYFUNCTYPE) as factory:
+        for _ in range(10):
+            value.argtypes = []
+            assert value() == 11
+        factory.assert_called_once_with(ctypes.c_int)
+
+        value.restype = None
+        assert value() is None
+        factory.assert_called_with(None)
+
+        # A caller can also edit the argument list in place. Invalid signatures
+        # must fail during prototype construction, before calling native code.
+        value.argtypes.append(object())
+        with pytest.raises(TypeError):
+            value()
+        value.argtypes.clear()
+        assert value() is None
 
 
 def test_native_binding_follows_dependency_reload(native_project):

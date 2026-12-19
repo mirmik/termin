@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 from typing import Callable
 import weakref
@@ -28,6 +29,19 @@ from .pipeline_nodegraph_presentation import pipeline_node_palette, pipeline_soc
 
 
 _PIPELINE_FILTER = "Pipeline | *.pipeline"
+_logger = logging.getLogger(__name__)
+
+
+def pipeline_preview_targets(rendering_manager, native_viewport):
+    """Include the editor viewport once, even when it wraps a managed target."""
+    targets = list(rendering_manager.managed_render_targets)
+    if native_viewport is not None:
+        target = native_viewport.attachment.viewport.render_target
+        if target is not None and not any(
+            (other.index, other.generation) == (target.index, target.generation) for other in targets
+        ):
+            targets.append(target)
+    return targets
 
 
 @dataclass
@@ -92,6 +106,20 @@ class NativePipelineEditor:
         self._context_actions.clear()
         if event["kind"] == "node":
             node_id = event["node_id"]
+            node = self.controller.graph.nodes[node_id]
+            if node.data.get("graph_type") in ("ColorGradingPass", "MultiviewColorGradingPass"):
+                if self.controller.preview is not None:
+                    commands.append(CommandData("stop-preview", "Stop Preview"))
+                    self._context_actions["stop-preview"] = self._stop_preview
+                for index, destination in enumerate(self.controller.preview_destinations(node)):
+                    key = f"preview-{index}"
+                    commands.append(CommandData(key, f"Preview on {destination.label}"))
+                    self._context_actions[key] = lambda dest=destination: self._start_preview(node, dest)
+                commands.append(CommandData("import-lut", "Import 3D LUT (.cube)..."))
+                self._context_actions["import-lut"] = lambda: self._show_lut_import(node)
+                if node.params.get("lut"):
+                    commands.append(CommandData("remove-lut", "Remove 3D LUT"))
+                    self._context_actions["remove-lut"] = lambda: self._set_lut(node, "")
             commands.extend(
                 [
                     CommandData("delete-node", "Delete Node"),
@@ -126,6 +154,7 @@ class NativePipelineEditor:
         if self._closed:
             return
         self._closed = True
+        self.controller.stop_preview()
         if self.context_menu.open:
             self.context_menu.dismiss()
         if self.dialog.open:
@@ -203,6 +232,39 @@ class NativePipelineEditor:
             renamed,
         )
 
+    def _start_preview(self, node: Node, destination) -> None:
+        self.controller.start_preview(node, destination)
+        self._sync_labels()
+
+    def _stop_preview(self) -> None:
+        self.controller.stop_preview()
+        self._sync_labels()
+
+    def _set_lut(self, node: Node, data: str) -> None:
+        self.controller.set_param(node, "lut", data)
+        if not data or not node.params.get("lut_weight"):
+            self.controller.set_param(node, "lut_weight", 1.0 if data else 0.0)
+        self.refresh()
+
+    def _show_lut_import(self, node: Node) -> None:
+        from termin.render_passes import ColorGradingPass
+
+        graph = self.controller.graph
+
+        def loaded(path: str | None) -> None:
+            if not path or self._closed or self.controller.graph is not graph or node.id not in graph.nodes:
+                return
+            try:
+                data = Path(path).read_text(encoding="utf-8-sig")
+                if not ColorGradingPass.validate_lut(data):
+                    raise ValueError("The LUT file is empty")
+                self._set_lut(node, data)
+            except (OSError, ValueError) as error:
+                _logger.exception("Could not import LUT %s", path)
+                self.dialog_service.show_error("Import 3D LUT", str(error))
+
+        self.dialog_service.show_open_file("Import 3D LUT", str(self._current_directory()), "Cube | *.cube", loaded)
+
     def _show_open(self) -> None:
         directory = self._current_directory()
         self.dialog_service.show_open_file(
@@ -234,7 +296,10 @@ class NativePipelineEditor:
         self.path_label.text = (
             "(no file)" if self.controller.file_path is None else str(self.controller.file_path)
         )
-        self.status_bar.text = self.controller.status
+        preview = self.controller.preview
+        self.status_bar.text = (
+            f"Preview on {preview.destination.label}" if preview else self.controller.status
+        )
         self.request_render()
 
 
@@ -271,11 +336,14 @@ def build_native_pipeline_editor(
         if owner is not None:
             owner.show_context(event)
 
-    def param_changed(node: Node, _name: str, _value: object) -> None:
-        controller.synchronize_param(node)
+    def param_changed(node: Node, name: str, _value: object) -> None:
+        controller.synchronize_param(node, name)
 
     def graph_changed(_revision: int) -> None:
         controller.notify_graph_changed()
+        owner = weak_result() if weak_result is not None else None
+        if owner is not None:
+            owner._sync_labels()
 
     graph_host = document.create_vstack("native-pipeline-editor-graph")
     content.add_stretch_child(graph_host)
@@ -332,6 +400,12 @@ def build_native_pipeline_editor(
             owner.execute_context(command.stable_id)
 
     toolbar.connect_activated(toolbar_action)
+    def finished(_result) -> None:
+        owner = weak_result()
+        if owner is not None and not owner._closed:
+            owner._stop_preview()
+
+    dialog.connect_finished(finished)
     context_menu.connect_activated(context_action)
     return result
 
@@ -353,4 +427,5 @@ __all__ = [
     "NativePipelineEditor",
     "build_native_pipeline_editor",
     "connect_pipeline_editor_command",
+    "pipeline_preview_targets",
 ]

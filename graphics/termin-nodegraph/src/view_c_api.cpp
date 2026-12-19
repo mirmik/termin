@@ -93,7 +93,7 @@ namespace {
             if (state_->config.present_parameter == nullptr)
                 return result;
             for (ng::ParameterEditorDescriptor& descriptor : result) {
-                const tc::trent_view value = node.params.view().get(descriptor.name);
+                const tc::trent_view value = descriptor.value(node);
                 std::vector<tc_nodegraph_parameter_choice> choices;
                 choices.reserve(descriptor.choices.size());
                 for (const ng::ParameterChoice& choice : descriptor.choices)
