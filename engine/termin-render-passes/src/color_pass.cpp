@@ -91,19 +91,21 @@ struct FragmentOutput {
     float4 color : SV_Target0;
 };
 
+// Keep surface attributes inside the covered triangle at partial MSAA edges,
+// just as in the standard G-buffer.
 [shader("fragment")]
-FragmentOutput termin_standard_pbr_forward(FragmentInput input
+FragmentOutput termin_standard_pbr_forward(centroid FragmentInput input
 #ifdef TERMIN_SURFACE_ATMOSPHERE
     , uint sample_index : SV_SampleIndex
 #endif
 #ifdef TERMIN_LIGHTMAPPED
-    , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+    , [[vk::location(6)]] centroid float2 lightmap_uv : TEXCOORD6
 #endif
 #ifdef TERMIN_VERTEX_COLOR
 #ifdef TERMIN_LIGHTMAPPED
-    , [[vk::location(7)]] float4 vertex_color : TEXCOORD7
+    , [[vk::location(7)]] centroid float4 vertex_color : TEXCOORD7
 #else
-    , [[vk::location(6)]] float4 vertex_color : TEXCOORD6
+    , [[vk::location(6)]] centroid float4 vertex_color : TEXCOORD6
 #endif
 #endif
 ) {
