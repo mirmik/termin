@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <tcbase/tc_log.h>
 #include <termin/gui_native/builtin_widget_registration.hpp>
@@ -106,6 +107,30 @@ namespace termin::gui_native::python_bindings {
         Theme();
         explicit Theme(const tc_ui_theme& source);
         tc_ui_role_style& role(tc_ui_style_role role);
+    };
+
+    // Native signals can copy and destroy their slots while the engine is detached
+    // from Python. Share one owning reference and attach only on its final release.
+    // Callers still acquire the GIL around argument conversion, invocation and result use.
+    class PyHandler {
+    private:
+        std::shared_ptr<PyObject> callback_;
+
+    public:
+        explicit PyHandler(nb::handle callback)
+            : callback_(callback.inc_ref().ptr(), release) {}
+
+        template <typename... Args> nb::object operator()(Args&&... args) const {
+            return nb::handle(callback_.get())(std::forward<Args>(args)...);
+        }
+
+    private:
+        static void release(PyObject* callback) noexcept {
+            if (!nb::is_alive())
+                return;
+            nb::gil_scoped_acquire gil;
+            Py_DECREF(callback);
+        }
     };
 
     struct DocumentState {

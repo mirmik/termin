@@ -29,6 +29,7 @@ namespace {
     using termin::gui_native::OffscreenGuiComposition;
     using termin::gui_native::OffscreenGuiCompositionConfig;
     using termin::gui_native::TcDocument;
+    using termin::gui_native::python_bindings::PyHandler;
     using CanvasRef = termin::gui_native::python_bindings::CanvasRef;
     using ColorPickerRef = termin::gui_native::python_bindings::ColorPickerRef;
     using Rgba8Array = nb::ndarray<uint8_t, nb::c_contig, nb::device::cpu>;
@@ -146,7 +147,7 @@ namespace {
             renderer.set_unhandled_key_handler({});
             return;
         }
-        renderer.set_unhandled_key_handler([callback = std::move(callback)](const tc_ui_key_event& event) {
+        renderer.set_unhandled_key_handler([callback = PyHandler(callback)](const tc_ui_key_event& event) {
             nb::gil_scoped_acquire gil;
             return nb::cast<bool>(callback(event.key, event.modifiers));
         });

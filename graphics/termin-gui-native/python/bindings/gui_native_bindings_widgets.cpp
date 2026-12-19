@@ -632,7 +632,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const SliderRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Slider&, float value) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::Slider&, float value) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(value);
@@ -704,7 +704,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const TextInputRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TextInput&, const std::string& text) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::TextInput&, const std::string& text) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(text);
@@ -721,7 +721,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const TextInputRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().submitted().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TextInput&, const std::string& text) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::TextInput&, const std::string& text) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(text);
@@ -775,7 +775,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const TextAreaRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TextArea&, const std::string& text) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::TextArea&, const std::string& text) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(text);
@@ -826,7 +826,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const SpinBoxRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::SpinBox&, double value) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::SpinBox&, double value) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(value);
@@ -876,7 +876,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const SliderEditRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::SliderEdit&, float value) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::SliderEdit&, float value) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(value);
@@ -905,7 +905,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const ButtonRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().clicked().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Button&) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::Button&) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback();
@@ -943,7 +943,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const CheckboxRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Checkbox&, bool checked) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::Checkbox&, bool checked) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(checked);
@@ -1053,7 +1053,7 @@ void bind_gui_native_widgets(nb::module_& m) {
             [](const ScrollAreaRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ScrollArea&, float x, float y) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::ScrollArea&, float x, float y) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(x, y);

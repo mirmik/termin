@@ -73,7 +73,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const ListWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ListWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::ListWidget&,
                                                             const std::vector<size_t>& selected) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -93,7 +93,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
                 auto state = self.widget.state;
                 return self.get().context_menu_requested().connect(
                     [state,
-                     callback = std::move(callback)](termin::gui_native::ListWidget&, int64_t index, float x, float y) {
+                     callback = PyHandler(callback)](termin::gui_native::ListWidget&, int64_t index, float x, float y) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(index, x, y);
@@ -111,7 +111,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const ListWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::ListWidget&, size_t index, const termin::gui_native::CollectionItem& item) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -239,7 +239,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const FileGridWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::FileGridWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::FileGridWidget&,
                                                             const std::vector<size_t>& selected) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -259,7 +259,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const FileGridWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::FileGridWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::FileGridWidget&,
                                                             size_t index,
                                                             const termin::gui_native::CollectionItem& item) {
                         try {
@@ -280,7 +280,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const FileGridWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().delete_requested().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::FileGridWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::FileGridWidget&,
                                                             size_t index,
                                                             const termin::gui_native::CollectionItem& item) {
                         try {
@@ -301,7 +301,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const FileGridWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().context_menu_requested().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::FileGridWidget&, int64_t index, float x, float y) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -321,7 +321,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const FileGridWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().drag_requested().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::FileGridWidget&, size_t index, float x, float y, int32_t modifiers) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -527,7 +527,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeWidget&,
                                                             termin::gui_native::TreeNodeId node) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -546,7 +546,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().expansion_changed().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::TreeWidget&, termin::gui_native::TreeNodeId node, bool expanded) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -565,7 +565,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeWidget&,
                                                             termin::gui_native::TreeNodeId node,
                                                             const termin::gui_native::CollectionItem& item) {
                         try {
@@ -585,7 +585,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().toggle_activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeWidget&,
                                                             termin::gui_native::TreeNodeId node,
                                                             int toggle_index,
                                                             const termin::gui_native::CollectionItem& item) {
@@ -606,7 +606,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().delete_requested().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeWidget&,
                                                             termin::gui_native::TreeNodeId node,
                                                             const termin::gui_native::CollectionItem& item) {
                         try {
@@ -626,7 +626,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().context_menu_requested().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::TreeWidget&, termin::gui_native::TreeNodeId node, float x, float y) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -645,7 +645,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().drop_requested().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeWidget&,
                                                             termin::gui_native::TreeNodeId dragged,
                                                             termin::gui_native::TreeNodeId target,
                                                             termin::gui_native::TreeDropPosition position) {
@@ -954,7 +954,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeTableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeTableWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeTableWidget&,
                                                             termin::gui_native::TreeTableNodeId node) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -973,7 +973,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeTableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().expansion_changed().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::TreeTableWidget&, termin::gui_native::TreeTableNodeId node, bool expanded) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -1004,7 +1004,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TreeTableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().header_clicked().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TreeTableWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TreeTableWidget&,
                                                             size_t index,
                                                             const termin::gui_native::TableColumn& column) {
                         try {
@@ -1031,7 +1031,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
                 auto state = self.widget.state;
                 return self.get().column_resized().connect(
                     [state,
-                     callback = std::move(callback)](termin::gui_native::TreeTableWidget&, size_t index, float width) {
+                     callback = PyHandler(callback)](termin::gui_native::TreeTableWidget&, size_t index, float width) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(index, width);
@@ -1125,7 +1125,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TableWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TableWidget&,
                                                             const std::vector<size_t>& selected) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -1145,7 +1145,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TableWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::TableWidget&,
                                                             size_t index,
                                                             termin::gui_native::TableRowId row,
                                                             const termin::gui_native::TableRowData& data) {
@@ -1167,7 +1167,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().header_clicked().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::TableWidget&, size_t index, const termin::gui_native::TableColumn& column) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -1188,7 +1188,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
                 auto state = self.widget.state;
                 return self.get().column_resized().connect(
                     [state,
-                     callback = std::move(callback)](termin::gui_native::TableWidget&, size_t index, float width) {
+                     callback = PyHandler(callback)](termin::gui_native::TableWidget&, size_t index, float width) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(index, width);
@@ -1207,7 +1207,7 @@ void bind_gui_native_collection_views(nb::module_& m) {
             [](const TableWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().context_menu_requested().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::TableWidget&, int64_t index, float x, float y) {
                         try {
                             nb::gil_scoped_acquire gil;

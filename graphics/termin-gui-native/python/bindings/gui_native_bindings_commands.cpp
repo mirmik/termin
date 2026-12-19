@@ -129,7 +129,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const ToolBarRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ToolBar&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::ToolBar&,
                                                             size_t index,
                                                             termin::gui_native::CommandId id,
                                                             const termin::gui_native::CommandData& command) {
@@ -205,7 +205,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const TabViewRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::TabView&, size_t index) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::TabView&, size_t index) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(index);
@@ -266,7 +266,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const MenuRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Menu&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::Menu&,
                                                             size_t index,
                                                             termin::gui_native::CommandId id,
                                                             const termin::gui_native::CommandData& command) {
@@ -330,7 +330,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const MenuBarRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().activated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::MenuBar&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::MenuBar&,
                                                             size_t menu,
                                                             termin::gui_native::CommandId id,
                                                             const termin::gui_native::CommandData& command) {
@@ -482,7 +482,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const DialogRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Dialog&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::Dialog&,
                                                             const termin::gui_native::DialogResult& result) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -527,7 +527,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const MessageBoxRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Dialog&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::Dialog&,
                                                             const termin::gui_native::DialogResult& result) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -569,7 +569,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const InputDialogRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().value_finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::InputDialog&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::InputDialog&,
                                                             const std::optional<std::string>& value) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -643,7 +643,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const FileDialogOverlayRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().path_finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::FileDialogOverlay&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::FileDialogOverlay&,
                                                             const std::optional<std::string>& path) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -760,7 +760,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const ColorPickerRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().surfaces_invalidated().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ColorPicker&, uint32_t flags) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::ColorPicker&, uint32_t flags) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(flags);
@@ -823,7 +823,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const ColorDialogRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().color_finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ColorDialog&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::ColorDialog&,
                                                             const std::optional<termin::SrgbColor>& color) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -844,7 +844,7 @@ void bind_gui_native_commands_and_dialogs(nb::module_& m) {
             [](const ColorDialogRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().color_finished().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::ColorDialog&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::ColorDialog&,
                                                             const std::optional<termin::SrgbColor>& color) {
                         try {
                             nb::gil_scoped_acquire gil;

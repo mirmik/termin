@@ -25,6 +25,7 @@ namespace {
     using termin::gui_native::DynamicTextureLease;
     using termin::gui_native::GuiWindowAdapter;
     using termin::gui_native::TcDocument;
+    using termin::gui_native::python_bindings::PyHandler;
     using WidgetHandleRef = termin::gui_native::python_bindings::WidgetHandle;
 
     ColorPicker& require_color_picker(GuiWindowAdapter& adapter, const nb::object& picker) {
@@ -89,7 +90,7 @@ namespace {
             renderer.set_unhandled_key_handler({});
             return;
         }
-        renderer.set_unhandled_key_handler([callback = std::move(callback)](const tc_ui_key_event& event) {
+        renderer.set_unhandled_key_handler([callback = PyHandler(callback)](const tc_ui_key_event& event) {
             nb::gil_scoped_acquire gil;
             return nb::cast<bool>(callback(event.key, event.modifiers));
         });
@@ -170,7 +171,7 @@ void bind_gui_native_window_adapter(nb::module_& m) {
                     self.renderer().set_before_frame_callback({});
                     return;
                 }
-                self.renderer().set_before_frame_callback([callback = std::move(callback)](tgfx::RenderContext2&) {
+                self.renderer().set_before_frame_callback([callback = PyHandler(callback)](tgfx::RenderContext2&) {
                     nb::gil_scoped_acquire gil;
                     callback();
                 });
