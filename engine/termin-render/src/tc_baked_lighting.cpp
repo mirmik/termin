@@ -66,7 +66,7 @@ namespace {
     // GPU caches outlive records and may see versions from multiple store epochs.
     std::atomic<uint64_t> next_revision{1};
 
-    bool valid_field(const tc_sky_visibility& field) {
+    bool valid_grid(const tc_sky_visibility& field) {
         const size_t planes = field.sh ? 4 : 1;
         if (!field.values || !field.size_x || !field.size_y || !field.size_z || (field.indirect && field.sh) ||
             field.size_z > (4096u / field.size_x) * (4096u / field.size_y) / planes || !std::isfinite(field.spacing) ||
@@ -81,8 +81,22 @@ namespace {
                 if (!std::isfinite(samples[i]) || (i % stride < 3 && samples[i] < 0))
                     return false;
         }
-        if (!tc_baked_lighting_valid_bsp(&field))
+        return tc_baked_lighting_valid_bsp(&field);
+    }
+
+    bool valid_field(const tc_sky_visibility& field) {
+        termin::ProbeAtlasLayout layout{};
+        if (!valid_grid(field) || (field.volumes != nullptr) != (field.volume_count != 0) ||
+            (field.volume_count && (!field.sh || !field.bsp_roots || !termin::plan_probe_atlas(field, 4096, layout))))
             return false;
+        for (uint32_t i = 0; i < field.volume_count; ++i) {
+            const auto& volume = field.volumes[i];
+            const auto& g = volume.grid;
+            if (!g.sh || !g.bsp_roots || g.volumes || g.volume_count || g.lightmap || g.lightmap_width ||
+                g.lightmap_height || !valid_grid(g) || !tc_baked_lighting_valid_volume_bounds(&volume) ||
+                (i && field.volumes[i - 1].grid.spacing > g.spacing))
+                return false;
+        }
         if (!field.lightmap)
             return !field.lightmap_width && !field.lightmap_height;
         if (!field.sh || !field.lightmap_width || field.lightmap_width > 4096 || !field.lightmap_height ||
@@ -124,22 +138,42 @@ namespace {
         return result;
     }
 
+    bool copy_grid(tc_sky_visibility& dst, const tc_sky_visibility& field) {
+        const size_t n = size_t(field.size_x) * field.size_y * field.size_z;
+        dst = field;
+        dst.volumes = nullptr;
+        dst.volume_count = 0;
+        dst.lightmap = nullptr;
+        dst.values = duplicate(field.values, n);
+        dst.indirect = duplicate(field.indirect, 3 * n);
+        dst.sh = duplicate(field.sh, 12 * n);
+        dst.bsp_roots = duplicate(field.bsp_roots, n);
+        dst.bsp_nodes = duplicate(field.bsp_nodes, field.bsp_node_count);
+        return dst.values && (!field.indirect || dst.indirect) && (!field.sh || dst.sh) &&
+               (!field.bsp_roots || dst.bsp_roots) && (!field.bsp_nodes || dst.bsp_nodes);
+    }
+
     // Only the explicit in-memory API borrows caller buffers and must copy.
     bool copy_input(tc_baked_lighting_file& out,
                     const tc_sky_visibility& field,
                     const tc_lightmap_binding* bindings,
                     size_t count) {
-        const size_t n = size_t(field.size_x) * field.size_y * field.size_z;
-        out.field = field;
-        out.field.values = duplicate(field.values, n);
-        out.field.indirect = duplicate(field.indirect, 3 * n);
-        out.field.sh = duplicate(field.sh, 12 * n);
-        out.field.bsp_roots = duplicate(field.bsp_roots, n);
-        out.field.bsp_nodes = duplicate(field.bsp_nodes, field.bsp_node_count);
+        if (!copy_grid(out.field, field))
+            return false;
+        if (field.volume_count) {
+            auto* volumes = static_cast<tc_probe_volume*>(std::calloc(field.volume_count, sizeof(tc_probe_volume)));
+            if (!volumes)
+                return false;
+            out.field.volumes = volumes;
+            for (uint32_t i = 0; i < field.volume_count; ++i) {
+                volumes[i] = field.volumes[i];
+                ++out.field.volume_count;
+                if (!copy_grid(volumes[i].grid, field.volumes[i].grid))
+                    return false;
+            }
+        }
         out.field.lightmap = duplicate(field.lightmap, size_t(field.lightmap_width) * field.lightmap_height * 4);
-        if (!out.field.values || (field.indirect && !out.field.indirect) || (field.sh && !out.field.sh) ||
-            (field.bsp_roots && !out.field.bsp_roots) || (field.bsp_nodes && !out.field.bsp_nodes) ||
-            (field.lightmap && !out.field.lightmap))
+        if (field.lightmap && !out.field.lightmap)
             return false;
         if (!count)
             return true;

@@ -82,13 +82,10 @@ import termin_surface_atmosphere;
 import termin_cloud_shadow;
 #endif
 #ifdef TERMIN_LIGHTMAPPED
-import termin_ibl_specular;
 import termin_lightmap;
 #else
-import termin_ibl;
+import termin_sky_visibility;
 #endif
-
-static const float TERMIN_STANDARD_PBR_IBL_MAX_LOD = 6.0;
 
 struct FragmentOutput {
     float4 color : SV_Target0;
@@ -120,31 +117,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
 #ifdef TERMIN_LIGHTMAPPED
     float3 indirect = lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion);
+    indirect += standard_pbr_environment_specular(surface);
 #else
-    float4 baked = sample_forward_baked_lighting(input.world_pos, surface.normal);
-    float3 indirect = standard_pbr_baked_diffuse(surface, baked.gba);
+    float4 baked = sample_baked_lighting(input.world_pos, surface.normal);
+    float3 indirect = standard_pbr_indirect_lighting(surface, baked);
 #endif
-    float3 ambient = float3(0.0);
-    if (has_environment_lighting()) {
-        float3 reflection_direction = reflect(-surface.view_direction, surface.normal);
-        float3 prefiltered_radiance = sample_ibl_prefiltered_specular(
-            reflection_direction,
-            surface.roughness * TERMIN_STANDARD_PBR_IBL_MAX_LOD);
-        float2 environment_brdf = sample_ibl_brdf(surface.normal_dot_view, surface.roughness);
-        float3 specular_ibl = prefiltered_radiance *
-            (surface.reflectance_zero * environment_brdf.x + environment_brdf.y);
-#ifdef TERMIN_LIGHTMAPPED
-        ambient = specular_ibl * surface.occlusion;
-#else
-        float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
-        float3 ibl_diffuse_weight = (1.0 - ibl_fresnel) * (1.0 - surface.metallic);
-        float3 irradiance = sample_ibl_diffuse_irradiance(surface.normal);
-        float3 diffuse_ibl = irradiance * surface.base_color / TERMIN_STANDARD_PBR_PI;
-        ambient = (ibl_diffuse_weight * diffuse_ibl * baked.r + specular_ibl) * surface.occlusion;
-    } else {
-        ambient = standard_pbr_scene_ambient(surface) * baked.r;
-#endif
-    }
 
 #ifdef TERMIN_CLOUD_SHADOW
     float3 direct = standard_pbr_direct_lighting(surface, input.world_pos, cloud_projection.sun,
@@ -154,7 +131,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 #endif
     FragmentOutput output;
     float contact = contact_visibility(input.world_pos, surface.normal);
-    output.color = float4((ambient + indirect + direct) * contact + material_surface.emission,
+    output.color = float4((indirect + direct) * contact + material_surface.emission,
                           saturate(material_surface.opacity));
 #ifdef TERMIN_SURFACE_FOG
     output.color = fog_transparent_surface(output.color, input.world_pos);
@@ -262,7 +239,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
             consumer.supports_vertex_color = true;
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v10";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v11";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -275,9 +252,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                                                     SHADOW_BLOCK_STD140_SIZE),
                 material_pipeline_abi_resource_decl(
                     ShaderAbiResourceId::ShadowMaps, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass),
-                material_pipeline_abi_resource_decl(ShaderAbiResourceId::IblDiffuseIrradiance,
-                                                    TC_SHADER_STAGE_FRAGMENT,
-                                                    MaterialPipelineResourceOwner::Pass),
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::IblPrefilteredSpecular,
                                                     TC_SHADER_STAGE_FRAGMENT,
                                                     MaterialPipelineResourceOwner::Pass),
@@ -969,7 +943,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         const bool has_lightmap = sky && sky->lightmap && task_shader_contract.surface_consumer;
         if (!has_lightmap)
             lightmap_.destroy();
-        bool forward_surface = false;
         for (PhaseDrawCall& dc : cached_draw_calls_) {
             const tc_render_item* item = scene_items->item(dc.item_index);
             if (!item) {
@@ -1002,9 +975,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             ++source_draw_index;
             if (!planning_result.accepted()) {
                 continue;
-            }
-            if (sky && !lightmapped && !forward_surface) {
-                forward_surface = tc_shader_has_surface_producer(item->material_shader);
             }
 
             ColorTaskExtension& extension = render_tasks.emplace_extension<ColorTaskExtension>();
@@ -1070,7 +1040,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         tgfx::BufferHandle lighting_ubo_tgfx2{};
         const bool environment_lighting_ready = data.environment_lighting && data.environment_lighting->ready();
         if (!cached_draw_calls_.empty()) {
-            if (!sky_visibility_.prepare(device, sky, forward_surface, bake) ||
+            if (!sky_visibility_.prepare(device, sky, bake) ||
                 (lightmapped_variants && !lightmap_.prepare(device, sky, bake))) {
                 if (!raster_scope_already_open) {
                     ctx2->end_pass();
@@ -1143,11 +1113,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 "sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler(), true});
         }
         if (environment_lighting_ready) {
-            extra_texture_bindings.push_back(
-                RenderItemNamedTextureBinding{"ibl_diffuse_irradiance",
-                                              data.environment_lighting->diffuse_irradiance,
-                                              data.environment_lighting->sampler,
-                                              true});
             extra_texture_bindings.push_back(
                 RenderItemNamedTextureBinding{"ibl_prefiltered_specular",
                                               data.environment_lighting->prefiltered_specular,

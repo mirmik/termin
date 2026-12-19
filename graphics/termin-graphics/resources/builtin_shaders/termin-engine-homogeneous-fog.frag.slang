@@ -1,7 +1,7 @@
 #include "termin_homogeneous_fog_camera.slang"
 
-[[TerminScope("transient")]] Sampler2D scene_hdr;
-[[TerminScope("transient")]] Sampler2D linear_depth;
+[[TerminScope("transient")]] TerminTexel2D scene_hdr;
+[[TerminScope("transient")]] TerminTexel2D linear_depth;
 
 [shader("fragment")]
 float4 fs_main(float2 uv : TEXCOORD0) : SV_Target0 {

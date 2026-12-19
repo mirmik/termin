@@ -289,13 +289,20 @@ namespace termin::bake {
     LightmapLayout lightmap_layout(const float* vertices,
                                    size_t triangle_count,
                                    std::span<const size_t> section_counts,
-                                   double density) {
-        if (!std::isfinite(density) || density <= 0)
+                                   double scene_density,
+                                   std::span<const double> section_scales) {
+        if (!std::isfinite(scene_density) || scene_density <= 0)
             throw std::invalid_argument("--lightmap-density must be positive and finite");
+        if (!section_scales.empty() && section_scales.size() != section_counts.size())
+            throw std::invalid_argument("expected one lightmap scale per receiver section");
         std::vector<size_t> next(triangle_count, triangle_count);
         std::vector<Chart> charts;
         size_t offset = 0, area = 0;
-        for (size_t count : section_counts) {
+        for (size_t section = 0; section < section_counts.size(); ++section) {
+            const size_t count = section_counts[section];
+            const double density = scene_density * (section_scales.empty() ? 1.0 : section_scales[section]);
+            if (!std::isfinite(density) || density <= 0)
+                throw std::invalid_argument("lightmap receiver density must be positive and finite");
             if (count == 0 || count > triangle_count - offset)
                 throw std::invalid_argument("invalid lightmap section size");
             const auto roots = chart_roots(vertices + 9 * offset, count, density);
@@ -313,7 +320,7 @@ namespace termin::bake {
                 area += chart.width * chart.height;
                 if (area > lightmap_limit * lightmap_limit)
                     throw std::invalid_argument("lightmap area exceeds 4096 x 4096. Reduce --lightmap-density "
-                                                "or simplify the static geometry");
+                                                "or reduce Lightmap Scale on large receivers");
                 charts.push_back(chart);
             }
             offset += count;

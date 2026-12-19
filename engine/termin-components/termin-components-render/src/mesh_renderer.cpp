@@ -66,6 +66,7 @@ namespace termin {
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("contact_shadows"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("contact_shadow_radius"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("bake_static"));
+            tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("lightmap_scale", nullptr, "bake_static"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("static_batching"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_section("Material Override"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("_override_material"));
@@ -135,6 +136,10 @@ namespace termin {
                 tc::stage_inspect_field(inspect, &MeshRenderer::bake_static,
                     "MeshRenderer", "bake_static", "Bake Static Lighting", "bool");
             }
+            if (!inspect.find_field("MeshRenderer", "lightmap_scale")) {
+                tc::stage_inspect_field(inspect, &MeshRenderer::lightmap_scale,
+                    "MeshRenderer", "lightmap_scale", "Lightmap Scale (0 = probes)", "float");
+            }
             if (!inspect.find_field("MeshRenderer", "static_batching")) {
                 tc::stage_inspect_field(inspect, &MeshRenderer::static_batching,
                     "MeshRenderer", "static_batching", "Static Batching", "bool");
@@ -201,7 +206,8 @@ namespace termin {
             auto* self = static_cast<MeshRenderer*>(static_cast<Drawable*>(userdata));
             // Resolve again at publication: the scene can change while the
             // worker holds its snapshots. Never retain a component in the plan.
-            auto* geometry = self->bake_static ? self->entity().get_component<MeshComponent>() : nullptr;
+            auto* geometry = self->bake_static && self->lightmap_scale > 0
+                                 ? self->entity().get_component<MeshComponent>() : nullptr;
             return geometry ? geometry->mesh.handle : tc_mesh_handle_invalid();
         });
     }
@@ -676,7 +682,7 @@ namespace termin {
         if (bake_static || static_batching)
             item.flags |= TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER;
         const bool opaque = item.material_phase && item.material_phase->phase == TC_PHASE_OPAQUE;
-        if (bake_static && (opaque || static_batching)) {
+        if (bake_static && lightmap_scale > 0 && (opaque || static_batching)) {
             auto& payload = item.payload.mesh;
             size_t section = payload.submesh_index;
             const auto mapped = tc_scene_get_lightmap_mesh_for_geometry(

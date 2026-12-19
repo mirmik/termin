@@ -30,13 +30,14 @@ namespace {
         return data.shape(0);
     }
 
-    nb::tuple layout(const Input& triangles, const std::vector<size_t>& sections, double density) {
+    nb::tuple layout(const Input& triangles, const std::vector<size_t>& sections, double density,
+                     const std::vector<double>& scales) {
         try {
             const size_t count = triangle_count(triangles);
             auto result = std::make_unique<LightmapLayout>();
             {
                 nb::gil_scoped_release release;
-                *result = lightmap_layout(aligned(triangles), count, sections, density);
+                *result = lightmap_layout(aligned(triangles), count, sections, density, scales);
             }
             auto* data = result.release();
             nb::capsule owner(data, [](void* p) noexcept { delete static_cast<LightmapLayout*>(p); });
@@ -61,13 +62,14 @@ namespace {
                    double radius,
                    double bias,
                    bool return_diagnostics,
-                   const std::vector<size_t>& sections) {
+                   const std::vector<size_t>& sections,
+                   size_t occluder_triangles) {
         try {
             const size_t count = triangle_count(triangles);
             const auto [width, height] = size;
-            if (count != visibility.triangle_count() || uv.ndim() != 3 || uv.shape(0) != count || uv.shape(1) != 3 ||
-                uv.shape(2) != 2)
-                throw std::invalid_argument("expected (N, 3, 2) lightmap UVs in BVH input order");
+            if (count != visibility.triangle_count() || occluder_triangles >= count || uv.ndim() != 3 ||
+                uv.shape(0) != count - occluder_triangles || uv.shape(1) != 3 || uv.shape(2) != 2)
+                throw std::invalid_argument("expected (N, 3, 2) lightmap UVs for the receivers in BVH input order");
             if (!width || !height || width > lightmap_limit || height > lightmap_limit)
                 throw std::invalid_argument("lightmap dimensions must be in [1, 4096]");
             if (surfaces.ndim() != 4 || surfaces.shape(0) != count || surfaces.shape(1) != surfaces.shape(2) ||
@@ -88,8 +90,8 @@ namespace {
             {
                 nb::gil_scoped_release release;
                 pixels = std::make_unique<float[]>(width * height * 4);
-                stats = trace_lightmap(
-                    visibility, aligned(triangles), aligned(uv), width, height, settings, pixels.get(), sections);
+                stats = trace_lightmap(visibility, aligned(triangles), aligned(uv), count - occluder_triangles,
+                                       width, height, settings, pixels.get(), sections);
             }
             nb::capsule owner(pixels.get(), [](void* p) noexcept { delete[] static_cast<float*>(p); });
             Output result(pixels.release(), {height, width, 4}, owner);
@@ -125,7 +127,10 @@ void bind_lightmaps(nb::module_& module) {
                nb::arg("triangles").noconvert(),
                nb::arg("section_counts"),
                nb::arg("density"),
-               "Pack smooth charts per section. Return width, height, chart count and float32[N,3,2] corner UVs.");
+               nb::kw_only(),
+               nb::arg("section_scales") = nb::tuple(),
+               "Pack smooth charts per section at density * section_scale. "
+               "Return width, height, chart count and float32[N,3,2] corner UVs.");
     module.def("trace_lightmap",
                &bake,
                nb::arg("visibility"),
@@ -143,7 +148,9 @@ void bind_lightmaps(nb::module_& module) {
                nb::arg("bias") = 0.001,
                nb::arg("return_diagnostics") = false,
                nb::arg("section_counts") = nb::tuple(),
+               nb::arg("occluder_triangles") = 0,
                "Return padded float32[H,W,4] and traced texel count. With return_diagnostics=True also return "
                "sampling statistics and recovered locations in BVH triangle order. Supply section_counts to "
-               "stitch smooth UV seams within each mesh section.");
+               "stitch smooth UV seams within each mesh section. The last occluder_triangles faces "
+               "affect visibility and transport but have no UVs.");
 }

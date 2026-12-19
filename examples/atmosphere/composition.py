@@ -131,9 +131,9 @@ def graph(resources, path, samples, *, bypass=False, lit=False, opaque_only=Fals
     # The reference needs no environment probes or geometry shadows.
     passes = [p for p in data["passes"] if p["type"] not in ("EnvironmentLightingPass", "ShadowPass")]
     for p in passes:
-        if p["type"] == "ColorPass":
+        if p["type"] in ("ColorPass", "StandardDeferredLightingPass"):
             p["data"].update(environment_res="", shadow_res="")
-        if p["type"] in ("StandardDeferredLightingPass", "SunlitAtmospherePass"):
+        if p["type"] == "SunlitAtmospherePass":
             p["data"]["shadow_res"] = ""
     fog = next(p for p in passes if p["type"] in ("HomogeneousFogPass", "SunlitAtmospherePass"))
     transparent = next(p for p in passes if p["pass_name"] == "Forward Transparent")

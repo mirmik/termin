@@ -4,12 +4,11 @@
 
 #include <algorithm>
 
-#include <tcbase/tc_log.hpp>
 #include <tgfx2/i_render_device.hpp>
 
 namespace termin {
 
-    using SkyImage = detail::LightingTexture<SkyVisibilityStd140>;
+    using SkyImage = detail::LightingTexture<SkyVisibilityParams>;
 
     SkyVisibilityAtlas::~SkyVisibilityAtlas() = default;
 
@@ -21,17 +20,16 @@ namespace termin {
         return image_ && !image_->lifetime.expired() ? image_->sampler : tgfx::SamplerHandle{};
     }
 
-    const SkyVisibilityStd140& SkyVisibilityAtlas::params() const {
-        static constexpr SkyVisibilityStd140 empty{};
+    const SkyVisibilityParams& SkyVisibilityAtlas::params() const {
+        static constexpr SkyVisibilityParams empty{};
         return image_ ? image_->params : empty;
     }
 
     void SkyVisibilityAtlas::destroy() {
         image_.reset();
-        warned_revision_ = 0;
     }
 
-    bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward_surface,
+    bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field,
                                      const tc_baked_lighting* version) {
         if (image_ && !image_->belongs_to(device))
             destroy();
@@ -39,16 +37,6 @@ namespace termin {
         // The neutral texture is always the same. A hand-built field with
         // revision zero has no identity and must never alias it or another field.
         const bool shareable = !field || revision != 0;
-        // A surface can become visible after another material has already
-        // caused the pass to upload this grid.
-        if (field && forward_surface && warned_revision_ != revision) {
-            const auto target = device.shader_artifact_target();
-            if (target == tgfx::ShaderArtifactTarget::OpenGL330 || target == tgfx::ShaderArtifactTarget::WebGL2) {
-                tc::Log::warn("[SkyVisibility] Standard forward surface on %s has no free sampler for the baked grid",
-                              tgfx::shader_artifact_target_name(target));
-                warned_revision_ = revision;
-            }
-        }
         if (image_ && image_->cache && image_->revision == revision && shareable)
             return true;
         auto cache = shareable ? device.get_or_create_cache<SkyImage::Cache>() : nullptr;

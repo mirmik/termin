@@ -65,6 +65,9 @@ in the JSON. Baking new surface data needs Vulkan and Slang.
 For a furnished room with mixed sunlight, a baked point light and a movable
 white sphere, use `termin_python <room_example> Probe.terminproj`. The optional
 `--no-sun` and `--no-lamp` flags produce separate scenes for comparison.
+Use `--detail` for `RoomDetail.scene` with a local probe grid and selective
+lightmap density. Try `--spacing 1 --bounces 2 --lightmap-density 8` and
+`termin preview Scenes/RoomDetail.scene --debug lighting.probe_volumes -o bounds.png`.
 
 ```sh
 termin bake-lighting Scenes/Room.scene --bounces 2 --spacing 0.25

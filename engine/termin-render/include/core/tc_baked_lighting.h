@@ -10,6 +10,10 @@ extern "C" {
 
 TC_DEFINE_HANDLE(tc_baked_lighting_handle)
 typedef struct tc_baked_lighting tc_baked_lighting;
+typedef struct tc_probe_volume tc_probe_volume;
+
+// The descriptors share the 16 KiB lighting block with clusters and contacts.
+#define TC_MAX_LIGHT_PROBE_VOLUMES 8
 
 // In local unit-cell coordinates the negative child is selected when
 // dot(plane.xyz, p) + plane.w < 0. A reference below 256 is a corner mask
@@ -41,7 +45,17 @@ typedef struct tc_sky_visibility {
     const uint32_t* bsp_roots;
     const tc_probe_bsp_node* bsp_nodes;
     uint32_t bsp_node_count;
+    // Optional SH grids in decreasing priority, finest first. Each local
+    // grid has its own visibility tree and no lightmap or nested volumes.
+    const tc_probe_volume* volumes;
+    uint32_t volume_count;
 } tc_sky_visibility;
+
+struct tc_probe_volume {
+    tc_sky_visibility grid;
+    float lower[3], upper[3]; // full weight inside this world-space box
+    float blend_distance;     // smooth fade outside the box, in metres
+};
 
 // Manual creation copies the UUID and float2 UVs in draw order of nonempty sections.
 // No live entity or mesh is needed to install a binding.

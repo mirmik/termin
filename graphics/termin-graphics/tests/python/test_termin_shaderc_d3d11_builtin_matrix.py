@@ -196,9 +196,8 @@ def test_shadow_helper_with_material_and_ibl_textures(tmp_path: Path, program_la
     shadow_slots = range(shadow["register_index"], shadow["register_index"] + 16)
     assert textures.keys() == {
         "u_albedo_texture",
-        "ibl_diffuse_irradiance",
-        "ibl_prefiltered_specular",
         "ibl_brdf_lut",
+        "ibl_prefiltered_specular",
     }
     slots = {tex["register_index"] for tex in textures.values()}
     assert len(slots) == len(textures)

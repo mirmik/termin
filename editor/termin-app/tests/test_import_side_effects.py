@@ -10,7 +10,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AUDIT_TOOL = REPO_ROOT / "tools" / "import_side_effects_audit.py"
-EXPECTED_BUILTIN_COMPONENT_COUNT = 43
+EXPECTED_BUILTIN_COMPONENT_COUNT = 44
 EXPECTED_BUILTIN_FRAME_PASS_COUNT = 31
 
 

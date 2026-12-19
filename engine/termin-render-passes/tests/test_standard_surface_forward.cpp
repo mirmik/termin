@@ -15,6 +15,8 @@ GUARD_TEST_MAIN();
 #include <termin/render/material_pipeline.hpp>
 #include <termin/render/shader_contract.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
+#include <tgfx2/shader_artifact_resolver.hpp>
+#include <tgfx2/shader_artifact_target.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 
 namespace {
@@ -197,17 +199,18 @@ float4 fs_main() : SV_Target0 { return float4(1.0, 0.0, 0.0, 1.0); }
         return termin::TcShader::from_sources(create_info);
     }
 
-    void require_compilation(const termin::TcShader& shader, tgfx::BackendType backend) {
+    void require_compilation(const termin::TcShader& shader, tgfx::ShaderArtifactTarget target) {
         const auto read = shader.read();
         std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(read.get()), tc_shader_free_clone);
         REQUIRE(copy != nullptr);
         std::vector<uint8_t> vertex_artifact;
         std::vector<uint8_t> fragment_artifact;
-        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), backend, tgfx::ShaderStage::Vertex, vertex_artifact));
+        auto& resolver = termin::tgfx2_legacy_shader_artifact_resolver();
+        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+            resolver, copy.get(), target, tgfx::ShaderStage::Vertex, vertex_artifact));
         REQUIRE_FALSE(vertex_artifact.empty());
-        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), backend, tgfx::ShaderStage::Fragment, fragment_artifact));
+        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+            resolver, copy.get(), target, tgfx::ShaderStage::Fragment, fragment_artifact));
         REQUIRE_FALSE(fragment_artifact.empty());
         REQUIRE(tc_shader_has_resource_layout(copy.get()));
         REQUIRE(termin::validate_shader_contract(copy.get(), {.require_contract = true}));
@@ -246,10 +249,9 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         const auto selected = variant.read();
         CHECK(std::strstr(selected->fragment_source, "evaluate_standard_surface") != nullptr);
         CHECK(std::strstr(selected->fragment_source, "termin_standard_pbr_forward") != nullptr);
-        CHECK(std::strstr(selected->fragment_source, "has_environment_lighting()") != nullptr);
         CHECK(std::strstr(selected->fragment_source,
-                          "sample_forward_baked_lighting(input.world_pos, surface.normal)") != nullptr);
-        CHECK(std::strstr(selected->fragment_source, "standard_pbr_baked_diffuse(surface, baked.gba)") != nullptr);
+                          "sample_baked_lighting(input.world_pos, surface.normal)") != nullptr);
+        CHECK(std::strstr(selected->fragment_source, "standard_pbr_indirect_lighting(surface, baked)") != nullptr);
 
         tc_shader_contract_view contract{};
         REQUIRE(tc_shader_get_contract_view(selected.get(), &contract));
@@ -257,20 +259,24 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(contract_resource(contract, "lighting") != nullptr);
         REQUIRE(contract_resource(contract, "shadow_block") != nullptr);
         REQUIRE(contract_resource(contract, "shadow_maps") != nullptr);
-        REQUIRE(contract_resource(contract, "ibl_diffuse_irradiance") != nullptr);
-        REQUIRE(contract_resource(contract, "ibl_prefiltered_specular") != nullptr);
         REQUIRE(contract_resource(contract, "ibl_brdf_lut") != nullptr);
+        REQUIRE(contract_resource(contract, "ibl_prefiltered_specular") != nullptr);
+        CHECK(contract_resource(contract, "ibl_diffuse_irradiance") == nullptr);
         const auto* sky = contract_resource(contract, "sky_visibility");
         REQUIRE(sky != nullptr);
         CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
         CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
         CHECK(contract_resource(contract, "lightmap") == nullptr);
         CHECK(contract_resource(contract, "lightmap_params") == nullptr);
-        require_compilation(variant, tgfx::BackendType::Vulkan);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
+        if (transform != termin::VertexTransformKind::Foliage) {
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL330);
+            require_compilation(variant, tgfx::ShaderArtifactTarget::WebGL2);
+        }
         if (transform == termin::VertexTransformKind::StaticMesh) {
             // Validate both freshly compiled and cached sidecars on independent clones.
-            require_compilation(variant, tgfx::BackendType::OpenGL);
-            require_compilation(variant, tgfx::BackendType::OpenGL);
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL450);
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL450);
         }
     }
 
@@ -304,7 +310,9 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(params != nullptr);
         CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
         CHECK(params->size == sizeof(termin::LightmapParams));
-        require_compilation(variant, tgfx::BackendType::Vulkan);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL330);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::WebGL2);
 
         // Static imported colours and a baked lightmap use independent
         // varyings. Both must survive assembly and the GPU vertex view.
@@ -318,7 +326,7 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         CHECK(std::strcmp(contract.vertex_inputs[5].semantic, "color") == 0);
         CHECK(termin::material_mesh_vertex_input_for_shader(both.get(), termin::MaterialMeshVertexInput::Position)
               == termin::MaterialMeshVertexInput::LightmappedColoredMaterial);
-        require_compilation(colored, tgfx::BackendType::Vulkan);
+        require_compilation(colored, tgfx::ShaderArtifactTarget::Vulkan);
     }
 
     tc_surface_contract_registry_clear();
@@ -339,15 +347,21 @@ TEST_CASE("lighting UBO explicitly distinguishes ambient fallback from environme
     CHECK(lighting.data.ambient_intensity == guard::Approx(0.75));
     CHECK(lighting.data.sky_visibility.spacing == 0.0f);
 
-    const termin::SkyVisibilityStd140 sky{{1, 2, 3}, 0.25f, {10, 10, 5}, 3, {2, 4, 1, 0}};
+    termin::SkyVisibilityParams sky{};
+    sky.base = {{1, 2, 3}, 0.25f, {10, 10, 5}, 3, {2, 4, 1, 0}};
+    sky.local.count = 1;
+    sky.local.volumes[0].spacing = 0.125f;
     lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true, sky);
     CHECK(lighting.data.environment_lighting_enabled == 1.0f);
     CHECK(lighting.data.sky_visibility.spacing == 0.25f);
     CHECK(lighting.data.sky_visibility.columns == 3.0f);
     CHECK(lighting.data.sky_visibility.indirect_scale[1] == 4.0f);
+    CHECK(lighting.data.probe_volumes.count == 1.0f);
+    CHECK(lighting.data.probe_volumes.volumes[0].spacing == 0.125f);
     lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true);
     CHECK(lighting.data.sky_visibility.spacing == 0.0f);
     CHECK(lighting.data.sky_visibility.indirect_scale[1] == 0.0f);
+    CHECK(lighting.data.probe_volumes.count == 0.0f);
 }
 
 TEST_CASE("final-color only ColorPass excludes every surface producer") {
@@ -443,7 +457,7 @@ TEST_CASE("standard G-buffer consumer composes static skinned and foliage varian
         CHECK(contract_resource(contract, "ibl_prefiltered_specular") == nullptr);
         CHECK(contract_resource(contract, "ibl_brdf_lut") == nullptr);
         CHECK(contract_resource(contract, "sky_visibility") == nullptr);
-        require_compilation(variant, tgfx::BackendType::Vulkan);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
     }
 
     tc_surface_contract_registry_clear();

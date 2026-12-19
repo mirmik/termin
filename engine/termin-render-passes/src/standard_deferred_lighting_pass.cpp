@@ -6,6 +6,7 @@
 #include <span>
 
 #include <tcbase/tc_log.hpp>
+#include <termin/lighting/environment_lighting.hpp>
 #include <termin/lighting/lighting_ubo.hpp>
 #include <termin/render/camera_capability.hpp>
 #include <termin/render/execute_context.hpp>
@@ -41,6 +42,8 @@ namespace termin {
         };
         if (!cloud_shadow_res.empty())
             reads.insert(cloud_shadow_res.c_str());
+        if (!environment_res.empty())
+            reads.insert(environment_res.c_str());
         if (!shadow_res.empty()) {
             reads.insert(shadow_res.c_str());
         }
@@ -189,13 +192,22 @@ namespace termin {
             destroy();
             device_ = &device;
         }
+        const EnvironmentLightingResource* environment = nullptr;
+        if (!environment_res.empty()) {
+            environment = ctx.get_frame_graph_resource_as<EnvironmentLightingResource>(environment_res);
+            if (!environment || !environment->ready()) {
+                tc::Log::error("[StandardDeferredLightingPass] missing or incomplete environment '%s'",
+                               environment_res.c_str());
+                return;
+            }
+        }
         const auto* bake = render_scene_baked_lighting(scene, ctx.render_item_snapshot);
-        if (!sky_visibility_.prepare(device, tc_baked_lighting_field(bake), false, bake)) {
+        if (!sky_visibility_.prepare(device, tc_baked_lighting_field(bake), bake)) {
             return;
         }
         LightingUBO lighting;
         lighting.update_from_lights(services->lights, ambient_color, ambient_intensity, camera->get_position(),
-                                    shadow_settings, false, sky_visibility_.params(), services->view_lighting,
+                                    shadow_settings, environment != nullptr, sky_visibility_.params(), services->view_lighting,
                                     shadowed_light_mask(shadow_block, services->lights));
 
         const auto* uuid = msaa ? DEFERRED_LIGHTING_MSAA4_SHADER_UUID : DEFERRED_LIGHTING_SHADER_UUID;
@@ -250,6 +262,12 @@ namespace termin {
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
         render.bind_texture("sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler());
+        // Keep both descriptors valid even when the uniform disables IBL.
+        // The visibility atlas is always a sampled 2D color texture.
+        const auto sampler = environment ? environment->sampler : sky_visibility_.sampler();
+        render.bind_texture("ibl_brdf_lut", environment ? environment->brdf_lut : sky_visibility_.texture(), sampler);
+        render.bind_texture("ibl_prefiltered_specular",
+                            environment ? environment->prefiltered_specular : sky_visibility_.texture(), sampler);
         if (clouds)
             clouds->bind(render);
         for (const auto& input : inputs) {
@@ -292,6 +310,7 @@ namespace termin {
         _register_inspect_depth_res(inspect);
         _register_inspect_background_res(inspect);
         _register_inspect_shadow_res(inspect);
+        _register_inspect_environment_res(inspect);
         _register_inspect_cloud_shadow_res(inspect);
         _register_inspect_output_res(inspect);
         _register_inspect_camera_name(inspect);

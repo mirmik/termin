@@ -18,8 +18,10 @@ BALL = (0.24, -0.40, 0.65)
 LAMP = (1.65, 1.50, 1.59)
 
 
-def generate(project_file, *, no_sun=False, no_lamp=False):
+def generate(project_file, *, no_sun=False, no_lamp=False, detail=False):
     name = "Room" + ("NoSun" if no_sun else "") + ("NoLamp" if no_lamp else "")
+    if detail:
+        name += "Detail"
     with open_authoring_project(project_file) as project, GenerationSession(project, "generate_room") as gen:
         path = f"Scenes/{name}.scene"
         builder = SceneBuilder(project, gen.output(path), scene_uuid=str(uuid5(NAMESPACE_URL, f"termin/{name}")))
@@ -38,6 +40,12 @@ def generate(project_file, *, no_sun=False, no_lamp=False):
         upright = Quat.from_axis_angle(Vec3.unit_x(), pi / 2)
 
         def box(key, xyz, whd, color, **options):
+            if detail:
+                # Spend texels on the surfaces receiving small shadows.
+                if key in ("Rug", "Cabinet top", "Plaster"):
+                    options["lightmap_scale"] = 4.0
+                elif key == "Camera wall":
+                    options["lightmap_scale"] = 0.0
             return builder.mesh(key, position=xyz, scale=whd, color=color, bake_static=True, **options)
 
         def cylinder(key, xyz, diameter, height, color):
@@ -112,6 +120,9 @@ def generate(project_file, *, no_sun=False, no_lamp=False):
                 box(f"Rug stripe {side} {i}", (-0.02 + side * (1.83 + i * 0.13), -0.22, 0.032),
                     (0.075, 2.62, 0.004), color)
         builder.mesh("White sphere", "Sphere", position=BALL, scale=(1.24,) * 3, color=(0.96,) * 3)
+        if detail:
+            builder.light_probe_volume("Seating area", position=(0, 0.10, 0.95),
+                                       size=(4.8, 3.0, 1.9), spacing=0.15, blend_distance=0.45)
         builder.camera("Camera", eye=EYE, target=TARGET, fov_y=FOV_Y)
         builder.save()
         gen.commit()
@@ -123,4 +134,5 @@ if __name__ == "__main__":
     parser.add_argument("project_file")
     parser.add_argument("--no-sun", action="store_true", help="Omit the mixed sun and its indirect light")
     parser.add_argument("--no-lamp", action="store_true", help="Turn off the point light and the visible bulb")
+    parser.add_argument("--detail", action="store_true", help="Add local probes and allocate extra texels near the sofa")
     print(generate(**vars(parser.parse_args())))

@@ -4,6 +4,14 @@ public static const int LIGHT_TYPE_DIRECTIONAL = 0;
 public static const int LIGHT_TYPE_POINT = 1;
 public static const int LIGHT_TYPE_SPOT = 2;
 public static const int MAX_LIGHTS = 64;
+public static const int MAX_PROBE_VOLUMES = 8;
+
+public struct ProbeVolume {
+    public float4 origin_spacing;
+    public float4 size_columns;
+    public float4 lower_row;
+    public float4 upper_blend;
+};
 
 public struct LightData {
     float4 color_intensity;
@@ -26,6 +34,8 @@ public struct LightingBlock {
     uint4 u_cluster_masks[576];
     float4 u_contact_segments[64];
     uint4 u_contact_masks[16];
+    float4 u_probe_atlas;
+    ProbeVolume u_probe_volumes[MAX_PROBE_VOLUMES];
 };
 
 [[TerminScope("pass")]]
@@ -101,6 +111,9 @@ public float4 get_sky_size_columns() { return lighting.u_sky_size_columns; }
 public float3 get_indirect_scale() { return lighting.u_indirect_scale.rgb; }
 public bool has_directional_baked_lighting() { return lighting.u_indirect_scale.w > 0.5; }
 public float get_probe_bsp_height() { return lighting.u_indirect_scale.w - 1.0; }
+public float2 get_probe_atlas_size() { return lighting.u_probe_atlas.xy; }
+public int get_probe_volume_count() { return int(lighting.u_probe_atlas.z); }
+public ProbeVolume get_probe_volume(int index) { return lighting.u_probe_volumes[index]; }
 public int get_light_cascade_count(int i) { return int(lighting.u_lights[i].outer_cascade.y); }
 public bool get_light_cascade_blend(int i) { return lighting.u_lights[i].outer_cascade.z > 0.5; }
 public float get_light_blend_distance(int i) { return lighting.u_lights[i].outer_cascade.w; }

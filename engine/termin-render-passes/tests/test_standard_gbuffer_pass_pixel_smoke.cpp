@@ -356,6 +356,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         device->wait_idle();
         std::vector<float> hdr_pixels(WIDTH * HEIGHT * 4u);
         const bool lightmap_read = device->read_texture_rgba_float(base_ao, base_pixels.data()) &&
+                                   device->read_texture_rgba_float(normal_rough, normal_pixels.data()) &&
                                    device->read_texture_rgba_float(metal_emit, metal_pixels.data()) &&
                                    device->read_texture_rgba_float(hdr, hdr_pixels.data());
         const float* lit = &hdr_pixels[center * 4u];
@@ -364,7 +365,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                                       0.06f + 0.6f * 4.0f * weight};
         std::printf("lightmapped G-buffer AO %.3f, metallic %.3f, lighting %.3f %.3f %.3f\n",
                     base[3], metal[0], lit[0], lit[1], lit[2]);
-        bool lightmap_ok = lightmap_read && near(base[3], 0, 0.001f) && near(metal[0], 0.25f, 0.001f) &&
+        bool lightmap_ok = lightmap_read && near(base[3], 0.75f, 0.001f) && near(normal[3], -0.35f, 0.001f) &&
+                           near(metal[0], 0.25f, 0.001f) &&
                            lightmap_usages.size() == 1 &&
                            lightmap_usages.front().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos;
         for (size_t c = 0; c < 3; ++c)

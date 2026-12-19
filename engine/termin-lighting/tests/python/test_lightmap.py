@@ -32,10 +32,9 @@ def floor_with(blocker, *, floor=None, density=4, sky=(1, 1, 1), **options):
     floor = quad() if floor is None else floor
     w, h, _, coords = lightmap_layout(floor, [2], density)
     triangles = np.concatenate([floor, blocker]).astype(np.float32)
-    uv = np.zeros((len(triangles), 3, 2), np.float32)
-    uv[:2] = coords
-    pixels, count, sampling = trace_lightmap(StaticVisibility(triangles), triangles, uv, (w, h),
-                                             surfaces(triangles), sky, return_diagnostics=True, **options)
+    pixels, count, sampling = trace_lightmap(StaticVisibility(triangles), triangles, coords, (w, h),
+                                             surfaces(triangles), sky, return_diagnostics=True,
+                                             occluder_triangles=len(blocker), **options)
     assert count == (w - 2) * (h - 2)
     return pixels[1:-1, 1:-1], sampling
 
@@ -119,6 +118,22 @@ def test_point_shadow_and_path_budget_across_raster_strips():
     assert np.min(red[np.tril_indices(70, -1)]) > 0.94
     np.testing.assert_allclose(red.diagonal(), 0.5, atol=0.03)
     np.testing.assert_allclose(pixels[..., 0] * 31, np.rint(pixels[..., 0] * 31), atol=1e-5)
+
+
+def test_lightmap_receiver_scales_preserve_world_texel_size_and_section_isolation():
+    faces = np.tile(quad(), (2, 1, 1))
+    w, h, charts, uv = lightmap_layout(faces, [2, 2], 8, section_scales=[0.5, 2])
+    assert charts == 2
+    span = np.ptp((uv * [w, h]).reshape(2, 6, 2), axis=1)
+    np.testing.assert_allclose(span, [[8, 4], [32, 16]], atol=1e-5)
+    for bad in ([2], [1, 2, 3], [0, 1], [-1, 1], [1, np.inf], [np.nan, 1]):
+        with pytest.raises(ValueError, match="(scale|density)"):
+            lightmap_layout(faces, [2, 2], 8, section_scales=bad)
+    visibility = StaticVisibility(faces)
+    for missing in (1, 3, 4, 5):
+        with pytest.raises(ValueError, match="UV"):
+            trace_lightmap(visibility, faces, uv[:2], (w, h), surfaces(faces), (1, 1, 1),
+                           occluder_triangles=missing)
 
 
 def test_coplanar_charts_preserve_density_and_respect_sections_and_gutters():

@@ -6,8 +6,9 @@ G-buffer. The cyan cube on the right uses `BlinnPhong` and is drawn by
 `Forward Opaque`.
 
 A warm directional light casts both cubes' shadows onto the matte PBR stage.
-A cool point light and scene ambient light fill the shadows. The skybox is a
-blue-gray gradient.
+A cool point light and the blue-gray gradient sky fill the shadows.
+The ambient tint stays neutral so that the environment pass applies the
+sky colour only once. The orange material stays visible with the key off.
 
 ## Open in the editor
 

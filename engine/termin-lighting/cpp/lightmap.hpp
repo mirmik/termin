@@ -16,7 +16,8 @@ namespace termin::bake {
     LightmapLayout lightmap_layout(const float* vertices,
                                    size_t triangle_count,
                                    std::span<const size_t> section_counts,
-                                   double density);
+                                   double density,
+                                   std::span<const double> section_scales);
 
     struct LightmapStats {
         static constexpr size_t positions = 4;
@@ -36,6 +37,7 @@ namespace termin::bake {
     LightmapStats trace_lightmap(const StaticVisibility& visibility,
                                  const float* vertices,
                                  const float* uv,
+                                 size_t receiver_count,
                                  size_t width,
                                  size_t height,
                                  const StaticVisibility::TransportSettings& settings,

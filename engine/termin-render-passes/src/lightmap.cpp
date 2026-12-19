@@ -21,7 +21,7 @@ namespace termin {
         auto& consumer = base.surface_consumer.value();
         consumer.required_fragment_input.semantics.push_back({"lightmap_uv", MaterialPipelineValueType::Float2});
         consumer.consumer_source.insert(0, "#define TERMIN_LIGHTMAPPED 1\n");
-        consumer.source_identity += ":lightmap-v2";
+        consumer.source_identity += ":lightmap-v3";
         // Forward already declares these. Lightmapped G-buffer draws also
         // need the world position and contact data before packing emission.
         if (std::ranges::none_of(consumer.resources, [](const auto& decl) {
@@ -33,7 +33,7 @@ namespace termin {
                 sizeof(LightingUBOData)));
         }
         std::erase_if(consumer.resources, [](const auto& decl) {
-            return decl.requirement.name == "sky_visibility" || decl.requirement.name == "ibl_diffuse_irradiance";
+            return decl.requirement.name == "sky_visibility";
         });
         consumer.resources.push_back(material_pipeline_abi_resource_decl(
             ShaderAbiResourceId::Lightmap, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass));

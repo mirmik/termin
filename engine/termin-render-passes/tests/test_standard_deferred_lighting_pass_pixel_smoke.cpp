@@ -1,3 +1,5 @@
+#include <termin/lighting/environment_lighting.hpp>
+#include <termin/render/builtin_passes.hpp>
 #include <termin/lighting/shadow.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
@@ -19,6 +21,7 @@
 extern "C" {
 #include <core/tc_scene_pool.h>
 #include <core/tc_scene_render_state.h>
+#include <core/tc_scene_skybox.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
@@ -206,9 +209,11 @@ namespace {
         return {directional, point};
     }
 
-    void clear_color_inputs(termin::ExecuteContext& context, float metallic, const termin::LinearColor& normal_rough) {
+    void clear_color_inputs(termin::ExecuteContext& context, float metallic, const termin::LinearColor& normal_rough,
+                            float occlusion) {
         const termin::LinearColor metal_emit{metallic, EMISSION[0], EMISSION[1], EMISSION[2]};
-        const std::array input_colors{BASE_AO, normal_rough, metal_emit, BACKGROUND};
+        const termin::LinearColor base{BASE_AO.r, BASE_AO.g, BASE_AO.b, occlusion};
+        const std::array input_colors{base, normal_rough, metal_emit, BACKGROUND};
         tgfx::RenderPassDesc initializer;
         for (size_t i = 0; i < input_colors.size(); ++i) {
             tgfx::ColorAttachmentDesc attachment;
@@ -270,6 +275,11 @@ namespace {
         const auto* sky = tc_shader_find_resource_binding(shader, "sky_visibility");
         require(sky && sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS && sky->kind == TC_SHADER_RESOURCE_TEXTURE,
                 "Deferred sky visibility must use a pass-owned texture");
+        for (const char* name : {"ibl_brdf_lut", "ibl_prefiltered_specular"}) {
+            const auto* ibl = tc_shader_find_resource_binding(shader, name);
+            require(ibl && ibl->scope == TC_SHADER_RESOURCE_SCOPE_PASS && ibl->kind == TC_SHADER_RESOURCE_TEXTURE,
+                    "Deferred IBL must use two pass-owned textures");
+        }
         const auto* resources = tc_shader_resource_bindings(shader);
         for (uint32_t i = 0; i < tc_shader_resource_binding_count(shader); ++i) {
             require(resources[i].scope != TC_SHADER_RESOURCE_SCOPE_MATERIAL,
@@ -350,9 +360,14 @@ namespace {
 
         termin::StandardDeferredLightingPass pass;
         std::vector<float> pixels(WIDTH * HEIGHT * 4);
-        const auto render_lighting = [&](float metallic, termin::LinearColor normal_rough = NORMAL_ROUGH) {
+        termin::EnvironmentLightingPass environment_pass;
+        termin::EnvironmentLightingResource environment;
+        const auto render_lighting = [&](float metallic, termin::LinearColor normal_rough = NORMAL_ROUGH,
+                                         float occlusion = BASE_AO.a) {
             render_context.begin_frame();
-            clear_color_inputs(context, metallic, normal_rough);
+            if (!pass.environment_res.empty())
+                environment_pass.execute(context);
+            clear_color_inputs(context, metallic, normal_rough, occlusion);
             pass.execute(context);
             render_context.end_frame();
             device->wait_idle();
@@ -580,6 +595,82 @@ namespace {
                     near(ambient[2], EMISSION[2] + BASE_AO.b * ambient_weight),
                 "Ambient and emission did not survive an empty light and shadow list");
 
+        // A white sky isolates the split-sum response, even for a lightmapped
+        // receiver. The negative roughness tag must not discard material AO.
+        tc_scene_set_skybox_type(scene.handle(), TC_SKYBOX_SOLID);
+        tc_scene_set_skybox_srgb_color(scene.handle(), {1, 1, 1, 1});
+        pass.environment_res = environment_pass.output_res;
+        context.frame_graph_resources.emplace(pass.environment_res, &environment);
+        const auto reflected = [&](float metallic, float roughness, float ao) {
+            render_lighting(metallic, {0, 0, 1, roughness}, ao);
+            return pixel_at(pixels, WIDTH / 2, HEIGHT / 2);
+        };
+        const auto metal = reflected(1, 0.04f, 1);
+        const auto mapped = reflected(1, -0.04f, 1);
+        const auto half = reflected(1, -0.04f, 0.5f);
+        const auto dark = reflected(1, -0.04f, 0);
+        const auto rough = reflected(1, 1, 1);
+        for (size_t c = 0; c < 3; ++c) {
+            require(metal[c] > EMISSION[c] + 0.09f && near(metal[c], mapped[c]),
+                    "Lightmapped metal lost its reflection or received diffuse IBL twice");
+            require(near(dark[c], EMISSION[c]) && near(half[c], 0.5f * (mapped[c] + EMISSION[c])),
+                    "AO must scale reflected light once and preserve HDR emission");
+            require(metal[c] > rough[c] + 0.04f, "Roughness did not filter the metal response");
+        }
+        const auto dielectric = reflected(0, 0.04f, 1);
+        const auto baked = reflected(0, -0.04f, 1);
+        require(near(dielectric[0] - baked[0], BASE_AO.r * 0.96f * AMBIENT_INTENSITY),
+                "A lightmap must replace just the diffuse sky term");
+        tc_scene_set_skybox_srgb_color(scene.handle(), {0, 0, 0, 1});
+        const auto black = reflected(1, 0.04f, 1);
+        require(near(black[0], EMISSION[0]), "Sky change left stale specular light");
+
+        // A linear red-to-black upper hemisphere has cosine-weighted
+        // mean 2/3 when seen from the north pole. Check the south pole
+        // independently. The final roughness must still distinguish them.
+        tc_scene_set_skybox_type(scene.handle(), TC_SKYBOX_GRADIENT);
+        tc_scene_set_skybox_top_srgb_color(scene.handle(), {1, 0, 0, 1});
+        tc_scene_set_skybox_horizon_srgb_color(scene.handle(), {0, 0, 0, 1});
+        tc_scene_set_skybox_bottom_srgb_color(scene.handle(), {0, 0, 1, 1});
+        tc_scene_set_skybox_top_exponent(scene.handle(), 1);
+        tc_scene_set_skybox_bottom_exponent(scene.handle(), 1);
+        auto axial = create_camera();
+        axial.position.z = -100;
+        context.view.primary = axial;
+        render_lighting(1, {0, 0, -1, 1}, 1);
+        const auto south = pixel_at(pixels, WIDTH / 2, HEIGHT / 2);
+        axial.position.z = 100;
+        context.view.primary = axial;
+        const auto north = reflected(1, 1, 1);
+        require(near(north[0] - EMISSION[0], (rough[0] - EMISSION[0]) * (2.0f / 3.0f)) &&
+                    near(south[2] - EMISSION[2], (rough[2] - EMISSION[2]) * (2.0f / 3.0f)) &&
+                    near(north[2], EMISSION[2]) && near(south[0], EMISSION[0]),
+                "The roughest metal lost the direction of the gradient sky");
+        const auto diffuse_north = reflected(0, 0.04f, 1);
+        const auto mapped_north = reflected(0, -0.04f, 1);
+        require(near(diffuse_north[0] - mapped_north[0], BASE_AO.r * 0.96f * AMBIENT_INTENSITY * (2.0f / 3.0f)),
+                "Incorrect cosine-weighted diffuse irradiance");
+        tc_scene_set_skybox_top_exponent(scene.handle(), 2);
+        const auto quadratic = reflected(1, 1, 1);
+        require(near(quadratic[0] - EMISSION[0], (rough[0] - EMISSION[0]) * 0.5f),
+                "Gradient exponent did not invalidate the sky filter");
+        // Rotating a tilted receiver about Z leaves the reflection height
+        // unchanged. The octahedron's former axes must not leave bright arcs.
+        for (const float r : {0.08f, 0.22f, 0.4f, 0.6f, 0.87f}) {
+            render_lighting(1, {0.5f, 0, 0.8660254f, r}, 1);
+            const auto axis = pixel_at(pixels, WIDTH / 2, HEIGHT / 2);
+            render_lighting(1, {0.3535534f, 0.3535534f, 0.8660254f, r}, 1);
+            const auto diagonal = pixel_at(pixels, WIDTH / 2, HEIGHT / 2);
+            require(std::abs(axis[0] - diagonal[0]) < 0.001f && near(axis[2], diagonal[2]),
+                    "Gradient reflection changed with azimuth");
+        }
+        context.view.primary = create_camera();
+        context.frame_graph_resources.erase(pass.environment_res);
+        pass.environment_res.clear();
+        environment_pass.destroy();
+        render_lighting(0);
+        require(pixel_at(pixels, 13, 7) == ambient, "Disconnecting IBL did not restore scene ambient");
+
         // Just the probe at (1, 1, 1) sees the sky. At pixel (26,11) its
         // trilinear weight is the product of the three local coordinates.
         std::array<uint8_t, 12> grid{};
@@ -700,6 +791,36 @@ namespace {
                         lit ? "BSP filtering dimmed the lit side" : "BSP filtering leaked through a thin wall");
             }
         }
+        LocalWallProbes local_wall;
+        for (bool lit : {false, true}) {
+            for (float t : {0.0f, 0.25f, 0.5f, 1.0f}) {
+                const auto probes = local_wall.field(0.65f, t, lit);
+                require(tc_scene_set_sky_visibility(scene.handle(), &probes), "Failed to attach a local probe volume");
+                render_lighting(0.0f);
+                const auto sampled = pixel_at(pixels, 26, 11);
+                const float base = t * t * (3 - 2 * t);
+                const std::array world{0.125f, 0.5f, 0.0f};
+                for (size_t c = 0; c < 3; ++c) {
+                    const float local = lit ? AMBIENT_INTENSITY + diffuse[c] : 0.0f;
+                    const float expected = BASE_AO.a * (world[c] * base + local * (1 - base));
+                    require(near(sampled[c], EMISSION[c] + albedo[c] * expected),
+                            "Deferred local probe fade lost a BSP mask or sampled the wrong atlas rows");
+                }
+            }
+        }
+        // A grazing reconstruction error can put this receiver 60 micrometres
+        // into the wall. It is below the depth uncertainty for this projection
+        // (dZ / dDepth = 250), but above the ordinary grid tie-break offset.
+        auto distant = create_camera();
+        distant.projection(2, 2) = 0.005;
+        distant.projection(3, 2) = -0.00325;
+        context.view.primary = distant;
+        const auto boundary = wall.field(0.65f, 0.50497f);
+        require(tc_scene_set_sky_visibility(scene.handle(), &boundary), "Failed to attach boundary probes");
+        render_lighting(0.0f, {0.0f, 0.0f, -1.0f, NORMAL_ROUGH.a});
+        require(near(pixel_at(pixels, 26, 11)[0], EMISSION[0] + BASE_AO.r * BASE_AO.a * (AMBIENT_INTENSITY + diffuse[0])),
+                "Deferred depth uncertainty selected the interior side of the BSP wall");
+        context.view.primary = create_camera();
         BiasRampProbes ramp;
         for (float z : {0.498f, 0.502f}) {
             const auto probes = ramp.field(0.65f, z);
@@ -801,6 +922,20 @@ namespace {
             }
             scene_services.view_lighting = nullptr;
             scene_services.lights = {};
+            tc_scene_set_skybox_type(scene.handle(), TC_SKYBOX_SOLID);
+            tc_scene_set_skybox_srgb_color(scene.handle(), {0, 1, 0, 1});
+            pass.environment_res = environment_pass.output_res;
+            context.frame_graph_resources.emplace(pass.environment_res, &environment);
+            render_context.begin_frame();
+            environment_pass.execute(context);
+            render_context.end_frame();
+            require(draw_msaa() > EMISSION[1] + 0.05f && near(pixel_at(pixels, 4, 4)[0], EMISSION[0]),
+                    "MSAA must use the green environment on covered samples");
+            require(near(pixel_at(pixels, 4, HEIGHT - 2)[1], BACKGROUND.g),
+                    "IBL modified the uncovered background");
+            context.frame_graph_resources.erase(pass.environment_res);
+            pass.environment_res.clear();
+            environment_pass.destroy();
             device->destroy(depth4);
             device->destroy(hdr4);
         }
@@ -833,6 +968,8 @@ int main(int argc, char** argv) {
     }
 
     tc_shader_init();
+    termin::register_builtin_render_pass_types();
+    termin::EnvironmentLightingPass::register_type();
     tc_scene_ext_registry_init();
     tc_scene_render_state_extension_init();
     tc_scene_pool_init();

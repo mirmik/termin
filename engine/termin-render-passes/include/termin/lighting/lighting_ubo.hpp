@@ -81,10 +81,13 @@ namespace termin {
         SkyVisibilityStd140 sky_visibility;
         LightClusters clusters;
         ContactShadows contacts;
+        ProbeVolumesStd140 probe_volumes;
     };
 
     static_assert(offsetof(LightingUBOData, contacts) == 14512);
-    static_assert(sizeof(LightingUBOData) == 15792);
+    static_assert(offsetof(LightingUBOData, probe_volumes) == 15792);
+    static_assert(sizeof(LightingUBOData) == 16320);
+    static_assert(sizeof(LightingUBOData) <= 16 * 1024);
     static_assert(offsetof(LightingUBOData, sky_visibility) == 5168);
     static_assert(offsetof(LightingUBOData, ambient_color) == 5120);
     static_assert(offsetof(LightingUBOData, ambient_intensity) == 5132);
@@ -124,7 +127,7 @@ namespace termin {
                                 const Vec3& camera_position,
                                 const ShadowSettings& shadow_settings,
                                 bool environment_lighting_enabled,
-                                const SkyVisibilityStd140& sky_visibility = {},
+                                const SkyVisibilityParams& sky_visibility = {},
                                 const ViewLighting* plan = nullptr,
                                 uint64_t shadowed = UINT64_MAX);
 

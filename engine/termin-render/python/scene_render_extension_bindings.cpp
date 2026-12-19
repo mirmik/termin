@@ -14,6 +14,7 @@
 
 #include <termin/geom/color.hpp>
 #include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_ext.hpp>
 #include <termin/tc_scene.hpp>
@@ -231,6 +232,22 @@ namespace termin {
             .def("valid", &TcSceneLighting::valid, "Check if this lighting view is valid");
 
         nb::class_<BakedLighting>(m, "BakedLighting", "Strong owner of a baked lighting resource.")
+            .def_static("probe_atlas_size", [](const std::vector<std::array<uint32_t, 4>>& specs) {
+                if (specs.size() > TC_MAX_LIGHT_PROBE_VOLUMES + 1)
+                    throw nb::value_error("too many LightProbeVolume components (maximum 8 active volumes)");
+                std::vector<ProbeAtlasGrid> grids;
+                for (auto [width, height, layers, nodes] : specs)
+                    grids.push_back({width, height, layers, nodes});
+                ProbeAtlasLayout layout{};
+                if (!plan_probe_atlas(grids, 4096, layout))
+                    throw nb::value_error("combined probe grids exceed the 4096 x 4096 atlas. "
+                                          "Increase spacing or shrink local volumes");
+                return std::array{layout.width, layout.height};
+            }, nb::arg("grids"), "Plan one texture for (width, height, layers, BSP node count) per grid.")
+            .def_prop_ro("probe_volume_count", [](const BakedLighting& self) {
+                auto read = self.read();
+                return read ? read.field()->volume_count : 0u;
+            })
             .def_static("load", &load_baked_lighting, nb::arg("path"),
                         "Load a .lighting file. Return None if absent and raise ValueError on invalid data.")
             .def_prop_ro("is_valid", &BakedLighting::valid)

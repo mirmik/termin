@@ -27,17 +27,16 @@ namespace termin {
         SkyVisibilityAtlas(const SkyVisibilityAtlas&) = delete;
         SkyVisibilityAtlas& operator=(const SkyVisibilityAtlas&) = delete;
 
-        bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward_surface,
+        bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field,
                      const tc_baked_lighting* version = nullptr);
         void destroy();
 
         tgfx::TextureHandle texture() const;
         tgfx::SamplerHandle sampler() const;
-        const SkyVisibilityStd140& params() const;
+        const SkyVisibilityParams& params() const;
 
     private:
-        std::shared_ptr<detail::LightingTexture<SkyVisibilityStd140>> image_;
-        uint64_t warned_revision_ = 0;
+        std::shared_ptr<detail::LightingTexture<SkyVisibilityParams>> image_;
     };
 
 } // namespace termin

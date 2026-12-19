@@ -7,6 +7,7 @@
 #include <termin/render/scene_render_services.hpp>
 
 #include <tgfx2/descriptors.hpp>
+#include <tgfx2/float16.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
 
@@ -28,30 +29,13 @@ extern "C" {
 namespace termin {
     namespace {
 
-        constexpr uint32_t kDiffuseSize = 16;
-        constexpr uint32_t kSpecularSize = 64;
-        constexpr uint32_t kSpecularMipCount = 7;
+        // See sample_ibl_sky_radiance in termin_ibl_specular.slang.
+        constexpr uint32_t kHeightCount = 129;
+        constexpr uint32_t kRoughnessCount = 17;
+        constexpr uint32_t kSamplePairs = 256;
         constexpr uint32_t kBrdfSize = 128;
-        constexpr uint32_t kDiffuseSamples = 128;
-        constexpr uint32_t kSpecularSamples = 128;
         constexpr uint32_t kBrdfSamples = 128;
         constexpr float kPi = 3.14159265358979323846f;
-
-        float sign_not_zero(float value) {
-            return value < 0.0f ? -1.0f : 1.0f;
-        }
-
-        Vec3f octahedral_decode(float u, float v) {
-            float x = u * 2.0f - 1.0f;
-            float y = v * 2.0f - 1.0f;
-            const float z = 1.0f - std::abs(x) - std::abs(y);
-            if (z < 0.0f) {
-                const float old_x = x;
-                x = (1.0f - std::abs(y)) * sign_not_zero(old_x);
-                y = (1.0f - std::abs(old_x)) * sign_not_zero(y);
-            }
-            return Vec3f{x, y, z}.normalized_or(Vec3f::unit_z(), 1.0e-10f);
-        }
 
         float radical_inverse_vdc(uint32_t bits) {
             bits = (bits << 16u) | (bits >> 16u);
@@ -66,127 +50,89 @@ namespace termin {
             return {static_cast<float>(index) / static_cast<float>(count), radical_inverse_vdc(index)};
         }
 
-        void make_basis(const Vec3f& normal, Vec3f& tangent, Vec3f& bitangent) {
-            const Vec3f up = std::abs(normal.z) < 0.999f ? Vec3f::unit_z() : Vec3f::unit_x();
-            tangent = up.cross(normal).normalized_or(Vec3f::unit_z(), 1.0e-10f);
-            bitangent = normal.cross(tangent);
-        }
-
-        Vec3f tangent_to_world(const Vec3f& local, const Vec3f& normal) {
-            Vec3f tangent;
-            Vec3f bitangent;
-            make_basis(normal, tangent, bitangent);
-            return (tangent * local.x + bitangent * local.y + normal * local.z)
-                .normalized_or(Vec3f::unit_z(), 1.0e-10f);
-        }
-
-        Vec3f cosine_sample_hemisphere(std::array<float, 2> xi, const Vec3f& normal) {
-            const float radius = std::sqrt(xi[0]);
-            const float phi = 2.0f * kPi * xi[1];
-            return tangent_to_world(
-                {radius * std::cos(phi), radius * std::sin(phi), std::sqrt(std::max(0.0f, 1.0f - xi[0]))},
-                normal);
-        }
-
-        Vec3f importance_sample_ggx(std::array<float, 2> xi, const Vec3f& normal, float roughness) {
+        Vec3f importance_sample_ggx(std::array<float, 2> xi, float roughness) {
             const float alpha = roughness * roughness;
             const float alpha_squared = alpha * alpha;
             const float phi = 2.0f * kPi * xi[0];
             const float cosine = std::sqrt((1.0f - xi[1]) / (1.0f + (alpha_squared - 1.0f) * xi[1]));
             const float sine = std::sqrt(std::max(0.0f, 1.0f - cosine * cosine));
-            return tangent_to_world({std::cos(phi) * sine, std::sin(phi) * sine, cosine}, normal);
+            return {std::sin(phi) * sine, -std::cos(phi) * sine, cosine};
         }
 
-        Vec3f sample_environment(const std::array<float, 16>& signature, const Vec3f& direction) {
-            const int skybox_type = static_cast<int>(signature[0]);
+        // Only the elevation matters for an isotropic lobe under a vertical
+        // gradient. Keep the horizon and both poles at every roughness. The
+        // signed square allocates extra samples near the horizon.
+        struct SkyTap {
+            float cosine;
+            float lateral;
+        };
+
+        std::vector<std::array<float, 2>> build_sky_weights(float top_exponent, float bottom_exponent) {
+            std::vector<std::array<float, 2>> weights(kHeightCount * kRoughnessCount);
+            top_exponent = std::max(top_exponent, 0.001f);
+            bottom_exponent = std::max(bottom_exponent, 0.001f);
+            for (uint32_t row = 0; row < kRoughnessCount; ++row) {
+                const float roughness = float(row) / float(kRoughnessCount - 1);
+                const float alpha = roughness * roughness;
+                const float a2 = alpha * alpha;
+                // With V = N, GGX reflection gives L.z = 2 * H.z² - 1.
+                // Restrict the inverse CDF to the visible hemisphere. At
+                // roughness 1 this is uniform in L.z; weighting by L.z then
+                // yields the diffuse irradiance divided by pi.
+                std::array<SkyTap, kSamplePairs> taps;
+                float sum = 0.0f;
+                for (uint32_t i = 0; i < kSamplePairs; ++i) {
+                    const auto xi = hammersley(i, kSamplePairs);
+                    const float u = (xi[1] + 0.5f / kSamplePairs) / (1.0f + a2);
+                    const float cosine = (1.0f - (1.0f + a2) * u) / (1.0f + (a2 - 1.0f) * u);
+                    const float sine = std::sqrt(std::max(0.0f, 1.0f - cosine * cosine));
+                    taps[i] = {cosine, sine * std::cos(kPi * xi[0])};
+                    sum += 2.0f * cosine;
+                }
+                for (uint32_t x = 0; x < kHeightCount; ++x) {
+                    const float t = 2.0f * float(x) / float(kHeightCount - 1) - 1.0f;
+                    const float z = t * std::abs(t);
+                    const float radial = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                    float top = 0.0f, bottom = 0.0f;
+                    // Opposite azimuths cancel any preferred horizontal orientation.
+                    for (const SkyTap tap : taps) {
+                        const float center = z * tap.cosine;
+                        const float offset = radial * tap.lateral;
+                        for (const float height : {center - offset, center + offset}) {
+                            if (height > 0.0f)
+                                top += tap.cosine * std::pow(height, top_exponent);
+                            else if (height < 0.0f)
+                                bottom += tap.cosine * std::pow(-height, bottom_exponent);
+                        }
+                    }
+                    weights[row * kHeightCount + x] = {top / sum, bottom / sum};
+                }
+            }
+            return weights;
+        }
+
+        std::vector<uint16_t> build_prefiltered_sky(const std::array<float, 16>& signature,
+                                                    std::span<const std::array<float, 2>> weights) {
+            const bool gradient = static_cast<int>(signature[0]) == TC_SKYBOX_GRADIENT;
+            // A hidden sky still retains the authored solid illumination.
             const Vec3f solid{signature[1], signature[2], signature[3]};
             const Vec3f top{signature[4], signature[5], signature[6]};
             const Vec3f horizon{signature[7], signature[8], signature[9]};
             const Vec3f bottom{signature[10], signature[11], signature[12]};
-            const float top_exponent = std::max(signature[13], 0.001f);
-            const float bottom_exponent = std::max(signature[14], 0.001f);
-            const float intensity = std::max(0.0f, signature[15]);
-
-            Vec3f radiance;
-            if (skybox_type == TC_SKYBOX_GRADIENT) {
-                const float height = std::clamp(direction.z, -1.0f, 1.0f);
-                if (height >= 0.0f) {
-                    const float t = std::pow(height, top_exponent);
-                    radiance = horizon * (1.0f - t) + top * t;
-                } else {
-                    const float t = std::pow(-height, bottom_exponent);
-                    radiance = horizon * (1.0f - t) + bottom * t;
+            std::vector<uint16_t> pixels(kHeightCount * kRoughnessCount * 4u);
+            for (size_t i = 0; i < kHeightCount * kRoughnessCount; ++i) {
+                Vec3f color = solid;
+                if (gradient) {
+                    const auto [sky, ground] = weights[i];
+                    color = top * sky + bottom * ground + horizon * std::max(0.0f, 1.0f - sky - ground);
                 }
-            } else {
-                // A hidden sky still retains scene ambient illumination; solid
-                // sky uses its authored color as the environment.
-                radiance = solid;
-            }
-            return radiance * intensity;
-        }
-
-        std::vector<float> build_diffuse_irradiance(const std::array<float, 16>& signature) {
-            std::vector<float> pixels(kDiffuseSize * kDiffuseSize * 4u);
-            for (uint32_t y = 0; y < kDiffuseSize; ++y) {
-                for (uint32_t x = 0; x < kDiffuseSize; ++x) {
-                    const Vec3f normal = octahedral_decode((x + 0.5f) / kDiffuseSize, (y + 0.5f) / kDiffuseSize);
-                    Vec3f average{};
-                    for (uint32_t sample = 0; sample < kDiffuseSamples; ++sample) {
-                        average += sample_environment(signature,
-                                                      cosine_sample_hemisphere(hammersley(sample, kDiffuseSamples),
-                                                                               normal));
-                    }
-                    const Vec3f irradiance = average * (kPi / static_cast<float>(kDiffuseSamples));
-                    const size_t offset = (static_cast<size_t>(y) * kDiffuseSize + x) * 4u;
-                    pixels[offset + 0] = irradiance.x;
-                    pixels[offset + 1] = irradiance.y;
-                    pixels[offset + 2] = irradiance.z;
-                    pixels[offset + 3] = 1.0f;
-                }
+                const Vec3f radiance = color * signature[15];
+                pixels[4 * i] = tgfx::float_to_half(radiance.x);
+                pixels[4 * i + 1] = tgfx::float_to_half(radiance.y);
+                pixels[4 * i + 2] = tgfx::float_to_half(radiance.z);
+                pixels[4 * i + 3] = tgfx::float_to_half(1.0f);
             }
             return pixels;
-        }
-
-        std::vector<std::vector<float>> build_prefiltered_specular(const std::array<float, 16>& signature) {
-            std::vector<std::vector<float>> mips;
-            mips.reserve(kSpecularMipCount);
-            for (uint32_t mip = 0; mip < kSpecularMipCount; ++mip) {
-                const uint32_t size = std::max(1u, kSpecularSize >> mip);
-                const float roughness = static_cast<float>(mip) / static_cast<float>(kSpecularMipCount - 1u);
-                std::vector<float> pixels(size * size * 4u);
-                for (uint32_t y = 0; y < size; ++y) {
-                    for (uint32_t x = 0; x < size; ++x) {
-                        const Vec3f normal = octahedral_decode((x + 0.5f) / size, (y + 0.5f) / size);
-                        Vec3f filtered{};
-                        float total_weight = 0.0f;
-                        if (mip == 0) {
-                            filtered = sample_environment(signature, normal);
-                            total_weight = 1.0f;
-                        } else {
-                            for (uint32_t sample = 0; sample < kSpecularSamples; ++sample) {
-                                const Vec3f half_vector = importance_sample_ggx(
-                                    hammersley(sample, kSpecularSamples), normal, roughness);
-                                const Vec3f light =
-                                    (half_vector * (2.0f * normal.dot(half_vector)) - normal)
-                                        .normalized_or(Vec3f::unit_z(), 1.0e-10f);
-                                const float weight = std::max(normal.dot(light), 0.0f);
-                                if (weight > 0.0f) {
-                                    filtered += sample_environment(signature, light) * weight;
-                                    total_weight += weight;
-                                }
-                            }
-                        }
-                        filtered = filtered * (1.0f / std::max(total_weight, 1.0e-6f));
-                        const size_t offset = (static_cast<size_t>(y) * size + x) * 4u;
-                        pixels[offset + 0] = filtered.x;
-                        pixels[offset + 1] = filtered.y;
-                        pixels[offset + 2] = filtered.z;
-                        pixels[offset + 3] = 1.0f;
-                    }
-                }
-                mips.push_back(std::move(pixels));
-            }
-            return mips;
         }
 
         float geometry_schlick_ggx(float cosine, float roughness) {
@@ -194,9 +140,8 @@ namespace termin {
             return cosine / (cosine * (1.0f - k) + k);
         }
 
-        std::vector<float> build_brdf_lut() {
-            std::vector<float> pixels(kBrdfSize * kBrdfSize * 2u);
-            const Vec3f normal = Vec3f::unit_z();
+        std::vector<uint16_t> build_brdf_lut() {
+            std::vector<uint16_t> pixels(kBrdfSize * kBrdfSize * 4u);
             for (uint32_t y = 0; y < kBrdfSize; ++y) {
                 const float roughness = (y + 0.5f) / kBrdfSize;
                 for (uint32_t x = 0; x < kBrdfSize; ++x) {
@@ -208,7 +153,7 @@ namespace termin {
                     float bias = 0.0f;
                     for (uint32_t sample = 0; sample < kBrdfSamples; ++sample) {
                         const Vec3f half_vector =
-                            importance_sample_ggx(hammersley(sample, kBrdfSamples), normal, roughness);
+                            importance_sample_ggx(hammersley(sample, kBrdfSamples), roughness);
                         const Vec3f light = (half_vector * (2.0f * view.dot(half_vector)) - view)
                                                 .normalized_or(Vec3f::unit_z(), 1.0e-10f);
                         const float normal_dot_light = std::max(light.z, 0.0f);
@@ -225,16 +170,16 @@ namespace termin {
                         scale += (1.0f - fresnel) * visibility;
                         bias += fresnel * visibility;
                     }
-                    const size_t offset = (static_cast<size_t>(y) * kBrdfSize + x) * 2u;
-                    pixels[offset + 0] = scale / static_cast<float>(kBrdfSamples);
-                    pixels[offset + 1] = bias / static_cast<float>(kBrdfSamples);
+                    const size_t offset = (static_cast<size_t>(y) * kBrdfSize + x) * 4u;
+                    pixels[offset + 0] = tgfx::float_to_half(scale / static_cast<float>(kBrdfSamples));
+                    pixels[offset + 1] = tgfx::float_to_half(bias / static_cast<float>(kBrdfSamples));
                 }
             }
             return pixels;
         }
 
-        std::span<const uint8_t> byte_span(const std::vector<float>& values) {
-            return {reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float)};
+        std::span<const uint8_t> byte_span(std::span<const uint16_t> values) {
+            return {reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes()};
         }
 
         FrameGraphResource* create_environment_lighting(const ResourceSpec&) {
@@ -352,30 +297,22 @@ namespace termin {
             signature[15] = 0.1f;
         }
 
-        const bool resources_ready = diffuse_irradiance_ && prefiltered_specular_ && brdf_lut_ && sampler_;
+        const bool resources_ready = prefiltered_specular_ && brdf_lut_ && sampler_;
         if (!resources_ready || !has_cached_signature_ || signature != cached_signature_) {
             if (!resources_ready) {
                 destroy_gpu_resources();
 
-                tgfx::TextureDesc diffuse_desc;
-                diffuse_desc.width = kDiffuseSize;
-                diffuse_desc.height = kDiffuseSize;
-                diffuse_desc.format = tgfx::PixelFormat::RGBA32F;
-                diffuse_desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
-                diffuse_irradiance_ = device.create_texture(diffuse_desc);
-
                 tgfx::TextureDesc specular_desc;
-                specular_desc.width = kSpecularSize;
-                specular_desc.height = kSpecularSize;
-                specular_desc.mip_levels = kSpecularMipCount;
-                specular_desc.format = tgfx::PixelFormat::RGBA32F;
+                specular_desc.width = kHeightCount;
+                specular_desc.height = kRoughnessCount;
+                specular_desc.format = tgfx::PixelFormat::RGBA16F;
                 specular_desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
                 prefiltered_specular_ = device.create_texture(specular_desc);
 
                 tgfx::TextureDesc brdf_desc;
                 brdf_desc.width = kBrdfSize;
                 brdf_desc.height = kBrdfSize;
-                brdf_desc.format = tgfx::PixelFormat::RG32F;
+                brdf_desc.format = tgfx::PixelFormat::RGBA16F;
                 brdf_desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
                 brdf_lut_ = device.create_texture(brdf_desc);
 
@@ -388,39 +325,39 @@ namespace termin {
                 sampler_desc.address_w = tgfx::AddressMode::ClampToEdge;
                 sampler_ = device.create_sampler(sampler_desc);
 
-                if (!diffuse_irradiance_ || !prefiltered_specular_ || !brdf_lut_ || !sampler_) {
+                if (!prefiltered_specular_ || !brdf_lut_ || !sampler_) {
                     tc::Log::error("[EnvironmentLightingPass] failed to allocate IBL textures or sampler");
                     destroy_gpu_resources();
                     output->clear();
                     return;
                 }
 
-                const std::vector<float> brdf = build_brdf_lut();
+                // The BRDF is identical across scenes and devices.
+                static const auto brdf = build_brdf_lut();
                 device.upload_texture(brdf_lut_, byte_span(brdf));
             }
 
-            const std::vector<float> diffuse = build_diffuse_irradiance(signature);
-            device.upload_texture(diffuse_irradiance_, byte_span(diffuse));
-            const std::vector<std::vector<float>> specular = build_prefiltered_specular(signature);
-            for (uint32_t mip = 0; mip < specular.size(); ++mip) {
-                device.upload_texture(prefiltered_specular_, byte_span(specular[mip]), mip);
+            // Changing the time-of-day colours or intensity does not require
+            // reintegrating the gradient, only a linear mix of the three colours.
+            if (static_cast<int>(signature[0]) == TC_SKYBOX_GRADIENT &&
+                (sky_weights_.empty() || cached_signature_[0] != signature[0] ||
+                 cached_signature_[13] != signature[13] || cached_signature_[14] != signature[14])) {
+                sky_weights_ = build_sky_weights(signature[13], signature[14]);
             }
+            const auto specular = build_prefiltered_sky(signature, sky_weights_);
+            device.upload_texture(prefiltered_specular_, byte_span(specular));
             cached_signature_ = signature;
             has_cached_signature_ = true;
         }
 
-        output->diffuse_irradiance = diffuse_irradiance_;
         output->prefiltered_specular = prefiltered_specular_;
         output->brdf_lut = brdf_lut_;
         output->sampler = sampler_;
-        output->specular_mip_count = kSpecularMipCount;
+        output->specular_mip_count = 1;
     }
 
     void EnvironmentLightingPass::destroy_gpu_resources() {
         if (device_) {
-            if (diffuse_irradiance_) {
-                device_->destroy(diffuse_irradiance_);
-            }
             if (prefiltered_specular_) {
                 device_->destroy(prefiltered_specular_);
             }
@@ -431,7 +368,6 @@ namespace termin {
                 device_->destroy(sampler_);
             }
         }
-        diffuse_irradiance_ = {};
         prefiltered_specular_ = {};
         brdf_lut_ = {};
         sampler_ = {};

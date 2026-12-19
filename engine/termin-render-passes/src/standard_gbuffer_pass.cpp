@@ -70,18 +70,17 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
     surface.opacity *= vertex_color.a;
 #endif
     TerminStandardGBufferOutput output;
+    float roughness = saturate(surface.perceptual_roughness);
 #ifdef TERMIN_LIGHTMAPPED
-    // Lighting resolves the lightmapped diffuse contribution exactly once
-    // through metal_emit. Zero AO suppresses only scene ambient and probes.
-    // Apply contact only to the lightmap before packing it with true emission.
+    // Use the sign of the signed floating-point roughness channel to flag
+    // lightmapped diffuse. The PBR floor avoids negative zero on mirrors.
+    // Contact darkens baked light here, never the material's own emission.
+    roughness = -max(roughness, 0.04);
     surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion)
         * contact_visibility(input.world_pos, normalize(surface.normal_world));
-    surface.occlusion = 0.0;
 #endif
     output.base_ao = float4(surface.base_color, saturate(surface.occlusion));
-    output.normal_rough = float4(
-        normalize(surface.normal_world),
-        saturate(surface.perceptual_roughness));
+    output.normal_rough = float4(normalize(surface.normal_world), roughness);
     output.metal_emit = float4(saturate(surface.metallic), surface.emission);
     return output;
 }
@@ -222,7 +221,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
         consumer.supports_vertex_color = true;
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v4";
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v5";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }

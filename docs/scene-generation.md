@@ -700,6 +700,23 @@ builder.light("Lamp", position=(1.65, 1.50, 1.59), color=(1.0, 0.62, 0.30),
 экземпляра. [Пример с комнатой](render/lightmaps.md) показывает,
 как проверить RGB на конкретном треугольнике.
 
+Для большой сцены можно задать базовый шаг 3 м и плотность 2 текселя/м,
+а внутри здания выделить пробы через 25 см и 16 текселей/м для пола.
+
+```python
+builder.mesh("Floor", position=(0, 0, -0.1), scale=(12, 8, 0.2),
+             bake_static=True, lightmap_scale=8)
+builder.mesh("Roof", position=(0, 0, 4), scale=(12, 8, 0.2),
+             bake_static=True, visible_in_camera=False, lightmap_scale=0)
+builder.light_probe_volume("Interior", position=(0, 0, 2), size=(12, 8, 4),
+                           spacing=0.25, blend_distance=0.75)
+```
+
+Крыша остаётся препятствием для света. Плотность 0 у получателя освобождает
+его место на карте. Параметры запекания для примера —
+`--spacing 3 --lightmap-density 2 --bounces 2`.
+[Проверка границы и бюджета](render/bake-lighting.md#local-probes).
+
 ## Визуальная проверка
 
 Команда SDK `termin preview` показывает сохранённую сцену в окне или рендерит

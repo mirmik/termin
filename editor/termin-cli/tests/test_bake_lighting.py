@@ -317,7 +317,8 @@ from termin.player import open_authoring_project
 from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
 from termin.player._lighting_lights import LightInputs
 from termin.player._lighting_maps import Layout, Lightmap
-from termin.player._lighting_scene import Geometry, probe_grid
+from termin.player._lighting_probes import probe_grid
+from termin.player._lighting_scene import Geometry
 from termin.player.bake_lighting import apply_baked_lighting
 from termin.player.scene_builder import SceneBuilder
 from termin.render import scene_render_state
@@ -519,6 +520,15 @@ def test_room_example_and_spot_parameters_are_checkable_without_baking(tmp_path)
     _run(tmp_path, "python", _GENERATOR.with_name("generate_room.py"), project)
     report = json.loads(_run(tmp_path, "bake-lighting", "Scenes/Room.scene", "--bounces", "2", "--check", code=1))
     assert report["status"] == "missing" and report["lights"] == {"mixed": 1, "baked": 1}
+    _run(tmp_path, "python", _GENERATOR.with_name("generate_room.py"), project, "--detail")
+    detail = json.loads(_run(tmp_path, "bake-lighting", "Scenes/RoomDetail.scene",
+                             "--lightmap-density", "8", "--check", code=1))
+    assert detail["settings"]["bounces"] == 2
+    assert detail["volumes"][0]["bounds"]["max"] == pytest.approx((2.4, 1.6, 1.9))
+    assert detail["lightmap"]["occluders_only"] == 1
+    assert {obj["name"]: obj["density"] for obj in detail["lightmap"]["overrides"]} == {
+        "Camera wall": 0, "Rug": 32, "Plaster": 32, "Cabinet top": 32,
+    }
     assert not (tmp_path / ".termin" / "lighting-cache").exists()
     _run(tmp_path, "python", "-c", """
 from termin.geombase import Quat, Vec3
@@ -629,6 +639,118 @@ with open_authoring_project("Demo.terminproj") as project:
     assert updated["status"] == "baked" and updated["lightmap_layout_reused"]
     assert updated["lightmap"] == report["lightmap"]
     assert artifact.read_bytes() == saved
+
+
+def test_local_volume_keeps_distant_occlusion_and_invalidates_after_edit(tmp_path, _bake):
+    _require_surface_bake()
+    (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    _run(tmp_path, "python", "-c", """
+import math
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+from termin.render import scene_render_state
+
+with open_authoring_project("Demo.terminproj") as project:
+    b = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="local-probes")
+    scene_render_state(b.scene).ambient_intensity = 0
+    b.mesh("Floor", position=(0, 0, -0.1), scale=(12, 4, 0.2), bake_static=True)
+    # The roof lies beyond even the diagonal of the local grid.
+    b.mesh("Roof", position=(-2, 0, 9), scale=(3, 3, 0.2), bake_static=True, lightmap_scale=0)
+    b.light_probe_volume("Door", position=(-2, 0, 1), size=(1, 1, 1), spacing=0.25, blend_distance=0.5)
+    b.sun(direction=(0, 0, -1), bake_mode="baked", intensity=math.pi)
+    b.save()
+""")
+    scene = tmp_path / "Scenes/Probe.scene"
+    path = scene.with_suffix(".scene.lighting")
+    args = ("--probe", "-2", "0", "1", "--probe", "-1.25", "0", "1",
+            "--probe", "2", "0", "1", "--normal", "0", "0", "1")
+    estimate = _bake(scene, "--check", "--spacing", "1", "--lightmap-density", "2", code=1)
+    assert estimate["probe_atlas"]["estimated_without_bsp"] and not path.exists()
+    assert estimate["volumes"][0]["grid"]["spacing"] == 0.25
+    report = _bake(scene, "--spacing", "1", "--lightmap-density", "2", *args)
+    assert report["probe_atlas"]["probes"] == report["grid"]["probes"] + report["volumes"][0]["grid"]["probes"]
+    assert report["storage"]["file_bytes"] == path.stat().st_size
+    assert report["storage"]["gpu_texture_bytes"] > report["probe_atlas"]["gpu_bytes"]
+    room, fade, world = report["probes"]
+    assert room["weights"] == [{"uuid": report["volumes"][0]["uuid"], "weight": 1.0}]
+    assert [entry["weight"] for entry in fade["weights"]] == [0.5, 0.5]
+    assert world["weights"] == [{"uuid": None, "weight": 1.0}]
+    assert max(room["directions"][0]["surface_rgb"]) < 0.1
+    assert min(world["directions"][0]["surface_rgb"]) > 0.5
+    saved = path.read_bytes()
+    assert _bake(scene, "--check", *args)["probes"] == report["probes"]
+    assert _bake(scene, "--force", *args)["probes"] == report["probes"] and path.read_bytes() == saved
+    data = json.loads(scene.read_bytes())
+    door = next(item for item in data["scene"]["entities"] if item["name"] == "Door")
+    door["pose"]["position"][0] += 4
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert stale["changed_volumes"] == [door["uuid"]] and stale["lightmap_layout_reused"]
+    assert "local probe volumes changed" in stale["diagnostics"][0]["message"]
+    assert path.read_bytes() == saved
+    assert _bake(scene, *args)["probes"][2]["weights"][0]["uuid"] == door["uuid"]
+    assert _bake(scene, "--check")["status"] == "current"
+    assert "LightProbeVolume" in _bake(scene, "--check", "--bounces", "0", code=2)["diagnostics"][0]["message"]
+
+
+def test_scaled_lightmap_keeps_occluders_and_rebuilds_only_receiver_layout(tmp_path, _bake):
+    _require_surface_bake()
+    (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    _run(tmp_path, "python", "-c", """
+import math
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+from termin.render import scene_render_state
+
+with open_authoring_project("Demo.terminproj") as project:
+    b = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="local-density")
+    scene_render_state(b.scene).ambient_intensity = 0
+    b.mesh("Roof", position=(-2, 0, 1.25), scale=(2, 2, 0.1), bake_static=True, lightmap_scale=0)
+    b.mesh("Interior", position=(-2, 0, 0), bake_static=True, lightmap_scale=4)
+    b.mesh("Exterior", position=(2, 0, 0), bake_static=True)
+    b.sun(direction=(0, 0, -1), bake_mode="baked", intensity=math.pi)
+    b.save()
+""")
+    scene = tmp_path / "Scenes/Probe.scene"
+    path = scene.with_suffix(".scene.lighting")
+    args = ("--lightmap-probe", "Interior", "0", "2", "0.3", "0.3",
+            "--lightmap-probe", "Exterior", "0", "2", "0.3", "0.3")
+    estimate = _bake(scene, "--lightmap-density", "4", "--check", code=1)
+    assert not path.exists()
+    report = _bake(scene, "--lightmap-density", "4", *args)
+    assert report["static_meshes"] == 3 and report["triangles"] == 36
+    atlas = report["lightmap"]
+    assert atlas["instances"] == 2 and atlas["occluders_only"] == 1
+    assert {row["name"]: row["density"] for row in atlas["overrides"]} == {"Interior": 16, "Roof": 0}
+    assert atlas["charts"] == 12 and atlas["size"] == estimate["lightmap"]["size"]
+    shaded, lit = report["lightmap_probes"]
+    assert max(shaded["diffuse_rgb"]) < 0.25 and min(lit["diffuse_rgb"]) > 0.95
+    assert path.read_bytes().startswith(b"TERMIN-LIGHTING 7\n")
+    assert _bake(scene, "--check", *args)["lightmap_probes"] == [shaded, lit]
+    _run(tmp_path, "python", "-c", """
+from pathlib import Path
+from termin.render import BakedLighting
+assert BakedLighting.load(Path("Scenes/Probe.scene.lighting").resolve()) is not None
+""")
+    error = _bake(scene, "--check", "--lightmap-probe", "Roof", "0", "2", "0", "0", code=2)
+    assert "Lightmap Scale 0" in error["diagnostics"][0]["message"]
+    data = json.loads(scene.read_bytes())
+    entities = {e["name"]: e for e in data["scene"]["entities"]}
+    entities["Roof"]["pose"]["position"][0] += 4
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    moved = _bake(scene, *args)
+    assert moved["lightmap_layout_reused"] and moved["lightmap_probes"][0]["uv"] == shaded["uv"]
+    assert min(moved["lightmap_probes"][0]["diffuse_rgb"]) > 0.95
+    assert max(moved["lightmap_probes"][1]["diffuse_rgb"]) < 0.25
+    renderer = next(c["data"] for c in entities["Interior"]["components"] if c["type"] == "MeshRenderer")
+    renderer["lightmap_scale"] = 0
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert not stale["lightmap_layout_reused"] and stale["changed_entities"][0]["reason"] == "lightmap_scale"
+    assert _bake(scene)["lightmap"]["instances"] == 1
+    renderer["lightmap_scale"] = -1
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert "Lightmap Scale" in _bake(scene, "--check", code=2)["diagnostics"][0]["message"]
 
 
 @pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")

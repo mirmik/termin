@@ -42,70 +42,67 @@ namespace termin {
         return !stop.stop_requested();
     }
 
-    bool
-    pack_sky_visibility(const tc_sky_visibility* field, uint32_t limit, LightingPixels& out, std::stop_token stop) {
-        // A neutral descriptor is still required by backends such as WebGPU
-        // when the shader skips the texture read because spacing is zero.
-        const uint32_t nx = field ? field->size_x : 1;
-        const uint32_t ny = field ? field->size_y : 1;
-        const uint32_t nz = field ? field->size_z : 1;
-        const uint32_t planes = field && field->sh ? 4u : 1u;
-        if (!nx || !ny || !nz || nz > (limit / nx) * (limit / ny) / planes) {
-            tc::Log::error("[SkyVisibility] %u x %u x %u grid with %u planes exceeds the device's %u x %u atlas",
-                           nx,
-                           ny,
-                           nz,
-                           planes,
-                           limit,
-                           limit);
+    bool plan_probe_atlas(std::span<const ProbeAtlasGrid> grids, uint32_t limit, ProbeAtlasLayout& out) {
+        out = {};
+        if (grids.empty() || grids.size() > TC_MAX_LIGHT_PROBE_VOLUMES + 1 || !limit)
             return false;
-        }
-        const uint32_t layers = nz * planes;
-        const uint32_t rows = (layers + limit / nx - 1) / (limit / nx);
-        uint32_t columns = (layers + rows - 1) / rows;
-        const bool bsp = field && field->bsp_roots;
-        const size_t node_texels = bsp ? size_t(field->bsp_node_count) * 3 : 0;
-        // Keep the existing XY tiles. Append three RGBA16F texels per node,
-        // widening a narrow atlas only if the extra rows would not fit.
-        const uint32_t base_height = ny * rows;
-        if (node_texels) {
-            const size_t capacity = size_t(limit - base_height) * nx;
-            if (node_texels > capacity * (limit / nx)) {
-                tc::Log::error(
-                    "[SkyVisibility] %u BSP nodes exceed the %u x %u atlas", field->bsp_node_count, limit, limit);
+        limit = std::min(limit, 4096u);
+        uint32_t min_width = 1;
+        for (const auto& g : grids) {
+            if (!g.width || !g.height || !g.layers || g.layers > (limit / g.width) * (limit / g.height) ||
+                g.nodes > 4194304u - 256)
                 return false;
-            }
-            columns = std::max(columns, uint32_t((node_texels + capacity - 1) / capacity));
+            min_width = std::max(min_width, g.width);
         }
-        const float* samples = field ? (field->sh ? field->sh : field->indirect) : nullptr;
-        out.sky_width = nx * columns;
-        out.sky_height = base_height + uint32_t((node_texels + out.sky_width - 1) / out.sky_width);
-        const size_t stride = samples ? 4 * sizeof(uint16_t) : 1;
-        auto& pixels = out.sky;
-        pixels.assign(out.sky_width * out.sky_height * stride, samples ? 0 : 255);
-        auto& params = out.sky_params;
-        params = {};
-        if (field) {
-            std::copy_n(field->origin, 3, params.origin);
-            params.spacing = field->spacing;
-            params.size[0] = static_cast<float>(nx);
-            params.size[1] = static_cast<float>(ny);
-            params.size[2] = static_cast<float>(nz);
-            params.columns = static_cast<float>(columns);
-            params.indirect_scale[3] = bsp ? float(out.sky_height + 1) : (field->sh ? 1.0f : 0.0f);
-            if (samples) {
-                // Keep ordinary HDR data unscaled. For a very bright channel,
-                // map its absolute peak across all planes to a finite binary16 value.
-                float peak[3]{};
-                for (size_t i = 0; i < nx * ny * layers * 3; i += 3) {
-                    if ((i & 0x3fff) == 0 && stop.stop_requested())
-                        return false;
-                    for (uint32_t c = 0; c < 3; ++c)
-                        peak[c] = std::max(peak[c], std::abs(samples[i + c]));
-                }
-                for (uint32_t c = 0; c < 3; ++c)
-                    params.indirect_scale[c] = std::max(1.0f, peak[c] / 32768.0f);
+        // Width is shared, but every grid has its own pitch in XY tiles.
+        // Search at most 4096 widths once per bake/version. Prefer wider
+        // layouts on ties to keep Z slices on the same row when possible.
+        uint32_t best = limit * limit + 1;
+        for (uint32_t width = limit; width >= min_width; --width) {
+            ProbeAtlasLayout candidate{};
+            candidate.width = width;
+            for (size_t i = 0; i < grids.size(); ++i) {
+                const auto& g = grids[i];
+                auto& slot = candidate.grids[i];
+                slot.columns = std::min(g.layers, width / g.width);
+                slot.first_row = candidate.height;
+                slot.node_row = slot.first_row + (1 + (g.layers - 1) / slot.columns) * g.height;
+                candidate.height = slot.node_row + (3 * g.nodes + width - 1) / width;
+                if (candidate.height > limit)
+                    break;
             }
+            if (candidate.height <= limit && width * candidate.height < best) {
+                best = width * candidate.height;
+                out = candidate;
+            }
+        }
+        return out.width != 0;
+    }
+
+    bool plan_probe_atlas(const tc_sky_visibility& field, uint32_t limit, ProbeAtlasLayout& out) {
+        if (field.volume_count > TC_MAX_LIGHT_PROBE_VOLUMES || (field.volume_count && !field.volumes))
+            return false;
+        ProbeAtlasGrid grids[TC_MAX_LIGHT_PROBE_VOLUMES + 1]{};
+        for (uint32_t i = 0; i <= field.volume_count; ++i) {
+            const auto& g = i ? field.volumes[i - 1].grid : field;
+            if (g.size_z > 4096u * 4096u / (g.sh ? 4u : 1u))
+                return false;
+            grids[i] = {g.size_x, g.size_y, g.size_z * (g.sh ? 4u : 1u), g.bsp_node_count};
+        }
+        return plan_probe_atlas({grids, field.volume_count + 1}, limit, out);
+    }
+
+    namespace {
+        bool pack_grid(const tc_sky_visibility& field, const ProbeAtlasLayout::Placement& placement,
+                       LightingPixels& out, std::stop_token stop) {
+            const uint32_t nx = field.size_x, ny = field.size_y, nz = field.size_z;
+            const uint32_t planes = field.sh ? 4u : 1u;
+            const uint32_t layers = nz * planes;
+            const uint32_t columns = placement.columns;
+            const bool bsp = field.bsp_roots != nullptr;
+            const float* samples = field.sh ? field.sh : field.indirect;
+            const size_t stride = samples ? 4 * sizeof(uint16_t) : 1;
+            auto& pixels = out.sky;
             // A probe shared with any masked cell must have zero normal
             // bias on *both* sides of the boundary. Mark it during DC
             // packing, then gather the eight flags when packing X.
@@ -122,23 +119,24 @@ namespace termin {
             for (uint32_t layer = 0; layer < layers; ++layer) {
                 const uint32_t plane = layer / nz;
                 const uint32_t z = layer % nz;
-                const uint32_t tile_offset = layer / columns * ny * out.sky_width + layer % columns * nx;
+                const uint32_t tile_offset =
+                    (placement.first_row + layer / columns * ny) * out.sky_width + layer % columns * nx;
                 for (uint32_t y = 0; y < ny; ++y) {
                     if (stop.stop_requested())
                         return false;
                     const uint32_t first = (z * ny + y) * nx;
                     auto* row = pixels.data() + (tile_offset + y * out.sky_width) * stride;
                     if (!samples) {
-                        std::memcpy(row, field->values + first, nx);
+                        std::memcpy(row, field.values + first, nx);
                         continue;
                     }
                     for (uint32_t x = 0; x < nx; ++x) {
                         const auto* rgb = samples + 3 * ((first + x) * planes + plane);
-                        float metadata = plane == 0 ? field->values[first + x] / 255.0f : 0.0f;
+                        float metadata = plane == 0 ? field.values[first + x] / 255.0f : 0.0f;
                         if (bsp && plane < 3 && (nx == 1 || x + 1 < nx) && (ny == 1 || y + 1 < ny) &&
                             (nz == 1 || z + 1 < nz)) {
                             // All integers through 2048 are exact in binary16.
-                            const auto root = field->bsp_roots[first + x];
+                            const auto root = field.bsp_roots[first + x];
                             if (plane == 0) {
                                 if (root != 255)
                                     for (auto offset : offsets)
@@ -155,20 +153,20 @@ namespace termin {
                         }
                         const uint16_t rgba[] = {
                             tgfx::float_to_half(metadata),
-                            tgfx::float_to_half(rgb[0] / params.indirect_scale[0]),
-                            tgfx::float_to_half(rgb[1] / params.indirect_scale[1]),
-                            tgfx::float_to_half(rgb[2] / params.indirect_scale[2]),
+                            tgfx::float_to_half(rgb[0] / out.sky_params.base.indirect_scale[0]),
+                            tgfx::float_to_half(rgb[1] / out.sky_params.base.indirect_scale[1]),
+                            tgfx::float_to_half(rgb[2] / out.sky_params.base.indirect_scale[2]),
                         };
                         std::memcpy(row + x * stride, rgba, sizeof(rgba));
                     }
                 }
             }
             if (bsp) {
-                auto* dst = pixels.data() + size_t(base_height) * out.sky_width * stride;
-                for (uint32_t i = 0; i < field->bsp_node_count; ++i) {
+                auto* dst = pixels.data() + size_t(placement.node_row) * out.sky_width * stride;
+                for (uint32_t i = 0; i < field.bsp_node_count; ++i) {
                     if ((i & 0x3fff) == 0 && stop.stop_requested())
                         return false;
-                    const auto& node = field->bsp_nodes[i];
+                    const auto& node = field.bsp_nodes[i];
                     uint16_t record[12];
                     for (int k = 0; k < 4; ++k) {
                         record[k] = tgfx::float_to_half(node.plane[k]);
@@ -183,8 +181,84 @@ namespace termin {
                     dst += sizeof(record);
                 }
             }
+            return !stop.stop_requested();
         }
-        return !stop.stop_requested();
+    } // namespace
+
+    bool
+    pack_sky_visibility(const tc_sky_visibility* field, uint32_t limit, LightingPixels& out, std::stop_token stop) {
+        out.sky_params = {};
+        if (!field) {
+            // Backends require a valid descriptor even with sampling disabled.
+            out.sky_width = out.sky_height = 1;
+            out.sky.assign(1, 255);
+            return limit && !stop.stop_requested();
+        }
+        ProbeAtlasLayout layout{};
+        if (!plan_probe_atlas(*field, limit, layout)) {
+            tc::Log::error("[SkyVisibility] Grid and %u local volumes exceed the %u x %u atlas",
+                           field->volume_count, limit, limit);
+            return false;
+        }
+        auto& params = out.sky_params.base;
+        auto& local = out.sky_params.local;
+        out.sky_width = layout.width;
+        out.sky_height = layout.height;
+        local.width = float(layout.width);
+        local.height = float(layout.height);
+        local.count = float(field->volume_count);
+        const size_t stride = field->sh || field->indirect ? 4 * sizeof(uint16_t) : 1;
+        out.sky.assign(size_t(layout.width) * layout.height * stride, 0);
+        std::copy_n(field->origin, 3, params.origin);
+        params.spacing = field->spacing;
+        params.size[0] = float(field->size_x);
+        params.size[1] = float(field->size_y);
+        params.size[2] = float(field->size_z);
+        params.columns = float(layout.grids[0].columns);
+        params.indirect_scale[3] = field->bsp_roots ? float(layout.height + 1) : (field->sh ? 1.0f : 0.0f);
+
+        // A shared RGB scale keeps both ends of a blend in the same HDR range.
+        float peak[3]{};
+        for (uint32_t i = 0; i <= field->volume_count; ++i) {
+            const auto& grid = i ? field->volumes[i - 1].grid : *field;
+            if (!grid.values || (i && (!field->sh || !field->bsp_roots || !grid.sh || !grid.bsp_roots))) {
+                tc::Log::error("[SkyVisibility] Incomplete probe data for grid %u", i);
+                return false;
+            }
+            if (i) {
+                const auto& volume = field->volumes[i - 1];
+                auto& dst = local.volumes[i - 1];
+                std::copy_n(grid.origin, 3, dst.origin);
+                dst.spacing = grid.spacing;
+                dst.size[0] = float(grid.size_x);
+                dst.size[1] = float(grid.size_y);
+                dst.size[2] = float(grid.size_z);
+                dst.columns = float(layout.grids[i].columns);
+                std::copy_n(volume.lower, 3, dst.lower);
+                dst.first_row = float(layout.grids[i].first_row);
+                std::copy_n(volume.upper, 3, dst.upper);
+                dst.blend_distance = volume.blend_distance;
+            }
+            if (const float* samples = grid.sh ? grid.sh : grid.indirect) {
+                const size_t count = size_t(grid.size_x) * grid.size_y * grid.size_z * (grid.sh ? 12 : 3);
+                for (size_t j = 0; j < count; j += 3) {
+                    if ((j & 0x3fff) == 0 && stop.stop_requested())
+                        return false;
+                    for (uint32_t c = 0; c < 3; ++c)
+                        peak[c] = std::max(peak[c], std::abs(samples[j + c]));
+                }
+            }
+        }
+        if (field->sh || field->indirect) {
+            for (uint32_t c = 0; c < 3; ++c)
+                params.indirect_scale[c] = std::max(1.0f, peak[c] / 32768.0f);
+        }
+        for (uint32_t i = 0; i <= field->volume_count; ++i) {
+            const auto& grid = i ? field->volumes[i - 1].grid : *field;
+            if (!pack_grid(grid, layout.grids[i], out, stop))
+                return false;
+        }
+        return true;
     }
 
 } // namespace termin

@@ -1,4 +1,5 @@
 #include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 
 #include <core/tc_scene.h>
 #include <core/tc_scene_render_state.h>
@@ -167,6 +168,63 @@ namespace {
         assert(copy.field()->bsp_roots[0] == 271 && copy.field()->bsp_nodes[0].plane[0] == 1);
     }
 
+    void check_local_grid(const std::string& path) {
+        const std::string grid =
+            R"("grid":{"size":[2,2,2],"origin":[0,0,0],"spacing":1,"probes":8},"scale":[1,1,1],"bsp_nodes":0)";
+        const std::string local = "{" + grid +
+            R"(,"bounds":{"min":[0.25,0.25,0.25],"max":[0.75,0.75,0.75]},"blend_distance":0.25})";
+        const std::string header = "{" + grid + ",\"volumes\":[" + local + "]}\n";
+        std::string payload;
+        for (char sky : {char(11), char(92)}) {
+            payload.append(8, sky);
+            payload.append(8 * 12 * 2, '\0');
+            for (int i = 0; i < 8; ++i)
+                append_word(payload, 255);
+        }
+        auto load = [&](const std::string& data) {
+            write_file(path, 7, data);
+            return BakedLighting::adopt(tc_baked_lighting_load_file(path.c_str(), nullptr));
+        };
+        auto owner = load(header + payload);
+        auto read = owner.read();
+        assert(read && read.field()->volume_count == 1 && read.field()->values[0] == 11);
+        const auto& volume = read.field()->volumes[0];
+        assert(volume.grid.values[0] == 92 && volume.grid.bsp_roots[0] == 255);
+        assert(volume.blend_distance == 0.25f && volume.upper[1] == 0.75f);
+        assert(!load(header + payload.substr(0, payload.size() - 1)).valid());
+        std::string bad = header;
+        bad.replace(bad.find("0.75"), 4, "0.91");
+        assert(!load(bad + payload).valid()); // transition extends past local grid
+        const auto current = owner.read();
+        assert(current.get() == read.get());
+
+        auto field = *read.field();
+        auto copy = BakedLighting::adopt(tc_baked_lighting_create(&field, nullptr, 0)).read();
+        assert(copy && copy.field()->volumes != field.volumes);
+        const auto& child = copy.field()->volumes[0].grid;
+        assert(child.values != volume.grid.values && child.values[0] == 92);
+        assert(child.bsp_roots != volume.grid.bsp_roots && child.sh != volume.grid.sh);
+        auto invalid = volume;
+        field.volumes = &invalid;
+        invalid.grid.volume_count = 1;
+        assert(!BakedLighting::adopt(tc_baked_lighting_create(&field, nullptr, 0)).valid());
+        invalid = volume;
+        invalid.blend_distance = 0;
+        assert(!BakedLighting::adopt(tc_baked_lighting_create(&field, nullptr, 0)).valid());
+        field.volume_count = TC_MAX_LIGHT_PROBE_VOLUMES + 1;
+        assert(!BakedLighting::adopt(tc_baked_lighting_create(&field, nullptr, 0)).valid());
+
+        termin::ProbeAtlasLayout layout{};
+        assert(termin::plan_probe_atlas(*copy.field(), 8, layout));
+        assert(layout.height * layout.width == 64 && layout.grids[1].first_row == 4);
+        assert(!termin::plan_probe_atlas(*copy.field(), 7, layout));
+        assert(!termin::prepare_lighting_pixels(copy.get(), 7, {}));
+        assert(termin::prepare_lighting_pixels(copy.get(), 8, {}));
+        const auto prepared = termin::prepared_lighting_pixels(copy.get(), 8);
+        assert(prepared && prepared->sky.size() == 64 * 8 && prepared->sky_params.local.count == 1);
+        assert(prepared->sky_params.local.volumes[0].first_row == 4);
+    }
+
     void check_atlas(const std::string& path, unsigned version) {
         // JSON order is deliberately opposite to the UV stream's UUID order.
         std::string bytes =
@@ -214,6 +272,7 @@ namespace {
         for (unsigned version : {4u, 5u, 6u})
             check_atlas(path, version);
         check_bsp(path);
+        check_local_grid(path);
         write_probes(path, 42);
         std::array<BakedLighting, 4> owners;
         std::barrier start(static_cast<ptrdiff_t>(owners.size()));

@@ -72,6 +72,7 @@
     {"from_node": 9, "from_socket": "depth_res", "to_node": 11, "to_socket": "depth_res"},
     {"from_node": 4, "from_socket": "color", "to_node": 11, "to_socket": "background_res"},
     {"from_node": 1, "from_socket": "output_res", "to_node": 11, "to_socket": "shadow_res"},
+    {"from_node": 0, "from_socket": "output_res", "to_node": 11, "to_socket": "environment_res"},
     {"from_node": 10, "from_socket": "color", "to_node": 11, "to_socket": "output_res_target"},
     {"from_node": 11, "from_socket": "output_res", "to_node": 12, "to_socket": "color"},
     {"from_node": 9, "from_socket": "depth_res", "to_node": 12, "to_socket": "depth"},

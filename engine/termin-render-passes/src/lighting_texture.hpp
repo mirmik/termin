@@ -12,7 +12,7 @@
 
 namespace termin {
     struct LightmapParams;
-    struct SkyVisibilityStd140;
+    struct SkyVisibilityParams;
 }
 
 namespace termin::detail {
@@ -21,10 +21,10 @@ namespace termin::detail {
     // live uploads. All operations, including last release, are serialized
     // with use and teardown of that device.
     template <class Params> struct LightingTexture {
-        static_assert(std::is_same_v<Params, SkyVisibilityStd140> || std::is_same_v<Params, LightmapParams>);
+        static_assert(std::is_same_v<Params, SkyVisibilityParams> || std::is_same_v<Params, LightmapParams>);
         struct Cache {
-            static constexpr auto cache_key = std::is_same_v<Params, SkyVisibilityStd140>
-                                                ? "termin.render_passes.sky_visibility.v1"
+            static constexpr auto cache_key = std::is_same_v<Params, SkyVisibilityParams>
+                                                ? "termin.render_passes.sky_visibility.v2"
                                                 : "termin.render_passes.lightmap.v1";
             std::map<uint64_t, std::weak_ptr<LightingTexture>> versions;
 

@@ -1,8 +1,8 @@
 import termin_prelude;
 __exported import termin_atmosphere_view;
 
-[[TerminScope("transient")]] public Sampler2D scene_hdr;
-[[TerminScope("transient")]] public Sampler2D linear_depth;
+[[TerminScope("transient")]] public TerminTexel2D scene_hdr;
+[[TerminScope("transient")]] public TerminTexel2D linear_depth;
 
 public int3 atmosphere_texel(float2 uv) {
     uint width, height;

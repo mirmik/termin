@@ -111,6 +111,16 @@ TEST_CASE("Lightmap preparation pins inputs and publishes only current receivers
             auto prepared = plan();
             REQUIRE(prepared);
             REQUIRE(tc_lightmap_plan_build(prepared.get(), nullptr, nullptr));
+            right->lightmap_scale = 0.0f;
+            REQUIRE_EQ(tc_lightmap_plan_publish(prepared.get()), 1u);
+            CHECK_FALSE(plan());
+            right->lightmap_scale = 2.0f;
+            REQUIRE(publish());
+        }
+        {
+            auto prepared = plan();
+            REQUIRE(prepared);
+            REQUIRE(tc_lightmap_plan_build(prepared.get(), nullptr, nullptr));
             REQUIRE_EQ(tc_lightmap_plan_publish(prepared.get()), 2u);
             const tc_graphics_resource other[] = {{TC_GRAPHICS_TEXTURE, source.handle}};
             CHECK(termin::collect_scene_meshes(handle, other).empty());

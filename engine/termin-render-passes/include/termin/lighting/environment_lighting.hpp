@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace tgfx {
     class IRenderDevice;
@@ -16,12 +17,11 @@ namespace tgfx {
 
 namespace termin {
 
-    // Portable split-sum IBL data. Environment directions are encoded into
-    // ordinary 2D octahedral textures so every tgfx2 backend can consume the
-    // same resource without requiring cubemap or texture-array support.
+    // Portable split-sum IBL. For solid and gradient skies the prefilter
+    // depends only on direction.z and roughness. The roughest row also
+    // supplies cosine-weighted diffuse radiance.
     class TERMIN_RENDER_PASSES_API EnvironmentLightingResource : public FrameGraphResource {
     public:
-        tgfx::TextureHandle diffuse_irradiance;
         tgfx::TextureHandle prefiltered_specular;
         tgfx::TextureHandle brdf_lut;
         tgfx::SamplerHandle sampler;
@@ -32,11 +32,10 @@ namespace termin {
         }
 
         bool ready() const {
-            return diffuse_irradiance && prefiltered_specular && brdf_lut && sampler && specular_mip_count > 0;
+            return prefiltered_specular && brdf_lut && sampler && specular_mip_count > 0;
         }
 
         void clear() {
-            diffuse_irradiance = {};
             prefiltered_specular = {};
             brdf_lut = {};
             sampler = {};
@@ -52,12 +51,13 @@ namespace termin {
 
     private:
         tgfx::IRenderDevice* device_ = nullptr;
-        tgfx::TextureHandle diffuse_irradiance_;
         tgfx::TextureHandle prefiltered_specular_;
         tgfx::TextureHandle brdf_lut_;
         tgfx::SamplerHandle sampler_;
         std::array<float, 16> cached_signature_{};
         bool has_cached_signature_ = false;
+        // Top and bottom weights depend on the sky exponents alone.
+        std::vector<std::array<float, 2>> sky_weights_;
 
     public:
         static void register_type();

@@ -35,7 +35,7 @@ namespace termin {
                                          const Vec3& camera_position,
                                          const ShadowSettings& shadow_settings,
                                          bool environment_lighting_enabled,
-                                         const SkyVisibilityStd140& sky_visibility,
+                                         const SkyVisibilityParams& sky_visibility,
                                          const ViewLighting* plan, uint64_t shadowed) {
         int count = static_cast<int>(std::min(lights.size(), static_cast<size_t>(UBO_MAX_LIGHTS)));
         for (int i = 0; i < count; ++i) {
@@ -68,7 +68,8 @@ namespace termin {
         data.shadow_softness = float(shadow_settings.softness);
         data.shadow_bias = float(shadow_settings.bias);
         data.environment_lighting_enabled = environment_lighting_enabled ? 1.0f : 0.0f;
-        data.sky_visibility = sky_visibility;
+        data.sky_visibility = sky_visibility.base;
+        data.probe_volumes = sky_visibility.local;
         if (plan && plan->clusters.enabled) data.clusters = plan->clusters;
         else data.clusters.enabled = 0;
         data.contacts = plan ? plan->contacts : ContactShadows{};

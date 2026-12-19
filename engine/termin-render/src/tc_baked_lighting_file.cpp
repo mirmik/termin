@@ -3,6 +3,7 @@
 #include <tcbase/sha256.hpp>
 #include <tcbase/tc_log.h>
 #include <tcbase/trent/json.h>
+#include <termin/render/lighting_pixels.hpp>
 #include <tgfx2/float16.hpp>
 #include <zlib.h>
 
@@ -265,12 +266,65 @@ namespace {
         require(tc_baked_lighting_valid_bsp(&field), "invalid probe BSP");
     }
 
+    void read_samples(Payload& payload, const Json& header, tc_sky_visibility& field,
+                      bool directional, bool rgb, bool bsp) {
+        const size_t count = size_t(field.size_x) * field.size_y * field.size_z;
+        auto* values = allocate<uint8_t>(count);
+        field.values = values;
+        payload.read(values, count);
+        if (directional || rgb) {
+            const size_t components = count * (directional ? 12 : 3);
+            auto* light = allocate<float>(components);
+            (directional ? field.sh : field.indirect) = light;
+            read_half(payload, header, directional ? Channels::directional : Channels::rgb, light, components);
+        }
+        if (bsp)
+            read_bsp(payload, header, field, count);
+    }
+
+    // Validate the aggregate budget from the small header before allocating
+    // any local probe arrays. Each independent grid can fit while their sum cannot.
+    void read_volumes(Payload& payload, const Json& entries, tc_sky_visibility& field) {
+        require(entries.is_list() && !entries.as_list().empty() &&
+                    entries.as_list().size() <= TC_MAX_LIGHT_PROBE_VOLUMES,
+                "invalid number of local probe volumes");
+        const auto count = static_cast<uint32_t>(entries.as_list().size());
+        auto* volumes = allocate<tc_probe_volume>(count);
+        std::fill_n(volumes, count, tc_probe_volume{});
+        field.volumes = volumes;
+        field.volume_count = count;
+        termin::ProbeAtlasGrid grids[TC_MAX_LIGHT_PROBE_VOLUMES + 1]{};
+        grids[0] = {field.size_x, field.size_y, field.size_z * 4, field.bsp_node_count};
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& volume = volumes[i];
+            const auto& entry = entries.as_list()[i];
+            auto& g = volume.grid;
+            read_grid(entry, g, true);
+            const auto& bounds = member(entry, "bounds");
+            const auto& lower = array(member(bounds, "min"), 3);
+            const auto& upper = array(member(bounds, "max"), 3);
+            for (size_t j = 0; j < 3; ++j) {
+                volume.lower[j] = number(lower[j]);
+                volume.upper[j] = number(upper[j]);
+            }
+            volume.blend_distance = number(member(entry, "blend_distance"));
+            require(tc_baked_lighting_valid_volume_bounds(&volume), "invalid probe volume bounds or blend distance");
+            require(!i || volumes[i - 1].grid.spacing <= g.spacing, "local grids must be ordered finest first");
+            grids[i + 1] = {g.size_x, g.size_y, g.size_z * 4, integer(member(entry, "bsp_nodes"), 0, bsp_node_limit)};
+        }
+        termin::ProbeAtlasLayout layout{};
+        require(termin::plan_probe_atlas({grids, count + 1}, atlas_limit, layout),
+                "combined probe grids exceed the 4096 x 4096 atlas");
+        for (uint32_t i = 0; i < count; ++i)
+            read_samples(payload, entries.as_list()[i], volumes[i].grid, true, false, true);
+    }
+
     struct Receiver {
         std::string_view uuid;
         uint32_t triangles;
     };
 
-    std::vector<Receiver> receivers(const Json& objects) {
+    std::vector<Receiver> receivers(const Json& objects, bool scaled) {
         require(objects.is_dict() && !objects.as_dict().empty(), "missing lightmap receivers");
         std::vector<Receiver> result;
         result.reserve(objects.as_dict().size());
@@ -292,14 +346,20 @@ namespace {
                 unassigned -= integer(tuple[2], 1, unassigned);
             }
             require(!unassigned, "inconsistent receiver triangle count");
+            if (const auto* scale = object._get("lightmap_scale")) {
+                require(scaled && number(*scale) >= 0, "invalid lightmap scale on static mesh");
+                if (scale->as_numer() == 0)
+                    continue;
+            }
             result.push_back({uuid, count});
         }
-        // The serialized UV stream follows Python sorted(objects), independent of JSON key order.
+        require(!result.empty(), "lightmap has no receiving meshes");
+        // The serialized UV stream follows UUID order of the receivers only.
         std::sort(result.begin(), result.end(), [](const Receiver& a, const Receiver& b) { return a.uuid < b.uuid; });
         return result;
     }
 
-    void read_lightmap(Payload& payload, const Json& root, tc_baked_lighting_file& file) {
+    void read_lightmap(Payload& payload, const Json& root, tc_baked_lighting_file& file, bool scaled) {
         const auto& header = member(root, "lightmap");
         const auto& size = array(member(header, "size"), 2);
         auto& field = file.field;
@@ -308,7 +368,7 @@ namespace {
         const uint32_t pixels = field.lightmap_width * field.lightmap_height;
         integer(member(header, "texels"), 1, pixels);
 
-        const auto entries = receivers(member(root, "objects"));
+        const auto entries = receivers(member(root, "objects"), scaled);
         file.bindings = allocate<tc_lightmap_binding>(entries.size());
         uint32_t triangles = 0;
         for (const auto& [uuid, count] : entries) {
@@ -363,7 +423,7 @@ namespace {
         require(input && std::equal(magic.begin(), magic.end(), prefix.begin()) && prefix[magic.size() + 1] == '\n',
                 "invalid lighting magic");
         const int version = prefix[magic.size()] - '0';
-        require(version >= 1 && version <= 6, "unsupported lighting version");
+        require(version >= 1 && version <= 7, "unsupported lighting version");
         std::string line;
         char c;
         do {
@@ -372,7 +432,7 @@ namespace {
         } while (c != '\n');
 
         const bool compressed = version >= 5;
-        const bool bsp = version == 6;
+        const bool bsp = version >= 6;
         const size_t limit = bsp ? max_bsp_payload : version >= 4 ? max_payload : atlas_pixels * (version == 1 ? 1 : 7);
         const size_t offset = prefix.size() + line.size();
         require(length >= offset && length - offset <= limit + (compressed ? limit / 100 : 0),
@@ -383,24 +443,34 @@ namespace {
         // V2 stores both sky-only files and the old isotropic RGB representation.
         const bool rgb = version == 2 && integer(member(member(header, "settings"), "bounces"), 0, 4) != 0;
         auto& field = file.field;
-        const size_t count = read_grid(header, field, directional);
+        read_grid(header, field, directional);
         Payload payload(input, prefix, line, length - offset, compressed);
-        auto* values = allocate<uint8_t>(count);
-        field.values = values;
-        payload.read(values, count);
-        if (directional || rgb) {
-            const size_t components = count * (directional ? 12 : 3);
-            auto* light = allocate<float>(components);
-            (directional ? field.sh : field.indirect) = light;
-            read_half(payload, header, directional ? Channels::directional : Channels::rgb, light, components);
+        read_samples(payload, header, field, directional, rgb, bsp);
+        if (const auto* volumes = header._get("volumes")) {
+            require(version >= 7, "local probe volumes require lighting version 7");
+            read_volumes(payload, *volumes, field);
         }
-        if (bsp)
-            read_bsp(payload, header, field, count);
         if (bsp ? header._get("lightmap") != nullptr : version >= 4)
-            read_lightmap(payload, header, file);
+            read_lightmap(payload, header, file, version >= 7);
         payload.finish(prefix.data() + magic.size() + 2, file.digest);
     }
 } // namespace
+
+bool tc_baked_lighting_valid_volume_bounds(const tc_probe_volume* volume) {
+    const auto& grid = volume->grid;
+    const uint32_t size[] = {grid.size_x, grid.size_y, grid.size_z};
+    const double fade = volume->blend_distance;
+    if (!std::isfinite(fade) || fade <= 0)
+        return false;
+    for (size_t i = 0; i < 3; ++i) {
+        const double lo = volume->lower[i], hi = volume->upper[i];
+        const double last = grid.origin[i] + double(grid.spacing) * (size[i] - 1.0);
+        if (!std::isfinite(lo) || !std::isfinite(hi) || !(lo < hi) ||
+            grid.origin[i] > lo - fade || last < hi + fade)
+            return false;
+    }
+    return true;
+}
 
 bool tc_baked_lighting_valid_bsp(const tc_sky_visibility* field) {
     const uint32_t count = field->bsp_node_count;
@@ -410,7 +480,7 @@ bool tc_baked_lighting_valid_bsp(const tc_sky_visibility* field) {
         return false;
     const uint32_t columns = atlas_limit / field->size_x;
     const uint32_t rows = (4 * field->size_z + columns - 1) / columns;
-    if (3 * count > (atlas_limit - rows * field->size_y) * columns * field->size_x)
+    if (3 * count > (atlas_limit - rows * field->size_y) * atlas_limit)
         return false;
     // Postorder makes validation linear even for shared subtrees. Leaves have depth zero.
     if (count) {
@@ -446,14 +516,21 @@ bool tc_baked_lighting_valid_bsp(const tc_sky_visibility* field) {
     return true;
 }
 
+static void free_grid(const tc_sky_visibility& grid) {
+    std::free(const_cast<uint8_t*>(grid.values));
+    std::free(const_cast<float*>(grid.indirect));
+    std::free(const_cast<float*>(grid.sh));
+    std::free(const_cast<uint32_t*>(grid.bsp_roots));
+    std::free(const_cast<tc_probe_bsp_node*>(grid.bsp_nodes));
+}
+
 void tc_baked_lighting_file_free(tc_baked_lighting_file* file) {
     if (!file)
         return;
-    std::free(const_cast<uint8_t*>(file->field.values));
-    std::free(const_cast<float*>(file->field.indirect));
-    std::free(const_cast<float*>(file->field.sh));
-    std::free(const_cast<uint32_t*>(file->field.bsp_roots));
-    std::free(const_cast<tc_probe_bsp_node*>(file->field.bsp_nodes));
+    free_grid(file->field);
+    for (uint32_t i = 0; i < file->field.volume_count; ++i)
+        free_grid(file->field.volumes[i].grid);
+    std::free(const_cast<tc_probe_volume*>(file->field.volumes));
     std::free(const_cast<float*>(file->field.lightmap));
     for (size_t i = 0; i < file->binding_count; ++i) {
         std::free(const_cast<char*>(file->bindings[i].entity_uuid));

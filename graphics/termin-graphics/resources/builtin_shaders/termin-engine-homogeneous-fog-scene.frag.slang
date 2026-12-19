@@ -1,6 +1,6 @@
 #include "termin_homogeneous_fog_camera.slang"
 
-[[TerminScope("transient")]] Sampler2D scene_hdr;
+[[TerminScope("transient")]] TerminTexel2D scene_hdr;
 #if TERMIN_SHADER_TARGET_WEBGPU
 [[TerminScope("transient")]] DepthTexture2D scene_depth;
 #else

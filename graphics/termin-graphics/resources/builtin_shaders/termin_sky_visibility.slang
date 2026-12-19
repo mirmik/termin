@@ -6,10 +6,11 @@ public Sampler2D sky_visibility;
 
 // Each XY slice occupies one tile. Bilinear samples stay within the centres
 // of the boundary texels. Only the interpolation between Z slices is manual.
-float4 sky_visibility_slice(float2 xy, float z, float2 size, float2 tiles) {
-    float row = floor(z / tiles.x);
-    float2 tile = float2(z - row * tiles.x, row);
-    float2 uv = (tile * size + xy + 0.5) / (size * tiles);
+// Address is the number of tile columns and the first atlas row of this grid.
+float4 sky_visibility_slice(float2 xy, float z, float2 size, float2 address) {
+    float row = floor(z / address.x);
+    float2 tile = float2(z - row * address.x, row);
+    float2 uv = (tile * size + xy + float2(0.5, address.y + 0.5)) / get_probe_atlas_size();
     return sky_visibility.SampleLevel(uv, 0.0);
 }
 
@@ -23,10 +24,20 @@ float4 sample_baked_plane(float3 p, float3 size, float2 tiles, float plane) {
 
 // Integer loads are essential for references and plane coefficients. Even
 // a small bilinear contribution from a neighbouring record can change a bit.
-float4 probe_texel(int3 p, int plane, int3 size, int columns) {
+float4 probe_atlas_load(int2 address) {
+#if TERMIN_SHADER_TARGET_WEBGPU
+    // Slang 2026.5.2 lowers combined Sampler2D.Load to textureLoad with
+    // the sampler as coordinates. Project out the texture before loading.
+    return sky_visibility.__getTexture().Load(int3(address, 0));
+#else
+    return sky_visibility.Load(int3(address, 0));
+#endif
+}
+
+float4 probe_texel(int3 p, int plane, int3 size, int2 address) {
     int layer = p.z + plane * size.z;
-    int2 tile = int2(layer % columns, layer / columns);
-    return sky_visibility.Load(int3(tile * size.xy + p.xy, 0));
+    int2 tile = int2(layer % address.x, layer / address.x);
+    return probe_atlas_load(tile * size.xy + p.xy + int2(0, address.y));
 }
 
 int probe_ref(float2 halves) {
@@ -44,12 +55,12 @@ float probe_bias_weight(int mask, float3 local) {
 }
 
 float4 probe_node_texel(int i, int width, int first_row) {
-    return sky_visibility.Load(int3(i % width, first_row + i / width, 0));
+    return probe_atlas_load(int2(i % width, first_row + i / width));
 }
 
-float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 size, int columns) {
-    int width = columns * size.x;
-    int first_row = ((4 * size.z + columns - 1) / columns) * size.y;
+float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 size, int2 address) {
+    int width = int(get_probe_atlas_size().x);
+    int first_row = address.y + ((4 * size.z + address.x - 1) / address.x) * size.y;
     int mask = root;
     // GLSL 4.5 does not guarantee GL_EXT_control_flow_attributes. Slang
     // requests that extension for explicit loop hints on desktop GL.
@@ -75,10 +86,10 @@ float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 s
         float3 w = lerp(1.0 - delta, delta, float3(offset));
         float weight = w.x * w.y * w.z;
         int3 p = min(cell + offset, size - 1);
-        float4 sample = probe_texel(p, 0, size, columns);
-        sample.gba += n.x * probe_texel(p, 1, size, columns).gba
-                    + n.y * probe_texel(p, 2, size, columns).gba
-                    + n.z * probe_texel(p, 3, size, columns).gba;
+        float4 sample = probe_texel(p, 0, size, address);
+        sample.gba += n.x * probe_texel(p, 1, size, address).gba
+                    + n.y * probe_texel(p, 2, size, address).gba
+                    + n.z * probe_texel(p, 3, size, address).gba;
         sum += weight * sample;
         total += weight;
     }
@@ -88,34 +99,32 @@ float4 sample_visible_probes(int root, int3 cell, float3 local, float3 n, int3 s
 
 // R is sky visibility. GBA is linear diffuse indirect RGB, including 1/pi.
 // The receiver supplies its normalized, normal-mapped world-space normal.
-public float4 sample_baked_lighting(float3 world_pos, float3 normal_world) {
+float4 sample_baked_grid(float3 world_pos, float3 normal_world, float position_error,
+                         float4 grid, float4 size_columns, float first_row) {
     float4 open_sky = float4(1.0, 0.0, 0.0, 0.0);
-    float4 grid = get_sky_origin_spacing();
     if (grid.w <= 0.0) return open_sky;
-    float3 size = get_sky_size_columns().xyz;
+    float3 size = size_columns.xyz;
     float3 p = (world_pos - grid.xyz) / grid.w;
     if (any(p < 0.0) || any(p > size - 1.0)) return open_sky;
-    float columns = get_sky_size_columns().w;
     bool directional = has_directional_baked_lighting();
-    float layers = size.z * (directional ? 4.0 : 1.0);
-    float2 tiles = float2(columns, ceil(layers / columns));
+    float2 tiles = float2(size_columns.w, first_row);
     if (directional) {
         float3 biased = clamp(p + 0.5 * normal_world, 0.0, size - 1.0);
-        float height = get_probe_bsp_height();
-        if (height > 0.0) {
-            tiles.y = height / size.y;
+        if (get_probe_bsp_height() > 0.0) {
             int3 last = max(int3(size) - 2, 0);
-            // Apply the tie-breaking offset in cell coordinates, where
-            // float precision still resolves it even in a large grid.
+            // A depth reconstruction can land just behind the surface.
+            // Resolve the side in cell coordinates, bounding the correction
+            // to keep well separated faces on opposite sides of thin walls.
             int3 base = int3(p);
-            float3 local = p - float3(base) + 0.00001 * normal_world;
+            float tie = clamp(position_error / grid.w, 0.00001, 0.01);
+            float3 local = p - float3(base) + tie * normal_world;
             int3 cell = clamp(base + int3(floor(local)), int3(0), last);
             local = clamp(local + float3(base - cell), 0.0, min(1.0, size - 1.0));
-            int root = int(probe_texel(cell, 1, int3(size), int(columns)).r);
+            int root = int(probe_texel(cell, 1, int3(size), int2(tiles)).r);
             if (root < 255) {
                 if (root < 0)
-                    root = -root - 1 + 2048 * int(probe_texel(cell, 2, int3(size), int(columns)).r);
-                return sample_visible_probes(root, cell, local, normal_world, int3(size), int(columns));
+                    root = -root - 1 + 2048 * int(probe_texel(cell, 2, int3(size), int2(tiles)).r);
+                return sample_visible_probes(root, cell, local, normal_world, int3(size), int2(tiles));
             }
             if (root > 255) {
                 float bias = lerp(0.00001, 0.5, probe_bias_weight(root - 255, local));
@@ -135,6 +144,42 @@ public float4 sample_baked_lighting(float3 world_pos, float3 normal_world) {
     // R8 samplers return an implicit alpha of one. A zero scale on all
     // three channels prevents this from adding blue light to sky-only grids.
     return float4(baked.r, indirect * get_indirect_scale());
+}
+
+public float4 sample_baked_lighting(float3 world_pos, float3 normal_world, float position_error) {
+    // Highest resolution first. An interior fragment reads only one grid.
+    // Blend lighting after each grid resolves its own visibility and SH.
+    int count = get_probe_volume_count();
+    float4 result = float4(0.0);
+    float remaining = 1.0;
+#if TERMIN_SHADER_TARGET_VULKAN
+    [loop]
+#endif
+    for (int i = 0; i <= count; ++i) {
+        float4 grid = get_sky_origin_spacing();
+        float4 size_columns = get_sky_size_columns();
+        float first_row = 0.0;
+        float weight = 1.0;
+        if (i < count) {
+            ProbeVolume volume = get_probe_volume(i);
+            float3 outside = max(volume.lower_row.xyz - world_pos, world_pos - volume.upper_blend.xyz);
+            float distance = max(max(outside.x, outside.y), outside.z);
+            if (distance >= volume.upper_blend.w) continue;
+            weight = 1.0 - smoothstep(0.0, volume.upper_blend.w, distance);
+            grid = volume.origin_spacing;
+            size_columns = volume.size_columns;
+            first_row = volume.lower_row.w;
+        }
+        result += remaining * weight * sample_baked_grid(world_pos, normal_world, position_error,
+                                                          grid, size_columns, first_row);
+        if (weight >= 1.0) break;
+        remaining *= 1.0 - weight;
+    }
+    return result;
+}
+
+public float4 sample_baked_lighting(float3 world_pos, float3 normal_world) {
+    return sample_baked_lighting(world_pos, normal_world, 0.0);
 }
 
 // Callers without a normal receive the direction-independent DC term.

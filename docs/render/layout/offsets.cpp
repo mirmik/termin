@@ -63,6 +63,9 @@ void describe_blocks() {
     FIELD(Lights, clusters.words, "u_cluster_masks");
     FIELD(Lights, contacts.segments, "u_contact_segments");
     FIELD(Lights, contacts.masks, "u_contact_masks");
+    std::printf("field u_probe_atlas %zu %zu\n", offsetof(Lights, probe_volumes.width),
+                offsetof(ProbeVolumesStd140, volumes));
+    FIELD(Lights, probe_volumes.volumes, "u_probe_volumes");
 }
 #undef FIELD
 

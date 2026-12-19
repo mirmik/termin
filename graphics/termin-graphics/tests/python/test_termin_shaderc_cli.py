@@ -298,14 +298,16 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
         "import termin_shadows;\n"
         "import termin_ibl;\n"
         "import termin_standard_pbr;\n"
+        "import termin_sky_visibility;\n"
         "struct FragmentInput { float3 world_pos : TEXCOORD0; };\n"
         "[shader(\"fragment\")]\n"
         "float4 fs_main(FragmentInput input) : SV_Target0 {\n"
         "    float visibility = compute_shadow_auto(0, input.world_pos);\n"
-        "    float4 baked = sample_forward_baked_lighting(input.world_pos, normalize(input.world_pos));\n"
+        "    float4 baked = sample_baked_lighting(input.world_pos, normalize(input.world_pos));\n"
         "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos) * baked.r + baked.gba;\n"
         "    float3 specular = sample_ibl_prefiltered_specular(input.world_pos, 1.0);\n"
-        "    return float4((diffuse + specular) * visibility, 1.0);\n"
+        "    float2 brdf = sample_ibl_brdf(abs(normalize(input.world_pos).z), 1.0 / 6.0);\n"
+        "    return float4((diffuse + specular * (brdf.x + brdf.y)) * visibility, 1.0);\n"
         "}\n",
         encoding="utf-8",
     )
@@ -351,30 +353,29 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
     textures = bindings["fragment"]
     shadow_slots = range(textures["shadow_maps"], textures["shadow_maps"] + shadow_count)
     scalar_slots = {
-        textures["ibl_diffuse_irradiance"], textures["ibl_prefiltered_specular"],
+        textures["ibl_brdf_lut"], textures["ibl_prefiltered_specular"], textures["sky_visibility"],
         bindings["vertex"]["vertex_offset"],
     }
-    assert len(scalar_slots) == 3
+    assert len(scalar_slots) == 4
     assert scalar_slots.isdisjoint(shadow_slots)
     assert bindings["vertex"]["ibl_prefiltered_specular"] == textures["ibl_prefiltered_specular"]
     if target in {"opengl330", "webgl2"}:
-        assert "sky_visibility" not in textures
         assert max(*scalar_slots, shadow_slots[-1]) < 16
-    else:
-        assert textures["sky_visibility"] not in scalar_slots
-        assert textures["sky_visibility"] not in shadow_slots
 
 
 @pytest.mark.parametrize("target", ["opengl330", "webgl2"])
-def test_lightmap_replaces_diffuse_ibl_within_sixteen_texture_units(tmp_path: Path, target: str) -> None:
+@pytest.mark.parametrize("receiver", ["lightmap", "probes", "deferred"])
+def test_standard_lighting_within_sixteen_texture_units(tmp_path: Path, target: str, receiver: str) -> None:
     source_root = Path(__file__).resolve().parents[2] / "resources" / "builtin_shaders"
-    source = tmp_path / "lightmapped.frag.slang"
-    source.write_text(
-        """import termin_prelude;
+    source = tmp_path / f"{receiver}.frag.slang"
+    fragment = """import termin_prelude;
 import termin_standard_pbr;
 import termin_shadows;
-import termin_ibl_specular;
+#ifdef LIGHTMAPPED
 import termin_lightmap;
+#else
+import termin_sky_visibility;
+#endif
 [[TerminScope("material")]] Sampler2D base_color;
 [[TerminScope("material")]] Sampler2D normal;
 [[TerminScope("material")]] Sampler2D metal_rough;
@@ -384,14 +385,22 @@ struct FragmentInput { float3 world_pos : TEXCOORD0; };
 [shader("fragment")]
 float4 fs_main(FragmentInput input, [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6) : SV_Target0 {
     float2 uv = input.world_pos.xy;
-    float3 lit = lightmap_diffuse(lightmap_uv, base_color.Sample(uv).rgb, metal_rough.Sample(uv).b, ao.Sample(uv).r);
-    float3 spec = sample_ibl_prefiltered_specular(normal.Sample(uv).rgb, 1.0) * sample_ibl_brdf(0.5, 0.5).x;
-    return float4(lit + spec + emission.Sample(uv).rgb, compute_shadow_auto(0, input.world_pos));
+    StandardPbrLighting surface = prepare_standard_pbr_lighting(base_color.Sample(uv).rgb, normal.Sample(uv).rgb,
+        metal_rough.Sample(uv).b, metal_rough.Sample(uv).g, ao.Sample(uv).r, input.world_pos);
+#ifdef LIGHTMAPPED
+    float3 lit = lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion)
+        + standard_pbr_environment_specular(surface);
+#else
+    float3 lit = standard_pbr_indirect_lighting(surface, sample_baked_lighting(input.world_pos, surface.normal));
+#endif
+    return float4(lit + emission.Sample(uv).rgb, compute_shadow_auto(0, input.world_pos));
 }
-""",
-        encoding="utf-8",
-    )
-    output = tmp_path / "lightmapped.glsl"
+"""
+    if receiver == "deferred":
+        source = source_root / "termin-engine-standard-deferred-lighting.frag.slang"
+    else:
+        source.write_text(("#define LIGHTMAPPED 1\n" if receiver == "lightmap" else "") + fragment, encoding="utf-8")
+    output = tmp_path / f"{receiver}.glsl"
     result = _run_shaderc([
         "compile", "--language", "slang", "--target", target,
         "--stage", "fragment", "--entry", "fs_main", "--input", str(source), "--output", str(output),
@@ -400,12 +409,15 @@ float4 fs_main(FragmentInput input, [[vk::location(6)]] float2 lightmap_uv : TEX
     assert result.returncode == 0, result.stderr
     layout = json.loads(Path(f"{output}.layout.json").read_text(encoding="utf-8"))
     textures = {r["name"]: r["binding"] for r in layout["resources"] if r["kind"] == "texture"}
-    assert "lightmap" in textures
-    assert "sky_visibility" not in textures
+    assert ("lightmap" in textures) == (receiver == "lightmap")
+    assert ("sky_visibility" in textures) == (receiver != "lightmap")
+    assert {"ibl_prefiltered_specular", "ibl_brdf_lut"} <= textures.keys()
     assert "ibl_diffuse_irradiance" not in textures
     first_shadow = textures.pop("shadow_maps")
+    assert len(textures) == 8
     assert set(textures.values()) | set(range(first_shadow, first_shadow + 8)) == set(range(16))
-    assert re.search(r"in\s+(?:highp\s+)?vec2\s+termin_varying_6\b", output.read_text(encoding="utf-8"))
+    if receiver == "lightmap":
+        assert re.search(r"in\s+(?:highp\s+)?vec2\s+termin_varying_6\b", output.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(

@@ -174,15 +174,18 @@ namespace termin::bake {
     LightmapStats trace_lightmap(const StaticVisibility& visibility,
                                  const float* vertices,
                                  const float* uv,
+                                 size_t receiver_count,
                                  size_t width,
                                  size_t height,
                                  const Settings& settings,
                                  float* pixels,
                                  std::span<const size_t> section_counts) {
         if (!width || !height || width > lightmap_limit || height > lightmap_limit ||
-            visibility.triangle_count() >= UINT32_MAX)
+            !receiver_count || receiver_count > visibility.triangle_count() || visibility.triangle_count() >= UINT32_MAX)
             throw std::invalid_argument("invalid lightmap dimensions or triangle count");
-        size_t remaining = visibility.triangle_count();
+        // Receivers are the prefix of the BVH input. The integrator still
+        // traces against all geometry and uses the original surface indices.
+        size_t remaining = receiver_count;
         for (size_t count : section_counts) {
             if (!count || count > remaining)
                 throw std::invalid_argument("invalid lightmap section size");
@@ -196,7 +199,7 @@ namespace termin::bake {
         // strips so the four extra raster layers stay below 13 MiB at 4096².
         constexpr size_t rows = 64;
         std::vector<std::vector<uint32_t>> strips((height + rows - 1) / rows);
-        for (size_t i = 0; i < visibility.triangle_count(); ++i) {
+        for (size_t i = 0; i < receiver_count; ++i) {
             const float* t = uv + 6 * i;
             for (int j = 0; j < 6; ++j)
                 if (!(t[j] >= 0 && t[j] <= 1))

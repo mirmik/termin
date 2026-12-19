@@ -98,28 +98,32 @@ Connect `shadow_maps` to the transparent pass as well.
 
 ## Image-based lighting
 
-The standard Cook--Torrance forward surface consumer uses split-sum image-based
-lighting in addition to explicit scene lights. `EnvironmentLightingPass`
-publishes one typed `environment_lighting` framegraph resource containing:
+Standard Forward and Deferred share split-sum image-based lighting.
+Connect `EnvironmentLightingPass.output_res` to `environment_res` on
+`ColorPass` and `StandardDeferredLightingPass`. The typed
+`environment_lighting` resource owns two sampled `RGBA16F` textures.
 
-- a cosine-convolved diffuse irradiance map;
-- a GGX-prefiltered specular map whose mip level represents perceptual
-  roughness;
-- the two-channel integrated BRDF lookup table.
+- `ibl_prefiltered_specular` stores the GGX convolution of the sky at 129
+  elevations and 17 perceptual roughness values. A vertical gradient is
+  rotationally symmetric. Each row therefore retains the full elevation
+  range, including the horizon and both poles. The final row gives diffuse
+  irradiance divided by pi.
+- `ibl_brdf_lut` stores the integrated BRDF in the first two channels of a
+  128 × 128 texture. It is independent of the scene.
 
-Directional maps use octahedral projection into ordinary 2D `RGBA32F`
-textures. This is intentional: tgfx2 cubemaps and layered textures are not yet
-a portable contract across Vulkan, OpenGL, D3D11, and WebGPU. The BRDF table is
-`RG32F`. All three textures are pass-owned shader ABI resources declared by
-the built-in `termin_ibl` Slang module.
+Use the `termin_ibl` sampling functions for both textures. Lightmapped
+receivers keep the view-dependent reflection and take diffuse light from
+their lightmap. With the optional environment input disconnected, the
+standard passes use the scene ambient term.
 
 At present the pass prefilters the scene's solid or vertical-gradient sky on
-the CPU and uploads it only when sky or ambient settings change. Ambient color
+the CPU and uploads it only when sky or ambient settings change. It reuses
+the convolution weights when only the colours or intensity change. Ambient color
 and intensity act as the environment tint and exposure. `TC_SKYBOX_NONE`
 hides the visual background but retains solid ambient illumination. An HDR or
 EXR image source should be added through the same typed resource after the
-texture asset pipeline supports float source data; it must not introduce a
-second PBR lighting path.
+texture asset pipeline supports float source data. Such a source needs
+both angular coordinates and can share the PBR lighting functions.
 
 `DebugGeometryPass`, `ImmediateDepthPass`, and `UnifiedGizmoPass` live here as
 debug/editor render passes. Debug-producing components publish backend-neutral

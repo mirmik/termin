@@ -68,7 +68,7 @@ namespace {
         termin::LightmapTexture lightmap;
 
         bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field) {
-            return sky.prepare(device, field, false) && lightmap.prepare(device, field);
+            return sky.prepare(device, field) && lightmap.prepare(device, field);
         }
         void destroy() {
             sky.destroy();
@@ -104,22 +104,22 @@ TEST_CASE("prepacked lighting matches lazy uploads and stays with the immutable 
         REQUIRE(ready);
         CHECK_FALSE(prepared_lighting_pixels(read.get(), 2048));
         CHECK(ready->sky.size() == (mode == 0 ? 1u : mode == 1 ? 8u : 32u));
-        CHECK(ready->sky_params.indirect_scale[0] == (mode == 0 ? 0.f : mode == 1 ? 4.f : 8.f));
+        CHECK(ready->sky_params.base.indirect_scale[0] == (mode == 0 ? 0.f : mode == 1 ? 4.f : 8.f));
         REQUIRE(prepare_lighting_pixels(read.get(), 4096, {}));
         CHECK(ready == prepared_lighting_pixels(read.get(), 4096));
 
         LightingDevice lazy, device;
         LightingPass reference, pass;
         REQUIRE(reference.prepare(lazy, read.field()));
-        REQUIRE(pass.sky.prepare(device, read.field(), false, read.get()));
+        REQUIRE(pass.sky.prepare(device, read.field(), read.get()));
         REQUIRE(pass.lightmap.prepare(device, read.field(), read.get()));
         CHECK(device.bytes == lazy.bytes);
-        CHECK(std::memcmp(&pass.sky.params(), &reference.sky.params(), sizeof(SkyVisibilityStd140)) == 0);
+        CHECK(std::memcmp(&pass.sky.params(), &reference.sky.params(), sizeof(SkyVisibilityParams)) == 0);
         CHECK(std::memcmp(&pass.lightmap.params(), &reference.lightmap.params(), sizeof(LightmapParams)) == 0);
         if (previous) {
             pass.destroy();
             device.bytes.clear();
-            REQUIRE(pass.sky.prepare(device, read.field(), false, previous.get()));
+            REQUIRE(pass.sky.prepare(device, read.field(), previous.get()));
             CHECK(device.bytes.front() == lazy.bytes.front());
         }
         previous = read;
@@ -148,8 +148,8 @@ TEST_CASE("lighting passes share uploads by device and revision until the last p
     REQUIRE(first.prepare(device, &next));
     CHECK(first.sky.texture() != sky);
     CHECK(first.lightmap.texture() != lightmap);
-    CHECK(first.sky.params().spacing == 4.f);
-    CHECK(second.sky.params().spacing == 2.f);
+    CHECK(first.sky.params().base.spacing == 4.f);
+    CHECK(second.sky.params().base.spacing == 2.f);
     CHECK(device.retired.empty());
     {
         LightingPass late;
@@ -203,16 +203,16 @@ TEST_CASE("anonymous lighting is never confused with the neutral sky or an earli
     auto field = lighting_field(0);
     REQUIRE(first.prepare(device, &field));
     CHECK(first.sky.texture() != second.sky.texture());
-    CHECK(first.sky.params().spacing == 2.f);
+    CHECK(first.sky.params().base.spacing == 2.f);
     REQUIRE(second.prepare(device, &field));
     CHECK(first.sky.texture() != second.sky.texture());
     CHECK(first.lightmap.texture() != second.lightmap.texture());
     field.spacing = 3.f;
     REQUIRE(first.prepare(device, &field));
-    CHECK(first.sky.params().spacing == 3.f);
+    CHECK(first.sky.params().base.spacing == 3.f);
     CHECK(device.uploads == 7);
     REQUIRE(first.prepare(device, nullptr));
-    CHECK(first.sky.params().spacing == 0.f);
+    CHECK(first.sky.params().base.spacing == 0.f);
     CHECK_FALSE(first.lightmap.texture());
 }
 
@@ -225,7 +225,7 @@ TEST_CASE("an upload failure retires only the incomplete image and allows retry"
     const auto sky = pass.sky.texture();
     const auto lightmap = pass.lightmap.texture();
     device.fail_upload = true;
-    CHECK_THROWS(pass.sky.prepare(device, &next, false));
+    CHECK_THROWS(pass.sky.prepare(device, &next));
     CHECK_THROWS(pass.lightmap.prepare(device, &next));
     CHECK(device.retired.size() == 2);
     CHECK(pass.sky.texture() == sky);
@@ -286,11 +286,10 @@ TEST_CASE("environment lighting is a registered typed framegraph resource") {
     REQUIRE(environment != nullptr);
     CHECK_FALSE(environment->ready());
 
-    environment->diffuse_irradiance = tgfx::TextureHandle{41};
     environment->prefiltered_specular = tgfx::TextureHandle{42};
     environment->brdf_lut = tgfx::TextureHandle{43};
     environment->sampler = tgfx::SamplerHandle{44};
-    environment->specular_mip_count = 7;
+    environment->specular_mip_count = 1;
     CHECK(environment->ready());
 
     const termin::FrameGraphResourceSampledTexture sampled =

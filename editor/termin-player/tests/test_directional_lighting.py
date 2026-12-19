@@ -9,7 +9,7 @@ from termin.geombase import Vec3
 from termin.lighting import AttenuationCoefficients, Light, LightType, StaticVisibility
 from termin.lighting.visibility_example import square
 from termin.player._lighting_artifact import Lighting, settings_for
-from termin.player._lighting_scene import probe_grid
+from termin.player._lighting_probes import probe_grid
 
 
 def _inputs():

@@ -10,7 +10,7 @@ import pytest
 
 from termin.player._lighting_artifact import Lighting, settings_for
 from termin.player._lighting_maps import Layout, Lightmap
-from termin.player._lighting_scene import probe_grid
+from termin.player._lighting_probes import probe_grid
 
 
 _MAGIC = b"TERMIN-LIGHTING 6\n"

@@ -26,6 +26,9 @@ namespace termin {
         bool static_batching = false;
         bool visible_in_camera = true;
         bool bake_static = false;
+        // Relative to the scene density. Zero keeps this mesh in the ray
+        // tracer but leaves it on the ordinary probe receiver path.
+        float lightmap_scale = 1.0f;
         bool _override_material = false;
         TcMaterial _overridden_material;
         tc_value _pending_override_data = {TC_VALUE_NIL, {}};

@@ -574,6 +574,19 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         constexpr float left_x = (kWidth / 4 + 0.5f) / kWidth;
         const bool wall_ok = check_wall("forward dark side", 0.48f, 0, 0) &&
                              check_wall("forward lit side", 0.52f, 0.5f * (0.5f + 0.5f * left_x), 0.75f);
+        LocalWallProbes local_wall;
+        bool volume_ok = true;
+        for (bool lit : {false, true}) {
+            for (float t : {0.0f, 0.25f, 0.5f, 1.0f}) {
+                const auto probes = local_wall.field(0.5f, t, lit);
+                const float base = t * t * (3 - 2 * t);
+                const float local = lit ? 1 - base : 0;
+                const float red = 0.5f * (base * 0.125f + local * (0.5f + 0.5f * left_x));
+                const float green = base * 0.5f + local * 0.75f;
+                volume_ok &= tc_scene_set_sky_visibility(scene.handle(), &probes) && source.publish(snapshot, {}) &&
+                             render_scene("forward local volume", false, 1.0f, red, green);
+            }
+        }
         BiasRampProbes ramp;
         bool ramp_ok = true;
         for (float z : {0.498f, 0.502f}) {
@@ -676,7 +689,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         device.destroy(depth);
         scene.destroy();
         return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_dark && point_ok && clustered_ok &&
-               wall_ok && ramp_ok && sky_ok && indirect_ok &&
+               wall_ok && volume_ok && ramp_ok && sky_ok && indirect_ok &&
                directional_ok && lightmap_ok && contact_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 

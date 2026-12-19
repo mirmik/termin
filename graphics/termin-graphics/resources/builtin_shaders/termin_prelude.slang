@@ -9,6 +9,15 @@ public struct TerminScopeAttribute
 {
     string value;
 }
+
+// Integer-only reads don't use a sampler in WebGPU. Keep combined
+// descriptors for the backends that bind a Sampler2D at the same slot.
+#if TERMIN_SHADER_TARGET_WEBGPU
+public typedef Texture2D<float4> TerminTexel2D;
+#else
+public typedef Sampler2D TerminTexel2D;
+#endif
+
 #ifndef TERMIN_NATIVE_CLIP_Y_UP
 #define TERMIN_NATIVE_CLIP_Y_UP 0
 #endif
