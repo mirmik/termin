@@ -203,6 +203,7 @@ class PlayerRuntime(PlayerView):
         self.fullscreen_override = fullscreen
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
+        self._software_cursor = window_settings.software_cursor
         self._target_fps = float(window_settings.target_fps)
         self._background_scene_loading = runtime_settings.background_scene_loading
         self.render_phase_names = runtime_settings.render_phase_names
@@ -344,6 +345,7 @@ class PlayerRuntime(PlayerView):
                 monitor_index=self.monitor_index,
                 fullscreen=self.fullscreen and self.monitor_index is not None,
             )
+            self.window.software_cursor = self._software_cursor
             manager.render_engine.set_graphics_host(self._graphics_session.graphics)
             from termin.graphics import Tgfx2Context
 

@@ -198,6 +198,35 @@ namespace {
                     mean,
                     expected);
 
+        // A clipped pointer must retain its local coordinates. The left two
+        // columns fall outside the surface. The next is transparent, then
+        // white above and black below. Check the original background too.
+        tgfx::TextureDesc sprite_desc;
+        sprite_desc.width = 4;
+        sprite_desc.height = 2;
+        sprite_desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
+        auto sprite = device->create_texture(sprite_desc);
+        std::vector<uint8_t> pixels(4 * 2 * 4, 0);
+        std::fill_n(pixels.begin() + 12, 4, 255);
+        pixels[31] = 255;
+        device->upload_texture(sprite, pixels);
+        context.begin_frame();
+        const bool overlay_recorded = renderer.record(context, source, output, {
+            .target_encoding = tgfx::TextureEncoding::SRGB,
+            .overlay = {sprite, -2, 5, 4, 2},
+        });
+        context.end_frame();
+        device->wait_idle();
+        const auto red = [&](int x, int y) { return result[(y * kWidth + x) * 4]; };
+        if (!overlay_recorded || !device->read_texture_rgba_float(output, result.data()) ||
+            red(1, 5) < .99f || red(1, 6) > .01f || std::abs(red(0, 5) - expected) > .01f ||
+            std::abs(red(2, 5) - expected) > .01f || std::abs(red(1, 7) - expected) > .01f) {
+            std::fprintf(stderr, "Output overlay clipping, alpha or orientation failed: %.3f %.3f %.3f %.3f %.3f\n",
+                         red(1, 5), red(1, 6), red(0, 5), red(2, 5), red(1, 7));
+            return 1;
+        }
+        device->destroy(sprite);
+
         // Exercise the OpenXR-shaped path as part of the same smoke: the
         // renderer must compile its array sampler variant and broadcast the
         // fullscreen draw to both attachment layers via multiview.

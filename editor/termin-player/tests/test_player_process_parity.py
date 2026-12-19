@@ -29,7 +29,7 @@ def _write_project(project: Path, *, background: bool, target_fps: int) -> None:
     (settings / "project.json").write_text(json.dumps({
         "entry_scene": "A.scene",
         "background_scene_loading": background,
-        "player_window": {"target_fps": target_fps},
+        "player_window": {"target_fps": target_fps, "software_cursor": True},
         "application": {"id": "org.example.parity"},
         "world_controller": {"module": "probe", "type": "ParityDirector"},
     }))
@@ -88,7 +88,7 @@ def _exercise_player(command, cwd: Path, env: dict[str, str]) -> list[str]:
 
 
 @pytest.mark.full
-@pytest.mark.parametrize(("background", "target_fps"), [(False, 0), (True, 90)])
+@pytest.mark.parametrize(("background", "target_fps"), [(False, 0), (True, 60)])
 @pytest.mark.skipif(
     sys.platform != "linux" or platform.machine() != "x86_64",
     reason="This test builds and runs a Linux x86_64 desktop package",
@@ -146,10 +146,11 @@ def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path, bac
     expected = ["PARITY_NATIVE init", "PARITY native 42", "PARITY start"]
     # B is first constructed at the transition. Returning to A reuses the
     # original instance in the same RuntimeSession.
-    for name, created in (("A", 1), ("B", 2), ("A", 2)):
+    for name, created, software in (("A", 1, True), ("B", 2, False), ("A", 2, True)):
         expected.extend([
             f"PARITY active {name} created={created} background={background and name == 'B'}",
-            f"PARITY frame {name} {name}.scene same_scene=True {name}View camera={name} dt=True fps={target_fps}",
+            f"PARITY frame {name} {name}.scene same_scene=True {name}View camera={name} dt=True "
+            f"fps={target_fps} software={software}",
             f"PARITY input {name} {name}View",
             f"PARITY key {name} {name}View 65 1",
             f"PARITY key {name} {name}View 65 0",

@@ -78,7 +78,19 @@ class ParityProbe(InputComponent):
             f"camera={camera.entity.name if camera is not None else None}",
             f"dt={runtime.delta_time > 0}",
             f"fps={runtime._engine.target_fps:g}",
+            f"software={runtime.window.software_cursor}",
         )
+        window = runtime.window
+        if self.entity.name == "A" and ParityProbe.created == 1:
+            window.register_cursor_image("aim", 8, 8, bytes([255, 0, 0, 255]) * 64, 4, 4)
+            for args in (("bad", 1, 1, b"", 0, 0), ("bad", 1, 1, bytes(4), 1, 0)):
+                try:
+                    window.register_cursor_image(*args)
+                except ValueError:
+                    continue
+                raise AssertionError("Invalid cursor image was accepted")
+        window.set_cursor_image("aim" if self.entity.name == "B" else "")
+        window.software_cursor = not window.software_cursor
         views = runtime.rendering_manager.topology.viewports(runtime.scene)
         record("input", self.entity.name, *sorted(
             view.name for view in views if _viewport_get_input_manager(*view._viewport_handle())

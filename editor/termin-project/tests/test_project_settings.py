@@ -216,6 +216,15 @@ def test_player_fps_has_one_project_and_runtime_contract(value, expected):
     assert ProjectRuntimeSettings.from_dict(data).player_window == settings.player_window
 
 
+@pytest.mark.parametrize("value, expected", [(True, True), (False, False), (1, False), ("true", False), (None, False)])
+def test_software_cursor_round_trip(value, expected):
+    data = {"player_window": {"software_cursor": value}} if value is not None else {}
+    settings = ProjectSettings.from_dict(data)
+    assert settings.player_window.software_cursor is expected
+    assert settings.to_dict()["player_window"]["software_cursor"] is expected
+    assert ProjectRuntimeSettings.from_dict(data).player_window == settings.player_window
+
+
 def test_project_settings_normalizes_player_window() -> None:
     settings = ProjectSettings.from_dict(
         {

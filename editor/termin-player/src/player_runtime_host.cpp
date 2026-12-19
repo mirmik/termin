@@ -594,6 +594,7 @@ namespace termin::player {
             bool fullscreen = true;
             bool vsync = true;
             int target_fps = 0;
+            bool software_cursor = false;
         };
 
         int window_int_field(const nos::trent& t, const char* key, int def, int minimum) {
@@ -648,6 +649,7 @@ namespace termin::player {
             settings.target_fps = window_int_field(*window, "target_fps", settings.target_fps, 0);
             settings.fullscreen = bool_field(*window, "fullscreen", settings.fullscreen, "runtime.window");
             settings.vsync = bool_field(*window, "vsync", settings.vsync, "runtime.window");
+            settings.software_cursor = bool_field(*window, "software_cursor", false, "runtime.window");
             return settings;
         }
 
@@ -749,6 +751,10 @@ namespace termin::player {
         PyObject* native_viewport_handle(PyObject*, PyObject*);
         PyObject* native_window_framebuffer_size(PyObject*, PyObject*);
         PyObject* native_window_should_close(PyObject*, PyObject*);
+        PyObject* native_window_software_cursor(PyObject*, PyObject*);
+        PyObject* native_set_window_software_cursor(PyObject*, PyObject*);
+        PyObject* native_register_cursor_image(PyObject*, PyObject*);
+        PyObject* native_set_cursor_image(PyObject*, PyObject*);
         PyObject* native_set_window_should_close(PyObject*, PyObject* args);
         PyObject* native_project_path(PyObject*, PyObject*);
         PyObject* native_application_id(PyObject*, PyObject*);
@@ -769,6 +775,10 @@ namespace termin::player {
              METH_NOARGS,
              "Return the live window framebuffer size."},
             {"window_should_close", native_window_should_close, METH_NOARGS, "Return the live window close flag."},
+            {"window_software_cursor", native_window_software_cursor, METH_NOARGS, "Query software cursor mode."},
+            {"set_window_software_cursor", native_set_window_software_cursor, METH_VARARGS, "Set software cursor mode."},
+            {"register_cursor_image", native_register_cursor_image, METH_VARARGS, "Register an RGBA cursor."},
+            {"set_cursor_image", native_set_cursor_image, METH_VARARGS, "Choose a registered cursor."},
             {"set_window_should_close",
              native_set_window_should_close,
              METH_VARARGS,
@@ -1522,6 +1532,7 @@ print(json.dumps({
                     "failed to initialize any requested packaged backend with presentation mode '" +
                     std::string(manifest.window.vsync ? "vsync" : "immediate") + "'");
             }
+            window->set_software_cursor(manifest.window.software_cursor);
             engine->rendering_manager.render_engine()->set_graphics_host(graphics_session->graphics());
             if (fullscreen && !monitor_index) {
                 window->set_fullscreen(true);
@@ -1699,6 +1710,62 @@ print(json.dumps({
             }
             const auto [width, height] = g_active_host->window->framebuffer_size();
             return Py_BuildValue("(ii)", width, height);
+        }
+
+        template<class Action>
+        PyObject* with_player_window(Action action) {
+            std::lock_guard lock(g_active_host_mutex);
+            if (!g_active_host || !g_active_host->window) {
+                PyErr_SetString(PyExc_RuntimeError, "native player window is not available");
+                return nullptr;
+            }
+            try {
+                return action(*g_active_host->window);
+            } catch (const std::invalid_argument& error) {
+                PyErr_SetString(PyExc_ValueError, error.what());
+            } catch (const std::exception& error) {
+                PyErr_SetString(PyExc_RuntimeError, error.what());
+            }
+            return nullptr;
+        }
+
+        PyObject* native_register_cursor_image(PyObject*, PyObject* args) {
+            const char *name, *pixels;
+            int width, height, hot_x, hot_y;
+            Py_ssize_t length;
+            if (!PyArg_ParseTuple(args, "siiy#ii", &name, &width, &height, &pixels, &length, &hot_x, &hot_y))
+                return nullptr;
+            return with_player_window([&](BackendWindow& window) {
+                window.register_cursor_image(name, width, height,
+                    {reinterpret_cast<const uint8_t*>(pixels), static_cast<size_t>(length)}, hot_x, hot_y);
+                Py_RETURN_NONE;
+            });
+        }
+
+        PyObject* native_set_cursor_image(PyObject*, PyObject* args) {
+            const char* name;
+            if (!PyArg_ParseTuple(args, "s", &name))
+                return nullptr;
+            return with_player_window([&](BackendWindow& window) {
+                window.set_cursor_image(name);
+                Py_RETURN_NONE;
+            });
+        }
+
+        PyObject* native_window_software_cursor(PyObject*, PyObject*) {
+            return with_player_window([](BackendWindow& window) {
+                return PyBool_FromLong(window.software_cursor());
+            });
+        }
+
+        PyObject* native_set_window_software_cursor(PyObject*, PyObject* args) {
+            int enabled;
+            if (!PyArg_ParseTuple(args, "p", &enabled))
+                return nullptr;
+            return with_player_window([&](BackendWindow& window) {
+                window.set_software_cursor(enabled != 0);
+                Py_RETURN_NONE;
+            });
         }
 
         PyObject* native_window_should_close(PyObject*, PyObject*) {

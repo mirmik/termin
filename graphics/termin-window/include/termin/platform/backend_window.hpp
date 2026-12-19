@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -82,6 +83,13 @@ namespace termin {
         virtual void set_fullscreen(bool enabled) = 0;
         virtual void set_text_input_enabled(bool enabled) = 0;
         virtual void set_cursor(WindowCursor cursor) = 0;
+        virtual bool software_cursor() const = 0;
+        virtual void set_software_cursor(bool enabled) = 0;
+        // Images are immutable for the window lifetime. Empty selection
+        // restores the default arrow. Explicit UI cursor shapes take priority.
+        virtual void register_cursor_image(const std::string& name, int width, int height,
+                                           std::span<const uint8_t> rgba, int hot_x, int hot_y) = 0;
+        virtual void set_cursor_image(const std::string& name) = 0;
         virtual std::string clipboard_text() const = 0;
         virtual bool set_clipboard_text(const std::string& text) = 0;
         virtual void close() = 0;

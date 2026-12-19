@@ -169,6 +169,7 @@ def test_build_desktop_project_writes_bundle_contract(
                 "fullscreen": False,
                 "vsync": vsync,
                 "target_fps": 120,
+                "software_cursor": True,
             },
             "render_phase_names": project_render_phase_names,
         },
@@ -249,6 +250,7 @@ def test_build_desktop_project_writes_bundle_contract(
         "fullscreen": False,
         "vsync": vsync,
         "target_fps": 120,
+        "software_cursor": True,
     }
     assert result.package_result.manifest_path.exists()
     assert result.module_result.manifest_path.exists()
@@ -351,6 +353,7 @@ def test_build_desktop_project_writes_bundle_contract(
                 "fullscreen": False,
                 "vsync": vsync,
                 "target_fps": 120,
+                "software_cursor": True,
             },
             "background_scene_loading": False,
             "render_phase_names": project_render_phase_names,

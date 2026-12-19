@@ -71,6 +71,14 @@ NB_MODULE(_window_native, m) {
         .def("set_title", &BackendWindow::set_title, nb::arg("title"))
         .def("set_size", &BackendWindow::set_size, nb::arg("width"), nb::arg("height"))
         .def("set_fullscreen", &BackendWindow::set_fullscreen, nb::arg("enabled"))
+        .def_prop_rw("software_cursor", &BackendWindow::software_cursor, &BackendWindow::set_software_cursor)
+        .def("register_cursor_image", [](BackendWindow& window, const std::string& name, int width, int height,
+                                         nb::bytes rgba, int hot_x, int hot_y) {
+            window.register_cursor_image(name, width, height,
+                {reinterpret_cast<const uint8_t*>(rgba.c_str()), rgba.size()}, hot_x, hot_y);
+        }, nb::arg("name"), nb::arg("width"), nb::arg("height"), nb::arg("rgba"),
+           nb::arg("hot_x") = 0, nb::arg("hot_y") = 0)
+        .def("set_cursor_image", &BackendWindow::set_cursor_image, nb::arg("name"))
         .def("set_text_input_enabled", &BackendWindow::set_text_input_enabled, nb::arg("enabled"))
         .def("clipboard_text", &BackendWindow::clipboard_text)
         .def("set_clipboard_text", &BackendWindow::set_clipboard_text, nb::arg("text"))

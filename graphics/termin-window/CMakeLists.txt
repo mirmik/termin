@@ -40,7 +40,7 @@ set(TERMIN_WINDOW_SOURCES
     src/window_manager.cpp
 )
 if(TERMIN_WINDOW_HAS_SDL)
-    list(APPEND TERMIN_WINDOW_SOURCES src/sdl_backend_window.cpp)
+    list(APPEND TERMIN_WINDOW_SOURCES src/sdl_backend_window.cpp src/software_cursor.cpp)
 endif()
 
 if(TERMIN_WINDOW_BUILD_SHARED)

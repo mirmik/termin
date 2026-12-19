@@ -71,6 +71,11 @@ namespace tgfx {
         }
 
         const bool multiview = output_desc.array_layers > 1;
+        const auto& overlay = params.overlay;
+        if (overlay.texture && (multiview || overlay.width <= 0 || overlay.height <= 0)) {
+            tc::Log::error("[OutputTransform] overlay requires a positive size and a single-view output");
+            return false;
+        }
         if (multiview && (!device.capabilities().supports_multiview ||
                           output_desc.array_layers > device.capabilities().max_multiview_views)) {
             tc::Log::error("[OutputTransform] target layers exceed backend multiview capabilities");
@@ -149,6 +154,20 @@ namespace tgfx {
         context.bind_uniform_data("u_params", &gpu_params, sizeof(gpu_params));
         context.bind_texture("u_input", input);
         context.draw_fullscreen_quad();
+        if (overlay.texture) {
+            // Reuse the output shader and attachment. The viewport restricts
+            // this second draw to the sprite, leaving the source unmodified.
+            const OutputTransformGpuParams sprite_params{.target_encoding_mode = encoding_mode};
+            context.set_viewport(overlay.x, overlay.y, overlay.width, overlay.height);
+            context.set_blend(true);
+            context.set_blend_func_separate(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha,
+                                            BlendFactor::One, BlendFactor::OneMinusSrcAlpha);
+            context.bind_uniform_data("u_params", &sprite_params, sizeof(sprite_params));
+            context.bind_texture("u_input", overlay.texture);
+            context.draw_fullscreen_quad();
+            context.set_blend(false);
+            context.set_viewport(0, 0, static_cast<int>(output_desc.width), static_cast<int>(output_desc.height));
+        }
         context.end_pass();
         return true;
     }

@@ -53,6 +53,7 @@ class NativeProjectSettingsDialog:
     player_fullscreen: object
     player_vsync: object
     player_target_fps: object
+    player_software_cursor: object
     ignored_paths: object
     render_phases: object
     status: object
@@ -96,6 +97,7 @@ class NativeProjectSettingsDialog:
             player_fullscreen=bool(self.player_fullscreen.checked),
             player_vsync=bool(self.player_vsync.checked),
             player_target_fps=int(self.player_target_fps.value),
+            player_software_cursor=bool(self.player_software_cursor.checked),
             ignored_resource_paths=tuple(
                 line.strip() for line in self.ignored_paths.text.splitlines() if line.strip()
             ),
@@ -122,6 +124,7 @@ class NativeProjectSettingsDialog:
             self.player_fullscreen.checked = snapshot.player_fullscreen
             self.player_vsync.checked = snapshot.player_vsync
             self.player_target_fps.value = snapshot.player_target_fps
+            self.player_software_cursor.checked = snapshot.player_software_cursor
             self.ignored_paths.text = "\n".join(snapshot.ignored_resource_paths)
             self.render_phases.text = "\n".join(snapshot.render_phase_names)
             self.status.text = "Project settings are stored in project_settings/project.json"
@@ -144,6 +147,7 @@ class NativeProjectSettingsDialog:
             self.player_fullscreen.checked,
             self.player_vsync.checked,
             int(self.player_target_fps.value),
+            self.player_software_cursor.checked,
         )
         self.status.text = "Player window saved"
         self.request_render()
@@ -228,9 +232,13 @@ def build_native_project_settings_dialog(
     height.decimals = 0
     root.add_fixed_child(_row(document, "Player Height", height), EDITOR_UI_METRICS.field_row)
     fullscreen_row = document.create_hstack("project-settings-fullscreen")
-    fullscreen_row.add_stretch_child(document.create_label("Player Fullscreen"))
+    fullscreen_row.set_layout_spacing(EDITOR_UI_METRICS.spacing)
+    fullscreen_row.add_fixed_child(document.create_label("Player Fullscreen"), EDITOR_UI_METRICS.form_label)
     fullscreen = document.create_checkbox(False)
     fullscreen_row.add_fixed_child(_ref(document, fullscreen), 30.0)
+    fullscreen_row.add_stretch_child(document.create_label("Software Cursor"))
+    software_cursor = document.create_checkbox(False)
+    fullscreen_row.add_fixed_child(_ref(document, software_cursor), 30.0)
     root.add_fixed_child(fullscreen_row, EDITOR_UI_METRICS.field_row)
     vsync_row = document.create_hstack("project-settings-vsync")
     vsync_row.set_layout_spacing(EDITOR_UI_METRICS.spacing)
@@ -276,6 +284,7 @@ def build_native_project_settings_dialog(
         player_fullscreen=fullscreen,
         player_vsync=vsync,
         player_target_fps=target_fps,
+        player_software_cursor=software_cursor,
         ignored_paths=ignored,
         render_phases=render_phases,
         status=status,
@@ -297,6 +306,9 @@ def build_native_project_settings_dialog(
         lambda _value: owner().apply_player_window() if owner() is not None else None
     )
     fullscreen.connect_changed(
+        lambda _value: owner().apply_player_window() if owner() is not None else None
+    )
+    software_cursor.connect_changed(
         lambda _value: owner().apply_player_window() if owner() is not None else None
     )
     vsync.connect_changed(

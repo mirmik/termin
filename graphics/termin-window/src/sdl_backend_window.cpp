@@ -1,5 +1,6 @@
 // sdl_backend_window.cpp - SDL presentation windows on a host-owned device.
 #include "termin/platform/sdl_backend_window.hpp"
+#include "software_cursor.hpp"
 #ifdef TERMIN_WINDOW_HAS_WAYLAND
 #include "wayland_frame_callback.hpp"
 #endif
@@ -431,6 +432,7 @@ namespace termin {
         tgfx::PresentationMode presentation_mode = tgfx::PresentationMode::VSync;
         tgfx::IRenderDevice* device_ref = nullptr;
         tgfx::OutputTransformRenderer output_transform;
+        SoftwareCursor cursor;
         tgfx::TextureHandle presentation_texture{};
         tgfx::PixelFormat presentation_texture_format = tgfx::PixelFormat::Undefined;
         uint32_t presentation_texture_width = 0;
@@ -1034,6 +1036,28 @@ namespace termin {
             SDL_StopTextInput();
     }
 
+    bool SDLBackendWindow::software_cursor() const {
+        return impl_->cursor.enabled;
+    }
+
+    void SDLBackendWindow::set_software_cursor(bool enabled) {
+        if (!window_ || enabled == impl_->cursor.enabled)
+            return;
+        impl_->cursor.enabled = enabled;
+        impl_->cursor.sync_visibility(window_);
+        if (!enabled && SDL_GetMouseFocus() == window_)
+            set_cursor(impl_->cursor.shape);
+    }
+
+    void SDLBackendWindow::register_cursor_image(const std::string& name, int width, int height,
+                                                 std::span<const uint8_t> rgba, int hot_x, int hot_y) {
+        impl_->cursor.register_image(name, width, height, rgba, hot_x, hot_y);
+    }
+
+    void SDLBackendWindow::set_cursor_image(const std::string& name) {
+        impl_->cursor.select_image(name);
+    }
+
     void SDLBackendWindow::set_cursor(WindowCursor cursor) {
         static constexpr std::array<SDL_SystemCursor, 9> sdl_cursors{
             SDL_SYSTEM_CURSOR_ARROW,
@@ -1051,6 +1075,9 @@ namespace termin {
             tc_log_error("[SDLBackendWindow] invalid cursor value: %zu", index);
             return;
         }
+        impl_->cursor.shape = cursor;
+        if (impl_->cursor.enabled)
+            return;
         SDL_Cursor*& handle = system_cursor_store().cursors[index];
         if (!handle) {
             handle = SDL_CreateSystemCursor(sdl_cursors[index]);
@@ -1107,6 +1134,7 @@ namespace termin {
         impl_->pending_events.clear();
         if (impl_->device_ref) {
             impl_->device_ref->wait_idle();
+            impl_->cursor.close(window_, *impl_->device_ref);
         }
         impl_->release_presentation_texture();
 
@@ -1248,6 +1276,11 @@ namespace termin {
             out_event = {};
             switch (ev.type) {
             case SDL_WINDOWEVENT:
+                if (ev.window.event == SDL_WINDOWEVENT_ENTER || ev.window.event == SDL_WINDOWEVENT_LEAVE) {
+                    impl_->cursor.sync_visibility(window_);
+                    out_event.type = WindowEventType::PresentationChanged;
+                    return true;
+                }
 #ifdef TERMIN_WINDOW_HAS_WAYLAND
                 // Unmapping a surface may discard its last commit. Do not
                 // wait for that callback before the first frame after remap.
@@ -1440,6 +1473,7 @@ namespace termin {
         const tgfx::TextureDesc presentation_desc =
             impl_->device_ref->texture_desc(impl_->presentation_texture);
         const bool low_precision_target = tgfx::is_rgba8_family(presentation_desc.format);
+        const auto overlay = impl_->cursor.overlay(window_, *impl_->device_ref, w, h);
         bool transformed;
         {
             const tc::ProfilerScope scope("Presentation output transform (wall)");
@@ -1454,6 +1488,7 @@ namespace termin {
                     .dither = low_precision_target ? tgfx::OutputDitherMode::StableSpatial
                                                    : tgfx::OutputDitherMode::Disabled,
                     .target_rgb_bits = static_cast<uint8_t>(low_precision_target ? 8 : 0),
+                    .overlay = overlay,
                 });
             output_context.end_frame();
         }

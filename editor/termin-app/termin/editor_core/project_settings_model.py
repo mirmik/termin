@@ -40,6 +40,7 @@ class ProjectSettingsSnapshot:
     player_fullscreen: bool
     player_vsync: bool
     player_target_fps: int
+    player_software_cursor: bool
     ignored_resource_paths: tuple[str, ...]
     render_phase_names: tuple[str, ...]
 
@@ -74,6 +75,7 @@ class ProjectSettingsController:
             player_fullscreen=bool(settings.player_window.fullscreen),
             player_vsync=bool(settings.player_window.vsync),
             player_target_fps=settings.player_window.target_fps,
+            player_software_cursor=settings.player_window.software_cursor,
             ignored_resource_paths=tuple(settings.ignored_resource_paths),
             render_phase_names=tuple(settings.render_phase_names),
         )
@@ -93,6 +95,7 @@ class ProjectSettingsController:
         fullscreen: bool,
         vsync: bool,
         target_fps: int | None = None,
+        software_cursor: bool | None = None,
     ) -> ProjectSettingsSnapshot:
         self._manager.set_player_window(
             int(width),
@@ -100,6 +103,7 @@ class ProjectSettingsController:
             bool(fullscreen),
             bool(vsync),
             target_fps,
+            software_cursor,
         )
         return self.load()
 
@@ -129,6 +133,7 @@ class ProjectSettingsController:
             or before.player_fullscreen != bool(snapshot.player_fullscreen)
             or before.player_vsync != bool(snapshot.player_vsync)
             or before.player_target_fps != snapshot.player_target_fps
+            or before.player_software_cursor != snapshot.player_software_cursor
         ):
             self._manager.set_player_window(
                 int(snapshot.player_width),
@@ -136,6 +141,7 @@ class ProjectSettingsController:
                 bool(snapshot.player_fullscreen),
                 bool(snapshot.player_vsync),
                 snapshot.player_target_fps,
+                snapshot.player_software_cursor,
             )
         resource_before = (
             before.build_output_dir,

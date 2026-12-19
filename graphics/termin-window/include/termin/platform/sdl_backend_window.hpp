@@ -77,6 +77,11 @@ namespace termin {
         void set_fullscreen(bool enabled) override;
         void set_text_input_enabled(bool enabled) override;
         void set_cursor(WindowCursor cursor) override;
+        bool software_cursor() const override;
+        void set_software_cursor(bool enabled) override;
+        void register_cursor_image(const std::string& name, int width, int height,
+                                   std::span<const uint8_t> rgba, int hot_x, int hot_y) override;
+        void set_cursor_image(const std::string& name) override;
         std::string clipboard_text() const override;
         bool set_clipboard_text(const std::string& text) override;
         void set_always_on_top(bool enabled);

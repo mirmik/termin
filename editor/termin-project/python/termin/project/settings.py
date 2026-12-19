@@ -482,6 +482,7 @@ class ProjectSettingsManager:
         fullscreen: bool,
         vsync: bool,
         target_fps: int | None = None,
+        software_cursor: bool | None = None,
     ) -> None:
         """Set standalone player window defaults and save."""
         self._settings.player_window = ProjectPlayerWindowSettings.from_dict({
@@ -490,6 +491,9 @@ class ProjectSettingsManager:
             "fullscreen": fullscreen,
             "vsync": vsync,
             "target_fps": self._settings.player_window.target_fps if target_fps is None else target_fps,
+            "software_cursor": (
+                self._settings.player_window.software_cursor if software_cursor is None else software_cursor
+            ),
         })
         self.save()
 

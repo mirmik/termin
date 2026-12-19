@@ -31,6 +31,22 @@ class NativePlayerWindow:
     def set_should_close(self, value: bool) -> None:
         self._bridge.set_window_should_close(bool(value))
 
+    @property
+    def software_cursor(self) -> bool:
+        return self._bridge.window_software_cursor()
+
+    @software_cursor.setter
+    def software_cursor(self, enabled: bool) -> None:
+        self._bridge.set_window_software_cursor(enabled)
+
+    def register_cursor_image(
+        self, name: str, width: int, height: int, rgba: bytes, hot_x: int = 0, hot_y: int = 0,
+    ) -> None:
+        self._bridge.register_cursor_image(name, width, height, rgba, hot_x, hot_y)
+
+    def set_cursor_image(self, name: str) -> None:
+        self._bridge.set_cursor_image(name)
+
 
 class NativePlayerRuntime(player_runtime.PlayerView):
     """Live, non-owning runtime context exposed to player MCP scripts."""

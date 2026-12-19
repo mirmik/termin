@@ -18,6 +18,7 @@ class ProjectPlayerWindowSettings:
     fullscreen: bool = True
     vsync: bool = True
     target_fps: int = 0
+    software_cursor: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -50,4 +51,5 @@ class ProjectPlayerWindowSettings:
             fullscreen=boolean("fullscreen", cls.fullscreen),
             vsync=boolean("vsync", cls.vsync),
             target_fps=integer("target_fps", cls.target_fps, 0),
+            software_cursor=boolean("software_cursor", cls.software_cursor),
         )
