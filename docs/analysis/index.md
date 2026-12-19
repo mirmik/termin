@@ -69,6 +69,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 20.12 | [Когда Player готов к снимку](2026-12-20-player-capture.md) | [Что видит отладчик графа](../diagnostics/graph.md) |
 | 23.05 | [Состояние поддержки OpenGL в tgfx2](2026-05-23-tgfx2-opengl-backend-support.md) | [Устройство, контекст и команды GPU](../render/devices.md) |
 | 12.06 | [Заданные в коде номера привязок](2026-06-12-hardcoded-bindings-audit.md) | [Как данные попадают в шейдер](../gpu-pipeline-layout.md) |
 | 12.06 | [Связывание ресурсов Slang по именам](2026-06-12-slang-shader-bind-by-name-review.md) | [Что описывает файл .shader](../render/shaders.md) |
