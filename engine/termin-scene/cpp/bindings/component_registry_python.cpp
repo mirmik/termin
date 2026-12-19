@@ -32,6 +32,8 @@ namespace termin {
             return false;
         }
         *static_cast<tc_component**>(out_result) = nullptr;
+        // Native components can request a Python dependency from a detached engine loop.
+        nb::gil_scoped_acquire gil;
         try {
             nb::object py_obj = factory->cls();
             uintptr_t ptr = nb::cast<uintptr_t>(py_obj.attr("c_component_ptr")());
