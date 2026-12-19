@@ -438,6 +438,7 @@ namespace termin {
         SDLWindowEventQueue pending_events;
 #ifdef TERMIN_WINDOW_HAS_WAYLAND
         WaylandFrameCallback wayland_frame;
+        bool refresh_query_failed = false;
 #endif
 
 #ifdef TGFX2_HAS_VULKAN
@@ -1247,6 +1248,12 @@ namespace termin {
             out_event = {};
             switch (ev.type) {
             case SDL_WINDOWEVENT:
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                // Unmapping a surface may discard its last commit. Do not
+                // wait for that callback before the first frame after remap.
+                if (ev.window.event == SDL_WINDOWEVENT_HIDDEN || ev.window.event == SDL_WINDOWEVENT_MINIMIZED)
+                    impl_->wayland_frame.cancel();
+#endif
                 if (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
                     ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                     ev.window.event == SDL_WINDOWEVENT_RESTORED ||
@@ -1375,6 +1382,29 @@ namespace termin {
 #endif
         return window_ && !(SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
                BackendWindow::presentable();
+    }
+
+    void SDLBackendWindow::wait_for_events(double timeout) {
+        impl_->window_system->wait_events(timeout);
+    }
+
+    std::optional<PresentationTiming> SDLBackendWindow::take_presentation_timing() {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        const auto interval = impl_->wayland_frame.take_ready_interval();
+        if (window_ && interval) {
+            SDL_DisplayMode mode{};
+            const int index = SDL_GetWindowDisplayIndex(window_);
+            if (index >= 0 && SDL_GetCurrentDisplayMode(index, &mode) == 0) {
+                impl_->refresh_query_failed = false;
+                if (mode.refresh_rate > 0)
+                    return PresentationTiming{1.0 / mode.refresh_rate, *interval};
+            } else if (!impl_->refresh_query_failed) {
+                impl_->refresh_query_failed = true;
+                tc_log_error("[SDLBackendWindow] Cannot query display mode: %s", SDL_GetError());
+            }
+        }
+#endif
+        return std::nullopt;
     }
 
     void SDLBackendWindow::present(tgfx::TextureHandle color_tex) {

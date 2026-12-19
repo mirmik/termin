@@ -1596,6 +1596,7 @@ namespace termin {
         using duration = clock::duration;
 
         auto scheduled_frame_time = clock::now();
+        engine_detail::PresentationCadence presentation;
         auto last_time = scheduled_frame_time;
         bool has_previous_frame = false;
         double active_target_fps = _target_fps.load();
@@ -1611,6 +1612,7 @@ namespace termin {
             const double configured_target_fps = _target_fps.load();
             if (configured_target_fps != active_target_fps) {
                 active_target_fps = configured_target_fps;
+                presentation = {};
                 scheduled_frame_time = frame_start;
                 if (active_target_fps > 0.0) {
                     tc_log(TC_LOG_INFO, "[EngineCore] FPS limit changed to %.1f", active_target_fps);
@@ -1619,7 +1621,7 @@ namespace termin {
                 }
             }
             const double target_interval_ms = active_target_fps > 0.0 ? 1000.0 / active_target_fps : 0.0;
-            double dt = std::chrono::duration<double>(frame_start - last_time).count();
+            const double dt = has_previous_frame ? std::chrono::duration<double>(frame_start - last_time).count() : 0.0;
             const double start_time_ms =
                 std::chrono::duration<double, std::milli>(frame_start.time_since_epoch()).count();
             const double previous_start_time_ms =
@@ -1628,9 +1630,6 @@ namespace termin {
                 std::chrono::duration<double, std::milli>(scheduled_frame_time.time_since_epoch()).count();
             const engine_detail::FrameCadenceObservation cadence = engine_detail::observe_frame_start(
                 start_time_ms, previous_start_time_ms, scheduled_start_time_ms, target_interval_ms, has_previous_frame);
-            if (!has_previous_frame || frame_start > scheduled_frame_time) {
-                scheduled_frame_time = frame_start;
-            }
             last_time = frame_start;
             has_previous_frame = true;
 
@@ -1669,14 +1668,29 @@ namespace termin {
                 (*frame_completion_callback)();
             }
 
+            EngineFrameFeedback feedback;
+            if (loop_client.wait_for_presentation && _loop_state->running.load()) {
+                engine_detail::EngineLoopPollScope poll_scope(*_loop_state);
+                feedback = loop_client.wait_for_presentation();
+                if (feedback.resumed) {
+                    presentation = {};
+                    last_time = scheduled_frame_time = clock::now();
+                    has_previous_frame = false;
+                    continue;
+                }
+            }
             if (active_target_fps > 0.0) {
-                // Frame limiting with sleep_until for stable pacing. Keep the
-                // expected start until the next iteration observes it. A late
-                // frame is resynchronized above only after its lateness has been
-                // recorded, so scheduler catch-up cannot erase hitch evidence.
-                const auto frame_duration =
-                    std::chrono::duration_cast<duration>(std::chrono::duration<double>(1.0 / active_target_fps));
-                scheduled_frame_time += frame_duration;
+                scheduled_frame_time = clock::time_point(std::chrono::duration_cast<duration>(
+                    std::chrono::duration<double, std::milli>(cadence.next_scheduled_start_ms)));
+                // A workload overrun and the subsequent catch-up are not
+                // evidence of an unstable submission phase.
+                if (clock::now() >= scheduled_frame_time || cadence.deadline_lateness_ms > target_interval_ms * 0.1) {
+                    presentation = {};
+                } else {
+                    const double adjustment = presentation.adjust(
+                        1.0 / active_target_fps, feedback.refresh_interval, feedback.ready_interval);
+                    scheduled_frame_time += std::chrono::duration_cast<duration>(std::chrono::duration<double>(adjustment));
+                }
                 std::this_thread::sleep_until(scheduled_frame_time);
             } else {
                 // With no software limit, presentation (if synchronized) or the

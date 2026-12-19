@@ -25,6 +25,13 @@ namespace termin {
     class WindowManager;
     using BackendWindowPtr = std::unique_ptr<BackendWindow>;
 
+    // Both intervals are seconds. Readiness is permission to
+    // submit another buffer, not proof that the previous one was scanned out.
+    struct PresentationTiming {
+        double refresh_interval;
+        double ready_interval;
+    };
+
     // A notification endpoint may outlive its window system. wake() is safe
     // from producer threads; it never accesses a window or application state.
     class TERMIN_WINDOW_API WindowEventWake {
@@ -94,6 +101,8 @@ namespace termin {
             const auto [width, height] = framebuffer_size();
             return width > 0 && height > 0 && !should_close();
         }
+        virtual void wait_for_events(double timeout);
+        virtual std::optional<PresentationTiming> take_presentation_timing() { return std::nullopt; }
         // Presents display-referred linear color. The physical window sink
         // owns transfer encoding and final target-precision quantization.
         virtual void present(tgfx::TextureHandle color_tex) = 0;

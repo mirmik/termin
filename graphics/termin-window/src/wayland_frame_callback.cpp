@@ -38,6 +38,7 @@ namespace termin {
         // The next Vulkan present commits this callback with the buffer.
         // A compositor may withhold it indefinitely while the window is covered.
         static constexpr wl_callback_listener listener{done};
+        ready_interval_.reset();
         callback_ = wl_surface_frame(surface_);
         if (!callback_ || wl_callback_add_listener(callback_, &listener, this) != 0) {
             cancel();
@@ -47,13 +48,24 @@ namespace termin {
     }
 
     void WaylandFrameCallback::cancel() noexcept {
+        previous_ms_.reset();
+        ready_interval_.reset();
         if (callback_)
             wl_callback_destroy(std::exchange(callback_, nullptr));
     }
 
-    void WaylandFrameCallback::done(void* data, wl_callback*, uint32_t) noexcept {
+    std::optional<double> WaylandFrameCallback::take_ready_interval() {
+        return std::exchange(ready_interval_, std::nullopt);
+    }
+
+    void WaylandFrameCallback::done(void* data, wl_callback* callback, uint32_t time) noexcept {
         auto& self = *static_cast<WaylandFrameCallback*>(data);
-        self.cancel();
+        wl_callback_destroy(callback);
+        self.callback_ = nullptr;
+        // The epoch is unspecified. Unsigned differences also handle wrap.
+        if (self.previous_ms_)
+            self.ready_interval_ = static_cast<uint32_t>(time - *self.previous_ms_) * 0.001;
+        self.previous_ms_ = time;
         try {
             self.wake_->wake();
         } catch (const std::exception& error) {

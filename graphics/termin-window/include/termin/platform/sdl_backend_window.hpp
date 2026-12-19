@@ -86,6 +86,8 @@ namespace termin {
         std::pair<int, int> framebuffer_size() const override;
         float content_scale() const override;
         bool presentable() const override;
+        void wait_for_events(double timeout) override;
+        std::optional<PresentationTiming> take_presentation_timing() override;
         void present(tgfx::TextureHandle color_tex) override;
     };
 

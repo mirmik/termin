@@ -105,6 +105,29 @@ TEST_CASE("Frame-driven presentation observes the tick result and preserves scen
     CHECK_EQ(frames, 2);
 }
 
+TEST_CASE("Frame-driven presentation waits between frames and discards time spent suspended") {
+    termin::EngineCore engine;
+    engine.set_target_fps(0);
+    int frames = 0, waits = 0;
+    auto connection = engine.attach_loop_client(termin::EngineLoopClient{
+        .poll_events = [] {},
+        .should_continue = [&] { return frames < 2; },
+        .on_shutdown = [] {},
+        .before_frame = [&](double dt) {
+            CHECK_EQ(dt, 0.0);
+            CHECK_EQ(frames, waits);
+        },
+        .after_frame = [&] { ++frames; },
+        .wait_for_presentation = [&] {
+            ++waits;
+            CHECK_EQ(frames, waits);
+            return termin::EngineFrameFeedback{.resumed = true};
+        },
+    });
+    engine.run();
+    CHECK_EQ(waits, 2);
+}
+
 TEST_CASE("EngineCore rejects incomplete loop clients without changing its connection") {
     termin::EngineCore engine;
     int polls = 0;

@@ -35,6 +35,12 @@ namespace termin {
         std::optional<double> next_deadline;
     };
 
+    struct EngineFrameFeedback {
+        double refresh_interval = 0.0; // seconds, zero if unknown
+        double ready_interval = 0.0;
+        bool resumed = false;
+    };
+
     // Complete external integration required by EngineCore::run(). Keeping these
     // callbacks in one value prevents frontends from exposing a partially attached
     // loop client.
@@ -55,6 +61,9 @@ namespace termin {
         // Injectable monotonic clock for deterministic scheduling tests. When
         // empty the native steady clock is used, matching platform wait_until.
         std::function<double()> monotonic_time;
+        // Frame-driven hosts may dispatch events while awaiting the previous
+        // presentation. Runs outside the completed frame, before the FPS cap.
+        std::function<EngineFrameFeedback()> wait_for_presentation;
     };
 
     // Cadence observed by a frontend that owns the application frame loop.

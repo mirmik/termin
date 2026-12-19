@@ -1,6 +1,7 @@
 #include "player_session.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <tcbase/tc_log.h>
 #include <termin/input/window_input_bridge.hpp>
@@ -211,33 +212,54 @@ namespace termin::player {
         }
         int presented = 0;
         bool stop = false;
+        const auto poll_events = [&] {
+            if (interrupted() || (frame_limit > 0 && presented >= frame_limit)) {
+                stop = true;
+                return;
+            }
+            reconcile_active_scene();
+            if (window->poll_events_until_shortcut(window_key_code(WindowKey::F12),
+                                                   WindowModifierShift | WindowModifierControl)) {
+                window->set_should_close(true);
+                return;
+            }
+            sync_surface_size();
+            if (automation.take_if_ready([this] { return world.scene_load_status().state; })) {
+                drain();
+            }
+        };
+        const auto should_continue = [&] { return !stop && !window->should_close() && !interrupted(); };
         auto connection = engine.attach_loop_client(EngineLoopClient{
-            .poll_events = [&] {
-                if (interrupted() || (frame_limit > 0 && presented >= frame_limit)) {
-                    stop = true;
-                    return;
-                }
-                reconcile_active_scene();
-                if (window->poll_events_until_shortcut(window_key_code(WindowKey::F12),
-                                                       WindowModifierShift | WindowModifierControl)) {
-                    window->set_should_close(true);
-                    return;
-                }
-                sync_surface_size();
-                if (automation.take_if_ready([this] { return world.scene_load_status().state; })) {
-                    drain();
-                }
-            },
-            .should_continue = [&] { return !stop && !window->should_close() && !interrupted(); },
+            .poll_events = poll_events,
+            .should_continue = should_continue,
             .on_shutdown = [] {},
             .before_frame = [this](double interval) { dt.store(interval); },
             .after_frame = [&] {
-                if (engine.last_frame_rendered()) {
+                if (engine.last_frame_rendered() && window->presentable()) {
                     window->present(tgfx::TextureHandle{display->color_texture_id()});
                     if (frame_limit > 0) {
                         ++presented;
                     }
                 }
+            },
+            .wait_for_presentation = [&] {
+                EngineFrameFeedback feedback;
+                if (frame_limit > 0 && presented >= frame_limit)
+                    return feedback;
+                using clock = std::chrono::steady_clock;
+                const auto start = clock::now();
+                // A covered surface can withhold readiness indefinitely.
+                // Keep handling input, automation and shutdown on the owner thread.
+                while (!window->presentable() && engine.is_running() && should_continue()) {
+                    window->wait_for_events(0.05);
+                    poll_events();
+                }
+                feedback.resumed = clock::now() - start > std::chrono::milliseconds(100);
+                if (const auto timing = window->take_presentation_timing()) {
+                    feedback.refresh_interval = timing->refresh_interval;
+                    feedback.ready_interval = timing->ready_interval;
+                }
+                return feedback;
             },
         });
         // The connection owns all callbacks, including presentation. Its
