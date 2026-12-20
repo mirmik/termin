@@ -22,6 +22,8 @@ python3 /work/termin/plugins/termin/scripts/termin_agent.py doctor
 | `engine_root`, `sdk_root` | Дерево движка и его каталог `sdk` |
 | `termin`, `termin_python`, `termin_editor` | Исполняемые файлы именно этой установки |
 | `scene_guide`, `scene_example`, `editor_guide` | Пути к справочнику генерации, примеру и описанию MCP |
+| `player_guide` | [Управляемый Player](source-player.md#controlled-player), шаги симуляции, ввод и ожидание ресурсов |
+| `capture_guide`, `capture_example` | [Игровые скриншоты](https://mirmik.github.io/termin/diagnostics/player-series/), виджеты, стадии рендера и сравнение с эталоном. Пример снимает две серии за одну загрузку из каталога `engine_root` |
 | `lighting_guide`, `lighting_example`, `indirect_example`, `room_example` | [Запекание света](https://mirmik.github.io/termin/render/bake-lighting/), генераторы навеса, галереи со светящимися панелями и комнаты с солнцем и лампой |
 | `lightmap_guide` | [Карты статических поверхностей](https://mirmik.github.io/termin/render/lightmaps/), оценка размера, запекание и проверка света на треугольнике |
 | `mcp_command` | Готовый массив аргументов для запуска посредника в режиме `serve` |
@@ -124,4 +126,5 @@ python3 /work/termin/plugins/termin/scripts/termin_agent.py setup-mcp
 
 [Проверки рабочего каталога и настроек](https://github.com/mirmik/termin/blob/master/editor/termin-cli/tests/test_termin_agent_setup.py) ·
 [Сценарии для агента](https://github.com/mirmik/termin/blob/master/plugins/termin/skills/termin-scene-authoring/SKILL.md) ·
+[Съёмка игры](https://github.com/mirmik/termin/blob/master/plugins/termin/skills/termin-player-capture/SKILL.md) ·
 [Работа с открытой сценой](https://github.com/mirmik/termin/blob/master/plugins/termin/skills/termin-editor/SKILL.md)

@@ -105,4 +105,4 @@ For seams or thin trim, inspect `lightmap.sampling` after baking or a successful
 
 1. Run `termin validate <scene>`. Resolve unknown types, duplicate IDs and missing mesh/material references. Check `termin inspect <scene> --search CameraComponent` for camera-to-target wiring when Play is needed.
 2. Run `termin preview <scene> --output-dir <trial-dir>/views` and inspect perspective.png and top.png. Repeat `--view front --view side` to choose other angles. For collision geometry use `termin preview <scene> --view top --debug physics.colliders -o <trial-dir>/collision.png`.
-3. Preview uses its own camera. For runtime camera framing, input or scripts, verify Play in the correct project and scene with the Termin Editor skill.
+3. Static preview uses its own camera. For a saved game scene with its camera, lighting and HUD, use `termin preview <scene> --play --frames 60 -o <trial-dir>/game.png`. See `termin-player-capture` for stepping, camera series, widgets, render stages and image diffs. For unsaved editor changes use `termin-editor`.

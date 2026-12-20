@@ -25,6 +25,17 @@
 
 Python runtime SDK формируется из exact lock `build-system/python-runtime-lock.txt`. Build frontend живёт отдельно в `build/python-runtime/build-env`, а установка SDK выполняется offline из подготовленных wheelhouse. Для проверки без сетевого доступа после заполнения wheelhouse можно задать `TERMIN_PYTHON_RUNTIME_OFFLINE=1` при вызове `termin_build.sdk install-python`.
 
+## Игровые скриншоты
+Для сохранённой сцены с игровой камерой, освещением и HUD запусти
+`sdk/bin/termin preview /path/to/Game/Scenes/Main.scene --play --frames 60 -o game.png`.
+Под Linux для отдельного дисплея добавь перед командой `xvfb-run -a`.
+Без `--play` получишь статический вид с собственной камерой. Несохранённые
+изменения доступны в открытом редакторе.
+
+Для [серий, виджетов, стадий рендера в HDR и сравнения с эталоном](docs/diagnostics/player-series.md)
+начни с `PlayerRuntime.controlled` и [готового примера](docs/diagnostics/player_series.py).
+`capture()` перерисовывает экран без шага игры, `capture_widget()` вырезает из последнего кадра.
+
 ## Запуск редактора
 `task run` запускает launcher и удобен для ручной работы. Для автоматизированной отладки Codex должен запускать редактор напрямую, чтобы не ждать выбора проекта в launcher:
 

@@ -52,8 +52,19 @@ def _camera(args) -> PreviewCamera | str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="termin preview", description="Preview a saved source scene.")
-    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path, including external files")
+    parser = argparse.ArgumentParser(
+        prog="termin preview",
+        description="Preview a saved scene with a separate camera, or use --play for the game camera, pipeline and HUD.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  termin preview Scenes/Main.scene --output-dir views
+  termin preview Scenes/Main.scene --play --frames 60 --size 1280x720 -o game.png
+  termin image-diff reference.png game.png -o diff.png
+
+For several shots in one game session, use termin.player.PlayerRuntime.controlled()
+with step(), capture(), capture_widget() or capture_stages() in SDK Python.""",
+    )
+    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path (external files are static only)")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("-o", "--output", type=Path, help="Destination .png file")
@@ -62,7 +73,10 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--window", action="store_true", help="Show the preview in a native window")
     output.add_argument("--list-debug", action="store_true", help="List registered debug geometry layers")
     parser.add_argument("--size", type=_size, default=(1280, 720), metavar="WIDTHxHEIGHT")
-    play = parser.add_argument_group("windowed source Player")
+    play = parser.add_argument_group(
+        "windowed source Player",
+        "Requires a display (Linux: xvfb-run -a). Camera overrides, debug layers and --output-dir are static only.",
+    )
     play.add_argument("--play", action="store_true", help="Run the project and capture its game display with -o")
     play.add_argument("--frames", type=int, help="Updates after activation (default: 1, use 0 for the initial scene)")
     play.add_argument("--dt", type=float, help="Seconds per update (default: 1/60)")

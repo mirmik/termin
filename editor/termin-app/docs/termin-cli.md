@@ -15,6 +15,7 @@
 | Запечь освещение или проверить результат | [`termin bake-lighting Port.scene --bounces 2`](https://mirmik.github.io/termin/render/bake-lighting/) | Сохранённая сцена, меши с `bake_static` и соседний файл `Port.scene.lighting` |
 | Увидеть сцену с выбранной стороны | [`termin preview Port.scene --view top -o port.png`](https://mirmik.github.io/termin/render/editor-camera/) | Отдельная загрузка файла со своей камерой |
 | Снять игровой кадр с HUD | [`termin preview Port.scene --play --frames 60 -o game.png`](source-player.md#controlled-player) | Оконный Player и 60 шагов по 1/60 секунды |
+| Снять серию, отдельный виджет или стадии одного кадра | [Сценарий на Python](https://mirmik.github.io/termin/diagnostics/player-series/) через `termin python -I script.py` | Один управляемый Player и игровой конвейер |
 | Сравнить кадр с эталоном | [`termin image-diff reference.png game.png -o diff.png`](https://mirmik.github.io/termin/diagnostics/image-diff/) | Два PNG на диске, по желанию маска |
 | Получить вид с ещё не сохранённой правкой | [`capture_editor_screenshot`](editor-mcp.md) | Работающий редактор и его вкладки |
 | Запустить исходную сцену | [`termin play Port.scene`](source-player.md) | Каталог проекта и файл сцены |

@@ -47,7 +47,7 @@ namespace {
                   << "  inspect [file]         Explore project assets, component fields and scene or prefab graphs as JSON.\n"
                   << "  validate <scene>       Check component types and mesh/material UUIDs. Print JSON.\n"
                   << "  bake-lighting <scene>  Bake sky, directional probes or static lightmaps. Inspect with --probe or --lightmap-probe (JSON).\n"
-                  << "  preview <scene>        View a source scene in a window or export a PNG.\n"
+                  << "  preview <scene>        Preview a static scene or take a game screenshot with --play -o game.png.\n"
                   << "  image-diff <ref> <new> Compare two PNGs and report changes as JSON.\n"
                   << "  show <model.glb>       Show a .glb or .gltf model in an orbit-camera window.\n"
                   << "  modules [args...]      Warm up, build or clean project modules.\n"

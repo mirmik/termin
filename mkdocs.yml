@@ -262,7 +262,7 @@ nav:
       - Что видит отладчик графа: diagnostics/graph.md
       - Два разных синих по 255: diagnostics/pixels.md
       - Снимки в PNG и OpenEXR: diagnostics/screenshot.md
-      - Серия снимков в Player: diagnostics/player-series.md
+      - Игровые скриншоты и серии кадров в Player: diagnostics/player-series.md
       - Сравнение снимков с эталоном: diagnostics/image-diff.md
       - После 255 снова ноль: diagnostics/order.md
       - Удалённый граф и цена снимка: diagnostics/graph-remote.md

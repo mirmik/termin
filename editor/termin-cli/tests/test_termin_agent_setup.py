@@ -34,6 +34,23 @@ def write_config(path, content):
     path.write_bytes(content)
 
 
+def test_doctor_finds_capture_guides_from_installed_plugin(project, tmp_path):
+    # A cached launcher lives outside the engine. Resolve docs in the selected checkout.
+    launcher = tmp_path / "plugin" / "scripts" / LAUNCHER.name
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(LAUNCHER.read_bytes())
+    result = subprocess.run(
+        [PYTHON, launcher, "doctor", "--engine-root", ROOT],
+        cwd=project, text=True, capture_output=True, check=True,
+    )
+    paths = json.loads(result.stdout)
+    assert Path(paths["project_file"]) == project / "Demo.terminproj"
+    for key in ("player_guide", "capture_guide", "capture_example"):
+        path = Path(paths[key])
+        assert path.is_relative_to(ROOT) and path.is_file()
+    assert Path(paths["capture_example"]) == ROOT / "docs" / "diagnostics" / "player_series.py"
+
+
 @pytest.mark.full(reason="generate and inspect the complete agent example with the installed SDK")
 def test_agent_example_from_unrelated_project_produces_stable_linked_spans(project, monkeypatch):
     monkeypatch.delenv("TERMIN_AGENT_ENGINE", raising=False)

@@ -1,5 +1,9 @@
 # Снимки в PNG и OpenEXR
 
+Для [скриншота игры](player-series.md) начните с `termin preview --play`.
+В Player можно снять [отдельный виджет](#widget) или
+[несколько стадий одного кадра](graph.md#player-stages).
+
 `capture_surface_screenshot` читает цвет готовой поверхности целиком.
 `capture_texture_screenshot` получает дескриптор текстуры и размер
 явно. Обе функции из `termin.graphics.mcp` доступны приложениям с

@@ -1,28 +1,49 @@
-# Серия снимков в Player
+# Игровые скриншоты и серии кадров в Player
+
+Чтобы увидеть сохранённую сцену с игровой камерой, освещением, постобработкой
+и интерфейсом, выполните из каталога игры одну команду.
+
+```bash
+termin preview Scenes/Main.scene --play --frames 60 --size 1280x720 -o game.png
+```
+
+Под Linux для съёмки на отдельном виртуальном экране поставьте перед
+командой `xvfb-run -a`. [Игровой режим](../scene-generation.md#снимок-из-игры)
+запускает код проекта. При `--frames 0` он снимает состояние после активации.
+Для текущего состояния открытого редактора и несохранённых правок нужен
+[снимок редактора](https://mirmik.github.io/termin/termin-app/editor-mcp/).
+
+| Что проверить | С чего начать |
+| --- | --- |
+| Геометрия без запуска игры | [Статический просмотр](../render/editor-camera.md) через `termin preview --output-dir` или `render_frames()` со своей камерой |
+| Пауза, точный шаг, ввод или готовность HUD | [`PlayerRuntime.controlled`](https://mirmik.github.io/termin/termin-app/source-player/#controlled-player), `wait_for_resources()`, `step()` и `capture()` |
+| Несколько ракурсов в один момент или движение с одной точки | [Готовый сценарий](player_series.py) и [пример запуска](#series) |
+| Портрет, кнопка или мини-карта | [`capture_widget()`](screenshot.md#widget) вырезает виджет из последнего отрисованного кадра |
+| Пересвет, альбедо, линейный HDR, цветокоррекция, кадр до и после HUD | [`capture_targets()` и `capture_stages()`](graph.md#player-stages) для одной отрисовки, [запись OpenEXR](screenshot.md#exr) |
+| Визуальная регрессия, маска счётчика FPS и величина расхождения | [`termin image-diff` и `compare_png()`](image-diff.md) |
+
+`player.capture(path)` рисует заново без шага симуляции. Если нужен
+именно тот кадр, который уже был показан, прочтите его через
+`termin.player.screenshot.capture_player_screenshot(player, output_path=...)`.
+
+## Семь кадров за одну загрузку {#series}
 
 На первом снимке ящики ещё висят над площадкой. Покажем их слева,
 справа и сверху, затем посмотрим спереди, как они падают. Все семь PNG
 получим за **одну загрузку** игровой сцены, с её камерой и освещением.
 
-Из корня репозитория с полным SDK запустите [готовый сценарий](player_series.py).
+Из корня репозитория движка с полным SDK запустите [готовый сценарий](player_series.py).
 
 ```bash
 sdk/bin/termin_python -I docs/diagnostics/player_series.py
 ```
 
-Под Linux без рабочего стола добавьте перед командой `xvfb-run -a`.
 Сценарий синхронизирует `stdlib` в `test-projects/desktop-physics-showcase`
 и печатает путь к новому каталогу `shots-…` в текущей директории.
 При повторном запуске имена PNG сохранятся, а каталог будет другим.
 Если вы передадите в `capture_at` путь к существующему файлу, получите
 `FileExistsError`.
 Так удобно [сравнить кадры](image-diff.md) до и после правки света.
-
-| Задача | Как снимать |
-| --- | --- |
-| Осмотреть геометрию без запуска игры | [Статический просмотр](../render/editor-camera.md) через `render_frames()` или `termin preview --output-dir` |
-| Один игровой кадр с HUD после 60 шагов | [`termin preview Scenes/Main.scene --play --frames 60 -o game.png`](../scene-generation.md#снимок-из-игры) |
-| Несколько кадров из одной игры, ввод или ожидание события | Один блок [`PlayerRuntime.controlled`](https://mirmik.github.io/termin/termin-app/source-player/#controlled-player) вокруг всей серии |
 
 ## Три ракурса в один момент
 
