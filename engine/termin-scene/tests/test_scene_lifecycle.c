@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "core/tc_entity_pool_registry.h"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_pool.h"
 #include "core/tc_component.h"
@@ -1025,6 +1026,53 @@ GUARD_C_TEST(test_handles_stay_stale_across_scene_and_entity_registry_restarts) 
     return 0;
 }
 
+GUARD_C_TEST(test_temporary_hides_follow_subtree_and_preserve_requested_state) {
+    tc_scene_handle scene = tc_scene_new_named("temporary-hides");
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    tc_entity_pool_handle handle = tc_entity_pool_registry_find(pool);
+    tc_entity_handle root = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "root"));
+    tc_entity_handle child = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "child"));
+    tc_entity_handle prop = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "prop"));
+    tc_entity_pool_set_parent(pool, child.id, root.id);
+    tc_entity_set_visible(root, false);
+    GUARD_C_CHECK(tc_entity_visible(child));
+    tc_entity_set_visible(root, true);
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(root));
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(child));
+    GUARD_C_CHECK(tc_entity_enabled(child));
+    tc_entity_pool_set_parent(pool, prop.id, child.id);
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_pickable(prop));
+    GUARD_C_REQUIRE(tc_entity_pop_presentation_hide(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(child));
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(child));
+    GUARD_C_REQUIRE(tc_entity_pop_presentation_hide(root));
+    GUARD_C_CHECK(tc_entity_visible(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    tc_entity_set_visible(prop, false);
+    tc_entity_set_pickable(prop, false);
+    tc_entity_pool_set_parent(pool, prop.id, root.id);
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    tc_entity_set_visible(prop, true);
+    GUARD_C_CHECK(tc_entity_visible(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_pickable(prop));
+    tc_entity_pool_set_parent(pool, prop.id, child.id);
+    tc_entity_set_pickable(prop, true);
+    GUARD_C_CHECK(tc_entity_requested_visible(prop) && tc_entity_requested_pickable(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop) || tc_entity_pickable(prop));
+    tc_entity_pool_free(pool, child.id);
+    GUARD_C_CHECK(tc_entity_visible(prop) && tc_entity_pickable(prop));
+    tc_entity_id next = tc_entity_pool_alloc(pool, "new");
+    GUARD_C_CHECK(next.index == child.id.index);
+    GUARD_C_CHECK(tc_entity_pool_visible(pool, next) && tc_entity_pool_pickable(pool, next));
+    GUARD_C_CHECK_FALSE(tc_entity_pop_presentation_hide(child));
+    GUARD_C_CHECK_FALSE(tc_entity_pop_presentation_hide(root));
+    tc_scene_free(scene);
+    tc_scene_pool_shutdown();
+    return 0;
+}
+
 GUARD_C_TEST(test_exhausted_slot_generation_never_wraps) {
     uint64_t next = UINT32_MAX - 1u;
     GUARD_C_REQUIRE(tc_slot_advance_generation(&next));
@@ -1056,6 +1104,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_creation_preserves_callback_order_across_pool_growth);
     GUARD_C_RUN(test_replacing_scene_in_callback_stops_original_frame);
     GUARD_C_RUN(test_handles_stay_stale_across_scene_and_entity_registry_restarts);
+    GUARD_C_RUN(test_temporary_hides_follow_subtree_and_preserve_requested_state);
     GUARD_C_RUN(test_exhausted_slot_generation_never_wraps);
     return GUARD_C_END();
 }

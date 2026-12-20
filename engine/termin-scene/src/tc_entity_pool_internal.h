@@ -74,6 +74,8 @@ typedef struct {
     X(uint32_t, generations)                                                                                           \
     X(bool, alive)                                                                                                     \
     X(bool, visible)                                                                                                   \
+    X(uint32_t, presentation_hides)                                                                                    \
+    X(bool, presentation_hidden)                                                                                       \
     X(bool, enabled)                                                                                                   \
     X(bool, pickable)                                                                                                  \
     X(bool, selectable)                                                                                                \

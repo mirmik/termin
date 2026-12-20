@@ -89,6 +89,7 @@ set(TERMIN_SCENE_HEADERS
     include/core/tc_component_capability.h
     include/core/tc_dlist.h
     include/core/tc_entity_pool.h
+    include/core/tc_entity_presentation.h
     include/core/tc_entity_pool_registry.h
     include/core/tc_scene.h
     include/core/tc_scene_extension.h

@@ -1,4 +1,5 @@
 #include "component_serialization.hpp"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_scene.h"
 #include "inspect/tc_inspect.h"
 #include "inspect/tc_inspect_context.h"
@@ -155,9 +156,9 @@ namespace termin {
             data["uuid"] = uuid;
             data["name"] = name;
             data["priority"] = static_cast<int64_t>(entity.priority());
-            data["visible"] = entity.visible();
+            data["visible"] = tc_entity_requested_visible(entity.handle());
             data["enabled"] = entity.enabled();
-            data["pickable"] = entity.pickable();
+            data["pickable"] = tc_entity_requested_pickable(entity.handle());
             data["selectable"] = entity.selectable();
             data["layer"] = static_cast<int64_t>(entity.layer());
             data["flags"] = serialize_uint64(entity.flags());
@@ -743,9 +744,9 @@ namespace termin {
         tc_value_dict_set(&data, "uuid", tc_value_string(uuid()));
         tc_value_dict_set(&data, "name", tc_value_string(name()));
         tc_value_dict_set(&data, "priority", tc_value_int(priority()));
-        tc_value_dict_set(&data, "visible", tc_value_bool(visible()));
+        tc_value_dict_set(&data, "visible", tc_value_bool(tc_entity_requested_visible(handle())));
         tc_value_dict_set(&data, "enabled", tc_value_bool(enabled()));
-        tc_value_dict_set(&data, "pickable", tc_value_bool(pickable()));
+        tc_value_dict_set(&data, "pickable", tc_value_bool(tc_entity_requested_pickable(handle())));
         tc_value_dict_set(&data, "selectable", tc_value_bool(selectable()));
         tc_value_dict_set(&data, "layer", tc_value_int(static_cast<int64_t>(layer())));
         tc_value_dict_set(&data, "flags", tc_value_string(serialize_uint64(flags()).c_str()));

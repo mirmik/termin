@@ -1,5 +1,6 @@
 // tc_entity_pool.c - Entity pool implementation
 #include "core/tc_entity_pool.h"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_archetype.h"
 #include "core/tc_component.h"
 #include "core/tc_scene.h"
@@ -498,6 +499,8 @@ static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name,
     // No further allocations or callbacks before publication.
     --pool->free_count;
     pool->visible[idx] = true;
+    pool->presentation_hides[idx] = 0;
+    pool->presentation_hidden[idx] = false;
     pool->enabled[idx] = true;
     pool->pickable[idx] = true;
     pool->selectable[idx] = true;
@@ -584,6 +587,56 @@ static void detach_entity_component(tc_scene_handle scene, tc_component* c) {
     c->_removing_from_entity = false;
 }
 
+// Cache the inherited result for the hot scene filters. Only transitions
+// propagate. A nested hold stops the walk until its own last owner releases it.
+static void refresh_presentation(tc_entity_pool* pool, tc_entity_id id) {
+    const uint32_t i = id.index;
+    const tc_entity_id parent = pool->parent_ids[i];
+    const bool hidden = pool->presentation_hides[i] != 0 ||
+                        (tc_entity_pool_alive(pool, parent) && pool->presentation_hidden[parent.index]);
+    if (pool->presentation_hidden[i] == hidden)
+        return;
+    pool->presentation_hidden[i] = hidden;
+    const EntityIdArray* children = &pool->children[i];
+    for (size_t j = 0; j < children->count; ++j) {
+        const tc_entity_id child = children->items[j];
+        if (tc_entity_pool_alive(pool, child))
+            refresh_presentation(pool, child);
+    }
+}
+
+bool tc_entity_push_presentation_hide(tc_entity_handle root) {
+    tc_entity_pool* pool = tc_entity_pool_registry_get(root.pool);
+    if (!tc_entity_pool_alive(pool, root.id) || pool->presentation_hides[root.id.index] == UINT32_MAX) {
+        tc_log_error("[tc_entity_push_presentation_hide] invalid entity or counter overflow at slot %u", root.id.index);
+        return false;
+    }
+    ++pool->presentation_hides[root.id.index];
+    refresh_presentation(pool, root.id);
+    return true;
+}
+
+bool tc_entity_pop_presentation_hide(tc_entity_handle root) {
+    tc_entity_pool* pool = tc_entity_pool_registry_get(root.pool);
+    if (!tc_entity_pool_alive(pool, root.id) || !pool->presentation_hides[root.id.index]) {
+        tc_log_error("[tc_entity_pop_presentation_hide] invalid entity or unmatched pop at slot %u", root.id.index);
+        return false;
+    }
+    --pool->presentation_hides[root.id.index];
+    refresh_presentation(pool, root.id);
+    return true;
+}
+
+bool tc_entity_requested_visible(tc_entity_handle entity) {
+    const tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
+    return tc_entity_pool_alive(pool, entity.id) && pool->visible[entity.id.index];
+}
+
+bool tc_entity_requested_pickable(tc_entity_handle entity) {
+    const tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
+    return tc_entity_pool_alive(pool, entity.id) && pool->pickable[entity.id.index];
+}
+
 void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
     if (!pool || !tc_entity_pool_alive(pool, id))
         return;
@@ -625,6 +678,7 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
         tc_entity_id child = pool->children[idx].items[i];
         if (tc_entity_pool_alive(pool, child)) {
             pool->parent_ids[child.index] = TC_ENTITY_ID_INVALID;
+            refresh_presentation(pool, child);
             pool->roots.items[pool->roots.count++] = child;
             tc_entity_pool_mark_dirty(pool, child);
         }
@@ -750,7 +804,7 @@ uint64_t tc_entity_pool_runtime_id(const tc_entity_pool* pool, tc_entity_id id) 
 bool tc_entity_pool_visible(const tc_entity_pool* pool, tc_entity_id id) {
     if (!tc_entity_pool_alive(pool, id))
         return false;
-    return pool->visible[id.index];
+    return pool->visible[id.index] && !pool->presentation_hidden[id.index];
 }
 
 void tc_entity_pool_set_visible(tc_entity_pool* pool, tc_entity_id id, bool v) {
@@ -774,7 +828,7 @@ void tc_entity_pool_set_enabled(tc_entity_pool* pool, tc_entity_id id, bool v) {
 bool tc_entity_pool_pickable(const tc_entity_pool* pool, tc_entity_id id) {
     if (!tc_entity_pool_alive(pool, id))
         return false;
-    return pool->pickable[id.index];
+    return pool->pickable[id.index] && !pool->presentation_hidden[id.index];
 }
 
 void tc_entity_pool_set_pickable(tc_entity_pool* pool, tc_entity_id id, bool v) {
@@ -1204,6 +1258,7 @@ static void update_entity_transform(tc_entity_pool* pool, uint32_t idx) {
                parent_id.generation,
                pool->generations[parent_id.index]);
         pool->parent_ids[idx] = TC_ENTITY_ID_INVALID; // Fix the stale reference
+        refresh_presentation(pool, (tc_entity_id){idx, pool->generations[idx]});
         set_root_world_transform(pool, idx);
     } else {
         // Has valid parent - update parent first if dirty, then combine
@@ -1269,6 +1324,7 @@ tc_entity_id tc_entity_pool_parent(const tc_entity_pool* pool, tc_entity_id id) 
     if (!tc_entity_pool_alive(pool, parent_id)) {
         // Parent was deleted - orphan this entity
         ((tc_entity_pool*)pool)->parent_ids[id.index] = TC_ENTITY_ID_INVALID;
+        refresh_presentation((tc_entity_pool*)pool, id);
         return TC_ENTITY_ID_INVALID;
     }
 
@@ -1314,6 +1370,7 @@ bool tc_entity_pool_set_parent_checked(tc_entity_pool* pool, tc_entity_id id, tc
 
     pool->parent_ids[idx] = new_parent_id;
     destination->items[destination->count++] = id;
+    refresh_presentation(pool, id);
 
     tc_entity_pool_mark_dirty(pool, id);
 
