@@ -15,6 +15,9 @@ class RenderCountProbe(RenderLifecycleComponent):
 
     def prepare_render(self, context):
         self.draws += 1
+        if os.environ.get("PROBE_TRACE"):
+            probe = self.entity.get_component(ControlledProbe)
+            print("DRAW", len(probe.updates), *self.entity.transform.global_position, flush=True)
 
 
 class ControlledProbe(InputComponent):

@@ -15,6 +15,7 @@ from termin.project import make_default_scene
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
+REPO = Path(__file__).resolve().parents[3]
 
 
 def install_probe(project):
@@ -78,6 +79,41 @@ def test_controlled_player(tmp_path, background):
     assert result.returncode == 0 and "CONTROLLED OK" in result.stdout, result.stdout + result.stderr
 
 
+def copy_showcase(tmp_path, name, *, hud=False):
+    example = Path("test-projects") / name
+    project = tmp_path / example
+    shutil.copytree(REPO / example, project, ignore=shutil.ignore_patterns("dist", "build", ".*"))
+    install_probe(project)
+    path = project / "Scenes" / "Main.scene"
+    data = json.loads(path.read_text())
+    camera = next(e for e in data["scene"]["entities"] if e["name"] == "Main Camera")
+    camera["components"].extend({"type": name, "data": {}} for name in ("ControlledProbe", "RenderCountProbe"))
+    if hud:
+        add_marker(project, camera)
+    path.write_text(json.dumps(data))
+    return project
+
+
+@pytest.mark.full
+def test_documented_player_series(tmp_path):
+    copy_showcase(tmp_path, "desktop-physics-showcase")
+    script = REPO / "docs" / "diagnostics" / "player_series.py"
+    result = run_player(tmp_path, [sys.executable, "-I", script], PROBE_TRACE="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    # One activation update. The probe moves the game camera away on the third step.
+    draws = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith("DRAW ")]
+    assert [int(count) for count, *_ in draws] == [1, 1, 1, 1, 1, 31, 61, 91]
+    eyes = [tuple(map(float, xyz)) for _, *xyz in draws[1:]]
+    assert eyes[:3] == [(-15, -15, 10), (15, -15, 10), (0, 2, 22)]
+    assert eyes[3:] == [(0, -19, 8)] * 4
+    output, = tmp_path.glob("shots-*")
+    views = sorted(output.glob("view-*.png"))
+    assert [path.stem for path in views] == ["view-01-left", "view-02-right", "view-03-top"]
+    steps = sorted(output.glob("step-*.png"))
+    assert [path.stem for path in steps] == ["step-0000", "step-0030", "step-0060", "step-0090"]
+    assert len({path.read_bytes() for path in views + steps}) == 7
+
+
 def add_marker(project, camera):
     uid = "0c840c8b-9695-40b5-a3d8-aef5a60a5aaf"
     (project / "mark.uiscript.meta").write_text(json.dumps({"uuid": uid}))
@@ -120,17 +156,7 @@ root:
 
 @pytest.fixture
 def hud_project(tmp_path):
-    project = tmp_path / "Deferred"
-    source = Path(__file__).resolve().parents[3] / "test-projects" / "deferred-prototype-showcase"
-    shutil.copytree(source, project, ignore=shutil.ignore_patterns("dist", "build", ".*"))
-    install_probe(project)
-    path = project / "Scenes" / "Main.scene"
-    scene = json.loads(path.read_text())
-    camera = next(e for e in scene["scene"]["entities"] if e["name"] == "Main Camera")
-    camera["components"].extend({"type": probe, "data": {}} for probe in ("ControlledProbe", "RenderCountProbe"))
-    add_marker(project, camera)
-    path.write_text(json.dumps(scene))
-    return project
+    return copy_showcase(tmp_path, "deferred-prototype-showcase", hud=True)
 
 
 @pytest.mark.full

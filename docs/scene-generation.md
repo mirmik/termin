@@ -810,7 +810,7 @@ xvfb-run -a -s "-screen 0 2048x1152x24" termin preview Scenes/Bridge.scene \
 
 Параметры камеры, `--debug`, `--window`, `--list-debug` и `--output-dir`
 доступны только для статической проверки. Для ввода, ожидания конкретного
-состояния HUD или серии снимков в одной игровой сессии используй
+состояния HUD или [серии снимков в одной игровой сессии](diagnostics/player-series.md) используй
 [управляемый Player из Python](https://mirmik.github.io/termin/termin-app/source-player/#controlled-player).
 Фиксированный шаг не синхронизирует внешние часы, счётчик FPS
 и фоновые задачи игры.
