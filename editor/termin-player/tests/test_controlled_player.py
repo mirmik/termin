@@ -114,6 +114,8 @@ def test_capture_stages(tmp_path):
     path.write_text(json.dumps(scene))
     result = run_player(tmp_path, [sys.executable, "-I", FIXTURES / "drive_stages.py", project])
     assert result.returncode == 0 and "STAGES OK" in result.stdout, result.stdout + result.stderr
+    with (tmp_path / "bloom.exr").open("rb") as stream:
+        assert stream.read(4) == b"\x76\x2f\x31\x01"
 
 
 @pytest.mark.full

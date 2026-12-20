@@ -1111,6 +1111,15 @@
       ]
     },
     {
+      "id": "termin-image-tests-python",
+      "module": "termin-image",
+      "sdk_profiles": ["full", "graphics"],
+      "executor": "pytest",
+      "roots": [
+        "graphics/termin-image/python/tests"
+      ]
+    },
+    {
       "id": "termin-framegraph-remote-tests-native",
       "module": "termin-framegraph-remote",
       "sdk_profiles": ["full"],

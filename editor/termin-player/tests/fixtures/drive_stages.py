@@ -8,6 +8,7 @@ import numpy as np
 
 from termin.engine import FrameGraphDebugger
 from termin.geombase import Vec3
+from termin.image import write_exr_file
 from termin.player import PlayerRuntime
 from termin.stdlib import sync_stdlib
 
@@ -88,4 +89,5 @@ sync_stdlib(project)
 with PlayerRuntime.controlled(project, "Scenes/Main.scene", size=(320, 200)) as game:
     frame, original = check(game)
 np.testing.assert_array_equal(frame.stages["base"], original)
+write_exr_file("bloom.exr", frame.stages["hdr"])
 print("STAGES OK", flush=True)

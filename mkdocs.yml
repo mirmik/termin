@@ -261,7 +261,7 @@ nav:
       - Семь кадров и одна длинная пауза: diagnostics/report.md
       - Что видит отладчик графа: diagnostics/graph.md
       - Два разных синих по 255: diagnostics/pixels.md
-      - От текстуры до PNG: diagnostics/screenshot.md
+      - Снимки в PNG и OpenEXR: diagnostics/screenshot.md
       - После 255 снова ноль: diagnostics/order.md
       - Удалённый граф и цена снимка: diagnostics/graph-remote.md
   - Самостоятельная графика:

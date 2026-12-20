@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 from termin_nanobind.runtime import preload_sdk_libs
 
+from ._exr import encode_exr as encode_exr, write_exr_file as write_exr_file
+
 preload_sdk_libs("termin_image")
 
 from termin.image._image_native import decode_rgba8 as _decode_rgba8_native

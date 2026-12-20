@@ -132,6 +132,7 @@
 ```python
 from pathlib import Path
 
+from termin.image import write_exr_file
 from termin.player import PlayerRuntime
 from termin.player.screenshot import capture_player_screenshot
 from termin.stdlib import sync_stdlib
@@ -157,10 +158,15 @@ with PlayerRuntime.controlled(root, "Scenes/Main.scene", size=(640, 400)) as pla
     }, target=main)
     capture_player_screenshot(player, output_path="/tmp/display.png")
 
+write_exr_file("/tmp/bloom.exr", frame.stages["hdr"])
 for name, image in frame.stages.items():
     print(name, frame.resources[name], image.shape)
 print(frame.stages["hdr"][:, :, :3].max(), frame.display.shape)
 ```
+
+В `bloom.exr` сохранён [линейный HDR](screenshot.md#exr) до
+цветокоррекции, в `display.png` — итоговый экран той же отрисовки.
+Записать EXR можно и после закрытия Player.
 
 * Ключ словаря задаёт имя снимка. Значение — пара `(имя прохода, поле выхода)`
   или точное имя ресурса из `target.resources`. Например, здесь для `"albedo"`
