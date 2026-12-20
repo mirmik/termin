@@ -15,6 +15,7 @@
 | Запечь освещение или проверить результат | [`termin bake-lighting Port.scene --bounces 2`](https://mirmik.github.io/termin/render/bake-lighting/) | Сохранённая сцена, меши с `bake_static` и соседний файл `Port.scene.lighting` |
 | Увидеть сцену с выбранной стороны | [`termin preview Port.scene --view top -o port.png`](https://mirmik.github.io/termin/render/editor-camera/) | Отдельная загрузка файла со своей камерой |
 | Снять игровой кадр с HUD | [`termin preview Port.scene --play --frames 60 -o game.png`](source-player.md#controlled-player) | Оконный Player и 60 шагов по 1/60 секунды |
+| Сравнить кадр с эталоном | [`termin image-diff reference.png game.png -o diff.png`](https://mirmik.github.io/termin/diagnostics/image-diff/) | Два PNG на диске, по желанию маска |
 | Получить вид с ещё не сохранённой правкой | [`capture_editor_screenshot`](editor-mcp.md) | Работающий редактор и его вкладки |
 | Запустить исходную сцену | [`termin play Port.scene`](source-player.md) | Каталог проекта и файл сцены |
 | Запустить собранное приложение | [`termin run dev`](app-run.md) | Результат сборки профиля `dev` |
@@ -36,6 +37,7 @@
 | `editor [project]`, `launcher` | `termin_editor` открывает [редактор](getting-started.md), `termin_launcher` — выбор проекта |
 | `python [args...]` | `termin_python` запускает изолированный Python SDK со штатными пакетами |
 | `inspect`, `validate`, `preview` | Через `termin_python -I -m` вызываются `termin.player.scene_inspection`, `termin.player.scene_validation`, `termin.scene_preview` соответственно |
+| `image-diff` | `termin_python -I -m termin.image.image_diff` сравнивает снимки без запуска проекта |
 | `bake-lighting SCENE [--bounces N] [--check]` | 0 для видимости неба, 1–4 для направленного рассеянного света с учётом Mixed и Baked. `--probe X Y Z --normal NX NY NZ` даёт RGB по нормали в JSON. С `--check` код 1 означает, что требуется пересчёт |
 | `bake-lighting SCENE --lightmap-density 16` | Добавить [карту освещения](https://mirmik.github.io/termin/render/lightmaps/) статических мешей с плотностью 16 текселей/м. `--check` даёт оценку размера до расчёта. `--lightmap-probe ENTITY SECTION TRIANGLE U V` читает RGB в точке треугольника |
 | `show MODEL` | `termin_show` открывает [модель](models.md) без проекта |
@@ -49,7 +51,7 @@
 `termin --help` показывает общую справку. Параметры конкретной
 программы есть в `termin inspect --help`, `termin runner --help`,
 `termin builder --help` и других локальных справках. Общего формата
-ответа у этих программ нет. `inspect`, `validate` и `bake-lighting` резервируют
+ответа у этих программ нет. `inspect`, `validate`, `image-diff` и `bake-lighting` резервируют
 стандартный вывод под JSON. `preview` печатает пути записанных PNG,
 а с `--list-debug` — идентификатор и название каждого слоя диагностики
 через табуляцию.

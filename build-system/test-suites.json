@@ -1469,6 +1469,7 @@
         "editor/termin-cli/tests/test_setup_sdk_path.py",
         "editor/termin-cli/tests/test_termin_agent_setup.py",
         "editor/termin-cli/tests/test_termin_arguments.py",
+        "editor/termin-cli/tests/test_termin_image_diff.py",
         "editor/termin-cli/tests/test_termin_init.py",
         "editor/termin-cli/tests/test_termin_play.py",
         "editor/termin-cli/tests/test_termin_show.py"

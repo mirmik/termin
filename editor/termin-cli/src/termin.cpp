@@ -48,6 +48,7 @@ namespace {
                   << "  validate <scene>       Check component types and mesh/material UUIDs. Print JSON.\n"
                   << "  bake-lighting <scene>  Bake sky, directional probes or static lightmaps. Inspect with --probe or --lightmap-probe (JSON).\n"
                   << "  preview <scene>        View a source scene in a window or export a PNG.\n"
+                  << "  image-diff <ref> <new> Compare two PNGs and report changes as JSON.\n"
                   << "  show <model.glb>       Show a .glb or .gltf model in an orbit-camera window.\n"
                   << "  modules [args...]      Warm up, build or clean project modules.\n"
                   << "  profiles [args...]     Run termin_builder profiles [args...].\n"
@@ -164,6 +165,13 @@ namespace {
             dispatch.args = tail_args(argc, argv, arg_start);
         };
 
+        auto python_module = [&](const char* module) {
+            dispatch.executable = "termin_python";
+            dispatch.args = {"-I", "-m", module};
+            const auto rest = tail_args(argc, argv, 2);
+            dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
+        };
+
         if (command == "init") {
             direct("termin_init", 2);
         } else if (command == "editor") {
@@ -187,19 +195,16 @@ namespace {
             dispatch.args.emplace_back("play");
             std::vector<std::string> rest = tail_args(argc, argv, 2);
             dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
-        } else if (command == "inspect" || command == "validate" || command == "preview" || command == "bake-lighting") {
-            dispatch.executable = "termin_python";
-            const char* module = "termin.scene_preview";
-            if (command == "inspect") {
-                module = "termin.player.scene_inspection";
-            } else if (command == "validate") {
-                module = "termin.player.scene_validation";
-            } else if (command == "bake-lighting") {
-                module = "termin.player.bake_lighting";
-            }
-            dispatch.args = {"-I", "-m", module};
-            const auto rest = tail_args(argc, argv, 2);
-            dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
+        } else if (command == "inspect") {
+            python_module("termin.player.scene_inspection");
+        } else if (command == "validate") {
+            python_module("termin.player.scene_validation");
+        } else if (command == "preview") {
+            python_module("termin.scene_preview");
+        } else if (command == "bake-lighting") {
+            python_module("termin.player.bake_lighting");
+        } else if (command == "image-diff") {
+            python_module("termin.image.image_diff");
         } else if (command == "show") {
             direct("termin_show", 2);
         } else if (command == "modules") {
