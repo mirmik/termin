@@ -19,6 +19,8 @@ namespace termin {
     class ENTITY_API MeshRenderer : public Component, public Drawable {
     public:
         TcMaterial material;
+        // Inspect and resource discovery see the durable sources. Rendering
+        // and scripting resolve each local copy through material_for_slot.
         std::vector<TcMaterial> materials;
         bool cast_shadow = true;
         bool contact_shadows = true;
@@ -35,16 +37,20 @@ namespace termin {
 
     private:
         MeshComponent* _mesh_component = nullptr;
+        struct SlotOverride;
+        std::vector<std::unique_ptr<SlotOverride>> _slot_overrides;
 
         void bind_mesh_component();
         TcMeshRead current_mesh_read() const;
         enum class MaterialAccess { Frame, Synchronous };
         tc_material_handle active_material_handle(MaterialAccess access) const;
+        const TcMaterial& material_for_slot(size_t slot, MaterialAccess access) const;
         tc_material_handle material_handle_for_slot(size_t slot, MaterialAccess access) const;
         tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* selected) const;
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready(MaterialAccess access);
-        void apply_pending_override_data();
+        static void ensure_instance(const TcMaterial& source, TcMaterial& instance, tc_value& pending,
+                                    MaterialAccess access, const char* name);
         bool allows_phase(tc_phase_mask phase) const {
             return phase == TC_PHASE_SHADOW ? cast_shadow : visible_in_camera;
         }
@@ -83,8 +89,12 @@ namespace termin {
             return materials.size();
         }
         TcMaterial get_material_for_slot(size_t slot) const;
+        std::vector<TcMaterial> get_material_slots() const;
         TcMaterial get_material_for_submesh(size_t submesh_index) const;
         void set_material_slot(size_t slot, const TcMaterial& mat);
+        TcMaterial create_material_slot_instance(size_t slot, const TcMaterial& source, const std::string& name);
+        tc_value serialize_material_slots() const;
+        void deserialize_material_slots(const tc_value* value);
         void set_material(const TcMaterial& mat);
         void set_material_by_name(const std::string& name);
         bool override_material() const {

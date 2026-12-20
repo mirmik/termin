@@ -10,7 +10,9 @@ from uuid import uuid4
 
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic, RuntimeRefs
 from termin.project_build.runtime_package.rigs import RigSources
-from termin.project_build.runtime_package.textures import SUPPORTED_TEXTURE_SUFFIXES, iter_project_asset_paths
+from termin.project_build.runtime_package.textures import (
+    GLBTextureSource, SUPPORTED_TEXTURE_SUFFIXES, iter_project_asset_paths,
+)
 
 if TYPE_CHECKING:
     from termin.glb.native import NativeGLBDocument
@@ -21,7 +23,7 @@ if TYPE_CHECKING:
 class GLBSources:
     # Keep native resources alive through shader usage collection.
     meshes: dict[str, TcMesh] = field(default_factory=dict)
-    textures: dict[str, tuple[Path, dict]] = field(default_factory=dict)
+    textures: dict[str, GLBTextureSource] = field(default_factory=dict)
     rigs: RigSources = field(default_factory=RigSources)
 
 
@@ -84,7 +86,7 @@ def _collect_meshes(
     root: Path, document: NativeGLBDocument, spec: dict, selected: dict[str, str], sources: GLBSources,
 ) -> None:
     from termin.glb.loader import GLBSceneData
-    from termin.glb_adapters.instantiator import external_texture_sources
+    from termin.glb_adapters.instantiator import package_texture_sources
     from termin.mesh import TcMesh, tc_mesh_is_loaded
 
     for texture in document.textures:
@@ -97,7 +99,18 @@ def _collect_meshes(
 
     scene = GLBSceneData()
     scene.materials, scene.textures = document.build_material_texture_data()
-    dependencies = {uid: (source.resolve(), settings) for uid, source, settings in external_texture_sources(scene)}
+    variants = spec.get("resources", {}).get("textures", {})
+    dependencies = {}
+    for uid, texture, settings in package_texture_sources(scene, variants):
+        path = texture.source_path
+        if path is not None:
+            name, suffix = path.stem, path.suffix.lower()
+        else:
+            name = texture.name
+            suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(texture.mime_type)
+            if suffix is None:
+                raise ValueError(f"Unsupported embedded texture '{name}' of type '{texture.mime_type}'")
+        dependencies[uid] = GLBTextureSource(name, suffix, texture.data, settings)
     by_key = {key: index for index, key in enumerate(document.mesh_keys)}
     for uid, key in selected.items():
         if uid in sources.meshes:

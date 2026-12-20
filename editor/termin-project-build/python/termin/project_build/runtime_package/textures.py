@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from termin.project_build.common import iter_project_resource_files
@@ -26,13 +27,21 @@ _IMPORT_SETTING_NAMES = (
 )
 
 
+@dataclass(frozen=True)
+class GLBTextureSource:
+    name: str
+    suffix: str
+    data: bytes
+    settings: dict
+
+
 def write_textures(
     project_root: Path,
     package_dir: Path,
     textures: dict[str, str],
     resources: list[dict[str, str]],
     diagnostics: list[RuntimePackageExportDiagnostic],
-    glb_sources: dict[str, tuple[Path, dict]] | None = None,
+    glb_sources: dict[str, GLBTextureSource] | None = None,
 ) -> None:
     if not textures:
         return
@@ -48,10 +57,11 @@ def write_textures(
             continue
         if source_path is not None:
             import_settings = read_texture_import_settings(project_root, source_path, diagnostics)
+            suffix = source_path.suffix.lower()
         elif dependency is not None:
-            source_path, settings = dependency
+            suffix = dependency.suffix
             import_settings = {
-                "flip_x": False, "flip_y": True, "transpose": False, "alpha_mode": "straight", **settings,
+                "flip_x": False, "flip_y": True, "transpose": False, "alpha_mode": "straight", **dependency.settings,
             }
         else:
             diagnostics.append(
@@ -69,16 +79,19 @@ def write_textures(
         if import_settings is None:
             continue
 
-        source_rel_path = f"textures/{uuid_value}{source_path.suffix.lower()}"
+        source_rel_path = f"textures/{uuid_value}{suffix}"
         source_output_path = package_dir / source_rel_path
         spec_rel_path = f"textures/{uuid_value}.texture.json"
         try:
-            shutil.copyfile(source_path, source_output_path)
+            if source_path is not None:
+                shutil.copyfile(source_path, source_output_path)
+            else:
+                source_output_path.write_bytes(dependency.data)
         except OSError as exc:
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
                     level="error",
-                    path=project_relative_path(project_root, source_path),
+                    path=project_relative_path(project_root, source_path) if source_path else source_rel_path,
                     message=f"Runtime exporter failed to copy texture source: {exc}",
                 )
             )

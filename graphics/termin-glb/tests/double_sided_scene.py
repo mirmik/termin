@@ -18,43 +18,8 @@ from termin.render_passes import TONEMAP_NONE
 from termin_assets import PluginPreLoader
 
 from composition import graph
-from glb_mesh_fixtures import write_glb
+from glb_mesh_fixtures import make_panels
 from render import offscreen
-
-
-def make_panels(path):
-    data = bytearray()
-    views, accessors = [], []
-
-    def store(rows, indices=False):
-        values = np.asarray(rows, dtype="<u2" if indices else "<f4")
-        views.append({"buffer": 0, "byteOffset": len(data), "byteLength": values.nbytes})
-        data.extend(values.tobytes())
-        accessors.append({"bufferView": len(views) - 1, "componentType": 5123 if indices else 5126,
-                          "count": len(rows), "type": "SCALAR" if indices else f"VEC{values.shape[1]}"})
-        return len(accessors) - 1
-
-    def panel(x, z, material):
-        # glTF XY becomes Termin XZ. The right column faces away from the first camera.
-        points = [(x + dx, z + dz, 0) for dx, dz in ((-.4, -.4), (.4, -.4), (.4, .4), (-.4, .4))]
-        attrs = {"POSITION": store(points), "NORMAL": store([(0, 0, 1 if x < 0 else -1)] * 4)}
-        if x > 0:
-            attrs["TEXCOORD_0"] = store([(0, 0), (1, 0), (1, 1), (0, 1)])
-        indices = [0, 1, 2, 0, 2, 3] if x < 0 else [0, 2, 1, 0, 3, 2]
-        return {"attributes": attrs, "indices": store(indices, True), "material": material}
-
-    # SolidPBR overrides on the left, two CookTorrancePBR slots on the right.
-    groups = [[panel(-.5, .5, 0)], [panel(-.5, -.5, 1)], [panel(.5, .5, 0), panel(.5, -.5, 2)]]
-    pbr = {"metallicFactor": 0., "roughnessFactor": 1.}
-    write_glb(path, {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1, 2]}],
-        "nodes": [{"mesh": i, "name": f"Node{i}"} for i in range(len(groups))],
-        "meshes": [{"name": f"Mesh{i}", "primitives": group} for i, group in enumerate(groups)],
-        "materials": [{"name": "Sheet", "doubleSided": True, "pbrMetallicRoughness": pbr},
-                      {"name": "Front", "doubleSided": False, "pbrMetallicRoughness": pbr},
-                      {"name": "Default", "pbrMetallicRoughness": pbr}],
-        "bufferViews": views, "accessors": accessors,
-    }, data)
 
 
 class Setup:

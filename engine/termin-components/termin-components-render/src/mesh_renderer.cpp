@@ -78,41 +78,6 @@ namespace termin {
             return inspector;
         }
 
-        tc_value serialize_mesh_renderer_material_slots(const MeshRenderer* self) {
-            tc_value result = tc_value_list_new();
-            if (!self) {
-                return result;
-            }
-
-            for (const TcMaterial& material_slot : self->materials) {
-                tc_value_list_push(&result, material_slot.serialize_to_value());
-            }
-            return result;
-        }
-
-        void deserialize_mesh_renderer_material_slots(MeshRenderer* self, const tc_value* value) {
-            if (!self) {
-                return;
-            }
-
-            self->materials.clear();
-            if (!value) {
-                return;
-            }
-            if (value->type != TC_VALUE_LIST) {
-                tc::Log::error("[MeshRenderer] 'materials' serialized field must be a list");
-                return;
-            }
-
-            size_t count = tc_value_list_size(value);
-            self->materials.reserve(count);
-            for (size_t i = 0; i < count; ++i) {
-                TcMaterial material_slot;
-                material_slot.deserialize_from(tc_value_list_get(const_cast<tc_value*>(value), i));
-                self->materials.push_back(material_slot);
-            }
-        }
-
         void register_mesh_renderer_inspect_fields(tc::InspectFacetBuilder& inspect) {
             if (!inspect.find_field("MeshRenderer", "material")) {
                 tc::stage_inspect_field(
@@ -160,10 +125,8 @@ namespace termin {
             if (!inspect.find_field("MeshRenderer", "materials")) {
                 inspect.add_serializable<MeshRenderer>(
                     "materials",
-                    [](MeshRenderer* self) -> tc_value { return serialize_mesh_renderer_material_slots(self); },
-                    [](MeshRenderer* self, const tc_value* val) {
-                        deserialize_mesh_renderer_material_slots(self, val);
-                    },
+                    [](MeshRenderer* self) { return self->serialize_material_slots(); },
+                    [](MeshRenderer* self, const tc_value* val) { self->deserialize_material_slots(val); },
                     "list[tc_material]", &MeshRenderer::materials);
             }
             if (!inspect.find_field("MeshRenderer", "_overridden_material")) {
@@ -198,6 +161,17 @@ namespace termin {
         }
 
     } // namespace
+
+    struct MeshRenderer::SlotOverride {
+        TcMaterial instance;
+        tc_value pending = tc_value_nil();
+
+        ~SlotOverride() { tc_value_free(&pending); }
+    };
+
+    static void apply_material_overrides(TcMaterial& instance, tc_value& pending);
+    static tc_value serialize_material_overrides(const TcMaterial& material, const TcMaterial& instance,
+                                                 const tc_value& pending);
 
     MeshRenderer::MeshRenderer(const char* type_name)
         : Component(type_name) {
@@ -281,9 +255,29 @@ namespace termin {
         return TcMaterial(material_handle_for_slot(slot, MaterialAccess::Synchronous));
     }
 
+    const TcMaterial& MeshRenderer::material_for_slot(size_t slot, MaterialAccess access) const {
+        if (slot >= _slot_overrides.size() || !_slot_overrides[slot])
+            return materials[slot];
+        auto& local = *_slot_overrides[slot];
+        if (!local.instance.is_valid()) {
+            const auto* name = tc_value_dict_get(&local.pending, "name");
+            ensure_instance(materials[slot], local.instance, local.pending, access,
+                            name && name->type == TC_VALUE_STRING ? name->data.s : nullptr);
+        }
+        return local.instance;
+    }
+
+    std::vector<TcMaterial> MeshRenderer::get_material_slots() const {
+        std::vector<TcMaterial> result;
+        result.reserve(materials.size());
+        for (size_t i = 0; i < materials.size(); ++i)
+            result.push_back(material_for_slot(i, MaterialAccess::Synchronous));
+        return result;
+    }
+
     tc_material_handle MeshRenderer::material_handle_for_slot(size_t slot, MaterialAccess access) const {
         if (slot < materials.size() && materials[slot].is_valid()) {
-            return materials[slot].handle;
+            return material_for_slot(slot, access).handle;
         }
         if (slot == 0) {
             return active_material_handle(access);
@@ -315,6 +309,69 @@ namespace termin {
             materials.resize(slot + 1);
         }
         materials[slot] = mat;
+        if (slot < _slot_overrides.size())
+            _slot_overrides[slot].reset();
+    }
+
+    TcMaterial MeshRenderer::create_material_slot_instance(size_t slot, const TcMaterial& source,
+                                                           const std::string& name) {
+        auto local = std::make_unique<SlotOverride>();
+        ensure_instance(source, local->instance, local->pending, MaterialAccess::Synchronous, name.c_str());
+        if (!local->instance.is_valid()) {
+            tc::Log::error("[MeshRenderer] Cannot create instance for material slot %zu", slot);
+            return {};
+        }
+        set_material_slot(slot, source);
+        if (_slot_overrides.size() <= slot)
+            _slot_overrides.resize(slot + 1);
+        _slot_overrides[slot] = std::move(local);
+        return _slot_overrides[slot]->instance;
+    }
+
+    tc_value MeshRenderer::serialize_material_slots() const {
+        tc_value result = tc_value_list_new();
+        for (size_t i = 0; i < materials.size(); ++i) {
+            tc_value ref = materials[i].serialize_to_value();
+            if (i < _slot_overrides.size() && _slot_overrides[i]) {
+                const auto& local = *_slot_overrides[i];
+                auto data = serialize_material_overrides(materials[i], local.instance, local.pending);
+                if (local.instance.is_valid())
+                    tc_value_dict_set(&data, "name", tc_value_string(local.instance.name()));
+                tc_value_dict_set(&ref, "instance", data);
+            }
+            tc_value_list_push(&result, ref);
+        }
+        return result;
+    }
+
+    void MeshRenderer::deserialize_material_slots(const tc_value* value) {
+        materials.clear();
+        _slot_overrides.clear();
+        if (!value)
+            return;
+        if (value->type != TC_VALUE_LIST) {
+            tc::Log::error("[MeshRenderer] 'materials' serialized field must be a list");
+            return;
+        }
+        const size_t count = tc_value_list_size(value);
+        materials.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+            auto* ref = tc_value_list_get(const_cast<tc_value*>(value), i);
+            materials[i].deserialize_from(ref);
+            if (!ref || ref->type != TC_VALUE_DICT)
+                continue;
+            const auto* data = tc_value_dict_get(ref, "instance");
+            if (!data)
+                continue;
+            if (data->type != TC_VALUE_DICT || !materials[i].is_valid()) {
+                tc::Log::error("[MeshRenderer] Invalid material instance at slot %zu", i);
+                continue;
+            }
+            // Preserve the payload even when saved before the first draw.
+            _slot_overrides.resize(i + 1);
+            _slot_overrides[i] = std::make_unique<SlotOverride>();
+            _slot_overrides[i]->pending = tc_value_copy(data);
+        }
     }
 
     void MeshRenderer::set_material(const TcMaterial& mat) {
@@ -348,18 +405,25 @@ namespace termin {
     }
 
     void MeshRenderer::ensure_override_material_ready(MaterialAccess access) {
-        if (_overridden_material.is_valid() || !material.is_valid())
+        ensure_instance(material, _overridden_material, _pending_override_data, access, nullptr);
+    }
+
+    void MeshRenderer::ensure_instance(const TcMaterial& material, TcMaterial& instance, tc_value& pending,
+                                       MaterialAccess access, const char* name) {
+        if (instance.is_valid() || !material.is_valid())
             return;
         const auto source = access == MaterialAccess::Frame ? material.read_for_frame() : material.read_loaded();
         if (!source)
             return;
-        _overridden_material = TcMaterial::adopt(tc_material_copy_version(source.get(), nullptr));
-        if (_overridden_material.is_valid()) {
-            std::string override_name = std::string(source->header.name) + "_override";
-            _overridden_material.set_name(override_name.c_str());
-            apply_pending_override_data();
-            if (_pending_override_data.type != TC_VALUE_NIL)
-                _overridden_material = {}; // Publication failed. Retry with all overrides on a later visit.
+        instance = TcMaterial::adopt(tc_material_copy_version(source.get(), nullptr));
+        if (instance.is_valid()) {
+            if (name)
+                instance.set_name(name);
+            else
+                instance.set_name((std::string(source->header.name) + "_override").c_str());
+            apply_material_overrides(instance, pending);
+            if (pending.type != TC_VALUE_NIL)
+                instance = {}; // Publication failed. Retry with all overrides on a later visit.
         }
     }
 
@@ -439,17 +503,17 @@ namespace termin {
         }
     }
 
-    void MeshRenderer::apply_pending_override_data() {
-        if (_pending_override_data.type == TC_VALUE_NIL || !_overridden_material.is_valid())
+    static void apply_material_overrides(TcMaterial& instance, tc_value& pending) {
+        if (pending.type == TC_VALUE_NIL || !instance.is_valid())
             return;
 
-        auto mat = _overridden_material.edit();
+        auto mat = instance.edit();
         if (!mat)
             return;
 
         // Use the same per-phase selections as .material. Selecting the mark
         // restores its registered mask, blend/depth state and priority together.
-        if (auto* marks = tc_value_dict_get(&_pending_override_data, "phase_marks")) {
+        if (auto* marks = tc_value_dict_get(&pending, "phase_marks")) {
             if (marks->type != TC_VALUE_LIST || tc_value_list_size(marks) > mat->phase_count) {
                 tc_log_error("MeshRenderer: invalid phase_marks for material with %zu phases", mat->phase_count);
             } else {
@@ -464,7 +528,7 @@ namespace termin {
             }
         }
 
-        if (auto* cull = tc_value_dict_get(&_pending_override_data, "phase_cull")) {
+        if (auto* cull = tc_value_dict_get(&pending, "phase_cull")) {
             if (cull->type != TC_VALUE_LIST || tc_value_list_size(cull) > mat->phase_count) {
                 tc_log_error("MeshRenderer: invalid phase_cull for material with %zu phases", mat->phase_count);
             } else {
@@ -478,7 +542,7 @@ namespace termin {
             }
         }
 
-        tc_value* phases_uniforms = tc_value_dict_get(&_pending_override_data, "phases_uniforms");
+        tc_value* phases_uniforms = tc_value_dict_get(&pending, "phases_uniforms");
         if (phases_uniforms && phases_uniforms->type == TC_VALUE_LIST) {
             size_t phase_count = std::min(tc_value_list_size(phases_uniforms), mat->phase_count);
             for (size_t i = 0; i < phase_count; ++i) {
@@ -592,7 +656,7 @@ namespace termin {
             }
         }
 
-        tc_value* phases_textures = tc_value_dict_get(&_pending_override_data, "phases_textures");
+        tc_value* phases_textures = tc_value_dict_get(&pending, "phases_textures");
         if (phases_textures && phases_textures->type == TC_VALUE_LIST) {
             size_t phase_count = std::min(tc_value_list_size(phases_textures), mat->phase_count);
             for (size_t i = 0; i < phase_count; ++i) {
@@ -638,8 +702,8 @@ namespace termin {
             tc::Log::error("[MeshRenderer] failed to publish material overrides");
             return;
         }
-        tc_value_free(&_pending_override_data);
-        _pending_override_data = tc_value_nil();
+        tc_value_free(&pending);
+        pending = tc_value_nil();
     }
 
     tc_phase_mask MeshRenderer::get_phase_mask() const {
@@ -648,8 +712,8 @@ namespace termin {
         const auto mesh = TcMeshRead::for_frame(current_mesh_handle());
         const auto base = TcMaterialRead::read_for_frame(active_material_handle(MaterialAccess::Frame));
         tc_phase_mask mask = phase_mask_for_geometry(mesh.get(), base.get());
-        for (const auto& slot : materials) {
-            const auto selected = slot.read_for_frame();
+        for (size_t i = 0; i < materials.size(); ++i) {
+            const auto selected = material_for_slot(i, MaterialAccess::Frame).read_for_frame();
             if (selected)
                 mask |= phase_mask_for_geometry(nullptr, selected.get());
         }
@@ -877,16 +941,23 @@ namespace termin {
     void MeshRenderer::deserialize_data(const tc_value* data, tc_scene_handle scene) {
         Component::deserialize_data(data, scene);
         if (!data || data->type != TC_VALUE_DICT || !tc_value_dict_has(data, "materials")) {
-            materials.clear();
+            deserialize_material_slots(nullptr);
         }
         bind_mesh_component();
     }
 
     tc_value MeshRenderer::get_override_data() const {
-        if (_pending_override_data.type != TC_VALUE_NIL)
-            return tc_value_copy(&_pending_override_data);
-        const TcMaterial& source = _overridden_material.is_valid() ? _overridden_material : material;
-        if (_override_material && source.is_loaded()) {
+        if (!_override_material && _pending_override_data.type == TC_VALUE_NIL)
+            return tc_value_nil();
+        return serialize_material_overrides(material, _overridden_material, _pending_override_data);
+    }
+
+    static tc_value serialize_material_overrides(const TcMaterial& material, const TcMaterial& instance,
+                                                 const tc_value& pending) {
+        if (pending.type != TC_VALUE_NIL)
+            return tc_value_copy(&pending);
+        const TcMaterial& source = instance.is_valid() ? instance : material;
+        if (source.is_loaded()) {
             const auto mat = source.read();
             if (mat) {
                 tc_value result = tc_value_dict_new();
@@ -940,6 +1011,8 @@ namespace termin {
                         }
 
                         tc_value tex_value = tc_value_dict_new();
+                        tc_value_dict_set(&tex_value, "type", tc_value_string("uuid"));
+                        tc_value_dict_set(&tex_value, "kind", tc_value_string("texture"));
                         tc_value_dict_set(&tex_value, "uuid", tc_value_string(tex.uuid));
                         if (tex.name && tex.name[0]) {
                             tc_value_dict_set(&tex_value, "name", tc_value_string(tex.name));
@@ -971,7 +1044,7 @@ namespace termin {
         _pending_override_data = val ? tc_value_copy(val) : tc_value_nil();
 
         if (_override_material && _overridden_material.is_valid())
-            apply_pending_override_data();
+            apply_material_overrides(_overridden_material, _pending_override_data);
     }
 
 } // namespace termin

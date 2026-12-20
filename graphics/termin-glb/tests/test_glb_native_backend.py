@@ -802,6 +802,22 @@ def test_static_pbr_color_depth_and_shadow_in_sdk(tmp_path, scene_script):
         assert diagnostic not in result.stdout + result.stderr, result.stdout + result.stderr
 
 
+def test_glb_material_slots_reopen_scene_and_prefab_in_fresh_processes(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = Path(__file__).with_name("material_slot_persistence.py")
+    for mode in ("save", "scene", "package", "prefab"):
+        result = subprocess.run(
+            [sys.executable, "-I", script, tmp_path, mode],
+            capture_output=True, text=True, timeout=90, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+        )
+        log_output = result.stdout + result.stderr
+        assert result.returncode == 0, log_output
+        assert "[ERROR]" not in log_output and "Texture not found" not in log_output, log_output
+
+
 def test_skinned_color_in_player(tmp_path):
     import os
     import subprocess

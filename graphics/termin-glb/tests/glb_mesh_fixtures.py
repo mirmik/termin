@@ -23,6 +23,54 @@ def write_glb(path: Path, document: dict, binary: bytes, *, ensure_ascii: bool =
     return path
 
 
+def make_panels(path, *, pixels=None):
+    data = bytearray()
+    views, accessors = [], []
+
+    def store(rows, indices=False):
+        values = np.asarray(rows, dtype="<u2" if indices else "<f4")
+        views.append({"buffer": 0, "byteOffset": len(data), "byteLength": values.nbytes})
+        data.extend(values.tobytes())
+        accessors.append({"bufferView": len(views) - 1, "componentType": 5123 if indices else 5126,
+                          "count": len(rows), "type": "SCALAR" if indices else f"VEC{values.shape[1]}"})
+        return len(accessors) - 1
+
+    def panel(x, z, material):
+        # glTF XY becomes Termin XZ. The right column faces away from the first camera.
+        points = [(x + dx, z + dz, 0) for dx, dz in ((-.4, -.4), (.4, -.4), (.4, .4), (-.4, .4))]
+        attrs = {"POSITION": store(points), "NORMAL": store([(0, 0, 1 if x < 0 else -1)] * 4)}
+        if x > 0:
+            attrs["TEXCOORD_0"] = store([(0, 0), (1, 0), (1, 1), (0, 1)])
+        indices = [0, 1, 2, 0, 2, 3] if x < 0 else [0, 2, 1, 0, 3, 2]
+        return {"attributes": attrs, "indices": store(indices, True), "material": material}
+
+    # SolidPBR overrides on the left, two CookTorrancePBR slots on the right.
+    groups = [[panel(-.5, .5, 0)], [panel(-.5, -.5, 1)], [panel(.5, .5, 0), panel(.5, -.5, 2)]]
+    pbr = {"metallicFactor": 0., "roughnessFactor": 1.}
+    document = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [{"mesh": i, "name": f"Node{i}"} for i in range(len(groups))],
+        "meshes": [{"name": f"Mesh{i}", "primitives": group} for i, group in enumerate(groups)],
+        "materials": [{"name": "Sheet", "doubleSided": True, "pbrMetallicRoughness": pbr},
+                      {"name": "Front", "doubleSided": False, "pbrMetallicRoughness": pbr},
+                      {"name": "Default", "pbrMetallicRoughness": pbr}],
+        "bufferViews": views, "accessors": accessors,
+    }
+    if pixels is not None:
+        from termin.image import encode_png_rgba8
+
+        image = encode_png_rgba8(pixels)
+        document["images"] = [{"name": "Stripe", "mimeType": "image/png", "bufferView": len(views)}]
+        views.append({"buffer": 0, "byteOffset": len(data), "byteLength": len(image)})
+        data.extend(image)
+        document["textures"] = [{"source": 0}]
+        document["materials"][2]["pbrMetallicRoughness"] = {
+            "baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 0},
+            "metallicFactor": .5, "roughnessFactor": .25,
+        }
+    write_glb(path, document, data)
+
+
 def write_directional_triangle_glb(
     path: Path,
     *,

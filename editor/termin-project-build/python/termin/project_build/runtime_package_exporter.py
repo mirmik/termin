@@ -159,8 +159,8 @@ def export_runtime_package(
         project_root_path, refs, diagnostics, excluded=reader.layer_materials.difference(refs.materials),
     )
     glb = collect_glb_sources(project_root_path, refs, diagnostics)
-    for texture_uuid, (path, _) in glb.textures.items():
-        refs.textures.setdefault(texture_uuid, path.stem)
+    for texture_uuid, texture in glb.textures.items():
+        refs.textures.setdefault(texture_uuid, texture.name)
     try:
         _prepare_standard_resources(refs.meshes, refs.materials)
         standalone = {key: name for key, name in refs.meshes.items() if key not in glb.meshes}

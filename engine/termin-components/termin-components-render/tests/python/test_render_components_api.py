@@ -800,6 +800,27 @@ def test_mesh_renderer_material_slots_serialize_data_roundtrip():
     assert restored.materials[2].uuid == slot2_material.uuid
 
 
+def test_mesh_renderer_replacing_material_slot_discards_pending_and_resolved_instances():
+    source = create_line_test_material()
+    renderer = MeshRenderer()
+    local = renderer.create_material_slot_instance(1, source, "local")
+    local.set_params({}, cull=False)
+    renderer.set_material_slot(2, source)
+    data = renderer.serialize_data()
+    ref = data["materials"][2]
+    assert ref["uuid"] == source.uuid and "instance" not in ref
+    for resolve in (False, True):
+        restored = MeshRenderer()
+        restored.deserialize_data(data)
+        if resolve:
+            copy = restored.get_material_for_slot(1)
+            assert copy.uuid not in (source.uuid, local.uuid)
+            assert all(not phase.state.cull for phase in copy.read_phases())
+        restored.set_material_slot(1, source)
+        assert restored.get_material_for_slot(1).uuid == source.uuid
+        assert restored.serialize_data()["materials"] == [{"type": "none"}, ref, ref]
+
+
 def test_mesh_renderer_material_slots_survive_entity_hierarchy_roundtrip():
     from termin.scene import Entity, TcScene
 

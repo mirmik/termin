@@ -254,6 +254,18 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
 
     def prepare_load(self, context, manager) -> Callable[[], bool]:
         """Decode privately. The coordinator decides whether publication may start."""
+        if self._parent_asset is not None:
+            parent = self._parent_asset
+            destination = self._data
+            draft = parent.prepare_child_texture(self._parent_key, self, context)
+
+            def publish_child() -> bool:
+                with self._publication_lock:
+                    if self._parent_asset is not parent or self._data is not destination or not draft.commit():
+                        raise RuntimeError(f"Rejected stale embedded texture '{self.uuid}'")
+                    return self._accept_loaded_data(destination)
+
+            return publish_child
         publish = self._prepare_image(None, None, accept=True, expected_revision=context.expected_version)
         return lambda: publish() is not None
 
