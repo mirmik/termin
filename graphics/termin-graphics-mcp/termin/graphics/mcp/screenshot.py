@@ -18,6 +18,7 @@ def capture_surface_screenshot(
     device: Any,
     *,
     source_is_linear: bool = False,
+    region: tuple[int, int, int, int] | None = None,
     output_path: str | None = None,
     include_image: bool = False,
     default_dir: Path,
@@ -42,6 +43,7 @@ def capture_surface_screenshot(
         width=width,
         height=height,
         source_is_linear=source_is_linear,
+        region=region,
         output_path=output_path,
         include_image=include_image,
         default_dir=default_dir,
@@ -57,13 +59,14 @@ def capture_texture_screenshot(
     width: int,
     height: int,
     source_is_linear: bool = False,
+    region: tuple[int, int, int, int] | None = None,
     output_path: str | None = None,
     include_image: bool = False,
     default_dir: Path,
     default_prefix: str,
     log_prefix: str,
 ) -> dict[str, object]:
-    """Save display RGB to PNG, encoding linear RGB sources to sRGB on export."""
+    """Save PNG, optionally cropping to (left, top, right, bottom) in top-down pixels."""
     if texture is None:
         raise RuntimeError("Screenshot texture is not available")
     if device is None:
@@ -73,12 +76,22 @@ def capture_texture_screenshot(
     if width <= 0 or height <= 0:
         raise RuntimeError(f"Screenshot texture has invalid size {width}x{height}")
 
+    if region is not None:
+        left, top, right, bottom = region
+        if not all(type(edge) is int for edge in region) or not (
+            0 <= left < right <= width and 0 <= top < bottom <= height
+        ):
+            raise ValueError(f"Invalid screenshot region {region} for {width}x{height}")
+
     pixels = np.empty(width * height * 4, dtype=np.float32)
     if not device.read_texture_rgba_float(texture, pixels):
         raise RuntimeError("Failed to read screenshot texture")
 
     # tgfx2 readback returns rows in top-left CPU order for all backends.
     rgba = pixels.reshape((height, width, 4))
+    if region is not None:
+        rgba = rgba[top:bottom, left:right]
+        height, width = rgba.shape[:2]
     np.clip(rgba, 0.0, 1.0, out=rgba)
     if source_is_linear:
         rgb = rgba[:, :, :3]

@@ -17,8 +17,9 @@ def capture_player_screenshot(
     *,
     output_path: str | None = None,
     include_image: bool = False,
+    region: tuple[int, int, int, int] | None = None,
 ) -> dict[str, object]:
-    """Read the player runtime render surface and save it as a PNG image."""
+    """Save the current display or its half-open (left, top, right, bottom) pixel region."""
     render_engine = runtime.rendering_manager.render_engine
     if render_engine is None:
         raise RuntimeError("No render engine is available")
@@ -31,6 +32,7 @@ def capture_player_screenshot(
         runtime.display,
         device,
         source_is_linear=True,
+        region=region,
         output_path=output_path,
         include_image=include_image,
         default_dir=Path(tempfile.gettempdir()) / "termin-player-screenshots",

@@ -22,6 +22,7 @@ void tc_widget_paint_subtree(tc_widget* widget, tc_ui_document_handle document, 
     if (opacity != 1.0f) {
         tc_ui_painter_push_opacity(context, opacity);
     }
+    tc_ui_internal_mark_widget(context, widget);
     widget->vtable->paint(widget, document, context);
     if (opacity != 1.0f) {
         tc_ui_painter_pop_opacity(context);

@@ -56,6 +56,19 @@ def test_capture_texture_screenshot_writes_png_and_optional_image(tmp_path, sour
     np.testing.assert_array_equal(pixels.reshape(-1, 4), expected * 3)
 
 
+def test_capture_region_uses_top_down_exclusive_edges(tmp_path):
+    kwargs = dict(width=3, height=2, default_dir=tmp_path, source_is_linear=True,
+                  default_prefix="crop", log_prefix="ScreenshotTest")
+    device = FakeDevice()
+    result = capture_texture_screenshot(object(), device, region=(1, 1, 3, 2), **kwargs)
+    assert (result["width"], result["height"]) == (2, 1)
+    pixels = decode_rgba8_file(result["path"]).to_numpy()
+    np.testing.assert_array_equal(pixels, [[[137, 188, 255, 128], [7, 0, 255, 255]]])
+    for bad in ((-1, 0, 1, 1), (0, 0, 4, 1), (0, 1, 1, 1), (0.25, 0, 1, 2)):
+        with pytest.raises(ValueError, match="region"):
+            capture_texture_screenshot(object(), device, region=bad, **kwargs)
+
+
 def test_capture_texture_screenshot_rejects_invalid_source(tmp_path):
     arguments = {
         "width": 1,

@@ -9,6 +9,7 @@
 
 #include <termin/gui_native/document_renderer_export.h>
 #include <termin/gui_native/tc_document.hpp>
+#include <termin/gui_native/widget_paint.hpp>
 
 namespace tgfx {
     class RenderContext2;
@@ -63,10 +64,12 @@ namespace termin::gui_native {
         // draw list in ascending (priority, stable_identity) order and renders it
         // into the caller's already-open pass. A submission is rejected when its
         // physical extent differs from width/height. Returns the number painted.
+        // Optional per-document bounds use the same clipping and composition as the draw list.
         std::size_t paint_documents(tgfx::RenderContext2& context,
                                     int width,
                                     int height,
-                                    std::span<const UiDocumentSubmission> documents);
+                                    std::span<const UiDocumentSubmission> documents,
+                                    std::vector<UiDocumentPaint>* placements = nullptr);
 
         void sync_color_picker_surfaces(tgfx::RenderContext2& context, ColorPicker& picker);
         void release_color_picker_surfaces(ColorPicker& picker);

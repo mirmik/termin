@@ -655,6 +655,24 @@ namespace termin {
         world2d_pass.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         world2d_pass.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("input_res", "output_res"));
 
+        auto painted_documents = [](const UIWidgetPass& pass) {
+            nb::list documents;
+            for (const auto& paint : pass.painted_documents()) {
+                gui_native::TcDocument document(paint.document);
+                if (!paint.rendered || !document.valid())
+                    continue;
+                nb::dict regions;
+                for (const auto& marker : paint.widgets) {
+                    if (!marker.hidden) {
+                        const auto& r = marker.bounds;
+                        regions[nb::make_tuple(marker.widget.index, marker.widget.generation)] =
+                            nb::make_tuple(r.x, r.y, r.width, r.height);
+                    }
+                }
+                documents.append(nb::make_tuple(document, paint.width, paint.height, regions));
+            }
+            return documents;
+        };
         auto ui_widget_pass = nb::class_<UIWidgetPass, CxxFramePass>(m, "UIWidgetPass")
                                   .def(
                                       "__init__",
@@ -684,6 +702,7 @@ namespace termin {
                                   .def_rw("monospace_font_path", &UIWidgetPass::monospace_font_path)
                                   .def_rw("include_scene_entities", &UIWidgetPass::include_scene_entities)
                                   .def_rw("include_internal_entities", &UIWidgetPass::include_internal_entities)
+                                  .def_prop_ro("painted_documents", painted_documents)
                                   .def("compute_reads", &UIWidgetPass::compute_reads)
                                   .def("compute_writes", &UIWidgetPass::compute_writes)
                                   .def("get_inplace_aliases", &UIWidgetPass::get_inplace_aliases)

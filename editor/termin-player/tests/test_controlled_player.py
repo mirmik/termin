@@ -93,6 +93,24 @@ root:
         width: 32
         height: 24
       background_color: [1, 0, 0, 1]
+    - type: termin.gui.Panel
+      name: cover
+      anchor: top-left
+      offset: [16, 4]
+      layout: {width: 20, height: 12}
+      background_color: [0, 1, 0, 1]
+    - type: termin.gui.Panel
+      name: partial
+      anchor: top-left
+      offset: [-5, 28]
+      layout: {width: 12, height: 8}
+      background_color: [0, 0, 1, 1]
+    - type: termin.gui.Panel
+      name: outside
+      anchor: top-left
+      offset: [-32, 0]
+      layout: {width: 8, height: 8}
+      background_color: [0, 1, 0, 1]
 """)
     camera["components"].append({"type": "UIComponent", "data": {
         "enabled": True, "priority": 100, "input_source_mask": 0,
@@ -100,8 +118,8 @@ root:
     }})
 
 
-@pytest.mark.full
-def test_capture_stages(tmp_path):
+@pytest.fixture
+def hud_project(tmp_path):
     project = tmp_path / "Deferred"
     source = Path(__file__).resolve().parents[3] / "test-projects" / "deferred-prototype-showcase"
     shutil.copytree(source, project, ignore=shutil.ignore_patterns("dist", "build", ".*"))
@@ -112,10 +130,23 @@ def test_capture_stages(tmp_path):
     camera["components"].extend({"type": probe, "data": {}} for probe in ("ControlledProbe", "RenderCountProbe"))
     add_marker(project, camera)
     path.write_text(json.dumps(scene))
-    result = run_player(tmp_path, [sys.executable, "-I", FIXTURES / "drive_stages.py", project])
+    return project
+
+
+@pytest.mark.full
+def test_capture_stages(tmp_path, hud_project):
+    result = run_player(tmp_path, [sys.executable, "-I", FIXTURES / "drive_stages.py", hud_project])
     assert result.returncode == 0 and "STAGES OK" in result.stdout, result.stdout + result.stderr
     with (tmp_path / "bloom.exr").open("rb") as stream:
         assert stream.read(4) == b"\x76\x2f\x31\x01"
+
+
+@pytest.mark.full
+@pytest.mark.parametrize("size", [(320, 200), (512, 384)])
+def test_capture_widget(tmp_path, hud_project, size):
+    command = [sys.executable, "-I", FIXTURES / "drive_widgets.py", hud_project, *map(str, size)]
+    result = run_player(tmp_path, command)
+    assert result.returncode == 0 and "WIDGETS OK" in result.stdout, result.stdout + result.stderr
 
 
 @pytest.mark.full

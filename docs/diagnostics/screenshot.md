@@ -93,6 +93,7 @@ encoded [137, 188, 255, 128]
 | `default_prefix` | Начало автоматического имени перед датой и временем |
 | `log_prefix` | Метка источника в журнале |
 | `source_is_linear` | Преобразование линейного цвета в sRGB |
+| `region` | Необязательные границы вырезки `(left, top, right, bottom)` в пикселях от левого верхнего угла. Правый и нижний края исключены |
 | `include_image` | При `True` добавить байты готового файла в Base64. По умолчанию выключено |
 
 Три аргумента `default_dir`, `default_prefix` и `log_prefix` обязательны
@@ -106,6 +107,58 @@ encoded [137, 188, 255, 128]
 Ответ содержит `path`, `width`, `height`, `mime_type` со значением
 `image/png` и при запросе поле `base64`. Даже с `include_image=True`
 сначала записывается файл. Ошибка записи прерывает операцию.
+
+## Снимок виджета в Player {#widget}
+
+`player.capture_widget(widget, path)` сохраняет прямоугольник последнего
+отрисованного экрана в PNG и возвращает `Path`. В кадре остаются фон,
+прозрачность и перекрывающие элементы. Если поверх кнопки открыто меню,
+на снимок попадёт соответствующая часть меню.
+
+Запустите пример из корня репозитория через `sdk/bin/termin_python`
+в графической сессии или под Xvfb. На проекте `deferred-overdraw`
+обе подписи и полный экран сняты за одну отрисовку.
+
+```python
+from pathlib import Path
+
+from termin.player import PlayerRuntime
+from termin.stdlib import sync_stdlib
+from termin.ui_components import UIComponent
+
+root = Path("test-projects/deferred-overdraw").resolve()
+sync_stdlib(root)
+with PlayerRuntime.controlled(root, "Scenes/Main.scene", size=(960, 540)) as player:
+    player.wait_for_resources()
+    player.capture("shots/display.png")
+    player.capture_widget("coverage_caption", "shots/coverage.png")
+
+    legend = player.scene.find_entity_by_name("Comparison legend")
+    doc = legend.get_component(UIComponent).document
+    player.capture_widget("lighting_caption", "shots/lighting.png", document=doc)
+```
+
+* После изменения сцены, раскладки или размера окна сначала вызовите
+  `player.render()`, `player.capture(...)` или `player.step()` с отрисовкой.
+  Сам `capture_widget` читает готовый `Display` без шага симуляции и без
+  повторной отрисовки. До следующего кадра координаты остаются прежними.
+* Поиск по `name` учитывает корни и всплывающие элементы документов,
+  отрисованных `UIWidgetPass`. При повторении имени укажите `document=`
+  с объектом `TcDocument` или передайте сам `WidgetRef` первым аргументом.
+  Если виджет показан в нескольких областях, уточните `viewport=player.viewport`.
+* При отрисовке сохраняются границы виджета с учётом масштаба, преобразований
+  и отсечения родителями. Границы переводятся из пикселей цели рендера в
+  `viewport.pixel_rect` и ограничиваются областью вывода и экраном.
+  Левый и верхний края округляются вниз, правый и нижний вверх. У частично
+  отсечённого виджета сохраняется оставшаяся часть без полей.
+* Отсутствующее или неоднозначное имя, скрытый виджет и пустая область
+  дают `ValueError`. Если на выбранном экране ещё нет отрисованных
+  документов, возникает `RuntimeError`. Метод предназначен для экранного
+  интерфейса. Виджеты на текстурах трёхмерных объектов он не ищет.
+
+Для вырезки с известными координатами можно передать `region=` в
+`capture_player_screenshot`. При каждом вызове с GPU читается вся текстура,
+а преобразование цвета и запись PNG выполняются только для выбранной области.
 
 ## Чтение в память
 

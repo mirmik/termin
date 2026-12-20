@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from termin.gui_native import TcDocument, WidgetRef
+    from termin.viewport import Viewport
+
     from .stages import CaptureTarget, StageCapture, StageSource
 
 from termin.player.project_runtime_support import (
@@ -634,6 +637,20 @@ class PlayerRuntime(PlayerView):
         with self._operation():
             self._bridge.render()
             shot = capture_player_screenshot(self, output_path=str(path))
+            return Path(shot["path"])
+
+    def capture_widget(
+        self, widget: str | WidgetRef, path: str | Path, *,
+        document: TcDocument | None = None, viewport: Viewport | None = None,
+    ) -> Path:
+        """Crop a named widget or WidgetRef from the last rendered display, without drawing."""
+        from .screenshot import capture_player_screenshot
+        from .widget_capture import widget_region
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            region = widget_region(self.display, widget, document=document, viewport=viewport)
+            shot = capture_player_screenshot(self, output_path=str(path), region=region)
             return Path(shot["path"])
 
     def capture_targets(self) -> tuple[CaptureTarget, ...]:
