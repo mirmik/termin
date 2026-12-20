@@ -1,6 +1,12 @@
 version: '3'
 
 tasks:
+  branding:city:
+    desc: Render the wireframe city film or selected frames with OpenGL and FFmpeg
+    platforms: [linux]
+    cmds:
+      - '{{if .CITY_PYTHON}}"{{.CITY_PYTHON}}"{{else}}uv run --script{{end}} assets/branding/city/render.py {{.CLI_ARGS}}'
+
   branding:icon:
     desc: Export the selected T to editor PNG, BMP and multi-size ICO
     cmds:
