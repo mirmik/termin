@@ -47,9 +47,9 @@ struct FragmentOutput {
 };
 
 [shader("fragment")]
-FragmentOutput fs_main(FragmentInput input) {
+FragmentOutput fs_main(FragmentInput input, bool front_face : SV_IsFrontFace) {
     FragmentOutput output;
-    float3 encoded = normalize(input.world_normal) * 0.5 + 0.5;
+    float3 encoded = normalize(input.world_normal) * (front_face ? 0.5 : -0.5) + 0.5;
     output.color = float4(encoded, 1.0);
     return output;
 }

@@ -15,6 +15,7 @@
 #include <termin/render/raster_plan.hpp>
 #include <termin/render/material_pipeline.hpp>
 #include <termin/render/render_item_collection.hpp>
+#include <termin/render/render_item_submission.hpp>
 #include <tgfx2/render_context.hpp>
 #include <tgfx2/tc_mesh_bridge.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
@@ -83,6 +84,7 @@ namespace termin {
         if (!mesh || !tgfx::describe_tc_submesh(mesh.get(), item.payload.mesh.submesh_index, layout, key.topology))
             return;
         key.raster = raster;
+        key.raster.cull = render_item_cull_mode(item, raster.cull);
         key.blend = inputs.blend;
         key.blend.enabled = false;
         key.depth_stencil.depth_test = key.depth_stencil.depth_write = key.depth_format != tgfx::PixelFormat::Undefined;

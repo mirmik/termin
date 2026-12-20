@@ -201,8 +201,9 @@ class _RecordingMaterial:
 
     version = 1
 
-    def set_params(self, params, *, textures, expected_version):
+    def set_params(self, params, *, textures, expected_version, cull):
         assert expected_version == self.version
+        assert cull is None
         self.assigned.update(params)
         self.assigned.update(textures)
 

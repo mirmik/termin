@@ -97,7 +97,7 @@ for phase in sample.phases:
 | `material.copy(new_uuid="")` | Самостоятельная копия, по умолчанию с новым UUID |
 | `get_phase(i)`, `default_phase()` | Отдельная фаза или `None`, если её нет |
 | `read()`, `read_phases(phase=0)` | Удержать одну версию целиком или взять из неё фазы только для чтения. Ноль выбирает все фазы |
-| `set_params(params, phase=0, textures=None, expected_version=None)` | Вместе обновить параметры и получить фазы опубликованной версии. Текстуры задаются для материала целиком |
+| `set_params(params, phase=0, textures=None, expected_version=None, cull=None)` | Вместе обновить параметры и получить фазы опубликованной версии. Текстуры задаются для материала целиком |
 | `add_phase(shader, phase_mark="opaque", priority=0)` | Добавить фазу для `TcShader` |
 | `clear_phases()`, `replace_content(source)` | Удалить фазы или заменить содержимое материала, сохранив саму запись |
 | `set_uniform_float`, `set_uniform_bool`, `set_uniform_int`, `set_uniform_vec3`, `set_uniform_vec4`, `set_uniform_mat4` | Задать одно значение по имени для материала |
@@ -239,6 +239,15 @@ print(live.uniforms["u_roughness"])        # 0.6, пока слот снова �
 Метод `phase.set_phase_mark("opaque")` возвращает исходные настройки.
 Список `phase.available_marks` относится только к этой фазе.
 У тени в нём одна метка `shadow`.
+
+Вызов `sample.set_params({}, cull=False)` отключает отсечение граней
+во всех фазах экземпляра, включая тени. Если указать маску одной
+фазы в `phase`, изменится только она. Настройка распространяется
+на все её метки и сохраняется при переключении между `opaque`
+и `transparent`. Значение `None` оставляет отсечение без изменений.
+В сцене такие переопределения `MeshRenderer` хранятся по индексам
+в `_overridden_material_data.phase_cull`, где `null` сохраняет
+настройки исходной фазы.
 
 У локальной копии материала на `MeshRenderer` выбор фазы попадает в
 `_overridden_material_data.phase_marks` сцены. Индексы и пустые строки

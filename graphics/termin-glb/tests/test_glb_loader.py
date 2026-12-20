@@ -392,7 +392,7 @@ def test_load_gltf_multi_primitive_mesh_as_submeshes(tmp_path):
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "MultiNode"}],
-        "materials": [{"name": "Red"}, {"name": "Blue"}],
+        "materials": [{"name": "Red", "doubleSided": True}, {"name": "Blue"}],
         "meshes": [
             {
                 "name": "MultiMesh",
@@ -442,6 +442,7 @@ def test_load_gltf_multi_primitive_mesh_as_submeshes(tmp_path):
     assert len(scene_data.meshes) == 1
     mesh = scene_data.meshes[0]
     assert mesh.name == "MultiMesh"
+    assert [material.double_sided for material in scene_data.materials] == [True, False]
     assert mesh.vertices.shape == (6, 3)
     assert mesh.indices.tolist() == [0, 1, 2, 3, 4, 5]
     assert len(mesh.submeshes) == 2

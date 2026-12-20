@@ -464,6 +464,20 @@ namespace termin {
             }
         }
 
+        if (auto* cull = tc_value_dict_get(&_pending_override_data, "phase_cull")) {
+            if (cull->type != TC_VALUE_LIST || tc_value_list_size(cull) > mat->phase_count) {
+                tc_log_error("MeshRenderer: invalid phase_cull for material with %zu phases", mat->phase_count);
+            } else {
+                for (size_t i = 0; i < tc_value_list_size(cull); ++i) {
+                    const auto* value = tc_value_list_get(cull, i);
+                    if (value->type == TC_VALUE_BOOL)
+                        tc_material_phase_set_cull(&mat->phases[i], value->data.b);
+                    else if (value->type != TC_VALUE_NIL)
+                        tc_log_error("MeshRenderer: expected a boolean or null in phase_cull[%zu]", i);
+                }
+            }
+        }
+
         tc_value* phases_uniforms = tc_value_dict_get(&_pending_override_data, "phases_uniforms");
         if (phases_uniforms && phases_uniforms->type == TC_VALUE_LIST) {
             size_t phase_count = std::min(tc_value_list_size(phases_uniforms), mat->phase_count);
@@ -880,8 +894,10 @@ namespace termin {
                 tc_value phases_uniforms = tc_value_list_new();
                 tc_value phases_textures = tc_value_list_new();
                 tc_value marks = tc_value_list_new();
+                tc_value cull = tc_value_list_new();
                 const auto base = material.read();
                 bool changed_mark = false;
+                bool changed_cull = false;
 
                 for (size_t i = 0; i < mat->phase_count; ++i) {
                     const tc_material_phase& phase = mat->phases[i];
@@ -890,6 +906,14 @@ namespace termin {
                                          std::strcmp(phase.phase_mark, base->phases[i].phase_mark) != 0;
                     tc_value_list_push(&marks, tc_value_string(changed ? phase.phase_mark : ""));
                     changed_mark |= changed;
+
+                    // A mark can have its own culling default. Only persist
+                    // overrides shared by all marks of the instance phase.
+                    const bool enabled = phase.state.cull != 0;
+                    const bool overridden = tc_material_phase_has_cull(&phase, enabled) &&
+                        (!base || i >= base->phase_count || !tc_material_phase_has_cull(&base->phases[i], enabled));
+                    tc_value_list_push(&cull, overridden ? tc_value_bool(enabled) : tc_value_nil());
+                    changed_cull |= overridden;
 
                     tc_value phase_uniforms = tc_value_dict_new();
                     for (size_t j = 0; j < phase.uniform_count; ++j) {
@@ -931,6 +955,10 @@ namespace termin {
                     tc_value_dict_set(&result, "phase_marks", marks);
                 else
                     tc_value_free(&marks);
+                if (changed_cull)
+                    tc_value_dict_set(&result, "phase_cull", cull);
+                else
+                    tc_value_free(&cull);
                 return result;
             }
         }

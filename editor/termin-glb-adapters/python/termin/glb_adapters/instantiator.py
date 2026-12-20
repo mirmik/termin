@@ -997,7 +997,8 @@ def _configure_import_material(
         f"emissive_index={glb_material.emissive_texture}"
     )
 
-    # glTF factors are linear. Publish them together with their texture bindings.
+    # Keep the source's raster defaults for single-sided primitives. Both
+    # override and slot materials are private copies at this point.
     textures = {
         "u_albedo_texture": base_color_texture,
         "u_metallic_roughness_texture": metallic_roughness_texture,
@@ -1016,6 +1017,7 @@ def _configure_import_material(
         },
         textures={name: texture for name, texture in textures.items() if texture is not None},
         expected_version=expected,
+        cull=False if glb_material.double_sided else None,
     )
 
 

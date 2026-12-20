@@ -176,6 +176,29 @@ def test_read_sees_live_uniforms_and_outlives_slot_and_record() -> None:
     assert phase.shader.is_valid and phase.shader.uuid == shader_uuid
 
 
+def test_cull_override_is_atomic_and_survives_phase_selection() -> None:
+    source = TcMaterial.create("Sidedness", "")
+    surface = _add_phase(source)
+    surface.set_available_marks(["opaque", "transparent"])
+    source.add_phase(surface.shader, "shadow")
+    material = source.copy("")
+    previous = material.read()
+    updated, = material.set_params({"u_gain": 0.5}, phase=surface.phase, cull=False,
+                                   expected_version=previous.version)
+    assert material.version == previous.version + 1
+    assert not updated.state.cull and updated.uniforms["u_gain"] == 0.5
+    assert material.get_phase(1).state.cull
+    assert all(p.state.cull for p in previous.phases)
+    assert all(p.state.cull for p in source.read_phases())
+    material.set_params({}, phase=surface.phase, cull=False)
+    assert material.version == previous.version + 1
+    material.get_phase(0).set_phase_mark("transparent")
+    assert not material.get_phase(0).state.cull
+    material.set_params({}, cull=True)
+    material.get_phase(0).set_phase_mark("opaque")
+    assert material.get_phase(0).state.cull
+
+
 def test_set_params_is_atomic_skips_unchanged_values_and_filters_phases() -> None:
     material = TcMaterial.create("BatchedParams", "")
     opaque = _add_phase(material)

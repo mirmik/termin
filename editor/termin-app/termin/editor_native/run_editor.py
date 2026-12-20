@@ -12,7 +12,6 @@ from termin.editor_core.component_editor_extension import (
     ComponentEditorExtensionSession,
     ComponentExtensionPresentation,
 )
-from termin.editor_core.application_icon import apply_editor_window_icon
 from termin.editor_core.entity_inspector_model import EntityInspectorController
 from termin.editor_core.scene_document_view import DocumentEntity
 from termin.editor_core.inspector_model import InspectorKind, InspectorModel
@@ -232,7 +231,6 @@ def _compose_native_editor(
     render_engine.set_graphics_host(composition.graphics_host)
     render_engine.ensure_tgfx2()
     if composition.windowed:
-        apply_editor_window_icon(window)
         window.maximize()
     shell = platform_stage.own(
         "native editor shell",

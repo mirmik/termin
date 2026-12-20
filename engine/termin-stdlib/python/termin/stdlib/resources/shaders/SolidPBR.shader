@@ -50,13 +50,14 @@ VertexOutput main(VertexInput input) {
 @stage fragment
 struct FragmentInput {
     float4 screen_pos : SV_Position;
+    bool front_face : SV_IsFrontFace;
     float3 world_pos : TEXCOORD0;
     float3 normal_world : TEXCOORD1;
 };
 
 TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     TerminStandardSurfaceV1 surface;
-    surface.normal_world = normalize(input.normal_world);
+    surface.normal_world = normalize(input.normal_world) * (input.front_face ? 1.0 : -1.0);
     surface.base_color = material.u_color.rgb;
     surface.metallic = saturate(material.u_metallic);
     surface.perceptual_roughness = max(saturate(material.u_roughness), 0.04);

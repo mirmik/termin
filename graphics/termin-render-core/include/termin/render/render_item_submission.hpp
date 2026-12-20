@@ -2,6 +2,7 @@
 
 #include <termin/render/material_pipeline.hpp>
 #include <termin/render/render_export.hpp>
+#include <tgfx2/enums.hpp>
 
 #include <array>
 #include <utility>
@@ -23,6 +24,13 @@ namespace termin {
     struct RenderContext;
     struct RenderTask;
     class RenderTaskList;
+
+    // Auxiliary passes can replace the shader while retaining the geometry's
+    // sidedness. Use the captured phase even when the pass owns all bindings.
+    inline tgfx::CullMode render_item_cull_mode(const tc_render_item& item,
+                                               tgfx::CullMode single_sided = tgfx::CullMode::Back) {
+        return item.material_phase && !item.material_phase->state.cull ? tgfx::CullMode::None : single_sided;
+    }
 
     struct RenderItemNamedTextureBinding {
         const char* name = nullptr;

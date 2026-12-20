@@ -384,14 +384,16 @@ def create_editor_composition(
         )
 
     from termin.display.window import WindowManager, WindowedGraphicsSession, quit_sdl
+    from termin.editor_core.application_icon import editor_window_identity
     from termin.editor_native.ui_host import EditorWindowRegistry, NativeWidgetContent
 
     stage.add_cleanup("SDL runtime", quit_sdl)
-    graphics_session = stage.own(
-        "windowed graphics session",
-        WindowedGraphicsSession.create_native(),
-        cleanup=lambda: graphics_session.close(),
-    )
+    with editor_window_identity():
+        graphics_session = stage.own(
+            "windowed graphics session",
+            WindowedGraphicsSession.create_native(),
+            cleanup=lambda: graphics_session.close(),
+        )
     graphics = stage.own(
         "graphics context",
         Tgfx2Context.from_runtime(graphics_session.graphics),

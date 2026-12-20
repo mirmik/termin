@@ -43,10 +43,10 @@ def make_model(path):
                           "type": f"VEC{values.shape[1]}"})
         return len(accessors) - 1
 
-    # ShadowPass culls front faces, so include the reverse winding too.
-    data.extend(struct.pack("<6H", 0, 1, 2, 2, 1, 0))
-    views.append({"buffer": 0, "byteOffset": 0, "byteLength": len(data)})
-    accessors.append({"bufferView": 0, "componentType": 5123, "count": 6, "type": "SCALAR"})
+    # Single sheets must cast shadows even from the side normally culled by ShadowPass.
+    data.extend(struct.pack("<3Hxx", 0, 1, 2))
+    views.append({"buffer": 0, "byteOffset": 0, "byteLength": 6})
+    accessors.append({"bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR"})
     normals = store([(0, 0, 1)] * 3)
     coords = store([(0, 0), (1, 0), (.5, 1)])
     color = store(COLORS)
@@ -73,8 +73,9 @@ def make_model(path):
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(primitives)))}],
         "nodes": [{"mesh": i, "name": f"Node{i}"} for i in range(len(primitives))],
         "meshes": [{"name": f"Patch{i}", "primitives": group} for i, group in enumerate(primitives)],
-        "materials": [{"name": "Plain", "pbrMetallicRoughness": material},
-                      {"name": "Mapped", "pbrMetallicRoughness": {**material, "baseColorTexture": {"index": 0}}}],
+        "materials": [{"name": "Plain", "doubleSided": True, "pbrMetallicRoughness": material},
+                      {"name": "Mapped", "doubleSided": True,
+                       "pbrMetallicRoughness": {**material, "baseColorTexture": {"index": 0}}}],
         "textures": [{"source": 0}], "images": [{"uri": "green.png"}],
         "bufferViews": views, "accessors": accessors,
     }

@@ -223,6 +223,7 @@ struct VertexInput {
             uint32_t mesh, generation, version, buffer_version;
             size_t section;
             uint32_t shader, shader_generation, shader_version;
+            tgfx::CullMode cull;
             float model[16];
             std::bitset<shadow_projection_limit> visible;
             bool operator==(const Caster&) const = default;
@@ -298,6 +299,7 @@ struct VertexInput {
                 caster.shader = task->final_shader.index;
                 caster.shader_generation = task->final_shader.generation;
                 caster.shader_version = tc_shader_version(task->final_shader);
+                caster.cull = render_item_cull_mode(item, tgfx::CullMode::Front);
                 std::copy_n(extension.draw_data.u_model, 16, caster.model);
                 caster.visible = visible;
                 eligible_draws += visible.count();
@@ -871,7 +873,6 @@ struct VertexInput {
                 ctx.ctx2->set_depth_test(true);
                 ctx.ctx2->set_depth_write(true);
                 ctx.ctx2->set_blend(false);
-                ctx.ctx2->set_cull(tgfx::CullMode::Front);
                 ctx.ctx2->set_depth_bias(depth_bias_slope != 0.0f, 0.0f, depth_bias_slope, 0.0f);
             };
 
@@ -977,6 +978,7 @@ struct VertexInput {
                 encode_request.debug_pass_name = "ShadowPass";
                 encode_request.debug_entity_name = task.debug_name.c_str();
                 encode_request.resources = &task.resources;
+                ctx.ctx2->set_cull(render_item_cull_mode(*task.item, tgfx::CullMode::Front));
                 if (!submit_render_item_draw(*ctx.ctx2, *task.item, encode_request)) {
                     success = false;
                     continue;

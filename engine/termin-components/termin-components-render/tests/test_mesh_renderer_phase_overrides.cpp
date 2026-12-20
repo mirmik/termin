@@ -21,10 +21,12 @@ TEST_CASE("MeshRenderer persists the selected phase without changing the source 
         renderer.set_override_material(true);
         auto unchanged = renderer.get_override_data();
         CHECK_FALSE(tc_value_dict_has(&unchanged, "phase_marks"));
+        CHECK_FALSE(tc_value_dict_has(&unchanged, "phase_cull"));
         tc_value_free(&unchanged);
         auto local = renderer.get_overridden_material().edit();
         REQUIRE(local);
         REQUIRE(tc_material_phase_select_mark(local.get_phase(1), "transparent"));
+        tc_material_phase_set_cull(local.get_phase(1), false);
         REQUIRE(local.commit());
         auto saved = renderer.get_override_data();
         auto* marks = tc_value_dict_get(&saved, "phase_marks");
@@ -41,7 +43,9 @@ TEST_CASE("MeshRenderer persists the selected phase without changing the source 
         const auto read = restored.get_overridden_material().read();
         REQUIRE(read);
         CHECK_EQ(read->phases[0].phase, TC_PHASE_SHADOW);
+        CHECK(read->phases[0].state.cull);
         const auto& glass = read->phases[1];
+        CHECK(tc_material_phase_has_cull(&glass, false));
         CHECK_EQ(glass.phase, TC_PHASE_TRANSPARENT);
         CHECK_EQ(glass.priority, 1100);
         CHECK(glass.state.blend);
@@ -59,6 +63,7 @@ TEST_CASE("MeshRenderer persists the selected phase without changing the source 
 
         const auto base = material.read();
         CHECK_EQ(base->phases[1].phase, TC_PHASE_OPAQUE);
+        CHECK(tc_material_phase_has_cull(&base->phases[1], true));
         CHECK_FALSE(base->phases[1].state.blend);
     }
     tc_material_shutdown();

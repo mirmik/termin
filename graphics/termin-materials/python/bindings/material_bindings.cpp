@@ -367,7 +367,8 @@ namespace termin {
         // Debug drawables submit the same small set of values on most frames.
         // Clone the material only on the first change and publish at most once.
         nb::list set_params(TcMaterial& material, nb::dict params, tc_phase_mask phase,
-                            std::optional<nb::dict> textures, std::optional<uint32_t> expected) {
+                            std::optional<nb::dict> textures, std::optional<uint32_t> expected,
+                            std::optional<bool> cull) {
             auto held = material.read_loaded();
             if (!held)
                 throw std::runtime_error("cannot set parameters on an unloaded material");
@@ -408,6 +409,14 @@ namespace termin {
                         continue;
                     if (!tc_material_set_texture(begin().get(), name.c_str(), texture.handle))
                         throw std::runtime_error("failed to set texture '" + name + "'");
+                }
+            }
+            if (cull) {
+                for (size_t i = 0; i < held->phase_count; ++i) {
+                    const auto& current = held->phases[i];
+                    if ((phase && current.phase != phase) || tc_material_phase_has_cull(&current, *cull))
+                        continue;
+                    tc_material_phase_set_cull(begin().get_phase(i), *cull);
                 }
             }
             if (draft) {
@@ -1423,7 +1432,9 @@ namespace termin {
             }, nb::arg("phase") = 0, "Take read-only snapshots of all matching phases in one version.")
             .def("set_params", &set_params, nb::arg("params"), nb::arg("phase") = 0,
                  nb::arg("textures") = nb::none(), nb::arg("expected_version") = nb::none(),
-                 "Update matching phases atomically and return their read-only snapshots. Zero selects all phases.")
+                 nb::arg("cull") = nb::none(),
+                 "Update matching phases atomically and return their read-only snapshots. Zero selects all phases. "
+                 "An explicit cull value applies to all marks of each selected phase.")
             .def("_same_record", [](const TcMaterial& self, const TcMaterial& other) {
                 return self.is_valid() && tc_material_handle_eq(self.handle, other.handle);
             })

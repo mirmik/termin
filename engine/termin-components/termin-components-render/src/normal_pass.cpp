@@ -166,7 +166,6 @@ namespace termin {
         ctx.ctx2->set_depth_test(true);
         ctx.ctx2->set_depth_write(true);
         ctx.ctx2->set_blend(false);
-        ctx.ctx2->set_cull(tgfx::CullMode::Back);
 
         MaterialPipelineShaderBinding normal_shader{};
         if (!ensure_material_pipeline_shader(*ctx.ctx2, device, normal_shader_handle_, "NormalPass", normal_shader)) {
@@ -192,6 +191,7 @@ namespace termin {
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
             const tc_render_item& item = snapshot->items()[dc.item_index];
+            ctx.ctx2->set_cull(render_item_cull_mode(item));
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);
