@@ -269,9 +269,41 @@ def _show_window(graphics, window, renderer: _PreviewRenderer, view: dict, layer
         graphics.wait_events(timeout=0.25)
 
 
+def _play_frame(project: Path, identity: str, options: dict) -> None:
+    from termin.engine import SceneTransitionState, require_world_context
+    from termin.player import PlayerRuntime
+    from termin.player.screenshot import capture_player_screenshot
+    from termin.stdlib import sync_stdlib
+
+    sync_stdlib(project)
+    size = tuple(options["size"])
+    count = options["count"]
+    with PlayerRuntime.controlled(project, identity, size=size) as player:
+        player.wait_for_resources(timeout=options["timeout"])
+        if count:
+            completed = player.step(options["dt"], count=count)
+            if completed != count or not player.running:
+                raise RuntimeError(f"Player quit after {completed}/{count} steps (exit {player.exit_code})")
+            status = require_world_context(player.scene, "preview").scene_load_status
+            if status.transition in (SceneTransitionState.PENDING, SceneTransitionState.FAILED,
+                                     SceneTransitionState.CANCELLED):
+                raise RuntimeError(f"Cannot capture during scene transition {status.transition}: {status.error}")
+        else:
+            player.render()
+        actual = player.display.framebuffer_size()
+        if actual != size:
+            raise RuntimeError(f"Expected a {size} framebuffer, got {actual}")
+        capture_player_screenshot(player, output_path=options["output"])
+    if player.exit_code:
+        raise RuntimeError(f"Player exited with code {player.exit_code}")
+
+
 def _run_job(job: dict, workspace: Path) -> dict:
     project = Path(job["project"])
     scene_identity = job["scene"]
+    if job.get("play") is not None:
+        _play_frame(project, scene_identity, job["play"])
+        return {}
     scene_path = Path(scene_identity)
     preferred_assets = _preload_trial_navmeshes(scene_path) if scene_path.is_absolute() else ()
     frames = job["frames"]

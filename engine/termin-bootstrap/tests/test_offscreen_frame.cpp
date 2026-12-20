@@ -208,6 +208,13 @@ namespace {
         ok &= check_presented([&] { manager.render_pending(false); }, 1,
                               "resized display must present to its new surface");
         ok &= check(manager.has_cached_presentation(first.first), "new surface must be ready for capture");
+        tc_render_target_set_enabled(producer, false);
+        manager.render_pending(true);
+        ok &= check(!manager.has_cached_presentation(first.first) && manager.has_cached_presentation(second.first),
+                    "a failed producer must not republish its consumer's old image");
+        tc_render_target_set_enabled(producer, true);
+        manager.render_pending(true);
+        ok &= check(manager.has_cached_presentation(first.first), "a recovered producer must restore the display");
         ok &= check_presented([&] { manager.present_all(); }, 2,
                               "standalone presentation must batch both displays");
         ok &= check_presented([&] { manager.render_display(first.first); }, 1,

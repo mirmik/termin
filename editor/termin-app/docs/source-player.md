@@ -115,6 +115,67 @@ termin play Scenes/Winter.scene --headless --frames 4
 `editor` область пропускается. Для маршрутизации важны ещё
 [положение курсора и захват](https://mirmik.github.io/termin/interface/routing/).
 
+## Съёмка из Python {#controlled-player}
+
+Оконный Player исходного проекта можно вести из сценария в
+`sdk/bin/termin_python`. Нужна графическая сессия, под Linux подойдёт
+`xvfb-run -a`. Внутри `with` время игры продвигается только по вызову
+`step`. Сценарий работает в потоке, открывшем окно. Вход во второй цикл
+и рекурсивный шаг из игрового обработчика запрещены. При выходе из блока,
+в том числе по исключению, плеер освобождает сеанс.
+
+```python
+from pathlib import Path
+from time import monotonic
+
+from termin.engine import SceneTransitionState, require_world_context
+from termin.player import PlayerRuntime
+from termin.stdlib import sync_stdlib
+
+root = Path("/path/to/Game")
+sync_stdlib(root)
+with PlayerRuntime.controlled(root, "Scenes/Menu.scene", size=(1280, 720)) as player:
+    player.wait_for_resources(timeout=30)
+    player.capture("menu.png")
+    if player.step(1 / 60, count=10, render=False) != 10 or not player.running:
+        raise RuntimeError("Player quit during warmup")
+
+    world = require_world_context(player.scene, "capture")
+    target = "Scenes/Bridge.scene"
+    if not world.transition_to(target):
+        raise RuntimeError(f"Cannot open {target}")
+    deadline = monotonic() + 30
+    while player.scene_name != target:
+        status = world.scene_load_status
+        if status.transition in (SceneTransitionState.FAILED, SceneTransitionState.CANCELLED):
+            raise RuntimeError(status.error or str(status.transition))
+        if monotonic() >= deadline:
+            raise TimeoutError(f"{target} still in {status.state}")
+        if not player.step() or not player.running:
+            raise RuntimeError("Player quit during transition")
+    player.wait_for_resources()
+    player.capture("bridge.png")
+```
+
+Активация уже выполнила один нулевой шаг до входа в блок. `step(dt)`
+по умолчанию задаёт 1/60 секунды и рисует кадр. Результат вызова
+`step(dt, count=N)` равен числу выполненных шагов движка. При выходе
+из игры серия может прерваться. Число вызовов `fixed_update` зависит
+от накопленного времени. Даже `step(0)` вызывает игровую логику.
+После шага `scene`, `viewport` и `camera` отражают опубликованную сцену.
+
+* `wait_for_resources(timeout=30)` ждёт объявленные графические ресурсы
+  текущей сцены. При истечении времени возникает `TimeoutError`, при ошибке
+  загрузки — `RuntimeError`. После изменения состава ресурсов ожидание можно
+  повторить. Для фоновых задач самой игры, динамических данных HUD и анимаций
+  нужен свой признак готовности.
+* `render()` принудительно перерисовывает игровой `Display` без обновления
+  симуляции. `capture(path)` делает то же и возвращает путь к сохранённому PNG.
+  Например, так можно снять несколько положений камеры в один момент игры.
+  Во время перехода между сценами эти операции отклоняются.
+* `termin.player.screenshot.capture_player_screenshot` читает последнюю
+  поверхность без перерисовки. Это удобно сразу после шага с отрисовкой.
+
 ## Кадр и смена сцены
 
 Чтобы завершить оконный `termin play`, нажмите **Ctrl+Shift+F12** в окне

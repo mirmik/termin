@@ -38,6 +38,13 @@ owns frame timing. The loop connection scopes both polling and presentation.
 Shutdown ends only the session acquired by this host. The owner releases
 the engine and graphics resources before closing the project modules.
 
+For source automation, `PlayerRuntime.controlled()` owns the same windowed
+session with an explicit clock. A manual step shares event polling and
+presentation with the native loop and reconciles the primary scene before
+returning to the caller. Waiting for declared resources and forcing a fresh
+display composition are independent operations. Neither advances the scene.
+The activation step precedes the requested updates.
+
 The Python view resolves scene, viewport, camera and frame interval on demand.
 MCP producers notify the native loop only when work is queued. Python game
 components and source-project providers run when needed. Headless callers

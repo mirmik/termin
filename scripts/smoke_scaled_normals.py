@@ -6,13 +6,10 @@ Run from the checkout with xvfb-run -a task smoke:scaled-normals
 import shutil
 import tempfile
 from pathlib import Path
-from threading import Event
 from uuid import uuid4
 
 import numpy as np
 
-from termin.base import ResourceLoadStatus
-from termin.engine import collect_scene_resources, preload_resources
 from termin.geombase import Quat, Vec3
 from termin.graphics import TcTexture
 from termin.materials import TcMaterial
@@ -43,7 +40,7 @@ def plane(side, matrix):
 
 class Probe(PlayerRuntime):
     def frame(self):
-        self.rendering_manager.render_pending(force=True)
+        self.render()
         width, height = self.display.framebuffer_size()
         data = np.empty(width * height * 4, np.float32)
         device = self.rendering_manager.render_engine.tgfx2_device
@@ -55,14 +52,7 @@ class Probe(PlayerRuntime):
 
     def verify(self):
         scene = self.scene
-        ready = Event()
-        preload = preload_resources(collect_scene_resources(scene))
-        preload.on_complete(lambda status: ready.set())
-        if not ready.wait(30):
-            preload.cancel()
-            raise TimeoutError("Timed out loading the showcase resources")
-        if preload.status != ResourceLoadStatus.LOADED:
-            raise RuntimeError(f"Showcase preload failed ({preload.status}): {preload.error}")
+        self.wait_for_resources()
 
         halves = [scene.find_entity_by_name(name) for name in ("Deferred Cube", "Forward Cube")]
         renderers = [entity.get_component(MeshRenderer) for entity in halves]
@@ -133,13 +123,8 @@ def main():
         project = Path(tmp) / "showcase"
         shutil.copytree(source, project, ignore=shutil.ignore_patterns("dist", "build", ".*"))
         sync_stdlib(project)
-        probe = Probe(project, "Scenes/Main.scene", width=640, height=400, fullscreen=False)
-        if not probe.initialize():
-            raise RuntimeError("Cannot initialize the showcase Player")
-        try:
+        with Probe.controlled(project, "Scenes/Main.scene", size=(640, 400)) as probe:
             probe.verify()
-        finally:
-            probe.shutdown()
         return probe.exit_code
 
 

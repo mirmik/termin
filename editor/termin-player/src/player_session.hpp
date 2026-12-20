@@ -34,6 +34,9 @@ namespace termin::player {
                       BackendWindow& backend, TcDisplay surface, SceneFilter filter = {});
         void run(const std::function<void()>& drain, const std::function<bool()>& interrupted,
                  int frame_limit = 0);
+        bool step(double interval, bool render, const std::function<void()>& drain);
+        void render();
+        void require_current_scene() const;
         bool end();
 
         Primary primary() const;
@@ -52,7 +55,11 @@ namespace termin::player {
         Primary current;
         std::atomic<double> dt{0.0};
         AutomationWakeup automation;
+        EngineHostFrameCadenceTracker cadence;
 
+        void poll(const std::function<void()>& drain);
+        bool present();
+        void require_frame() const;
         void reconcile_active_scene();
         void setup_input(RenderingManager&, const std::vector<tc_viewport_handle>&);
         void clear_input();

@@ -106,6 +106,37 @@ def test_preview_batch_uses_one_load_and_checks_output_mode(monkeypatch, tmp_pat
     run_preview.assert_not_called()
 
 
+@pytest.mark.parametrize("options, message", [
+    (["--frames", "2"], "require --play"),
+    (["--timeout", "1"], "require --play"),
+    (["--dt", "0"], "require --play"),
+    (["--play", "--view", "top"], "camera"),
+    (["--play", "--debug", "physics.colliders"], "pipeline"),
+    (["--play", "--eye", "0", "0", "1", "--target", "0", "0", "0"], "camera"),
+    (["--play", "--frames", "-1"], "--frames"),
+    (["--play", "--dt", "nan"], "--dt"),
+    (["--play", "--timeout", "-2"], "--timeout"),
+])
+def test_preview_rejects_bad_play_options(tmp_path, capsys, options, message):
+    assert preview_main([_SCENE, "--project", str(tmp_path), "-o", "shot.png", *options]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_preview_play_requires_project_scene_and_single_output(tmp_path, capsys):
+    assert preview_main([_SCENE, "--play", "--window"]) == 1
+    assert "--play requires" in capsys.readouterr().err
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "Game.terminproj").write_text("{}")
+    output = tmp_path / "shot.png"
+    args = ["--project", str(project), "--play", "-o", str(output)]
+    assert preview_main([str(tmp_path / "other.scene"), *args]) == 1
+    assert "outside project root" in capsys.readouterr().err
+    assert preview_main([_SCENE, *args]) == 1
+    assert "scene does not exist" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_preview_window_presents_cached_frame_and_redraws_after_resize():
     window = Mock()
     window.should_close.side_effect = [False, False, False, False, True]

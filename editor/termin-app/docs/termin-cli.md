@@ -14,6 +14,7 @@
 | Проверить ссылки на меши и материалы | [`termin validate Port.scene`](validation.md) | Сохранённая сцена и каталог проекта |
 | Запечь освещение или проверить результат | [`termin bake-lighting Port.scene --bounces 2`](https://mirmik.github.io/termin/render/bake-lighting/) | Сохранённая сцена, меши с `bake_static` и соседний файл `Port.scene.lighting` |
 | Увидеть сцену с выбранной стороны | [`termin preview Port.scene --view top -o port.png`](https://mirmik.github.io/termin/render/editor-camera/) | Отдельная загрузка файла со своей камерой |
+| Снять игровой кадр с HUD | [`termin preview Port.scene --play --frames 60 -o game.png`](source-player.md#controlled-player) | Оконный Player и 60 шагов по 1/60 секунды |
 | Получить вид с ещё не сохранённой правкой | [`capture_editor_screenshot`](editor-mcp.md) | Работающий редактор и его вкладки |
 | Запустить исходную сцену | [`termin play Port.scene`](source-player.md) | Каталог проекта и файл сцены |
 | Запустить собранное приложение | [`termin run dev`](app-run.md) | Результат сборки профиля `dev` |
@@ -62,9 +63,9 @@
   [`validate`](validation.md) должен содержать один `.terminproj`.
   Если их несколько, можно назвать файл явно. Поиск вверх от текущего
   каталога действует, когда `--project` опущен.
-* Для `preview` внешний файл передаётся абсолютным путём.
+* Для статического `preview` внешний файл передаётся абсолютным путём.
   Вместе с ним стоит указать `--project`. Настройки, модули
-  и ресурсы берутся из проекта.
+  и ресурсы берутся из проекта. С `--play` нужна сцена внутри проекта.
 * `termin play --dry-run` показывает выбор [начальной сцены](scene-paths.md).
   У сборки в [профиле](build-profiles.md) своя точка входа.
 * [Помощник агента](agent.md) связывает сеанс с каталогом проекта.

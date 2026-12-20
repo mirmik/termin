@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <tcbase/tc_log.h>
 #include <termin/input/window_input_bridge.hpp>
@@ -205,6 +206,86 @@ namespace termin::player {
         }
     }
 
+    void PlayerSession::poll(const std::function<void()>& drain) {
+        reconcile_active_scene();
+        if (window->poll_events_until_shortcut(window_key_code(WindowKey::F12),
+                                               WindowModifierShift | WindowModifierControl)) {
+            window->set_should_close(true);
+            return;
+        }
+        sync_surface_size();
+        if (automation.take_if_ready([this] { return world.scene_load_status().state; })) {
+            drain();
+        }
+    }
+
+    bool PlayerSession::present() {
+        if (!window->presentable())
+            return false;
+        window->present(tgfx::TextureHandle{display->color_texture_id()});
+        return true;
+    }
+
+    void PlayerSession::require_current_scene() const {
+        if (!window || !display || !display->is_valid() || !display->enabled())
+            throw std::runtime_error("Player has no active display");
+        if (!tc_scene_alive(current.scene) || !tc_scene_handle_eq(current.scene, world.primary_scene()) ||
+            world.scene_load_status().transition == SceneTransitionState::Pending)
+            throw std::runtime_error("Player primary scene changed or is switching");
+    }
+
+    void PlayerSession::require_frame() const {
+        if (!display->is_valid() || !engine.rendering_manager.has_cached_presentation(display->handle()) ||
+            display->get_size() != window->framebuffer_size())
+            throw std::runtime_error("Player display was not composited for this frame");
+        for (auto view = display->first_viewport(); tc_viewport_handle_valid(view);
+             view = tc_viewport_get_display_next(view)) {
+            if (tc_scene_handle_eq(tc_viewport_get_scene(view), current.scene) && tc_viewport_get_enabled(view) &&
+                tc_render_target_get_enabled(tc_viewport_get_render_target(view)))
+                return;
+        }
+        throw std::runtime_error("Player display has no enabled viewport for the primary scene");
+    }
+
+    bool PlayerSession::step(double interval, bool render, const std::function<void()>& drain) {
+        if (!window || engine.is_running())
+            throw std::logic_error("manual step requires an idle, activated Player");
+        if (!std::isfinite(interval) || interval < 0)
+            throw std::invalid_argument("dt must be finite and non-negative");
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        EngineHostFrameScope frame(cadence.observe(std::chrono::duration<double, std::milli>(now).count()));
+        poll(drain);
+        if (window->should_close())
+            return false;
+        dt.store(interval);
+        if (render) {
+            engine.scene_manager.request_render();
+            if (!engine.tick_and_render(interval))
+                throw std::runtime_error("Player skipped a requested frame");
+        } else {
+            // tick() returns whether a draw was requested, not whether the update succeeded.
+            engine.tick(interval);
+        }
+        // Unlike run(), the caller can send input before the next poll.
+        reconcile_active_scene();
+        if (render) {
+            require_frame();
+            present();
+        }
+        return true;
+    }
+
+    void PlayerSession::render() {
+        require_current_scene();
+        if (engine.is_running())
+            throw std::logic_error("manual render requires an idle Player");
+        sync_surface_size();
+        engine.rendering_manager.render_pending(true);
+        require_current_scene();
+        require_frame();
+        present();
+    }
+
     void PlayerSession::run(const std::function<void()>& drain,
                             const std::function<bool()>& interrupted, int frame_limit) {
         if (!window || !tc_scene_handle_valid(current.scene)) {
@@ -217,16 +298,7 @@ namespace termin::player {
                 stop = true;
                 return;
             }
-            reconcile_active_scene();
-            if (window->poll_events_until_shortcut(window_key_code(WindowKey::F12),
-                                                   WindowModifierShift | WindowModifierControl)) {
-                window->set_should_close(true);
-                return;
-            }
-            sync_surface_size();
-            if (automation.take_if_ready([this] { return world.scene_load_status().state; })) {
-                drain();
-            }
+            poll(drain);
         };
         const auto should_continue = [&] { return !stop && !window->should_close() && !interrupted(); };
         auto connection = engine.attach_loop_client(EngineLoopClient{
@@ -235,12 +307,8 @@ namespace termin::player {
             .on_shutdown = [] {},
             .before_frame = [this](double interval) { dt.store(interval); },
             .after_frame = [&] {
-                if (engine.last_frame_rendered() && window->presentable()) {
-                    window->present(tgfx::TextureHandle{display->color_texture_id()});
-                    if (frame_limit > 0) {
-                        ++presented;
-                    }
-                }
+                if (engine.last_frame_rendered() && present() && frame_limit > 0)
+                    ++presented;
             },
             .wait_for_presentation = [&] {
                 EngineFrameFeedback feedback;

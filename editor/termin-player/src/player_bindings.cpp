@@ -66,6 +66,15 @@ NB_MODULE(_player_native, m) {
         .def("scene_name", [](const PlayerSession& self) { return self.primary().identity; })
         .def("delta_time", &PlayerSession::delta_time)
         .def("notify_automation", &PlayerSession::notify_automation)
+        .def("step", [](PlayerSession& self, double dt, bool render, nb::callable drain) {
+            nb::gil_scoped_release release;
+            return self.step(dt, render, [&] {
+                nb::gil_scoped_acquire acquire;
+                drain();
+            });
+        })
+        .def("render", &PlayerSession::render, nb::call_guard<nb::gil_scoped_release>())
+        .def("require_current_scene", &PlayerSession::require_current_scene)
         .def("run", [](PlayerSession& self, nb::callable drain, bool handle_interrupt) {
             InterruptScope interrupt(handle_interrupt);
             nb::gil_scoped_release release;

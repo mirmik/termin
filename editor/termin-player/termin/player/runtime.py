@@ -4,10 +4,13 @@ Minimal game runtime for standalone player.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import signal
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -23,6 +26,7 @@ from termin.player.project_settings import load_project_runtime_settings
 from termin.project.player_window import ProjectPlayerWindowSettings
 
 _active_runtime: "PlayerRuntime | None" = None
+_driver_lock = threading.Lock()
 
 
 def active_runtime() -> "PlayerRuntime | None":
@@ -225,6 +229,9 @@ class PlayerRuntime(PlayerView):
         self._resource_manager = None
         self._pipeline_reload_binding = None
         self._prefab_reloads = None
+        self._owner_thread: int | None = None
+        self._controlled = False
+        self._in_operation = False
         self.exit_code = 0
 
     @cached_property
@@ -261,8 +268,13 @@ class PlayerRuntime(PlayerView):
         """Initialize transactionally and release every acquired runtime layer on failure."""
         from termin.base import log
 
+        if self._bridge is not None or self._bootstrap_started:
+            raise RuntimeError("Player is already initialized")
         try:
-            return self._initialize()
+            if not self._initialize():
+                return False
+            self._owner_thread = threading.get_ident()
+            return True
         except Exception as error:
             log.error(f"[PlayerRuntime] Unexpected initialization failure: {error}")
             self.shutdown()
@@ -504,43 +516,146 @@ class PlayerRuntime(PlayerView):
         """Scan project directory for assets and register them."""
         scan_project_assets(self.project_path, log_prefix="[PlayerRuntime]")
 
-    def run(self) -> int:
-        """Run the game loop and return its process exit code."""
+    @contextmanager
+    def _drive(self, *, controlled: bool) -> Iterator[bool]:
+        """One process-wide driver owns startup, time, publication and teardown."""
         from termin.base import log
         global _active_runtime
 
-        if not self.initialize():
-            log.error("[PlayerRuntime] Initialization failed")
-            self.exit_code = 1
-            self.shutdown()
-            return self.exit_code
-
-        log.info("[PlayerRuntime] Starting game loop")
-        self.running = True
-
-        previous_fps = self._engine.target_fps
-        previous_runtime = _active_runtime
-        _active_runtime = self
+        if _active_runtime is not None or not _driver_lock.acquire(blocking=False):
+            raise RuntimeError("A Player driver is already active")
         try:
-            self._engine.target_fps = self.target_fps
-            handle_interrupt = (
-                threading.current_thread() is threading.main_thread()
-                and signal.getsignal(signal.SIGINT) is signal.default_int_handler
-            )
-            self._bridge.run(self._automation.process_pending, handle_interrupt)
-        except KeyboardInterrupt:
-            log.info("[PlayerRuntime] Interrupted by user")
+            if not self.initialize():
+                log.error("[PlayerRuntime] Initialization failed")
+                self.exit_code = 1
+                self.shutdown()
+                yield False
+                return
+
+            previous_fps = self._engine.target_fps
+            _active_runtime = self
+            self.running = True
+            self._controlled = controlled
+            try:
+                self._engine.target_fps = self.target_fps
+                yield True
+            finally:
+                self._controlled = False
+                _active_runtime = None
+                if not self._owns_engine:
+                    self._engine.target_fps = previous_fps
+                self.shutdown()
         finally:
-            _active_runtime = previous_runtime
-            if not self._owns_engine:
-                self._engine.target_fps = previous_fps
-            self.shutdown()
+            _driver_lock.release()
+
+    @classmethod
+    @contextmanager
+    def controlled(
+        cls, project_path: str | Path, scene_name: str, *, size: tuple[int, int] | None = None,
+    ) -> Iterator[PlayerRuntime]:
+        """Open a windowed source Player driven only by explicit steps on this thread."""
+        if size is not None and (len(size) != 2 or any(type(v) is not int or v <= 0 for v in size)):
+            raise ValueError("size must contain two positive integers")
+        width, height = size if size is not None else (None, None)
+        player = cls(project_path, scene_name, width=width, height=height, fullscreen=False)
+        with player._drive(controlled=True) as ready:
+            if not ready:
+                raise RuntimeError(f"Cannot initialize Player for {scene_name}")
+            yield player
+
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        from termin.base import log
+
+        if self._bridge is None or self._owner_thread != threading.get_ident():
+            raise RuntimeError("Manual operations require an initialized Player on its owner thread")
+        if self._in_operation or (_active_runtime is not None and not self._controlled):
+            raise RuntimeError("Cannot enter a manual Player operation during another frame")
+        if self.window.should_close():
+            raise RuntimeError("Player window is closing")
+        self._in_operation = True
+        try:
+            yield
+        except Exception as error:
+            log.error(f"[PlayerRuntime] Manual operation failed in {self.scene_name}: {error}")
+            raise
+        finally:
+            self._in_operation = False
+
+    def step(self, dt: float = 1 / 60, *, count: int = 1, render: bool = True) -> int:
+        """Run up to count engine updates, returning the number completed before quit."""
+        if not self._controlled:
+            raise RuntimeError("step() requires PlayerRuntime.controlled()")
+        if not math.isfinite(dt) or dt < 0:
+            raise ValueError("dt must be finite and non-negative")
+        if type(count) is not int or count < 0:
+            raise ValueError("count must be a non-negative integer")
+        with self._operation():
+            completed = 0
+            while completed < count and self.running:
+                if not self._bridge.step(dt, render, self._automation.process_pending):
+                    self.running = False
+                    break
+                completed += 1
+            return completed
+
+    def wait_for_resources(self, timeout: float = 30.0) -> None:
+        """Wait for the current scene's declared resources without advancing simulation."""
+        from termin.base import ResourceLoadStatus
+        from termin.engine import collect_scene_resources, preload_resources
+
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and non-negative")
+        with self._operation():
+            self._bridge.require_current_scene()
+            ready = threading.Event()
+            preload = preload_resources(collect_scene_resources(self.scene))
+            preload.on_complete(lambda status: ready.set())
+            if not ready.wait(timeout):
+                preload.cancel()
+                raise TimeoutError(f"Timed out after {timeout:g}s loading resources for {self.scene_name}")
+            if preload.status != ResourceLoadStatus.LOADED:
+                raise RuntimeError(f"Resource preload failed ({preload.status}): {preload.error}")
+            self._bridge.require_current_scene()
+
+    def render(self) -> None:
+        """Redraw the active display without running any scene updates."""
+        with self._operation():
+            self._bridge.render()
+
+    def capture(self, path: str | Path) -> Path:
+        """Force a fresh render without simulation, then save the display as a PNG."""
+        from termin.player.screenshot import capture_player_screenshot
+
+        with self._operation():
+            self._bridge.render()
+            shot = capture_player_screenshot(self, output_path=str(path))
+            return Path(shot["path"])
+
+    def run(self) -> int:
+        """Run the game loop and return its process exit code."""
+        from termin.base import log
+
+        with self._drive(controlled=False) as ready:
+            if ready:
+                log.info("[PlayerRuntime] Starting game loop")
+                handle_interrupt = (
+                    threading.current_thread() is threading.main_thread()
+                    and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+                )
+                try:
+                    self._bridge.run(self._automation.process_pending, handle_interrupt)
+                except KeyboardInterrupt:
+                    log.info("[PlayerRuntime] Interrupted by user")
         return self.exit_code
 
     def shutdown(self):
         """Clean up resources."""
         from termin.base import log
 
+        if self._in_operation or _active_runtime is self:
+            raise RuntimeError("Cannot shut down an active Player driver, use request_quit()")
+        self._owner_thread = None
         log.info("[PlayerRuntime] Shutting down")
 
         if self._automation is not None:

@@ -74,9 +74,7 @@ class PreviewFrame:
     debug_geometry: Mapping[str, bool] = field(default_factory=dict)
 
     def _parameters(self) -> dict:
-        output = Path(self.output).expanduser().resolve()
-        if output.suffix.lower() != ".png":
-            raise ValueError(f"preview output must be a .png file: {output}")
+        output = _png_path(self.output)
         return {"output": str(output), **_view_parameters(self.camera, self.size, self.debug_geometry)}
 
 
@@ -148,8 +146,37 @@ def _view_parameters(
     return {"camera": camera, "size": size, "debug_geometry": debug}
 
 
+def _png_path(path: str | Path) -> Path:
+    output = Path(path).expanduser().resolve()
+    if output.suffix.lower() != ".png":
+        raise ValueError(f"preview output must be a .png file: {output}")
+    return output
+
+
+def _render_play(
+    project: str | Path, scene: Path, destination: Path, size: tuple[int, int],
+    *, frames: int, dt: float, timeout: float,
+) -> Path:
+    if frames < 0:
+        raise ValueError("--frames must be non-negative")
+    for name, value in (("--dt", dt), ("--timeout", timeout)):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and non-negative")
+    output = _png_path(destination)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Publish only when the isolated Player has also shut down successfully.
+    with TemporaryDirectory(prefix=".termin-play-", dir=output.parent) as directory:
+        staged = Path(directory) / "frame.png"
+        _run_preview(project, scene, [], play={
+            "output": str(staged), "size": size, "count": frames, "dt": dt, "timeout": timeout,
+        })
+        staged.replace(output)
+    return output
+
+
 def _run_preview(
     project: str | Path, scene: str | Path, frames: list[dict], *, window: dict | None = None,
+    play: dict | None = None,
 ) -> dict:
     project_file = resolve_project_path(str(Path(project).expanduser()))
     if project_file is None:
@@ -157,7 +184,7 @@ def _run_preview(
     project_root = Path(project_file).parent.resolve()
     requested_path = Path(scene).expanduser()
     scene_path = (project_root / requested_path).resolve()
-    if requested_path.is_absolute() and not scene_path.is_relative_to(project_root):
+    if play is None and requested_path.is_absolute() and not scene_path.is_relative_to(project_root):
         if scene_path.suffix != ".scene":
             raise ValueError(f"scene path must have a .scene suffix: {scene_path}")
         identity = scene_path.as_posix()
@@ -173,7 +200,8 @@ def _run_preview(
         workspace = Path(directory)
         request = workspace / "request.json"
         request.write_text(
-            json.dumps({"project": str(project_root), "scene": identity, "frames": frames, "window": window}),
+            json.dumps({"project": str(project_root), "scene": identity, "frames": frames,
+                        "window": window, "play": play}),
             encoding="utf-8",
         )
         completed = subprocess.run(
