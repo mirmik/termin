@@ -1,6 +1,9 @@
 #include <termin/runtime/runtime_package.hpp>
 
+#include "runtime_package_manifest.hpp"
+
 #include <algorithm>
+#include <new>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -224,6 +227,77 @@ namespace termin::runtime {
         };
 
     } // namespace
+
+    std::vector<std::string> RuntimePackageLoader::compatible_backends(const RuntimePackageReader& reader,
+                                                                       std::string_view os,
+                                                                       std::string_view arch,
+                                                                       std::vector<std::string> candidates) {
+        if (candidates.empty())
+            throw std::invalid_argument("runtime package preflight requires at least one host backend");
+        const auto bytes = reader.read("manifest.json");
+        const auto manifest = nos::json::parse(std::string(reinterpret_cast<const char*>(bytes.data), bytes.size));
+        if (!manifest.is_dict())
+            throw std::runtime_error("runtime package manifest must be an object");
+        const auto* requirements = field(manifest, "target_requirements");
+        if (!requirements)
+            return candidates;
+        if (!requirements->is_dict())
+            throw std::runtime_error("manifest target_requirements must be an object");
+        if (const auto* platform = field(*requirements, "platform")) {
+            const auto* target_os = field(*platform, "os");
+            const auto* target_arch = field(*platform, "arch");
+            if (!target_os || !target_os->is_string() || target_os->as_string().empty() ||
+                !target_arch || !target_arch->is_string() || target_arch->as_string().empty()) {
+                throw std::runtime_error("manifest target_requirements.platform requires non-empty os and arch");
+            }
+            if (target_os->as_string() != os || target_arch->as_string() != arch) {
+                throw std::runtime_error("incompatible target_requirements.platform: package " +
+                                         target_os->as_string() + "/" + target_arch->as_string() +
+                                         ", host " + std::string(os) + "/" + std::string(arch));
+            }
+        }
+        const auto* backends = field(*requirements, "backends");
+        if (!backends || !backends->is_list() || backends->as_list().empty())
+            throw std::runtime_error("manifest target_requirements.backends must be a non-empty list");
+        std::unordered_set<std::string> supported;
+        std::string names;
+        for (const auto& backend : backends->as_list()) {
+            if (!backend.is_string() || backend.as_string().empty() || !supported.insert(backend.as_string()).second)
+                throw std::runtime_error("manifest target_requirements.backends requires distinct non-empty strings");
+            if (!names.empty())
+                names += ", ";
+            names += backend.as_string();
+        }
+        std::erase_if(candidates, [&](const auto& name) { return !supported.contains(name); });
+        if (candidates.empty()) {
+            throw std::runtime_error("incompatible target_requirements.backends: package [" + names +
+                                     "], no matching backend for " + std::string(os) + "/" + std::string(arch));
+        }
+        return candidates;
+    }
+
+    namespace {
+        using SceneReader = std::shared_ptr<RuntimePackageReader>;
+        constexpr auto reader_slot = TC_SCENE_EXT_TYPE_RUNTIME_PACKAGE;
+    }
+
+    void detail::attach_package_reader(tc_scene_handle scene, const SceneReader& reader) {
+        if (!tc_scene_ext_is_registered(reader_slot)) {
+            tc_scene_ext_vtable table{};
+            table.create = [](tc_scene_handle, void*) -> void* { return new (std::nothrow) SceneReader; };
+            table.destroy = [](void* instance, void*) { delete static_cast<SceneReader*>(instance); };
+            if (!tc_scene_ext_register(reader_slot, "runtime_package", "", &table, nullptr))
+                throw std::runtime_error("failed to register runtime package scene extension");
+        }
+        if (!tc_scene_ext_attach(scene, reader_slot))
+            throw std::runtime_error("failed to attach runtime package reader");
+        *static_cast<SceneReader*>(tc_scene_ext_get(scene, reader_slot)) = reader;
+    }
+
+    std::shared_ptr<RuntimePackageReader> scene_package_reader(tc_scene_handle scene) {
+        const auto* reader = static_cast<const SceneReader*>(tc_scene_ext_get(scene, reader_slot));
+        return reader ? *reader : nullptr;
+    }
 
     std::shared_ptr<RuntimePackageReader> open_runtime_package_directory(const std::string& root_path) {
         return std::make_shared<DirectoryReader>(root_path);

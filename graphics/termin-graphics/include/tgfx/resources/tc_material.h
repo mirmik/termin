@@ -55,7 +55,7 @@ typedef enum tc_depth_func {
 
 typedef struct tc_render_state {
     uint8_t polygon_mode; // tc_polygon_mode
-    uint8_t cull;         // enable backface culling
+    uint8_t cull;         // enable the pass's face culling (back for color, front for shadows)
     uint8_t depth_test;   // enable depth testing
     uint8_t depth_write;  // write to depth buffer
     uint8_t blend;        // enable alpha blending
@@ -250,6 +250,23 @@ typedef struct tc_material {
 // ============================================================================
 // Phase helpers
 // ============================================================================
+
+// A sidedness override belongs to the surface, even when switching between
+// opaque and transparent routing would otherwise restore the shader's defaults.
+static inline bool tc_material_phase_has_cull(const tc_material_phase* phase, bool cull) {
+    if (phase->state.cull != cull)
+        return false;
+    for (size_t i = 0; i < phase->options.count; ++i)
+        if (phase->options.entries[i].state.cull != cull)
+            return false;
+    return true;
+}
+
+static inline void tc_material_phase_set_cull(tc_material_phase* phase, bool cull) {
+    phase->state.cull = cull;
+    for (size_t i = 0; i < phase->options.count; ++i)
+        phase->options.entries[i].state.cull = cull;
+}
 
 // Find uniform by name in phase, returns NULL if not found
 static inline const tc_uniform_value* tc_material_phase_find_uniform(const tc_material_phase* phase, const char* name) {

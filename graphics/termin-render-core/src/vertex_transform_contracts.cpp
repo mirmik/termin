@@ -80,6 +80,11 @@ struct VertexInput {
                                   model_expression + ", bone_block)"
                             : "termin_static_world_vertex(input.position, input.normal, input.uv, input.tangent, " +
                                   model_expression + ")";
+                if (!skinned) {
+                    provider.untextured_input_expression =
+                        "termin_static_world_vertex(input.position, input.normal, float2(0), float4(0), " +
+                        model_expression + ")";
+                }
                 break;
             case MeshVertexTransformProfile::Position:
                 provider.vertex_inputs =
@@ -325,13 +330,44 @@ struct VertexInput {
         return adapter;
     }
 
+    static void add_vertex_varying(VertexTransformProvider& provider,
+                                   VertexOutputAdapter& adapter,
+                                   const MaterialPipelineSemantic& value) {
+        provider.vertex_inputs.mesh_attributes.push_back(value);
+        provider.produced_fragment_input.semantics.push_back(value);
+        provider.produced_world_semantics.semantics.push_back(value);
+        adapter.consumed_world_semantics.semantics.push_back(value);
+        adapter.produced_output_semantics.semantics.push_back(value);
+    }
+
+    void material_pipeline_use_untextured_inputs(VertexTransformProvider& provider) {
+        if (provider.untextured_input_expression.empty())
+            return;
+        // Keep any independently requested attributes (e.g. lightmap_uv).
+        std::erase_if(provider.vertex_inputs.mesh_attributes, [](const MaterialPipelineSemantic& input) {
+            return input.name == "uv" || input.name == "tangent";
+        });
+        provider.entry_input_declaration = R"(
+struct VertexInput {
+    float3 position : POSITION;
+    float3 normal : NORMAL;
+};)";
+        provider.adapter_input_expression = std::move(provider.untextured_input_expression);
+    }
+
+    void material_pipeline_add_vertex_color(VertexTransformProvider& provider, VertexOutputAdapter& adapter) {
+        add_vertex_varying(provider, adapter, semantic("color", MaterialPipelineValueType::Float4));
+        adapter.entry_extra_parameters += ", float4 vertex_color : COLOR0";
+        adapter.output_extra_arguments += ", vertex_color";
+        const bool lightmap = material_pipeline_interface_produces(
+            adapter.produced_output_semantics, "lightmap_uv", MaterialPipelineValueType::Float2);
+        adapter.output_type_name = lightmap ? "LightmappedColoredVertexOutput" : "ColoredVertexOutput";
+        adapter.output_function = lightmap ? "termin_lightmapped_colored_material_vertex_output"
+                                           : "termin_colored_material_vertex_output";
+    }
+
     void material_pipeline_add_lightmap_uv(VertexTransformProvider& provider, VertexOutputAdapter& adapter) {
-        const auto uv = semantic("lightmap_uv", MaterialPipelineValueType::Float2);
-        provider.vertex_inputs.mesh_attributes.push_back(uv);
-        provider.produced_fragment_input.semantics.push_back(uv);
-        provider.produced_world_semantics.semantics.push_back(uv);
-        adapter.consumed_world_semantics.semantics.push_back(uv);
-        adapter.produced_output_semantics.semantics.push_back(uv);
+        add_vertex_varying(provider, adapter, semantic("lightmap_uv", MaterialPipelineValueType::Float2));
         adapter.entry_extra_parameters += ", float2 lightmap_uv : TEXCOORD1";
         adapter.output_extra_arguments += ", lightmap_uv";
         adapter.output_type_name = "LightmappedVertexOutput";

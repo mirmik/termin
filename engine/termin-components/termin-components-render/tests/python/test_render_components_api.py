@@ -607,6 +607,7 @@ def test_mesh_renderer_returned_phases_keep_their_owning_material():
 def test_mesh_renderer_cutaway_keeps_only_enabled_shadows(renderer_type):
     renderer = renderer_type(material=create_line_test_material(), visible_in_camera=False)
     assert renderer.bake_static is False
+    assert renderer.lightmap_scale == 1
     assert renderer.phase_mask == RENDER_PHASE_SHADOW
     assert not renderer.get_phases_for_mark("opaque")
     assert len(renderer.get_phases_for_mark("shadow")) == 1
@@ -623,6 +624,7 @@ def test_mesh_renderer_lighting_fields_are_inspectable():
     fields = {field.path: field for field in InspectRegistry.instance().all_fields("MeshRenderer")}
     assert fields["visible_in_camera"].kind == "bool"
     assert fields["bake_static"].kind == "bool"
+    assert fields["lightmap_scale"].kind == "float"
 
 
 def test_light_component_bake_defaults_and_direct_api():
@@ -641,7 +643,9 @@ def test_light_component_bake_defaults_and_direct_api():
     sample = light.to_light()
     assert sample.range == 2.0
     assert (sample.inner_angle, sample.outer_angle) == (0.1, 0.5)
-    assert sample.sample(Vec3(0, 0, 2)).attenuation == pytest.approx(0.25)
+    assert sample.sample(Vec3(0, 0, 1)).attenuation == pytest.approx(1.0)
+    assert sample.sample(Vec3(0, 0, 1.8)).attenuation == pytest.approx(0.5 / 1.8**2)
+    assert sample.sample(Vec3(0, 0, 2)).attenuation == 0.0
     assert sample.sample(Vec3(0, 0, 3)).attenuation == 0.0
     light.range = None
     assert light.to_light().range is None
@@ -674,6 +678,7 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         for field, value in {
             "light_type": "spot", "bake_mode": mode, "range": 12,
             "inner_angle": 0.2, "outer_angle": 0.6, "attenuation": [1, 0.3, 0.04],
+            "shadows_bias": 0.012, "shadows_normal_bias": 0.035,
         }.items():
             ref.set_field_checked(field, value)
         for invalid in ("", "static", "Baked", 2, None):
@@ -686,6 +691,8 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         data = next(item["data"] for item in hierarchy["components"] if item["type"] == "LightComponent")
         assert data["bake_mode"] == mode
         assert data["attenuation"] == pytest.approx((1, 0.3, 0.04))
+        assert data["shadows_bias"] == pytest.approx(0.012)
+        assert data["shadows_normal_bias"] == pytest.approx(0.035)
         restored = Entity.deserialize_hierarchy(hierarchy, destination, None).get_component(LightComponent)
         assert restored.bake_mode == mode and restored.light_type == "spot"
         assert restored.attenuation == pytest.approx((1, 0.3, 0.04))
@@ -695,6 +702,8 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         assert light.outer_angle == pytest.approx(0.6)
         assert light.attenuation.linear == pytest.approx(0.3)
         assert light.attenuation.quadratic == pytest.approx(0.04)
+        assert light.shadows.bias == pytest.approx(0.012)
+        assert light.shadows.normal_bias == pytest.approx(0.035)
     finally:
         source.destroy()
         destination.destroy()
@@ -791,6 +800,27 @@ def test_mesh_renderer_material_slots_serialize_data_roundtrip():
     assert restored.materials[2].uuid == slot2_material.uuid
 
 
+def test_mesh_renderer_replacing_material_slot_discards_pending_and_resolved_instances():
+    source = create_line_test_material()
+    renderer = MeshRenderer()
+    local = renderer.create_material_slot_instance(1, source, "local")
+    local.set_params({}, cull=False)
+    renderer.set_material_slot(2, source)
+    data = renderer.serialize_data()
+    ref = data["materials"][2]
+    assert ref["uuid"] == source.uuid and "instance" not in ref
+    for resolve in (False, True):
+        restored = MeshRenderer()
+        restored.deserialize_data(data)
+        if resolve:
+            copy = restored.get_material_for_slot(1)
+            assert copy.uuid not in (source.uuid, local.uuid)
+            assert all(not phase.state.cull for phase in copy.read_phases())
+        restored.set_material_slot(1, source)
+        assert restored.get_material_for_slot(1).uuid == source.uuid
+        assert restored.serialize_data()["materials"] == [{"type": "none"}, ref, ref]
+
+
 def test_mesh_renderer_material_slots_survive_entity_hierarchy_roundtrip():
     from termin.scene import Entity, TcScene
 
@@ -835,7 +865,8 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
     restored_scene = TcScene.create("mesh-renderer-preconfigured-restored")
     try:
         entity = source_scene.create_entity("mesh")
-        renderer = MeshRenderer(material=legacy_material, cast_shadow=False, visible_in_camera=False, bake_static=True)
+        renderer = MeshRenderer(material=legacy_material, cast_shadow=False, visible_in_camera=False, bake_static=True,
+                                lightmap_scale=2.5)
         assert renderer.static_batching is False
         renderer.static_batching = True
         renderer.set_material_slot(0, slot0_material)
@@ -849,6 +880,7 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
         assert component_data["cast_shadow"] is False
         assert component_data["visible_in_camera"] is False
         assert component_data["bake_static"] is True
+        assert component_data["lightmap_scale"] == 2.5
         assert component_data["static_batching"] is True
         assert [slot["type"] for slot in component_data["materials"]] == ["uuid", "none", "uuid"]
         assert component_data["materials"][0]["uuid"] == slot0_material.uuid
@@ -865,6 +897,7 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
         assert restored.cast_shadow is False
         assert restored.visible_in_camera is False
         assert restored.bake_static is True
+        assert restored.lightmap_scale == 2.5
         assert restored.static_batching is True
         assert restored.material_slot_count == 3
         assert restored.materials[0].uuid == slot0_material.uuid

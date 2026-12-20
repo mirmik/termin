@@ -15,6 +15,7 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
     private int _framebufferWidth;
     private int _framebufferHeight;
     private bool _backBufferSet;
+    private bool _softwareFallbackEnabled;
     private bool _changingBridgeSurface;
     private bool _hasPresentedFrame;
     private bool _disposed;
@@ -49,6 +50,12 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
 
     public int FramebufferWidth => GetFramebufferSize().Width;
     public int FramebufferHeight => GetFramebufferSize().Height;
+
+    // Tier 0 (including software-composited RDP sessions) can display the
+    // D3D9 surface without a hardware front buffer. Keep the binding policy
+    // until WPF releases that surface, even if the rendering tier changes.
+    private bool CanPresent => _image.IsFrontBufferAvailable ||
+        (_backBufferSet ? _softwareFallbackEnabled : RenderCapability.Tier == 0);
 
     public void FocusNativeWindow()
     {
@@ -143,7 +150,7 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
             Trace($"present skipped invalid disposed={_disposed} src={sourceTextureHandle} size={width}x{height}");
             return false;
         }
-        if (!_image.IsFrontBufferAvailable)
+        if (!CanPresent)
         {
             Trace($"present skipped front-buffer-unavailable src={sourceTextureHandle} size={width}x{height}");
             return false;
@@ -278,7 +285,7 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
 
     private void SetBackBufferFromBridge(bool invalidate = false)
     {
-        if (!_image.IsFrontBufferAvailable)
+        if (!CanPresent)
         {
             Trace($"backbuffer binding deferred while front buffer is unavailable bridge=0x{_bridge.ToInt64():X}");
             return;
@@ -293,7 +300,9 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
         _image.Lock();
         try
         {
-            _image.SetBackBuffer(D3DResourceType.IDirect3DSurface9, surface);
+            bool softwareFallback = RenderCapability.Tier == 0;
+            _image.SetBackBuffer(D3DResourceType.IDirect3DSurface9, surface, softwareFallback);
+            _softwareFallbackEnabled = softwareFallback;
             _backBufferSet = true;
             if (invalidate)
             {
@@ -314,16 +323,15 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
             return;
         }
 
-        // Without software fallback D3DImage releases its back-buffer reference
-        // when the front buffer is lost. Restore and invalidate its current
-        // surface immediately: hosts with ContinuousRendering=false may never
-        // call Present again until their scene changes.
-        if (!_image.IsFrontBufferAvailable)
+        // With software fallback WPF retains the surface until ClearBackBuffer.
+        // Otherwise restore it immediately when possible: a non-continuous
+        // host may not call Present again until its scene changes.
+        if (!_image.IsFrontBufferAvailable && !_softwareFallbackEnabled)
         {
             _backBufferSet = false;
         }
         Trace($"front-buffer availability={_image.IsFrontBufferAvailable} backbuffer-set={_backBufferSet}");
-        if (_image.IsFrontBufferAvailable && !_backBufferSet &&
+        if (CanPresent && !_backBufferSet &&
             _bridge != IntPtr.Zero && !_changingBridgeSurface)
         {
             // A resize allocates an uninitialized native surface. Only expose
@@ -344,6 +352,7 @@ public sealed class Tgfx2D3D11ImageHost : Image, IDisposable
         {
             _image.SetBackBuffer(D3DResourceType.IDirect3DSurface9, IntPtr.Zero);
             _backBufferSet = false;
+            _softwareFallbackEnabled = false;
             Trace($"clear backbuffer bridge=0x{_bridge.ToInt64():X}");
         }
         finally

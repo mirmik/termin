@@ -366,14 +366,32 @@ idle_smoke_thread.start()
         raise SmokeError("worker's native log capture was not drained without MCP input")
     result["worker_log_to_capture_drain_s"] = receipt["capture_drained_at"] - receipt["emitted_at"]
 
-    mcp_exec(args.sdk, session, """
-camera = display_workspace.editor_viewport.camera
+    camera_receipt = case_root / "camera-receipt.json"
+    mcp_exec(args.sdk, session, f"""
+viewport = display_workspace.editor_viewport
+camera = viewport.camera
+camera_started = time.monotonic()
+camera_updates = []
+def observe_camera_update(dt, update=viewport.update):
+    update(dt)
+    camera_updates.append(time.monotonic() - camera_started)
+    if not camera.transitioning:
+        del viewport.update
+        receipt = Path({str(camera_receipt)!r})
+        temporary = receipt.with_suffix('.tmp')
+        temporary.write_text(json.dumps({{'updates_s': camera_updates}}))
+        temporary.replace(receipt)
+viewport.update = observe_camera_update
 camera.enter_axis_view(5.0)
 assert camera.transitioning
 """, args.wake_timeout)
-    delay(process, 1)
-    mcp_exec(args.sdk, session, "assert not camera.transitioning, 'camera transition did not finish from idle'",
-             args.wake_timeout)
+    receipt = wait_receipt(process, camera_receipt, args.wake_timeout)
+    updates = receipt["updates_s"]
+    result["camera_transition_s"] = updates[-1]
+    result["camera_update_count"] = len(updates)
+    result["camera_max_update_gap_s"] = max(t - prev for t, prev in zip(updates, [0.0, *updates]))
+    print(f"  camera completed in {updates[-1]:.3f}s after {len(updates)} updates, "
+          f"longest gap {result['camera_max_update_gap_s']:.3f}s", flush=True)
     result["camera_transition_completed"] = True
 
     mcp_exec(args.sdk, session, """

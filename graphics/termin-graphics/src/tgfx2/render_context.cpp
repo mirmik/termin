@@ -56,26 +56,26 @@ namespace tgfx {
             return name.size() == TC_SHADER_RESOURCE_NAME_MAX;
         }
 
-        VertexLayoutDesc fullscreen_quad_vertex_layout_desc() {
-            VertexLayoutDesc layout;
-            layout.stride = 4 * sizeof(float);
-            layout.attribute_count = 2;
-            layout.attributes[0] = {
-                0,
-                VertexFormat::Float2,
-                0,
-                intern_vertex_semantic("position"),
-            };
-            layout.attributes[1] = {
-                1,
-                VertexFormat::Float2,
-                2 * sizeof(float),
-                intern_vertex_semantic("uv"),
-            };
-            return layout;
-        }
-
     } // namespace
+
+    VertexLayoutDesc RenderContext2::fullscreen_quad_vertex_layout_desc() {
+        VertexLayoutDesc layout;
+        layout.stride = 4 * sizeof(float);
+        layout.attribute_count = 2;
+        layout.attributes[0] = {
+            0,
+            VertexFormat::Float2,
+            0,
+            intern_vertex_semantic("position"),
+        };
+        layout.attributes[1] = {
+            1,
+            VertexFormat::Float2,
+            2 * sizeof(float),
+            intern_vertex_semantic("uv"),
+        };
+        return layout;
+    }
 
     // ============================================================================
     // Fullscreen quad shader (built-in, minimal)
@@ -130,11 +130,37 @@ namespace tgfx {
     // Frame lifecycle
     // ============================================================================
 
+    void RenderContext2::begin_gpu_pass_capture() {
+        if (!in_frame() || in_pass_ || gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: GPU capture requires an active frame outside a pass and no prior capture");
+            throw std::logic_error("invalid GPU capture begin");
+        }
+        gpu_pass_capture_ = cmd_->create_gpu_pass_capture();
+        if (!gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: GPU pass timestamps unavailable");
+            throw std::runtime_error("GPU pass timestamps unavailable");
+        }
+    }
+
+    std::vector<GpuPassTiming> RenderContext2::read_gpu_pass_timings() {
+        if (in_frame() || !gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: no submitted GPU pass capture");
+            throw std::logic_error("no submitted GPU pass capture");
+        }
+        auto capture = std::move(gpu_pass_capture_);
+        device_.wait_idle();
+        return capture->read();
+    }
+
     void RenderContext2::begin_frame() {
         const tc::ProfilerScope scope("RenderContext2::begin_frame");
         if (in_frame()) {
             tc_log(TC_LOG_ERROR, "RenderContext2::begin_frame: a frame is already active");
             throw std::logic_error("render frame already active");
+        }
+        if (gpu_pass_capture_) {
+            tc_log(TC_LOG_ERROR, "RenderContext2: read GPU pass timings before starting the next frame");
+            throw std::logic_error("unread GPU pass capture");
         }
         uniform_upload_cache_.clear();
         uniform_upload_cache_bytes_ = 0;
@@ -167,6 +193,7 @@ namespace tgfx {
             device_.submit(*cmd_);
         } catch (...) {
             cmd_.reset();
+            gpu_pass_capture_.reset();
             in_pass_ = false;
             release_frame_resources();
             throw;
@@ -571,11 +598,17 @@ namespace tgfx {
     }
 
     void RenderContext2::set_blend_func(BlendFactor src, BlendFactor dst) {
-        if (blend_.src_color != src || blend_.dst_color != dst || blend_.src_alpha != src || blend_.dst_alpha != dst) {
-            blend_.src_color = src;
-            blend_.dst_color = dst;
-            blend_.src_alpha = src;
-            blend_.dst_alpha = dst;
+        set_blend_func_separate(src, dst, src, dst);
+    }
+
+    void RenderContext2::set_blend_func_separate(BlendFactor src_color, BlendFactor dst_color,
+                                                 BlendFactor src_alpha, BlendFactor dst_alpha) {
+        if (blend_.src_color != src_color || blend_.dst_color != dst_color ||
+            blend_.src_alpha != src_alpha || blend_.dst_alpha != dst_alpha) {
+            blend_.src_color = src_color;
+            blend_.dst_color = dst_color;
+            blend_.src_alpha = src_alpha;
+            blend_.dst_alpha = dst_alpha;
             pipeline_dirty_ = true;
         }
     }
@@ -1432,6 +1465,10 @@ namespace tgfx {
             fsq_ibo_ = device_.create_buffer(ibo_desc);
             device_.upload_buffer(fsq_ibo_, {reinterpret_cast<const uint8_t*>(FSQ_INDICES), sizeof(FSQ_INDICES)});
         }
+        ensure_fsq_shader(status);
+    }
+
+    void RenderContext2::ensure_fsq_shader(termin::ShaderArtifactLoadStatus* status) {
         if (fsq_vs_)
             return;
 
@@ -1468,7 +1505,7 @@ namespace tgfx {
     }
 
     ShaderHandle RenderContext2::fsq_vertex_shader() {
-        ensure_fsq_resources();
+        ensure_fsq_shader(nullptr);
         return fsq_vs_;
     }
 

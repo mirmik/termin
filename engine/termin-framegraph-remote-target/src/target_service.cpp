@@ -13,6 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -313,7 +314,6 @@ namespace termin::framegraph_remote_target {
               config(std::move(target_config)),
               command_queue(config.command_queue_capacity),
               outbound_queue(config.outbound_queue_capacity),
-              owner_thread(std::this_thread::get_id()),
               debugger_attached(target_debugger != nullptr) {
             validate_config();
             refresh_topology();
@@ -324,8 +324,7 @@ namespace termin::framegraph_remote_target {
         }
 
         bool start() {
-            if (!require_owner("start"))
-                return false;
+            std::lock_guard lock(lifecycle_mutex);
             if (running.load(std::memory_order_acquire))
                 return true;
             if (config.bind_address != "127.0.0.1") {
@@ -393,10 +392,7 @@ namespace termin::framegraph_remote_target {
         }
 
         void stop() {
-            if (std::this_thread::get_id() != owner_thread) {
-                tc_log_error("remote framegraph target: stop called outside "
-                             "owner thread");
-            }
+            std::lock_guard lock(lifecycle_mutex);
             if (!running.exchange(false, std::memory_order_acq_rel))
                 return;
             close_owned_socket(client_socket);
@@ -414,9 +410,8 @@ namespace termin::framegraph_remote_target {
             OutboundPacket packet;
             while (outbound_queue.try_pop(packet)) {
             }
-            if (pending_capture && debugger && std::this_thread::get_id() == owner_thread)
-                debugger->cancel_request();
-            pending_capture.reset();
+            if (pending_capture)
+                reset_pending_capture();
             stream.reset();
             burst.reset();
             clear_ready_preview();
@@ -426,12 +421,11 @@ namespace termin::framegraph_remote_target {
         }
 
         bool attach_debugger(FrameGraphDebugger& target_debugger) {
-            if (!require_owner("attach_debugger"))
-                return false;
+            std::lock_guard lock(lifecycle_mutex);
             if (debugger == &target_debugger)
                 return true;
             if (debugger)
-                detach_debugger();
+                detach_debugger_locked();
             debugger = &target_debugger;
             if (!refresh_topology()) {
                 debugger = nullptr;
@@ -446,7 +440,12 @@ namespace termin::framegraph_remote_target {
         }
 
         void detach_debugger() {
-            if (!require_owner("detach_debugger") || !debugger)
+            std::lock_guard lock(lifecycle_mutex);
+            detach_debugger_locked();
+        }
+
+        void detach_debugger_locked() {
+            if (!debugger)
                 return;
             if (pending_capture)
                 finish_operation(StatusCode::resource_unavailable, "render runtime was detached");
@@ -470,8 +469,7 @@ namespace termin::framegraph_remote_target {
         }
 
         void pump_render_thread() {
-            if (!require_owner("pump_render_thread"))
-                return;
+            std::lock_guard lock(lifecycle_mutex);
             QueuedCommand queued;
             while (command_queue.try_pop(queued)) {
                 apply_command(queued);
@@ -508,13 +506,6 @@ namespace termin::framegraph_remote_target {
         }
 
     private:
-        bool require_owner(const char* operation) const {
-            if (std::this_thread::get_id() == owner_thread)
-                return true;
-            tc_log_error("remote framegraph target: %s called outside owner thread", operation);
-            return false;
-        }
-
         void validate_config() const {
             if (config.capture_memory_budget_bytes == 0 ||
                 config.capture_memory_budget_bytes > WireLimits::max_blob_bytes) {
@@ -1575,7 +1566,9 @@ namespace termin::framegraph_remote_target {
         TargetServiceConfig config;
         BoundedSpscQueue<QueuedCommand> command_queue;
         BoundedSpscQueue<OutboundPacket> outbound_queue;
-        std::thread::id owner_thread;
+        // Serializes the render side of both SPSC queues. The I/O thread
+        // never takes this lock, including while stop() joins it.
+        std::mutex lifecycle_mutex;
         std::thread io_thread;
         std::atomic<bool> running{false};
         std::atomic<bool> client_connected{false};

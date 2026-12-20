@@ -841,12 +841,18 @@ namespace termin_shaderc::internal {
         return true;
     }
 
-    static bool legalize_slang_d3d11_comparison_sampler_arrays(std::string& hlsl, bool& changed) {
+    static bool legalize_slang_d3d11_sampler_usage(std::string& hlsl, bool& changed) {
+        // Slang 2026.5.2 passes the sampler part of a combined texture to
+        // Load and GetDimensions as if they were sampling operations. HLSL
+        // accepts only the texture arguments. Match the generated pair by name.
+        static const std::regex texture_method_re(
+            R"(\b([A-Za-z_]\w*)_texture_0\.(Load|GetDimensions)\(\s*\1_sampler_0\s*,\s*)");
         static const std::regex comparison_sampler_decl_re(
             R"((SamplerComparisonState\s+)([A-Za-z_][A-Za-z0-9_]*_sampler_0)\s*\[[^\]]+\])");
         static const std::regex comparison_sampler_use_re(
             R"(([A-Za-z_][A-Za-z0-9_]*_sampler_0)\s*\[\s*int\s*\(\s*[0-9]+\s*\)\s*\])");
         const std::string before = hlsl;
+        hlsl = std::regex_replace(hlsl, texture_method_re, "$1_texture_0.$2(");
         hlsl = std::regex_replace(hlsl, comparison_sampler_decl_re, "$1$2");
         hlsl = std::regex_replace(hlsl, comparison_sampler_use_re, "$1");
         if (hlsl != before) {
@@ -915,7 +921,7 @@ namespace termin_shaderc::internal {
             !patch_slang_d3d11_fragment_entry_input_position(hlsl, options.entry, changed)) {
             return false;
         }
-        if (!legalize_slang_d3d11_comparison_sampler_arrays(hlsl, changed)) {
+        if (!legalize_slang_d3d11_sampler_usage(hlsl, changed)) {
             return false;
         }
         for (const ShaderResourceBinding& resource : resources) {

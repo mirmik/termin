@@ -1,0 +1,8 @@
+{
+  "name": "parity_native",
+  "type": "cpp",
+  "build": {
+    "command": "cmake -S . -B build && cmake --build build",
+    "output": "build/libparity_native.so"
+  }
+}

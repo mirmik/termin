@@ -18,6 +18,16 @@ namespace tgfx {
         StableSpatial = 1,
     };
 
+    // Optional straight-alpha, linear RGBA image in top-left output pixels.
+    // Negative origins clip the image without moving its anchor.
+    struct OutputOverlay {
+        TextureHandle texture{};
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+    };
+
     // Low-level parameters for one display-referred color conversion. The
     // caller owns semantic policy; this descriptor only tells the GPU program
     // how sampled RGB values and the destination attachment are encoded.
@@ -26,6 +36,7 @@ namespace tgfx {
         TextureEncoding target_encoding = TextureEncoding::Linear;
         OutputDitherMode dither = OutputDitherMode::Disabled;
         uint8_t target_rgb_bits = 0;
+        OutputOverlay overlay{};
     };
 
     static_assert(std::is_standard_layout_v<OutputTransformParams>);

@@ -12,6 +12,48 @@ def _run_python(code: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_native_component_factory_attaches_to_python_and_transfers_ownership() -> None:
+    _run_python(
+        """
+        import ctypes
+        import gc
+        import os
+        import weakref
+        import termin.bootstrap
+        from termin.scene import ComponentRegistry, PythonComponent, TcScene, _scene_native, publish_python_component
+
+        termin.bootstrap.bootstrap_player()
+        created = []
+
+        class NativeFactoryProbe(PythonComponent):
+            def __init__(self):
+                super().__init__()
+                created.append(weakref.ref(self))
+
+        publish_python_component(NativeFactoryProbe, owner="native-factory-test")
+        scene = TcScene.create("native-factory")
+        try:
+            # CDLL releases the Python thread state, like a native component's start() method.
+            library = ctypes.CDLL("termin_scene.dll" if os.name == "nt" else _scene_native.__file__)
+            create = library.tc_component_registry_create
+            create.argtypes = (ctypes.c_char_p,)
+            create.restype = ctypes.c_void_p
+            ptr = create(b"NativeFactoryProbe")
+            assert ptr and len(created) == 1
+            assert created[0]().c_component_ptr() == ptr
+            owner = scene.create_entity("owner")
+            owner.add_component(created[0]())
+            assert owner.components == [created[0]()]
+        finally:
+            scene.destroy()
+            gc.collect()
+            ComponentRegistry.instance().unregister_python("NativeFactoryProbe")
+            termin.bootstrap.shutdown_player()
+        assert created[0]() is None
+        """
+    )
+
+
 def test_python_lifecycle_overrides_and_class_replacement_reindex_scene() -> None:
     _run_python(
         """
@@ -208,12 +250,15 @@ def test_scene_activity_follows_membership_and_survives_callback_mutations() -> 
             def update(self, dt):
                 ticks.append(self.label)
 
+        class MutatingProbe(Probe):
+            pass
+
         late = Probe('late')
         discarded = Probe('discarded')
         def mutate():
             entity.remove_component(discarded)
             entity.add_component(late)
-        first = Probe('first', mutate)
+        first = MutatingProbe('first', mutate)
         for component in (first, discarded):
             entity.add_component(component)
         assert not scene.is_active and not scene.is_playing

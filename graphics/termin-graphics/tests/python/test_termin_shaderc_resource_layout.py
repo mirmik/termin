@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from shaderc_test_helpers import (
+    _FAKE_SLANGC_HEADER,
     _expected_scoped_binding,
     _expected_scoped_bindings,
     _run_shaderc,
@@ -22,9 +23,8 @@ def test_termin_shaderc_writes_slang_resource_layout_sidecar(tmp_path: Path) -> 
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, struct, sys\n"
-        "OP_NAME = 5\n"
+        _FAKE_SLANGC_HEADER
+        + "OP_NAME = 5\n"
         "OP_SOURCE = 3\n"
         "OP_DECORATE = 71\n"
         "DECORATION_BINDING = 33\n"
@@ -126,9 +126,8 @@ def test_termin_shaderc_rejects_truncated_spirv_before_writing_a_layout(tmp_path
     )
     compiler = tmp_path / "short_output.py"
     compiler.write_text(
-        "#!/usr/bin/env python3\n"
-        "import pathlib, sys\n"
-        "pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes("
+        _FAKE_SLANGC_HEADER
+        + "pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes("
         "pathlib.Path(__file__).with_suffix('.bin').read_bytes())\n"
         "pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1]).write_text("
         "'{\"parameters\": []}', encoding='utf-8')\n",
@@ -207,9 +206,8 @@ def test_termin_shaderc_rejects_shader_abi_scope_mismatch(tmp_path: Path) -> Non
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('draw_data')!r})\n"
@@ -300,9 +298,8 @@ def test_termin_shaderc_rejects_shader_abi_resources_without_explicit_scope(tmp_
         output = case_dir / "out.spv"
         fake_slangc = case_dir / "fake_slangc.py"
         fake_slangc.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, pathlib, sys\n"
-            "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+            _FAKE_SLANGC_HEADER
+            + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
             "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
             "out.parent.mkdir(parents=True, exist_ok=True)\n"
             f"out.write_bytes({_spirv_fixture(resource_name)!r})\n"
@@ -356,9 +353,8 @@ def test_termin_shaderc_drops_dead_slang_reflection_resources(tmp_path: Path) ->
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, struct, sys\n"
-        "OP_NAME = 5\n"
+        _FAKE_SLANGC_HEADER
+        + "OP_NAME = 5\n"
         "OP_DECORATE = 71\n"
         "DECORATION_BINDING = 33\n"
         "DECORATION_DESCRIPTOR_SET = 34\n"
@@ -434,9 +430,8 @@ def test_termin_shaderc_reads_slang_scope_user_attributes(tmp_path: Path) -> Non
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, struct, sys\n"
-        "OP_NAME = 5\n"
+        _FAKE_SLANGC_HEADER
+        + "OP_NAME = 5\n"
         "OP_DECORATE = 71\n"
         "DECORATION_BINDING = 33\n"
         "DECORATION_DESCRIPTOR_SET = 34\n"
@@ -550,9 +545,8 @@ def test_termin_shaderc_marks_missing_scope_as_unscoped(tmp_path: Path) -> None:
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
@@ -617,9 +611,8 @@ def test_termin_shaderc_default_scope_material_resolves_unscoped_resources(tmp_p
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
@@ -689,9 +682,8 @@ def test_termin_shaderc_rejects_invalid_slang_scope_user_attribute(tmp_path: Pat
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('material')!r})\n"
@@ -756,9 +748,8 @@ def test_termin_shaderc_normalizes_slang_engine_constant_buffer_reflection_place
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('per_frame', 'draw_data')!r})\n"
@@ -850,9 +841,8 @@ def test_termin_shaderc_writes_slang_texture_resources_from_reflection(tmp_path:
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('albedo_texture')!r})\n"
@@ -919,9 +909,8 @@ def test_termin_shaderc_default_scope_transient_resolves_framebuffer_inputs(tmp_
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture', 'u_fov', 'u_normal_texture')!r})\n"
@@ -994,9 +983,8 @@ def test_termin_shaderc_does_not_infer_framebuffer_inputs_from_names(tmp_path: P
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture')!r})\n"
@@ -1054,9 +1042,8 @@ def test_termin_shaderc_separates_slang_transient_textures_from_material_ubo(tmp
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('material', 'u_input_tex')!r})\n"
@@ -1127,9 +1114,8 @@ def test_termin_shaderc_keeps_standalone_normal_texture_material_scoped(tmp_path
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('u_normal_texture')!r})\n"
@@ -1189,9 +1175,8 @@ def test_termin_shaderc_preserves_slang_draw_storage_buffer_reflection_placement
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, struct, sys\n"
-        "OP_NAME = 5\n"
+        _FAKE_SLANGC_HEADER
+        + "OP_NAME = 5\n"
         "OP_DECORATE = 71\n"
         "DECORATION_BINDING = 33\n"
         "DECORATION_DESCRIPTOR_SET = 34\n"
@@ -1275,9 +1260,8 @@ def test_termin_shaderc_normalizes_slang_draw_scope_reflection_placement(tmp_pat
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, struct, sys\n"
-        "OP_NAME = 5\n"
+        _FAKE_SLANGC_HEADER
+        + "OP_NAME = 5\n"
         "OP_DECORATE = 71\n"
         "DECORATION_BINDING = 33\n"
         "DECORATION_DESCRIPTOR_SET = 34\n"
@@ -1386,9 +1370,8 @@ def test_termin_shaderc_normalizes_slang_material_texture_reflection_placement(t
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('material', 'albedo_texture')!r})\n"
@@ -1463,9 +1446,8 @@ def test_termin_shaderc_normalizes_slang_pass_shadow_texture_reflection_placemen
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('shadow_maps')!r})\n"

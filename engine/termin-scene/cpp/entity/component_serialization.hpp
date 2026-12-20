@@ -1,11 +1,36 @@
 #pragma once
 
+#include <stdexcept>
+#include <unordered_set>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_trent.hpp>
 #include <tcbase/tc_value_trent.hpp>
 #include <termin/entity/component.hpp>
 
 namespace termin {
+
+    // Check an entire input tree before touching scene settings or allocating any entities.
+    inline void check_component_types(const nos::trent& node) {
+        if (!node.is_dict())
+            return;
+        if (node.contains("components") && node["components"].is_list()) {
+            std::unordered_set<std::string> seen;
+            for (const auto& component : node["components"].as_list()) {
+                if (!component.is_dict() || !component.contains("type"))
+                    continue;
+                const auto type = component["type"].as_string_default("");
+                if (!type.empty() && !seen.insert(type).second) {
+                    const auto id = node["uuid"].as_string_default("");
+                    tc::Log::error("[Entity] duplicate component type '%s' on '%s'", type.c_str(), id.c_str());
+                    throw std::invalid_argument("duplicate component type '" + type + "' on entity '" + id + "'");
+                }
+            }
+        }
+        if (node.contains("children") && node["children"].is_list()) {
+            for (const auto& child : node["children"].as_list())
+                check_component_types(child);
+        }
+    }
 
     inline tc::trent serialize_component_record(tc_component* component) {
         const char* type = tc_component_type_name(component);

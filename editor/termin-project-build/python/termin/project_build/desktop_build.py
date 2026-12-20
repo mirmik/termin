@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import contextmanager
 import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from termin.project.settings import ProjectSettings
+from termin.project.settings import load_project_settings
 from termin.project.world_controller_selection import ProjectWorldControllerSelection
 from termin.project_build.build_context import BuildContext, create_build_context
 from termin.project_build.capabilities import load_sdk_capabilities
@@ -20,6 +21,7 @@ from termin.project_build.desktop_runtime_packager import (
     package_desktop_runtime,
 )
 from termin.project_build.pipeline import (
+    ProjectBuildPipelineError,
     TargetPackageStepResult,
     TargetPreflightStepResult,
     run_project_build_pipeline,
@@ -34,6 +36,7 @@ from termin.project_build.runtime_package_resource_validator import (
 )
 from termin.project_build.runtime_package_validator import validate_runtime_package
 from termin.project_build.target_preflight import DesktopPreflightResult, preflight_desktop_build
+from termin_modules import CppModuleBackend
 
 
 DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS = frozenset(
@@ -54,13 +57,6 @@ class DesktopBuildResult:
     diagnostics: list[DiagnosticLike] = field(default_factory=list)
 
 
-@dataclass
-class _DesktopTargetPackagePayload:
-    module_result: ProjectModuleBundleResult
-    runtime_result: DesktopRuntimeBundleResult
-    app_manifest_path: Path
-
-
 def build_desktop_project(
     project_root: str | Path,
     entry_scene: str | Path,
@@ -78,6 +74,8 @@ def build_desktop_project(
     python_package_policy: str = MINIMAL_PYTHON_PACKAGE_POLICY,
     python_requirements: Iterable[str] | None = None,
     modules: Iterable[str] | None = None,
+    use_editor_resources: bool = False,
+    resource_includes: Iterable[str] = (),
 ) -> DesktopBuildResult:
     selected_modules = tuple(modules or ())
     sdk_capabilities = load_sdk_capabilities(sdk_root=sdk_root)
@@ -106,6 +104,7 @@ def build_desktop_project(
         context=context,
         target_name="Desktop",
         preload_log_tag="[DesktopBuild]",
+        use_editor_resources=use_editor_resources,
         prepare_output=lambda build_context: _prepare_dist_dir(
             build_context.project_root,
             build_context.dist_dir,
@@ -128,17 +127,29 @@ def build_desktop_project(
         default_shader_language=default_shader_language,
         shader_targets=runtime_backends,
         target_platform=(resolved_target_os, resolved_target_arch),
+        resource_includes=resource_includes,
+        component_types=lambda: module_preparation.component_types(use_editor_resources),
         validate_package=module_preparation.validate_package,
         initialize_runtime_state=initialize_project_build_player_runtime_state,
     )
-    target_payload = pipeline_result.target_package_result.payload
+    runtime_result = pipeline_result.target_package_result.payload
+    module_result = module_preparation.require_result()
+    # The runner treats app.json as evidence that the build is usable.
+    # Publish it only after the pipeline has accepted all diagnostics.
+    app_manifest_path = _publish_desktop_manifest(
+        context,
+        pipeline_result.package_result,
+        pipeline_result.target_preflight_result.payload,
+        module_result,
+        runtime_result,
+    )
 
     return DesktopBuildResult(
         dist_dir=context.dist_dir,
         package_result=pipeline_result.package_result,
-        module_result=target_payload.module_result,
-        runtime_result=target_payload.runtime_result,
-        app_manifest_path=target_payload.app_manifest_path,
+        module_result=module_result,
+        runtime_result=runtime_result,
+        app_manifest_path=app_manifest_path,
         diagnostics=pipeline_result.diagnostics,
     )
 
@@ -166,23 +177,50 @@ def _package_desktop_target(
     python_package_policy: str,
     python_requirements: tuple[str, ...],
     module_result: ProjectModuleBundleResult,
-) -> TargetPackageStepResult[_DesktopTargetPackagePayload]:
+) -> TargetPackageStepResult[DesktopRuntimeBundleResult]:
     resolved_python_requirements = list(dict.fromkeys((
         *python_requirements,
         *module_result.requirements,
     )))
+    # Check the files we will ship, not the editor's loaded generation or a
+    # project build directory that may have changed since we copied it.
+    native_modules = {
+        module.name: module_result.root_dir / module.native_artifact
+        for module in module_result.modules
+        if module.native_artifact is not None
+    }
+    _validate_native_module_sdk(native_modules, preflight_result.sdk_root, package_result)
     runtime_result = package_desktop_runtime(
         dist_dir=context.dist_dir,
         requirements=resolved_python_requirements,
         app_name=context.project_name,
         sdk_root=preflight_result.sdk_root,
         requirement_search_paths=_project_requirement_search_paths(context.project_root),
-        include_native_module_validator=any(module.kind == "cpp" for module in module_result.modules),
+        include_native_module_validator=bool(native_modules),
         python_package_policy=python_package_policy,
     )
+    # The SDK can be reinstalled while the runtime is being copied. A
+    # changed or incomplete installation must never get a runnable app.json.
+    if native_modules and runtime_result.sdk_root != preflight_result.sdk_root:
+        raise ProjectBuildPipelineError(
+            "Desktop",
+            [build_error("sdk", "The selected SDK disappeared or changed during desktop packaging")],
+            package_result=package_result,
+        )
+    _validate_native_module_sdk(native_modules, preflight_result.sdk_root, package_result)
+    return TargetPackageStepResult(payload=runtime_result, diagnostics=[*runtime_result.diagnostics])
+
+
+def _publish_desktop_manifest(
+    context: BuildContext,
+    package_result: RuntimePackageExportResult,
+    preflight_result: DesktopPreflightResult,
+    module_result: ProjectModuleBundleResult,
+    runtime_result: DesktopRuntimeBundleResult,
+) -> Path:
     app_manifest_path = context.dist_dir / "app.json"
     module_descriptors = [f"package/modules/{module.descriptor}" for module in module_result.modules]
-    project_settings = _load_project_settings(context.project_root)
+    project_settings = load_project_settings(context.project_root)
     desktop_options = context.target_options["desktop"]
     if not isinstance(desktop_options, dict):
         raise TypeError("Desktop build target options must be an object")
@@ -209,6 +247,7 @@ def _package_desktop_target(
                 "arch": target_arch,
             },
             "project_name": context.project_name,
+            "application_id": project_settings.application.application_id,
             "package": {
                 "root": "package",
                 "manifest": "package/manifest.json",
@@ -237,6 +276,7 @@ def _package_desktop_target(
                 },
                 "native_library_dirs": _runtime_native_library_dirs(context.dist_dir, runtime_result),
                 "window": project_settings.player_window.to_dict(),
+                "background_scene_loading": project_settings.background_scene_loading,
                 "render_phase_names": list(project_settings.render_phase_names),
                 "world_controller": (
                     context.world_controller.to_dict()
@@ -256,14 +296,25 @@ def _package_desktop_target(
         },
     )
 
-    return TargetPackageStepResult(
-        payload=_DesktopTargetPackagePayload(
-            module_result=module_result,
-            runtime_result=runtime_result,
-            app_manifest_path=app_manifest_path,
-        ),
-        diagnostics=[*runtime_result.diagnostics],
-    )
+    return app_manifest_path
+
+
+def _validate_native_module_sdk(
+    native_modules: dict[str, Path],
+    sdk_root: Path,
+    package_result: RuntimePackageExportResult,
+) -> None:
+    diagnostics: list[DiagnosticLike] = []
+    for name, artifact in native_modules.items():
+        try:
+            CppModuleBackend.validate_artifact_sdk(sdk_root, artifact)
+        except RuntimeError as exc:
+            diagnostics.append(build_error(
+                f"modules[{name}]",
+                f"{exc} Run 'termin modules warmup' with the selected SDK and retry the build.",
+            ))
+    if diagnostics:
+        raise ProjectBuildPipelineError("Desktop", diagnostics, package_result=package_result)
 
 
 class _DesktopModuleClosurePreparation:
@@ -278,6 +329,25 @@ class _DesktopModuleClosurePreparation:
         self._selected_modules = tuple(module_roots)
         self._result: ProjectModuleBundleResult | None = None
 
+    @contextmanager
+    def component_types(self, use_editor_resources: bool):
+        # The layer resolver needs the same Inspect fields and requirements
+        # as package validation. Borrow the editor's live registry when present.
+        preparer = _DesktopRuntimeTypePreparer(
+            project_root=self._context.project_root,
+            selected_modules=self._selected_modules,
+            world_controller=self._context.world_controller,
+        )
+        try:
+            diagnostics = preparer.prepare(use_editor_resources)
+            if diagnostics:
+                raise ProjectBuildPipelineError("Desktop", diagnostics)
+            yield
+        finally:
+            cleanup_error = preparer.close()
+            if cleanup_error is not None:
+                raise ProjectBuildPipelineError("Desktop", [cleanup_error])
+
     def validate_package(self, package_dir: Path) -> list[DiagnosticLike]:
         module_result = package_project_modules(
             project_root=self._context.project_root,
@@ -285,16 +355,7 @@ class _DesktopModuleClosurePreparation:
             selected_modules=self._selected_modules,
         )
         self._result = module_result
-        # load_module() expects its dependencies to be live. Reuse the
-        # dependency-first order resolved for the package, including indirect
-        # dependencies, without loading unrelated modules from the project.
-        closure = tuple(module.name for module in module_result.modules)
-        module_owners = frozenset(closure)
-        preparer = _DesktopRuntimeTypePreparer(
-            project_root=self._context.project_root,
-            selected_modules=closure,
-            world_controller=self._context.world_controller,
-        )
+        module_owners = frozenset(module.name for module in module_result.modules)
         diagnostics: list[DiagnosticLike] = [*module_result.diagnostics]
         if (
             self._context.world_controller is not None
@@ -306,23 +367,15 @@ class _DesktopModuleClosurePreparation:
                     "the packaged module closure"
                 )
             )
-        try:
-            diagnostics.extend(
-                validate_runtime_package(
-                    package_dir,
-                    component_factory_policy=SceneComponentFactoryPolicy(
-                        allowed_kinds=frozenset({"cxx", "python"}),
-                        allowed_python_owners=(
-                            DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS | module_owners
-                        ),
-                    ),
-                    prepare_component_factories=preparer.prepare,
-                )
+        diagnostics.extend(
+            validate_runtime_package(
+                package_dir,
+                component_factory_policy=SceneComponentFactoryPolicy(
+                    allowed_kinds=frozenset({"cxx", "python"}),
+                    allowed_python_owners=DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS | module_owners,
+                ),
             )
-        finally:
-            cleanup_diagnostic = preparer.close()
-            if cleanup_diagnostic is not None:
-                diagnostics.append(cleanup_diagnostic)
+        )
         return diagnostics
 
     def require_result(self) -> ProjectModuleBundleResult:
@@ -344,19 +397,27 @@ class _DesktopRuntimeTypePreparer:
         self._world_controller = world_controller
         self._runtime = None
 
-    def prepare(self, _required_types: frozenset[str]):
+    def prepare(self, use_editor_resources: bool):
         if not self._selected_modules:
             return []
 
         try:
-            from termin.project_modules.runtime import ProjectModulesRuntime
+            if not use_editor_resources:
+                from termin.project_modules.runtime import open_project_modules_runtime
 
-            self._runtime = ProjectModulesRuntime(use_project_venv=True)
-            if not self._runtime.discover_project(self._project_root):
-                return [self._error(self._runtime.last_error)]
-            for module_id in self._selected_modules:
-                if not self._runtime.load_module(module_id):
-                    return [self._error(self._runtime.last_error, module_id)]
+                # Imported factories can bind dependencies while the selected
+                # closure is loading. Their accessor must see this exact owner.
+                self._runtime = open_project_modules_runtime()
+                if not self._runtime.discover_project(self._project_root):
+                    return [self._error(self._runtime.last_error)]
+                # load_module expects live dependencies. Keep unrelated project
+                # code out of the build, just as in the packaged module closure.
+                roots = sorted(set(self._selected_modules))
+                for record in self._runtime.runtime().resolve_closure(roots):
+                    if record.ignored:
+                        return [self._error("Selected closure contains an ignored module", record.id)]
+                    if not self._runtime.load_module(record.id):
+                        return [self._error(self._runtime.last_error, record.id)]
             controller_diagnostic = self._validate_world_controller()
             if controller_diagnostic is not None:
                 return [controller_diagnostic]
@@ -495,28 +556,9 @@ def _replace_dir(path: Path) -> None:
 
 def _write_app_manifest(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-
-
-def _load_project_settings(project_root: Path) -> ProjectSettings:
-    settings_path = project_root / "project_settings" / "project.json"
-    if not settings_path.exists():
-        return ProjectSettings()
-
+    temporary = path.with_name(f".{path.name}.tmp")
     try:
-        with open(settings_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as exc:
-        from termin.base import log
-
-        log.error(f"[DesktopBuild] Failed to read project settings: {exc}")
-        return ProjectSettings()
-
-    if not isinstance(data, dict):
-        from termin.base import log
-
-        log.error("[DesktopBuild] Project settings root must be an object")
-        return ProjectSettings()
-    return ProjectSettings.from_dict(data)
+        temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

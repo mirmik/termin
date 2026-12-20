@@ -1,5 +1,6 @@
 import path from "node:path";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -154,6 +155,17 @@ fakeCanvas.rect = {left: 10, top: 20, width: 200, height: 100};
 assert.equal(inputAdapter.syncCanvasSize(), true);
 assert.deepEqual([fakeCanvas.width, fakeCanvas.height], [600, 300]);
 assert.equal(inputAdapter.syncCanvasSize(), false);
+inputCalls.length = 0;
+for (const ratio of [1, 2, 1]) {
+    pixelRatio = ratio;
+    assert.equal(inputAdapter.syncCanvasDensity(), true);
+    assert.deepEqual(inputCalls.shift(), {
+        name: "_termin_web_host_resize", args: [200 * ratio, 100 * ratio],
+    });
+    assert.equal(inputAdapter.syncCanvasDensity(), false);
+    fakeWindow.emit("resize");
+    assert.equal(inputCalls.length, 0, "a stable pixel ratio must not publish redundant native resizes");
+}
 // A printable character does not need a corresponding engine key code.
 // Key presses, text and completed IME compositions are separate events.
 inputCalls.length = 0;
@@ -356,6 +368,42 @@ await assert.rejects(
     corruptingHost.load(new URL("core-package/", fixtures)),
     /hash mismatch/);
 await corruptingHost.teardown();
+
+// Use a real indexed blob, intentionally containing only the manifest. Target
+// errors must win over missing resources and Node's lack of a graphics device.
+function manifestBlob(target) {
+    const data = Buffer.from(JSON.stringify({version: 4, target_requirements: target}));
+    const index = Buffer.from(JSON.stringify({version: 1, entries: [{
+        path: "manifest.json", offset: 0, size: data.length,
+        sha256: createHash("sha256").update(data).digest("hex"),
+    }]}));
+    const prefix = Buffer.alloc(12);
+    prefix.write("TRPKG01\n");
+    prefix.writeUInt32LE(index.length, 8);
+    return Buffer.concat([prefix, index, data]);
+}
+for (const [platform, backends, requested, error] of [
+    [{os: "linux", arch: "x86_64"}, ["vulkan"], "auto", /linux\/x86_64.*web\/wasm32/],
+    [{os: "web", arch: "wasm32"}, ["vulkan"], "auto", /target_requirements.backends.*vulkan/],
+    [{os: "web", arch: "wasm32"}, ["webgpu"], "webgl2", /only webgpu, requested webgl2/],
+    [{os: "web", arch: "wasm32"}, ["webgl2"], "webgpu", /only webgl2, requested webgpu/],
+]) {
+    const targetHost = createTerminWebHost(core, {
+        graphicsBackend: requested,
+        async fetch() {
+            return {ok: true, async arrayBuffer() { return manifestBlob({platform, backends}); }};
+        },
+        requestAnimationFrame: requestFrame,
+        cancelAnimationFrame: cancelFrame,
+        logger: {error() {}},
+    });
+    await assert.rejects(targetHost.load(packageUrl), error);
+    assert.equal(targetHost.state, TerminWebHostState.Error);
+    assert.equal(targetHost.entityCount(), 0);
+    assert.equal(targetHost.frameCount(), 0);
+    assert.equal(wasm._termin_web_host_graphics_status(), 0);
+    await targetHost.teardown();
+}
 core.shutdown();
 core.lifecycleSmoke();
 core.shutdown();

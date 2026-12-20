@@ -1,6 +1,12 @@
 # Termin Agent Plugin
 
-The local Termin plugin provides two skills for Termin projects. **Termin Scene Authoring** covers SDK Python, prefabs, validation and headless preview. **Termin Editor** covers project-bound editor operations, Play tests and framegraph captures. It uses the SDK and stdio broker from a Termin engine checkout.
+The local Termin plugin uses the SDK and stdio broker from a Termin engine checkout.
+
+| Skill | When to use it |
+| --- | --- |
+| [Termin Scene Authoring](skills/termin-scene-authoring/SKILL.md) | Generate scenes and prefabs, bake lighting, validate and preview geometry. |
+| [Termin Player Capture](skills/termin-player-capture/SKILL.md) | Capture saved gameplay, HUD widgets, camera series and HDR render stages. Compare screenshots. |
+| [Termin Editor](skills/termin-editor/SKILL.md) | Inspect a live editor, unsaved edits, Play mode and the editor framegraph. |
 
 ## Install in Codex CLI
 
@@ -11,13 +17,27 @@ codex plugin marketplace add ./plugins
 codex plugin add termin@termin-local
 ```
 
-Open a fresh Codex session in the Termin project. The installed skills resolve the launcher relative to their own files. To run it manually from a game project:
+Open a fresh Codex session in the Termin project. Codex caches the plugin. After updating the checkout, rerun `codex plugin add termin@termin-local` and start a fresh session to load changed skills. Check the installed version with `codex plugin list --marketplace termin-local`.
+
+The installed skills resolve the launcher relative to their own files. To run it manually from a game project:
 
 ```sh
 python /path/to/termin/plugins/termin/scripts/termin_agent.py doctor
 ```
 
 The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. It also recognizes the launcher's own checkout and an engine with `sdk/bin/termin` on PATH. For other layouts, pass `--project` and `--engine-root` before or after the action. With `editor`, place launcher options before the broker command. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
+
+## Capture gameplay without opening the editor
+
+Use the `termin` executable reported by `doctor` from the game directory.
+On Linux, prefix the first command with `xvfb-run -a` for a virtual display.
+
+```sh
+termin preview Scenes/Main.scene --play --frames 60 -o game.png
+termin image-diff reference.png game.png -o diff.png
+```
+
+`doctor` reports `player_guide` for controlled simulation, `capture_guide` for choosing the right capture method and `capture_example` for two runnable series. Run `termin_python -I <capture_example>` from `engine_root` for the demo. Adapt its project path, scene and camera poses for your game.
 
 ## Build and check a first scene
 
@@ -65,6 +85,9 @@ in the JSON. Baking new surface data needs Vulkan and Slang.
 For a furnished room with mixed sunlight, a baked point light and a movable
 white sphere, use `termin_python <room_example> Probe.terminproj`. The optional
 `--no-sun` and `--no-lamp` flags produce separate scenes for comparison.
+Use `--detail` for `RoomDetail.scene` with a local probe grid and selective
+lightmap density. Try `--spacing 1 --bounces 2 --lightmap-density 8` and
+`termin preview Scenes/RoomDetail.scene --debug lighting.probe_volumes -o bounds.png`.
 
 ```sh
 termin bake-lighting Scenes/Room.scene --bounces 2 --spacing 0.25

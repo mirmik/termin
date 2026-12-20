@@ -1,32 +1,27 @@
 # Built-in Slang → WGSL audit
 
-Generated: 2026-12-06
+Generated on 2026-12-20 with Slang 2026.5.2 and Naga CLI 30.0.0.
 
 ## Result
 
-The pinned matrix is **PASSED**: 109/109 Slang stages passed Slang WGSL generation, independent Naga parsing, and binding-contract checks.
+**PASSED** · 115/115 stages passed WGSL generation, Naga validation and binding checks.
 
-Catalog coverage: 63/63 identities. 0 identities excluded from the Slang artifact audit.
+The audit classified 79/79 shaders and excluded 10. The table below gives the reason for each exclusion.
 
-Reproduce from the repository root:
+Run this command from the repository root.
 
 ```bash
 task check:webgpu-shaders -- --setup
 ```
 
-Toolchain: Slang 2026.5.2, Naga CLI 30.0.0.
-
 ## WebGPU capability profile
 
-- Accepted stages: vertex, fragment, compute. Geometry/tessellation stages are hard blockers.
+- WebGPU supports vertex, fragment and compute stages.
 - Every WGSL resource must have an explicit, unique `@group`/`@binding` pair per stage.
-- Constant buffers are emitted as `var<uniform>` with explicit WGSL alignment; Naga validates the resulting layout.
-- Slang matrix lowering is accepted only when the generated storage structs and matrix reconstruction pass Naga.
-- Textures and samplers remain separate WGSL bindings; no combined-sampler compatibility layer is assumed.
-- This is an offline source gate. Browser device limits and render-pipeline creation belong to the WebGPU runtime smoke gate.
+- Naga validates the layout of `var<uniform>` buffers and the generated matrix storage and reconstruction code.
+- Textures and samplers use separate WGSL bindings.
 
-Observed across passing stages: 101 uniform-buffer declarations, 33 texture declarations, 32 sampler declarations, and 66 stages using matrices.
-All reflected resources are currently placed in bind group 0; the largest binding index is 13. That matches the current single-set backend contract while preserving semantic Termin scopes in sidecar reflection.
+The passing stages contain 109 uniform-buffer declarations, 51 texture declarations and 40 sampler declarations. 69 stages use matrices.
 
 ## Catalog classification
 
@@ -78,6 +73,7 @@ All reflected resources are currently placed in bind group 0; the largest bindin
 | `termin-engine-depth-only` | slang | vertex, fragment | passed |
 | `termin-engine-depth-to-color` | slang | fragment | passed |
 | `termin-engine-standard-deferred-lighting` | slang | fragment | passed |
+| `termin-engine-standard-deferred-lighting-msaa4` | slang | — | excluded — catalog targets omit webgpu |
 | `termin-engine-frame-graph-presenter` | slang | fragment | passed |
 | `termin-engine-color-to-depth` | slang | fragment | passed |
 | `termin-engine-skybox` | shader → slang | vertex, fragment | passed |
@@ -86,20 +82,31 @@ All reflected resources are currently placed in bind group 0; the largest bindin
 | `termin-engine-gizmo-mask` | slang | vertex, fragment | passed |
 | `termin-engine-ground-grid` | slang | vertex, fragment | passed |
 | `termin-engine-solid-primitive` | slang | vertex, fragment | passed |
+| `termin-engine-atmosphere-reconstruct` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-atmosphere-reconstruct-clouds` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-cloud-shadow` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-sunlit-atmosphere-clouds` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-sunlit-atmosphere-scene` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-sunlit-atmosphere-scene-msaa4` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-standard-deferred-lighting-clouds` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-standard-deferred-lighting-msaa4-clouds` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-sunlit-atmosphere` | slang | fragment | passed |
+| `termin-engine-atmosphere` | slang | fragment | passed |
+| `termin-engine-homogeneous-fog-scene` | slang | fragment | passed |
+| `termin-engine-homogeneous-fog-scene-msaa4` | slang | — | excluded — catalog targets omit webgpu |
+| `termin-engine-homogeneous-fog` | slang | fragment | passed |
 | `termin-engine-grayscale` | slang | fragment | passed |
 | `termin-engine-bloom-downsample` | slang | fragment | passed |
 | `termin-engine-bloom-blur-vertical` | slang | fragment | passed |
 | `termin-engine-bloom-upsample` | slang | fragment | passed |
 | `termin-engine-bloom-composite` | slang | fragment | passed |
 | `termin-engine-tonemap` | slang | fragment | passed |
+| `termin-engine-color-grading` | slang | fragment | passed |
 | `termin-engine-output-transform` | slang | fragment | passed |
 | `termin-engine-multiview-tonemap` | slang | fragment | passed |
+| `termin-engine-multiview-color-grading` | slang | fragment | passed |
 | `termin-engine-multiview-output-transform` | slang | fragment | passed |
-
-## Blockers and exclusions
-
-- No Slang-stage WGSL blockers were found in the current catalog.
 
 ## Interpretation
 
-The current built-in Slang catalog is viable for an offline WGSL path. This does not yet prove pipeline creation on a real WebGPU device, bind-group compatibility with tgfx2, or visual parity. Those checks remain runtime integration work; this audit deliberately makes them separate gates.
+The audit covers Slang stages that target WebGPU. Pipeline creation on a real WebGPU device, bind-group compatibility with tgfx2 and visual parity require separate runtime checks.

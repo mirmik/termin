@@ -167,6 +167,64 @@ root:
         assert(source.remove() && !restored.valid());
     }
 
+    void test_deferred_package_recipe_is_local_retryable_and_shared() {
+        TcUiDocumentAsset::clear_registry_for_tests();
+        int source_calls = 0;
+        tc_resource_set_loader([](const char* uuid, void* context) {
+            ++*static_cast<int*>(context);
+            return TcUiDocumentAsset::from_uuid(uuid).reload_source(SOURCE);
+        }, &source_calls);
+        auto source = TcUiDocumentAsset::declare("hud", "Source", "hud.uiscript");
+        const auto compiled = TcUiDocumentAsset::compile_source_json("hud", "HUD", "hud.uiscript", SOURCE);
+        int calls = 0;
+        auto package = UiDocumentAssetLease::acquire_deferred("hud", "HUD", [&] {
+            ++calls;
+            return calls == 1 ? std::string("{}") : compiled;
+        });
+        const auto asset = TcUiDocumentAsset::from_uuid("hud");
+        assert(package.valid() && asset.handle() == source.handle());
+        assert(asset.name() == "HUD" && !asset.is_loaded() && calls == 0);
+        const auto rejected = asset.resolve();
+        assert(!rejected && !asset.is_loaded() && calls == 1);
+        auto instance = asset.instantiate();
+        assert(instance.named("action").type_name == "termin.gui.IconButton");
+        assert(asset.resolve()->compiled_json() == compiled && calls == 2 && source_calls == 0);
+        auto second = UiDocumentAssetLease::acquire_deferred("hud", "HUD", [&] { return compiled; });
+        assert(second.valid());
+        package = {};
+        assert(asset.is_loaded());
+        second = {};
+        assert(source.valid() && !source.is_loaded() && source.name() == "Source");
+        const auto restored = source.resolve();
+        assert(restored && source_calls == 1 && calls == 2);
+        tc_resource_clear_loader();
+    }
+
+    void test_deferred_lease_replacement_cannot_publish_stale_data() {
+        TcUiDocumentAsset::clear_registry_for_tests();
+        const auto old_json = TcUiDocumentAsset::compile_source_json("hud", "Old", "hud.uiscript", SOURCE);
+        const auto new_json = TcUiDocumentAsset::compile_source_json("hud", "New", "hud.uiscript", SOURCE);
+        // A source declaration keeps the slot and its generation alive while
+        // the original lease disappears in the middle of a read.
+        auto source = TcUiDocumentAsset::declare("hud", "Source", "hud.uiscript");
+        UiDocumentAssetLease original;
+        UiDocumentAssetLease replacement;
+        original = UiDocumentAssetLease::acquire_deferred("hud", "Old", [&] {
+            original = {};
+            replacement = UiDocumentAssetLease::acquire_deferred("hud", "New", [&] { return new_json; });
+            return old_json;
+        });
+        assert(original.valid());
+        const auto stale = source.resolve();
+        assert(!stale && !source.is_loaded());
+        const auto fresh = source.resolve();
+        assert(replacement.valid() && fresh && fresh->compiled_json() == new_json);
+        const bool removed = source.remove();
+        assert(removed);
+        replacement = {};
+        assert(!TcUiDocumentAsset::from_uuid("hud").valid());
+    }
+
     void test_reload_is_transactional_for_recipe_and_instance() {
         TcUiDocumentAsset::clear_registry_for_tests();
         TcUiDocumentAsset asset =
@@ -306,6 +364,8 @@ root:
 int main() {
     test_compiled_round_trip_and_independent_instances();
     test_lazy_declaration_preserves_source_and_package_lifetimes();
+    test_deferred_package_recipe_is_local_retryable_and_shared();
+    test_deferred_lease_replacement_cannot_publish_stale_data();
     test_reload_is_transactional_for_recipe_and_instance();
     test_generation_handle_and_compiled_validation();
     test_grid_scroll_round_trip_and_transactional_reload();

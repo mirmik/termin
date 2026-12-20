@@ -171,6 +171,21 @@ namespace termin {
         return {{output_res_target, output_res}};
     }
 
+    void MaterialPass::collect_scene_shader_usages(tc_scene_handle, const std::function<void(TcShader)>& emit) const {
+        const auto mat = material.read();
+        const auto* phase = mat ? mat.default_phase() : nullptr;
+        if (phase && emit && !tc_shader_handle_is_invalid(phase->shader))
+            emit(TcShader(phase->shader));
+    }
+
+    void MaterialPass::collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                                   ScenePipelineSelection* selection) const {
+        collect_scene_shader_usages(scene, [&](TcShader shader) {
+            if (emit) emit(shader);
+            if (selection) selection->add_fullscreen(shader);
+        });
+    }
+
     void MaterialPass::execute(ExecuteContext& ctx) {
         if (!enabled_get()) {
             return;

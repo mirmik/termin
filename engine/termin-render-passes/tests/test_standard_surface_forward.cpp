@@ -9,16 +9,40 @@ GUARD_TEST_MAIN();
 #include <string>
 #include <vector>
 
+#include <core/tc_scene_render_state.h>
 #include <termin/lighting/lighting_ubo.hpp>
 #include <termin/materials/surface_contract_registry.h>
 #include <termin/render/color_pass.hpp>
+#include <termin/render/drawable.hpp>
 #include <termin/render/material_pipeline.hpp>
+#include <termin/render/shader_contract.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
+#include <termin/tc_scene.hpp>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
+#include <tgfx2/shader_artifact_resolver.hpp>
+#include <tgfx2/shader_artifact_target.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 
 namespace {
 
+    struct DeferredSurface : termin::CxxComponent, termin::Drawable, termin::StaticSurfaceUsageProvider {
+        termin::TcMaterial replacement;
+
+        DeferredSurface() : CxxComponent("DeferredSurface") {
+            install_drawable_vtable(&_c);
+        }
+
+        tc_phase_mask get_phase_mask() const override { return TC_PHASE_NONE; }
+
+        void collect_static_surfaces(const std::function<void(tc_material_handle, bool)>& emit) const override {
+            emit(replacement.handle, false);
+            emit(replacement.handle, true);
+        }
+    };
+
     constexpr const char* STANDARD_EVALUATOR = R"slang(
+import termin_prelude;
+
 struct FragmentInput {
     float4 screen_pos : SV_Position;
     float3 world_pos : TEXCOORD0;
@@ -194,18 +218,21 @@ float4 fs_main() : SV_Target0 { return float4(1.0, 0.0, 0.0, 1.0); }
         return termin::TcShader::from_sources(create_info);
     }
 
-    void require_vulkan_compilation(const termin::TcShader& shader) {
+    void require_compilation(const termin::TcShader& shader, tgfx::ShaderArtifactTarget target) {
         const auto read = shader.read();
         std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(read.get()), tc_shader_free_clone);
         REQUIRE(copy != nullptr);
         std::vector<uint8_t> vertex_artifact;
         std::vector<uint8_t> fragment_artifact;
-        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, vertex_artifact));
+        auto& resolver = termin::tgfx2_legacy_shader_artifact_resolver();
+        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+            resolver, copy.get(), target, tgfx::ShaderStage::Vertex, vertex_artifact));
         REQUIRE_FALSE(vertex_artifact.empty());
-        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            copy.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Fragment, fragment_artifact));
+        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+            resolver, copy.get(), target, tgfx::ShaderStage::Fragment, fragment_artifact));
         REQUIRE_FALSE(fragment_artifact.empty());
+        REQUIRE(tc_shader_has_resource_layout(copy.get()));
+        REQUIRE(termin::validate_shader_contract(copy.get(), {.require_contract = true}));
     }
 
 } // namespace
@@ -241,10 +268,9 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         const auto selected = variant.read();
         CHECK(std::strstr(selected->fragment_source, "evaluate_standard_surface") != nullptr);
         CHECK(std::strstr(selected->fragment_source, "termin_standard_pbr_forward") != nullptr);
-        CHECK(std::strstr(selected->fragment_source, "has_environment_lighting()") != nullptr);
         CHECK(std::strstr(selected->fragment_source,
-                          "sample_forward_baked_lighting(input.world_pos, surface.normal)") != nullptr);
-        CHECK(std::strstr(selected->fragment_source, "standard_pbr_baked_diffuse(surface, baked.gba)") != nullptr);
+                          "sample_baked_lighting(input.world_pos, surface.normal)") != nullptr);
+        CHECK(std::strstr(selected->fragment_source, "standard_pbr_indirect_lighting(surface, baked)") != nullptr);
 
         tc_shader_contract_view contract{};
         REQUIRE(tc_shader_get_contract_view(selected.get(), &contract));
@@ -252,16 +278,25 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(contract_resource(contract, "lighting") != nullptr);
         REQUIRE(contract_resource(contract, "shadow_block") != nullptr);
         REQUIRE(contract_resource(contract, "shadow_maps") != nullptr);
-        REQUIRE(contract_resource(contract, "ibl_diffuse_irradiance") != nullptr);
-        REQUIRE(contract_resource(contract, "ibl_prefiltered_specular") != nullptr);
         REQUIRE(contract_resource(contract, "ibl_brdf_lut") != nullptr);
+        REQUIRE(contract_resource(contract, "ibl_prefiltered_specular") != nullptr);
+        CHECK(contract_resource(contract, "ibl_diffuse_irradiance") == nullptr);
         const auto* sky = contract_resource(contract, "sky_visibility");
         REQUIRE(sky != nullptr);
         CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
         CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
         CHECK(contract_resource(contract, "lightmap") == nullptr);
         CHECK(contract_resource(contract, "lightmap_params") == nullptr);
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
+        if (transform != termin::VertexTransformKind::Foliage) {
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL330);
+            require_compilation(variant, tgfx::ShaderArtifactTarget::WebGL2);
+        }
+        if (transform == termin::VertexTransformKind::StaticMesh) {
+            // Validate both freshly compiled and cached sidecars on independent clones.
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL450);
+            require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL450);
+        }
     }
 
     for (bool forward : {true, false}) {
@@ -294,7 +329,23 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(params != nullptr);
         CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
         CHECK(params->size == sizeof(termin::LightmapParams));
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::OpenGL330);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::WebGL2);
+
+        // Static imported colours and a baked lightmap use independent
+        // varyings. Both must survive assembly and the GPU vertex view.
+        request.vertex_color = true;
+        const auto colored = termin::assemble_material_shader_override(request);
+        REQUIRE(colored.is_valid());
+        const auto both = colored.read();
+        REQUIRE(tc_shader_get_contract_view(both.get(), &contract));
+        REQUIRE(contract.vertex_input_count == 6);
+        CHECK(std::strcmp(contract.vertex_inputs[4].semantic, "lightmap_uv") == 0);
+        CHECK(std::strcmp(contract.vertex_inputs[5].semantic, "color") == 0);
+        CHECK(termin::material_mesh_vertex_input_for_shader(both.get(), termin::MaterialMeshVertexInput::Position)
+              == termin::MaterialMeshVertexInput::LightmappedColoredMaterial);
+        require_compilation(colored, tgfx::ShaderArtifactTarget::Vulkan);
     }
 
     tc_surface_contract_registry_clear();
@@ -315,15 +366,21 @@ TEST_CASE("lighting UBO explicitly distinguishes ambient fallback from environme
     CHECK(lighting.data.ambient_intensity == guard::Approx(0.75));
     CHECK(lighting.data.sky_visibility.spacing == 0.0f);
 
-    const termin::SkyVisibilityStd140 sky{{1, 2, 3}, 0.25f, {10, 10, 5}, 3, {2, 4, 1, 0}};
+    termin::SkyVisibilityParams sky{};
+    sky.base = {{1, 2, 3}, 0.25f, {10, 10, 5}, 3, {2, 4, 1, 0}};
+    sky.local.count = 1;
+    sky.local.volumes[0].spacing = 0.125f;
     lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true, sky);
     CHECK(lighting.data.environment_lighting_enabled == 1.0f);
     CHECK(lighting.data.sky_visibility.spacing == 0.25f);
     CHECK(lighting.data.sky_visibility.columns == 3.0f);
     CHECK(lighting.data.sky_visibility.indirect_scale[1] == 4.0f);
+    CHECK(lighting.data.probe_volumes.count == 1.0f);
+    CHECK(lighting.data.probe_volumes.volumes[0].spacing == 0.125f);
     lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true);
     CHECK(lighting.data.sky_visibility.spacing == 0.0f);
     CHECK(lighting.data.sky_visibility.indirect_scale[1] == 0.0f);
+    CHECK(lighting.data.probe_volumes.count == 0.0f);
 }
 
 TEST_CASE("final-color only ColorPass excludes every surface producer") {
@@ -355,6 +412,61 @@ TEST_CASE("final-color only ColorPass excludes every surface producer") {
     }
 
     tc_surface_contract_registry_clear();
+    tc_shader_shutdown();
+}
+
+TEST_CASE("standard G-buffer collects replacement surfaces before a drawable emits its first item") {
+    tc_shader_init();
+    tc_material_init();
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
+    tc_scene_pool_init();
+    tc_surface_contract_registry_clear();
+    REQUIRE(tc_surface_contract_registry_register_builtins());
+    {
+        auto scene = termin::TcSceneRef::create("Deferred surfaces");
+        auto* provider = new DeferredSurface();
+        auto receiver = scene.create_entity("Receiver");
+        receiver.add_component(provider);
+        const auto producer = make_standard_surface_producer();
+        provider->replacement = termin::TcMaterial::create("Replacement");
+        auto draft = provider->replacement.edit();
+        REQUIRE(draft.add_phase(producer.handle, "opaque", 0) != nullptr);
+        REQUIRE(draft.commit());
+
+        termin::StandardGBufferPass pass;
+        std::vector<termin::TcShader> usages;
+        auto collect = [&] {
+            usages.clear();
+            pass.collect_scene_shader_usages(scene.handle(), [&](termin::TcShader shader) {
+                usages.push_back(std::move(shader));
+            });
+        };
+        collect();
+        REQUIRE_EQ(usages.size(), 1u);
+        CHECK(usages.front().is_executable());
+        CHECK(usages.front().fragment_source().find("termin_standard_gbuffer_fs") != std::string::npos);
+        CHECK(usages.front().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") == std::string::npos);
+
+        const uint8_t sky[8]{};
+        const float sh[8 * 12]{};
+        const float atlas[16]{};
+        const float uvs[6]{0, 0, 1, 0, 0, 1};
+        const tc_lightmap_binding binding{receiver.uuid(), uvs, 3};
+        const tc_sky_visibility field{sky, 2, 2, 2, {-1, -1, -1}, 2, 0, nullptr, sh, atlas, 2, 2};
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1));
+        collect();
+        REQUIRE_EQ(usages.size(), 2u);
+        CHECK(usages.back().is_executable());
+        CHECK(usages.back().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos);
+        pass.destroy();
+        scene.destroy();
+    }
+    tc_surface_contract_registry_clear();
+    tc_scene_pool_shutdown();
+    tc_baked_lighting_shutdown();
+    tc_scene_ext_registry_shutdown();
+    tc_material_shutdown();
     tc_shader_shutdown();
 }
 
@@ -419,7 +531,7 @@ TEST_CASE("standard G-buffer consumer composes static skinned and foliage varian
         CHECK(contract_resource(contract, "ibl_prefiltered_specular") == nullptr);
         CHECK(contract_resource(contract, "ibl_brdf_lut") == nullptr);
         CHECK(contract_resource(contract, "sky_visibility") == nullptr);
-        require_vulkan_compilation(variant);
+        require_compilation(variant, tgfx::ShaderArtifactTarget::Vulkan);
     }
 
     tc_surface_contract_registry_clear();

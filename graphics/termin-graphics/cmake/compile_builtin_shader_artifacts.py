@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
@@ -68,6 +69,12 @@ def validate_catalog(catalog: object, source_dir: pathlib.Path) -> list[str]:
         if uuid in seen_uuids:
             errors.append(f"duplicate shader uuid: {uuid}")
         seen_uuids.add(uuid)
+        if "targets" in shader:
+            targets = shader["targets"]
+            if not isinstance(targets, list) or not targets or not all(
+                isinstance(target, str) and target in TARGET_EXTENSIONS for target in targets
+            ):
+                errors.append(f"shader '{uuid}' has invalid targets: {targets!r}")
         if not isinstance(name, str) or not name:
             errors.append(f"shader '{uuid}' has no non-empty name")
         if language == "shader":
@@ -253,6 +260,23 @@ def cache_matches(output_root: pathlib.Path, path: str, layout: str, old: dict, 
     )
 
 
+def pending_artifact(root: pathlib.Path, expected: dict) -> dict | None:
+    path = expected["path"]
+    record = root / (path + ".ready.json")
+    if not record.is_file():
+        return None
+    try:
+        entry = json.loads(record.read_text(encoding="utf-8"))
+    except ValueError as error:
+        print(f"termin-graphics: ignoring invalid checkpoint {record}: {error}", file=sys.stderr)
+        return None
+    if not isinstance(entry, dict) or any(entry.get(k) != v for k, v in expected.items()):
+        return None
+    if cache_matches(root, path, expected["layout"], entry, expected["input_sha256"]):
+        return entry
+    return None
+
+
 def synchronize_sources(source_dir: pathlib.Path, destination: pathlib.Path) -> None:
     if source_dir.resolve() == destination.resolve():
         return
@@ -282,7 +306,14 @@ def main() -> int:
     parser.add_argument("--source-dir", required=True)
     parser.add_argument("--output-root", required=True)
     parser.add_argument("--target", action="append", required=True)
+    parser.add_argument(
+        "--jobs", type=int,
+        default=os.environ.get("TERMIN_SHADER_JOBS", min(8, os.cpu_count() or 1)),
+        help="Concurrent shader compilers (default: TERMIN_SHADER_JOBS or up to 8 CPUs)",
+    )
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs / TERMIN_SHADER_JOBS must be positive")
 
     shaderc = pathlib.Path(args.shaderc)
     source_dir = pathlib.Path(args.source_dir)
@@ -319,6 +350,24 @@ def main() -> int:
     except (OSError, ValueError) as error:
         print(f"termin-graphics: failed to prepare built-in shader artifacts: {error}", file=sys.stderr)
         return 1
+
+
+def run_compilers(jobs, limit, compile_one) -> bool:
+    """Keep only active jobs in flight so interruption never drains a long queue."""
+    remaining = iter(jobs)
+    with ThreadPoolExecutor(max_workers=limit) as pool:
+        active = set()
+        while True:
+            while len(active) < limit:
+                job = next(remaining, None)
+                if job is None:
+                    break
+                active.add(pool.submit(compile_one, *job))
+            if not active:
+                return True
+            done, active = wait(active, return_when=FIRST_COMPLETED)
+            if not all(task.result() for task in done):
+                return False
 
 
 def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_path) -> int:
@@ -358,12 +407,15 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
         })
         for stage, spec in stages.items():
             for target in targets:
-                jobs.append((shader["uuid"], stage, spec, stage_paths, target, program_inputs))
+                if target in shader.get("targets", targets):
+                    jobs.append((shader["uuid"], stage, spec, stage_paths, target, program_inputs))
 
     output_root.mkdir(parents=True, exist_ok=True)
+    pending = output_root / ".builtin-shaders-pending"
     artifacts = []
     changed = []
     reused = 0
+    missing = []
     with tempfile.TemporaryDirectory(prefix=".builtin-shaders-", dir=output_root) as temporary:
         build_root = pathlib.Path(temporary)
         for index, (uuid, stage, spec, stage_paths, target, program_inputs) in enumerate(jobs, 1):
@@ -376,6 +428,24 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                 reused += 1
                 continue
 
+            identity = {
+                "uuid": uuid, "target": target, "stage": stage,
+                "path": path, "layout": layout, "input_sha256": key,
+            }
+            changed.extend((path, layout))
+            ready = pending_artifact(pending, identity)
+            if ready is not None:
+                artifacts.append(ready)
+                reused += 1
+                continue
+
+            # Keep manifest order independent of the order compilers finish.
+            artifacts.append(identity)
+            missing.append((index, identity, spec, stage_paths))
+
+        def compile_one(index, entry, spec, stage_paths):
+            uuid, stage, target = entry["uuid"], entry["stage"], entry["target"]
+            path, layout = entry["path"], entry["layout"]
             print(
                 f"termin-graphics: [{index}/{len(jobs)}] compiling {uuid}:{stage} for {target} "
                 f"({time.monotonic() - start_time:.1f}s elapsed)",
@@ -404,31 +474,43 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                     f"({target}), compiler exit={result.returncode}",
                     file=sys.stderr,
                 )
-                return 1
-            artifacts.append({
-                "uuid": uuid,
-                "target": target,
-                "stage": stage,
-                "path": path,
-                "sha256": file_sha256(output_path),
-                "layout": layout,
-                "layout_sha256": file_sha256(build_root / layout),
-                "input_sha256": key,
-            })
-            changed.extend((path, layout))
+                return False
+            entry["sha256"] = file_sha256(output_path)
+            entry["layout_sha256"] = file_sha256(build_root / layout)
+            # Only a successfully completed pair gets a checkpoint. Keep the
+            # previous published set intact until all stages have succeeded.
+            record = pending / (path + ".ready.json")
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.unlink(missing_ok=True)
+            output_path.replace(pending / path)
+            (build_root / layout).replace(pending / layout)
+            write_json_atomic(record, entry)
+            return True
 
-        # Publish only after every changed job succeeds. If publication is
-        # interrupted, the next build verifies file hashes against the manifest.
+        if missing:
+            limit = min(args.jobs, len(missing))
+            print(f"termin-graphics: {len(missing)} stages to compile, {limit} workers", flush=True)
+            if not run_compilers(missing, limit, compile_one):
+                return 1
+
+        # Retain checkpoints through publication, including a possible Ctrl+C
+        # between replacing the binaries and writing the final manifest.
         for name in changed:
             destination = output_root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            (build_root / name).replace(destination)
+            staged = build_root / "publish.tmp"
+            shutil.copyfile(pending / name, staged)
+            staged.replace(destination)
 
     staged_source_dir = output_root / "builtin_shaders"
     synchronize_sources(source_dir, staged_source_dir)
     desired = {entry["path"] for entry in artifacts}
+    # Offline artifacts have no dev compiler stamp. This includes cache hits:
+    # a previous runtime could write a stamp without changing either payload.
+    for path in desired:
+        (output_root / (path + ".artifact")).unlink(missing_ok=True)
     for path in previous.keys() - desired:
-        for name in (path, previous[path].get("layout")):
+        for name in (path, previous[path].get("layout"), path + ".artifact"):
             if is_artifact_path(name):
                 (output_root / name).unlink(missing_ok=True)
 
@@ -442,6 +524,9 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
             "artifacts": artifacts,
         },
     )
+
+    if pending.exists():
+        shutil.rmtree(pending)
 
     print(
         f"termin-graphics: compiled {len(jobs) - reused}, reused {reused} built-in shader artifacts "

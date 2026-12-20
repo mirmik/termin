@@ -3,6 +3,7 @@
 #include <string>
 #include <unordered_map>
 
+#include <core/tc_entity_presentation.h>
 #include <inspect/tc_inspect_context.h>
 #include <inspect/tc_inspect_init.h>
 #include <tcbase/tc_value_trent.hpp>
@@ -94,10 +95,12 @@ int main() {
         termin::Entity::standalone_pool(), "Standalone", "entity-migration-stable-uuid");
     TEST_ASSERT(standalone.valid(), "standalone entity with explicit UUID should be created");
     standalone.set_priority(17);
+    TEST_ASSERT(tc_entity_push_presentation_hide(standalone.handle()), "hide source until migration");
     const std::string standalone_uuid = standalone.uuid();
     termin::Entity migrated = migration_scene.migrate_entity(standalone);
     TEST_ASSERT(migrated.valid(), "scene migration should succeed");
     TEST_ASSERT(std::string(migrated.uuid()) == standalone_uuid, "scene migration should preserve UUID");
+    TEST_ASSERT(migrated.visible() && migrated.pickable(), "runtime hides must not migrate to a new handle");
     TEST_ASSERT(migrated.priority() == 17, "scene migration should preserve stable fields");
     TEST_ASSERT(!standalone.valid(), "successful migration should invalidate the source handle");
     TEST_ASSERT(migration_scene.get_entity(standalone_uuid) == migrated,
@@ -163,7 +166,14 @@ int main() {
     const std::string component_source_id = component->source_id();
     TEST_ASSERT(!component_source_id.empty(), "attached component should receive a source ID");
 
+    TEST_ASSERT(tc_entity_push_presentation_hide(root.handle()), "hide subtree while saving");
+    TEST_ASSERT(!root.visible() && !child.visible() && !root.pickable(), "temporary hide must reach descendants");
     nos::trent source_data = root.serialize_hierarchy();
+    tc_value base = root.serialize_base();
+    TEST_ASSERT(tc_value_dict_get(&base, "visible")->data.b && tc_value_dict_get(&base, "pickable")->data.b,
+                "base serialization should preserve requested flags while hidden");
+    tc_value_free(&base);
+    TEST_ASSERT(tc_entity_pop_presentation_hide(root.handle()), "end temporary hide");
     TEST_ASSERT(source_data.is_dict(), "hierarchy serialization should return a dict");
     TEST_ASSERT(source_data["uuid"].as_string() == std::string(root.uuid()),
                 "hierarchy serialization should keep source root uuid");
@@ -204,6 +214,8 @@ int main() {
 
     termin::Entity cloned_child = clone.find_child("Child");
     TEST_ASSERT(cloned_child.valid(), "clone child should exist");
+    TEST_ASSERT(clone.visible() && cloned_child.visible() && !cloned_child.pickable(),
+                "clone must retain requested flags without runtime hides");
     TEST_ASSERT(cloned_child != child, "clone child should be a different entity");
     TEST_ASSERT(std::string(cloned_child.uuid()) != std::string(child.uuid()), "clone child should have new uuid");
     TEST_ASSERT(cloned_child.parent() == clone, "clone child parent should be cloned root");

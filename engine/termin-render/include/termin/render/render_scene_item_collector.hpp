@@ -14,6 +14,7 @@ extern "C" {
 }
 
 struct tc_sky_visibility;
+struct tc_baked_lighting;
 
 namespace termin {
     class StaticMeshBatchCache;
@@ -29,6 +30,7 @@ namespace termin {
         const void* camera = nullptr;
         const void* scene_context = nullptr;
         void* user_context = nullptr;
+        ContactShadowCollector* contacts = nullptr;
         int scene_filter_flags = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED;
     };
 
@@ -39,6 +41,8 @@ namespace termin {
     // A tc_scene snapshot owns this field through execution, including a
     // captured absence of lighting. Standalone passes without a scene capture
     // borrow the current field until the scene's next lighting change.
+    RENDER_API const tc_baked_lighting* render_scene_baked_lighting(tc_scene_handle scene,
+                                                                   const RenderItemSnapshot* snapshot);
     RENDER_API const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene,
                                                                    const RenderItemSnapshot* snapshot);
 
@@ -92,6 +96,7 @@ namespace termin {
         tc_scene_handle scene_{};
         const void* scene_context_ = nullptr;
         StaticMeshBatchCache* batches_ = nullptr;
+        ContactShadowCollector* contacts_ = nullptr;
         int scene_filter_flags_ = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED;
 
     protected:
@@ -105,7 +110,8 @@ namespace termin {
                                          const void* scene_context = nullptr,
                                          int scene_filter_flags = TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE |
                                                                  TC_SCENE_FILTER_ENTITY_ENABLED,
-                                         StaticMeshBatchCache* batches = nullptr);
+                                         StaticMeshBatchCache* batches = nullptr,
+                                         ContactShadowCollector* contacts = nullptr);
     };
 
     RENDER_API tc_component* render_scene_item_component(const tc_render_item& item);

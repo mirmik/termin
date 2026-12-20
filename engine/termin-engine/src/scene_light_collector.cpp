@@ -2,6 +2,7 @@
 
 extern "C" {
 #include "core/tc_light_capability.h"
+#include "core/tc_entity_pool.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_render_state.h"
 }
@@ -30,6 +31,19 @@ namespace termin::rendering_manager_detail {
             return true;
 
         Light light;
+        // A prefab component may have the same source ID in multiple instances.
+        uint64_t id = 14695981039346656037ull;
+        auto append = [&](const char* text) {
+            for (; text && *text; ++text)
+                id = (id ^ static_cast<unsigned char>(*text)) * 1099511628211ull;
+            id *= 1099511628211ull;
+        };
+        append(tc_entity_uuid(c->owner));
+        if (c->source_id && *c->source_id)
+            append(c->source_id);
+        else
+            id ^= tc_entity_component_index(c->owner, c);
+        light.stable_id = id;
         light.type = static_cast<LightType>(ld.type);
         light.color = Vec3(ld.color[0], ld.color[1], ld.color[2]);
         light.intensity = ld.intensity;

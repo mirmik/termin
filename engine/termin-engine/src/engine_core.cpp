@@ -2,8 +2,16 @@
 #include "termin/engine/engine_core.hpp"
 #include "frame_cadence.hpp"
 #include "scene_load_worker.hpp"
+#include "scene_shader_preparation.hpp"
+#include <core/tc_scene_render_state.h>
+#include <termin/engine/scene_resources.hpp>
+#include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
+#include <termin/render/mesh_upload_selection.hpp>
+#include "scene_upload_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
+#include <tcbase/resource_load_scope.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -130,6 +139,60 @@ namespace termin {
             std::atomic<bool> running{false};
             bool polling = false;
             std::thread::id polling_thread;
+            SceneUploadPoller uploads;
+            std::unordered_set<tc_resource_load_ticket*> frame_loads;
+            std::uint64_t load_generation = 0;
+            std::atomic<bool> resources_ready{false};
+
+            void forget_frame_loads_locked() {
+                ++load_generation;
+                frame_loads.clear();
+                resources_ready.store(false);
+            }
+        };
+
+        struct FrameLoad {
+            std::weak_ptr<EngineLoopState> loop;
+            tc_resource_load_ticket* ticket;
+            std::uint64_t generation;
+
+            static void complete(tc_resource_load_result result, void* user) noexcept {
+                std::unique_ptr<FrameLoad> load(static_cast<FrameLoad*>(user));
+                const auto state = load->loop.lock();
+                if (!state) return;
+                try {
+                    std::function<void()> wake;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (state->load_generation != load->generation) return;
+                        state->frame_loads.erase(load->ticket);
+                        if (result != TC_LOAD_LOADED || state->resources_ready.exchange(true)) return;
+                        if (state->client) wake = state->client->wake;
+                    }
+                    if (wake) wake();
+                } catch (...) {
+                    tc_log_error("[EngineCore] Failed to wake loop after resource publication");
+                }
+            }
+
+            static void observe(tc_resource_load_ticket* ticket, void* user) noexcept {
+                const auto& state = *static_cast<const std::shared_ptr<EngineLoopState>*>(user);
+                try {
+                    FrameLoad* load;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (state->frame_loads.contains(ticket)) return;
+                        auto item = std::make_unique<FrameLoad>(state, ticket, state->load_generation);
+                        state->frame_loads.insert(ticket);
+                        load = item.release();
+                    }
+                    // Already published tickets can complete synchronously.
+                    if (!tc_resource_load_on_complete(ticket, complete, load))
+                        complete(TC_LOAD_FAILED, load);
+                } catch (...) {
+                    tc_log_error("[EngineCore] Failed to observe pending frame resource");
+                }
+            }
         };
 
         static void wake_loop(const std::shared_ptr<EngineLoopState>& state) {
@@ -223,7 +286,9 @@ namespace termin {
                     return false;
                 }
                 stop_scene_requests(_context);
+                if (_preparing && _preparing->extra) _preparing->extra->cancel.request_stop();
                 if (_engine._scene_loader) _engine._scene_loader->stop();
+                _preparing.reset();
                 bool clean = true;
                 release_primary_scene();
                 // Detach and controller callbacks may close or replace another scene.
@@ -310,7 +375,7 @@ namespace termin {
                            "[RuntimeSession] Cannot unbind the primary scene; switch it or end the session first");
                     return false;
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
                 _bound_scenes.erase(existing);
                 return unbind_world_context_scene(_context, scene);
             }
@@ -323,7 +388,7 @@ namespace termin {
                 if (existing == _bound_scenes.end()) {
                     return;
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
                 _bound_scenes.erase(existing);
                 if (!unbind_world_context_scene(_context, scene)) {
                     tc_log(TC_LOG_ERROR, "[RuntimeSession] Failed to unbind a scene before destruction");
@@ -362,13 +427,25 @@ namespace termin {
 
             bool has_pending_work() const {
                 return world_context_has_pending_request(_context) ||
+                       (_preparing && _preparing->ready()) ||
                        (_engine._scene_loader && _engine._scene_loader->ready());
+            }
+
+            bool has_gpu_work() const {
+                return _preparing && (_preparing->next == Preparation::Stage::Shaders ||
+                                      _preparing->uploads.pending() || _preparing->pipelines.pending());
             }
 
             void process_primary_scene_request() {
                 auto* loader = _engine._scene_loader.get();
-                auto result = loader ? loader->take() : nullptr;
-                const auto request = result ? std::move(result->request) : take_world_context_primary_request(_context);
+                auto job = loader ? loader->take() : nullptr;
+                if (_preparing && !_preparing->ready() && !has_gpu_work()) return;
+                // Keep the roots and, for new scenes, the private allocation
+                // alive through registration and the entire switch transaction.
+                auto prepared = std::move(_preparing);
+                if (prepared) job = std::move(prepared->job);
+                auto request = prepared ? std::move(prepared->request) :
+                               job ? std::move(job->request) : take_world_context_primary_request(_context);
                 if (!request.id) return;
                 tc_scene_handle candidate = request.scene;
                 bool registered_here = false;
@@ -385,44 +462,111 @@ namespace termin {
                 try {
                     const SceneKey key{request.identity, SceneRole::Runtime};
                     auto& manager = _engine.scene_manager;
-                    if (result) {
-                        candidate = result->scene;
-                        const auto status = scene_request(_context);
-                        if (!tc_world_context_generation_is_valid(_context, result->generation) ||
-                            status.id != request.id || status.identity != key.identity ||
-                            status.state != SceneLoadState::Loading) {
-                            tc_log_error("[RuntimeSession] Discarding obsolete load '%s'", key.identity.c_str());
-                            return;
-                        }
-                        candidate = accept(key, *result);
-                        registered_here = true;
-                    } else if (!tc_scene_handle_valid(candidate)) {
+                    if (!prepared && !job && !tc_scene_handle_valid(candidate)) {
                         candidate = manager.get_scene(key);
                         if (tc_scene_handle_valid(candidate)) {
-                            if (!bind_scene(key, candidate)) {
-                                fail("world binding failed");
-                                return;
-                            }
+                            if (!bind_scene(key, candidate))
+                                throw std::runtime_error("world binding failed");
+                            request.scene = candidate;
                         } else {
-                            if (!loader) {
-                                fail("no scene load provider for this session");
-                                return;
-                            }
-                            auto job = std::make_unique<SceneLoader::Job>(
-                                request, tc_world_context_generation(_context));
-                            if (!tc_scene_alive(job->scene)) {
-                                fail("could not allocate scene for loading");
-                                return;
-                            }
+                            if (!loader) throw std::runtime_error("no scene load provider for this session");
+                            job = std::make_unique<SceneLoader::Job>(request, tc_world_context_generation(_context));
+                            if (!tc_scene_alive(job->scene))
+                                throw std::runtime_error("could not allocate scene for loading");
                             job = loader->submit(key, std::move(job));
                             if (!job) return;
-                            candidate = accept(key, *job);
-                            registered_here = true;
                         }
                     }
-                    if (!scene_is_candidate_identity(request.identity, candidate)) {
-                        fail("target must be registered, bound and inactive");
-                        return;
+                    if (job) {
+                        if (job->failure) std::rethrow_exception(job->failure);
+                        candidate = job->scene;
+                    }
+                    if (!valid_target(request, candidate, job.get()))
+                        throw std::runtime_error("target changed or is no longer inactive");
+
+                    if (!prepared) {
+                        prepared = prepare_resources(request, candidate, job.get());
+                        if (prepared && !prepared->ready()) {
+                            if (prepared->resources.status() == TC_LOAD_PENDING) {
+                                prepared->resources.on_complete([weak = std::weak_ptr(_engine._loop_state)](auto) {
+                                    if (auto state = weak.lock()) wake_loop(state);
+                                });
+                            }
+                            // Completion can race the decision to subscribe.
+                            if (!prepared->ready()) {
+                                prepared->job = std::move(job);
+                                _preparing = std::move(prepared);
+                                return;
+                            }
+                        }
+                    }
+                    if (prepared) {
+                        auto completed = prepared->extra && prepared->extra->done.load(std::memory_order_acquire)
+                            ? std::move(prepared->extra) : nullptr;
+                        if (completed && completed->failure) std::rethrow_exception(completed->failure);
+                        auto result = prepared->resources.status();
+                        if (result == TC_LOAD_CANCELLED) {
+                            cancel_scene_request(_context, request.id);
+                            return;
+                        }
+                        if (result != TC_LOAD_LOADED) {
+                            fail(prepared->resources.error());
+                            return;
+                        }
+                        if (completed && completed->publish) {
+                            const tc::ProfilerScope scope("Scene resource publication", tc_profiler_enabled());
+                            completed->publish();
+                            if (!valid_target(request, candidate, job.get()))
+                                throw std::runtime_error("target changed during resource publication");
+                        }
+                        auto& rendering = _engine.rendering_manager;
+                        auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
+                        auto* device = engine ? engine->tgfx2_device() : nullptr;
+                        const auto roots = prepared->resources.roots().entries();
+                        EngineCore::SceneResourceWork work;
+                        if (prepared->next == Preparation::Stage::Lightmaps) {
+                            // Material slots and direct textures are already resident.
+                            // Shader and mesh selection need the derived UV geometry.
+                            prepared->uploads.select_textures(device, roots);
+                            work = plan_lightmaps(candidate, prepared->resources);
+                            prepared->next = work ? Preparation::Stage::WaitingForLightmaps
+                                                  : Preparation::Stage::Shaders;
+                        } else if (prepared->next == Preparation::Stage::WaitingForLightmaps && !prepared->extra) {
+                            prepared->next = Preparation::Stage::Shaders;
+                        }
+                        if (prepared->next == Preparation::Stage::Shaders) {
+                            if (_shaders.plan(rendering, candidate, prepared->pipelines, prepared->selection, work))
+                                prepared->next = Preparation::Stage::Done;
+                            if (!valid_target(request, candidate, job.get()))
+                                throw std::runtime_error("target changed during shader selection");
+                            if (prepared->next == Preparation::Stage::Done)
+                                work = plan_mesh_bounds(candidate, *prepared, std::move(work));
+                        }
+                        // Keep the first staging allocation off the CPU publication
+                        // tick. A yielded shader traversal has also spent its budget.
+                        const bool defer_upload = prepared->next == Preparation::Stage::Shaders ||
+                            (work && prepared->next == Preparation::Stage::WaitingForLightmaps);
+                        if (work) prepared->extra = loader->submit_resources(std::move(work));
+                        const bool programs_ready = prepared->next == Preparation::Stage::Done && !prepared->extra &&
+                            prepared->pipelines.advance(engine ? engine->tgfx2_ctx() : nullptr,
+                                                        engine ? engine->tgfx2_pipeline_cache() : nullptr);
+                        using MeshPolicy = SceneUploadPreparation::MeshPolicy;
+                        const auto mesh_policy = scene_request(_context).explicit_preload ? MeshPolicy::Preload :
+                            prepared->pipelines.pending() ? MeshPolicy::PipelinesPending : MeshPolicy::FinishOnly;
+                        if (defer_upload ||
+                            !prepared->uploads.advance(device, _engine._loop_state->uploads, candidate, roots,
+                                                       programs_ready, mesh_policy)) {
+                            prepared->request = std::move(request);
+                            prepared->job = std::move(job);
+                            _preparing = std::move(prepared);
+                            return;
+                        }
+                        if (!valid_target(request, candidate, job.get()))
+                            throw std::runtime_error("target changed during resource upload");
+                    }
+                    if (job) {
+                        candidate = accept(key, *job);
+                        registered_here = true;
                     }
                     const bool transition = scene_request_ready(_context, request.id);
                     if (registered_here) manager.notify_work_changed();
@@ -440,6 +584,138 @@ namespace termin {
             }
 
         private:
+            struct Preparation {
+                WorldContextSceneRequest request;
+                std::unique_ptr<SceneLoader::Job> job;
+                ResourcePreload resources;
+                SceneUploadPreparation uploads;
+                SceneShaderPreparation::Selection selection;
+                ScenePipelinePreparation pipelines;
+                std::shared_ptr<SceneLoader::Extra> extra;
+                enum class Stage { Lightmaps, WaitingForLightmaps, Shaders, Done };
+                Stage next = Stage::Done;
+
+                bool ready() const {
+                    const auto status = resources.status();
+                    if (status != TC_LOAD_LOADED && status != TC_LOAD_PENDING) return true;
+                    if (extra) {
+                        if (!extra->done.load(std::memory_order_acquire)) return false;
+                        if (extra->failure) return true;
+                    }
+                    return status == TC_LOAD_LOADED && (extra || (!uploads.pending() && !pipelines.pending()));
+                }
+
+                ~Preparation() {
+                    if (extra && !extra->done.load()) extra->cancel.request_stop();
+                }
+
+                Preparation(const WorldContextSceneRequest& request, const ResourceSet& roots)
+                    : request(request), resources(roots) {}
+            };
+
+            // Snapshot only after the selected meshes are resident. Neither
+            // the owner nor the scene worker waits for a resource ticket.
+            static EngineCore::SceneResourceWork plan_lightmaps(tc_scene_handle scene, ResourcePreload& preload) {
+                const tc::ProfilerScope scope("Scene lightmap selection", tc_profiler_enabled());
+                auto selected = [](tc_mesh_handle source, void* user) {
+                    const auto& roots = static_cast<ResourcePreload*>(user)->roots();
+                    return tc_resource_set_contains(roots.get(), {TC_GRAPHICS_MESH, source});
+                };
+                auto* raw = tc_scene_plan_lightmaps(scene, selected, &preload);
+                if (!raw) return {};
+                std::shared_ptr<tc_lightmap_plan> plan(raw, tc_lightmap_plan_free);
+                return [plan](std::stop_token stop) -> EngineCore::ScenePublication {
+                    auto cancelled = [](void* token) { return static_cast<std::stop_token*>(token)->stop_requested(); };
+                    if (!tc_lightmap_plan_build(plan.get(), cancelled, &stop)) return {};
+                    return [plan] { tc_lightmap_plan_publish(plan.get()); };
+                };
+            }
+
+            // Snapshot after UV publication. Share the shader job so geometry
+            // scans run alongside uploads without an extra owner tick.
+            static EngineCore::SceneResourceWork plan_mesh_bounds(tc_scene_handle scene, Preparation& preparation,
+                                                                   EngineCore::SceneResourceWork compile) {
+                const tc::ProfilerScope scope("Scene mesh bounds selection", tc_profiler_enabled());
+                auto meshes = collect_scene_meshes(scene, preparation.resources.roots().entries());
+                preparation.uploads.select_meshes(meshes);
+                std::erase_if(meshes, [](const auto& mesh) { return tc_mesh_bounds_prepared(mesh.get()); });
+                if (meshes.empty()) return compile;
+                return [meshes = std::move(meshes), compile = std::move(compile)](std::stop_token stop)
+                           -> EngineCore::ScenePublication {
+                    auto cancelled = [](void* token) { return static_cast<std::stop_token*>(token)->stop_requested(); };
+                    for (const auto& mesh : meshes) {
+                        if (!tc_mesh_prepare_bounds(mesh.get(), cancelled, &stop)) {
+                            if (stop.stop_requested()) return {};
+                            throw std::runtime_error("cannot prepare mesh bounds");
+                        }
+                    }
+                    return compile && !stop.stop_requested() ? compile(stop) : EngineCore::ScenePublication{};
+                };
+            }
+
+            // Pack alongside the mesh and texture reads. Only the immutable
+            // bake and the device limit cross the thread boundary.
+            EngineCore::SceneResourceWork plan_lighting(tc_scene_handle scene,
+                                                       EngineCore::SceneResourceWork project) const {
+                auto bake = BakedLightingRead::adopt(tc_scene_baked_lighting_read(scene));
+                if (!bake) return project;
+                auto& rendering = _engine.rendering_manager;
+                auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
+                auto* device = engine ? engine->tgfx2_device() : nullptr;
+                const auto limit = device ? std::min(device->capabilities().max_texture_dimension_2d, 4096u) : 4096u;
+                if (prepared_lighting_pixels(bake.get(), limit)) return project;
+                return [project = std::move(project), bake = std::move(bake), limit](std::stop_token stop) {
+                    auto publish = project ? project(stop) : EngineCore::ScenePublication{};
+                    if (!prepare_lighting_pixels(bake.get(), limit, stop) && !stop.stop_requested())
+                        throw std::runtime_error("cannot prepare baked lighting atlases");
+                    return publish;
+                };
+            }
+
+            std::unique_ptr<Preparation> prepare_resources(const WorldContextSceneRequest& request,
+                                                           tc_scene_handle candidate,
+                                                           const SceneLoader::Job* job) const {
+                const auto policy = scene_resource_policy(_context);
+                if (policy.skipped()) return {};
+                const tc::ProfilerScope scope("Scene resource selection and enqueue", tc_profiler_enabled());
+                auto roots = policy.select(candidate);
+                auto* loader = _engine._scene_loader.get();
+                EngineCore::SceneResourceWork work;
+                if (loader && policy.automatic()) work = loader->plan(candidate, roots);
+                // A project selector may have closed a bound scene.
+                if (!valid_target(request, candidate, job))
+                    throw std::runtime_error("target changed during resource selection");
+
+                auto result = std::make_unique<Preparation>(request, roots);
+                if (loader && policy.automatic()) {
+                    work = plan_lighting(candidate, std::move(work));
+                    result->next = Preparation::Stage::Lightmaps;
+                }
+                auto status = result->resources.status();
+                if (work && (status == TC_LOAD_PENDING || status == TC_LOAD_LOADED))
+                    result->extra = loader->submit_resources(std::move(work));
+                return result;
+            }
+
+            bool valid_target(const WorldContextSceneRequest& request, tc_scene_handle candidate,
+                              const SceneLoader::Job* job) const {
+                const auto status = scene_request(_context);
+                if (status.id != request.id || status.state != SceneLoadState::Loading) return false;
+                if (!job) return scene_is_candidate_identity(request.identity, candidate);
+                return tc_world_context_generation_is_valid(_context, job->generation) &&
+                       tc_scene_alive(candidate) && !tc_scene_can_attach(candidate) &&
+                       tc_scene_get_mode(candidate) == TC_SCENE_MODE_INACTIVE &&
+                       !_engine.scene_manager.has_scene(SceneKey{request.identity, SceneRole::Runtime});
+            }
+
+            void forget_scene(tc_scene_handle scene) {
+                clear_world_context_scene_references(_context, scene);
+                if (_preparing && tc_scene_handle_eq(_preparing->request.scene, scene)) {
+                    cancel_scene_request(_context, _preparing->request.id);
+                    _preparing.reset();
+                }
+            }
+
             bool switch_primary(const WorldContextSceneRequest& request, tc_scene_handle candidate) {
                 if (!scene_is_transition_candidate(request.identity, candidate)) {
                     tc_log(TC_LOG_ERROR,
@@ -582,7 +858,7 @@ namespace termin {
                 if (_engine.render_topology.is_attached(scene)) {
                     _engine.rendering_manager.detach_scene_full(scene);
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
             }
 
             bool restore_previous_primary(tc_scene_handle previous, tc_scene_mode mode) noexcept {
@@ -637,6 +913,8 @@ namespace termin {
             WorldControllerInstance _controller;
             tc_world_context* _context = nullptr;
             std::vector<tc_scene_handle> _bound_scenes;
+            std::unique_ptr<Preparation> _preparing;
+            SceneShaderPreparation _shaders;
             bool _active = false;
         };
 
@@ -674,6 +952,7 @@ namespace termin {
                 std::lock_guard lock(state->mutex);
                 if (state->client && state->generation == _generation) {
                     state->running.store(false);
+                    state->forget_frame_loads_locked();
                     wake = state->client->wake;
                     state->client.reset();
                 }
@@ -810,6 +1089,10 @@ namespace termin {
             }
         }
 
+        {
+            std::lock_guard lock(_loop_state->mutex);
+            _loop_state->forget_frame_loads_locked();
+        }
         // Scene-owned render objects must be detached while scene handles and the
         // scene runtime are still alive. The frontend has already released its
         // integrations, but this central pass is the final ownership backstop.
@@ -904,6 +1187,10 @@ namespace termin {
         }
 
         _session_operation = SessionOperation::Ending;
+        {
+            std::lock_guard lock(_loop_state->mutex);
+            _loop_state->forget_frame_loads_locked();
+        }
         const bool clean = _runtime_session->end();
         _runtime_session.reset();
         _session_operation = SessionOperation::Idle;
@@ -925,7 +1212,8 @@ namespace termin {
     }
 
     bool EngineCore::set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
-                                             std::vector<tc_scene_ext_type_id> extensions, SceneWorkerJoin join) {
+                                             std::vector<tc_scene_ext_type_id> extensions, SceneWorkerJoin join,
+                                             SceneResourcePlanner planner) {
         if (!_runtime_session || _session_operation != SessionOperation::Idle || !session_mutation_is_safe()) {
             tc_log_error("[EngineCore] Installing a scene load provider requires an active, idle session");
             return false;
@@ -939,7 +1227,7 @@ namespace termin {
                 std::move(provider), execution, std::move(extensions), join,
                 [weak = std::weak_ptr(_loop_state)] {
                     if (auto state = weak.lock()) engine_detail::wake_loop(state);
-                });
+                }, std::move(planner));
             engine_detail::enable_scene_preload(_runtime_session->context());
             return true;
         } catch (...) {
@@ -1028,7 +1316,7 @@ namespace termin {
             throw std::invalid_argument("EngineLoopClient requires all callbacks");
         }
         const bool planned = bool(client.plan_work) || bool(client.wait_until) || bool(client.wake) ||
-                             bool(client.before_frame) || bool(client.after_frame) || bool(client.monotonic_time);
+                             bool(client.monotonic_time);
         if (planned && (!client.plan_work || !client.wait_until || !client.wake)) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Incomplete planned loop contract");
             throw std::invalid_argument("planned loop requires plan_work, wait_until and wake");
@@ -1098,8 +1386,7 @@ namespace termin {
             tc_log(TC_LOG_ERROR, "[EngineCore] Cannot tick after shutdown");
             return false;
         }
-        bool profile = tc_profiler_enabled();
-
+        _loop_state->uploads.poll();
         if (_runtime_session) {
             if (_session_operation != SessionOperation::Idle) {
                 tc_log(TC_LOG_ERROR,
@@ -1121,13 +1408,12 @@ namespace termin {
             }
         }
 
-        if (profile)
-            tc_profiler_begin_section("SceneManager Tick");
-        const bool should_render = scene_manager.tick(dt);
-        if (profile)
-            tc_profiler_end_section();
-
-        return should_render;
+        const tc::ProfilerScope scope("SceneManager Tick");
+        // A shared dependency can affect both a cached producer and a display.
+        // Consume on the owner, without issuing a second host wake.
+        if (_loop_state->resources_ready.exchange(false))
+            scene_manager._render_requested = true;
+        return scene_manager.tick(dt);
     }
 
     bool EngineCore::tick_and_render(double dt) {
@@ -1141,6 +1427,7 @@ namespace termin {
         const bool profile = tc_profiler_enabled();
 
         if (should_render) {
+            tc::ResourceLoadScope loads(engine_detail::FrameLoad::observe, &_loop_state);
             if (profile)
                 tc_profiler_begin_section("SceneManager Render");
             rendering_manager.render_pending(scene_manager.render_all_requested_this_tick());
@@ -1167,6 +1454,10 @@ namespace termin {
         double last_frame = now_seconds();
         double last_scene_update = last_frame;
         double next_frame = last_frame;
+        double next_upload = last_frame;
+        const auto upload_pending = [&] {
+            return _loop_state->uploads.pending() || (_runtime_session && _runtime_session->has_gpu_work());
+        };
         double target_fps = _target_fps.load();
         bool frame_clock_active = false;
         bool scene_clock_active = false;
@@ -1186,9 +1477,10 @@ namespace termin {
                 throw std::invalid_argument("host work deadline must be finite or absent");
             }
             auto scene_work = scene_manager.work_state();
-            const bool runtime_pending = _runtime_session && _runtime_session->has_pending_work();
+            const bool upload_due = upload_pending() && now >= next_upload;
+            const bool runtime_pending = upload_due || (_runtime_session && _runtime_session->has_pending_work());
             const bool scene_demand = scene_work.continuous_update || scene_work.pending_update ||
-                                      scene_work.render_requested || runtime_pending;
+                                      scene_work.render_requested || runtime_pending || _loop_state->resources_ready.load();
             const bool frame_demand = plan.frame_requested || plan.continuous_update || scene_demand;
             if (!scene_work.continuous_update) scene_clock_active = false;
             const double configured_fps = _target_fps.load();
@@ -1214,9 +1506,13 @@ namespace termin {
                     scene_work = scene_manager.work_state();
                     _last_frame_rendered = false;
                     if (scene_work.continuous_update || scene_work.pending_update || scene_work.render_requested ||
+                        upload_due || _loop_state->resources_ready.load() ||
                         (_runtime_session && _runtime_session->has_pending_work())) {
                         const double scene_dt = scene_clock_active ? std::max(0.0, now - last_scene_update) : 0.0;
                         _last_frame_rendered = tick_and_render(scene_dt);
+                        // Capped loops already pace ticks. In uncapped on-demand
+                        // loops a pending fence alone must not trigger a busy loop.
+                        next_upload = target_fps > 0.0 ? now : now + 1.0 / 60.0;
                         last_scene_update = now;
                         scene_clock_active = scene_work.continuous_update;
                     }
@@ -1239,6 +1535,7 @@ namespace termin {
             if (plan.immediate_work) continue;
             auto deadline = plan.next_deadline;
             if (frame_demand && (!deadline || next_frame < *deadline)) deadline = next_frame;
+            if (!upload_due && upload_pending() && (!deadline || next_upload < *deadline)) deadline = next_upload;
             if (_loop_state->running.load()) client.wait_until(deadline);
         }
         _loop_state->running.store(false);
@@ -1270,23 +1567,29 @@ namespace termin {
             frame_completion_callback = _frame_completion_state->callback;
         }
 
-        if (loop_client.plan_work) {
-            try {
+        try {
+            if (loop_client.plan_work) {
                 run_planned(loop_client, frame_completion_callback);
-            } catch (...) {
-                _loop_state->running.store(false);
-                tc_log(TC_LOG_ERROR, "[EngineCore] Event-driven loop failed");
-                loop_client.on_shutdown();
-                throw;
+            } else {
+                run_frame_driven(loop_client, frame_completion_callback);
             }
+        } catch (...) {
+            _loop_state->running.store(false);
+            tc_log(TC_LOG_ERROR, "[EngineCore] Main loop failed");
             loop_client.on_shutdown();
-            return;
+            throw;
         }
+        loop_client.on_shutdown();
+    }
 
+    void EngineCore::run_frame_driven(
+        const EngineLoopClient& loop_client,
+        const std::shared_ptr<std::function<void()>>& frame_completion_callback) {
         using clock = std::chrono::steady_clock;
         using duration = clock::duration;
 
         auto scheduled_frame_time = clock::now();
+        engine_detail::PresentationCadence presentation;
         auto last_time = scheduled_frame_time;
         bool has_previous_frame = false;
         double active_target_fps = _target_fps.load();
@@ -1302,6 +1605,7 @@ namespace termin {
             const double configured_target_fps = _target_fps.load();
             if (configured_target_fps != active_target_fps) {
                 active_target_fps = configured_target_fps;
+                presentation = {};
                 scheduled_frame_time = frame_start;
                 if (active_target_fps > 0.0) {
                     tc_log(TC_LOG_INFO, "[EngineCore] FPS limit changed to %.1f", active_target_fps);
@@ -1310,7 +1614,7 @@ namespace termin {
                 }
             }
             const double target_interval_ms = active_target_fps > 0.0 ? 1000.0 / active_target_fps : 0.0;
-            double dt = std::chrono::duration<double>(frame_start - last_time).count();
+            const double dt = has_previous_frame ? std::chrono::duration<double>(frame_start - last_time).count() : 0.0;
             const double start_time_ms =
                 std::chrono::duration<double, std::milli>(frame_start.time_since_epoch()).count();
             const double previous_start_time_ms =
@@ -1319,9 +1623,6 @@ namespace termin {
                 std::chrono::duration<double, std::milli>(scheduled_frame_time.time_since_epoch()).count();
             const engine_detail::FrameCadenceObservation cadence = engine_detail::observe_frame_start(
                 start_time_ms, previous_start_time_ms, scheduled_start_time_ms, target_interval_ms, has_previous_frame);
-            if (!has_previous_frame || frame_start > scheduled_frame_time) {
-                scheduled_frame_time = frame_start;
-            }
             last_time = frame_start;
             has_previous_frame = true;
 
@@ -1345,23 +1646,44 @@ namespace termin {
                     break;
                 }
 
+                if (loop_client.before_frame) {
+                    loop_client.before_frame(dt);
+                }
                 // Tick and render — opens its own sections inside the frame
                 // scope owned by this block.
-                tick_and_render(dt);
+                _last_frame_rendered = tick_and_render(dt);
+                if (loop_client.after_frame) {
+                    loop_client.after_frame();
+                }
             }
 
             if (frame_completion_callback) {
                 (*frame_completion_callback)();
             }
 
+            EngineFrameFeedback feedback;
+            if (loop_client.wait_for_presentation && _loop_state->running.load()) {
+                engine_detail::EngineLoopPollScope poll_scope(*_loop_state);
+                feedback = loop_client.wait_for_presentation();
+                if (feedback.resumed) {
+                    presentation = {};
+                    last_time = scheduled_frame_time = clock::now();
+                    has_previous_frame = false;
+                    continue;
+                }
+            }
             if (active_target_fps > 0.0) {
-                // Frame limiting with sleep_until for stable pacing. Keep the
-                // expected start until the next iteration observes it. A late
-                // frame is resynchronized above only after its lateness has been
-                // recorded, so scheduler catch-up cannot erase hitch evidence.
-                const auto frame_duration =
-                    std::chrono::duration_cast<duration>(std::chrono::duration<double>(1.0 / active_target_fps));
-                scheduled_frame_time += frame_duration;
+                scheduled_frame_time = clock::time_point(std::chrono::duration_cast<duration>(
+                    std::chrono::duration<double, std::milli>(cadence.next_scheduled_start_ms)));
+                // A workload overrun and the subsequent catch-up are not
+                // evidence of an unstable submission phase.
+                if (clock::now() >= scheduled_frame_time || cadence.deadline_lateness_ms > target_interval_ms * 0.1) {
+                    presentation = {};
+                } else {
+                    const double adjustment = presentation.adjust(
+                        1.0 / active_target_fps, feedback.refresh_interval, feedback.ready_interval);
+                    scheduled_frame_time += std::chrono::duration_cast<duration>(std::chrono::duration<double>(adjustment));
+                }
                 std::this_thread::sleep_until(scheduled_frame_time);
             } else {
                 // With no software limit, presentation (if synchronized) or the
@@ -1372,11 +1694,6 @@ namespace termin {
         }
 
         tc_log(TC_LOG_INFO, "[EngineCore] Main loop stopped");
-
-        // Shutdown callback (cleanup)
-        if (loop_client.on_shutdown) {
-            loop_client.on_shutdown();
-        }
     }
 
 } // namespace termin

@@ -11,7 +11,8 @@ The exporter writes the package contract consumed by termin-runtime:
     sprites/*.sprite.json
     tiles/*.{tilemap,tileset}
     textures/*.texture.json
-    textures/*.{png,jpg,jpeg,tga,bmp}
+    textures/*.{png,jpg,jpeg,webp}
+    audio/*.{wav,mp3,flac,ogg}
     shaders/*.shader.json
     shaders/*.shader-program.json
     shaders/vulkan/*.spv
@@ -31,7 +32,11 @@ from typing import Any
 
 from termin.project.scene_paths import project_scene_identity
 from termin.project.settings import load_project_settings
+from termin.project_build.runtime_package.audio import write_audio_clips
+from termin.project_build.runtime_package.includes import export_includes
+from termin.project_build.runtime_package.navmeshes import write_navmeshes
 from termin.project_build.runtime_package.models import (
+    RuntimeRefs,
     RuntimePackageExportDiagnostic,
     RuntimePackageExportResult,
     ShaderSpec as _ShaderSpec,
@@ -64,10 +69,10 @@ from termin.project_build.runtime_package.scene_refs import (
     collect_runtime_refs as _collect_runtime_refs,
     resolve_entry_scene as _resolve_entry_scene,
 )
+from termin.project_build.runtime_package.scenes import PackageSceneReader
 from termin.project_build.runtime_package.shaders import (
     DEFAULT_SHADER_LANGUAGE,
     DEFAULT_SHADER_UUID,
-    ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
     ENGINE_TEXT3D_SHADER_UUID,
     default_pipeline_engine_shaders as _default_pipeline_engine_shaders,
     default_shader_spec as _default_shader_spec,
@@ -82,7 +87,6 @@ from termin.project_build.runtime_package.standard_resources import (
 )
 from termin.project_build.runtime_package.textures import write_textures as _write_textures
 from termin.project_build.runtime_package.sprites import write_sprite_animation_clips, write_sprites as _write_sprites
-from termin.scene.scene_file import read_scene_data
 from termin.project_build.runtime_package.tiles import write_tile_assets
 from termin.project_build.runtime_package.ui_documents import (
     stage_ui_documents_for_scene_analysis as _stage_ui_documents_for_scene_analysis,
@@ -92,9 +96,6 @@ from termin.project_build.runtime_package.ui_documents import (
 
 DEFAULT_RESOURCE_POLICY = "strict"
 SUPPORTED_RESOURCE_POLICIES = {"dev_smoke", "strict"}
-_ENGINE_SHADER_UUID_BY_PASS_TYPE = {
-    "StandardDeferredLightingPass": ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
-}
 
 __all__ = [
     "DEFAULT_RESOURCE_POLICY",
@@ -122,6 +123,7 @@ def export_runtime_package(
     target_platform: tuple[str, str] | None = None,
     builtin_shader_artifact_root: str | Path | None = None,
     shader_artifact_cache_dir: str | Path | None = None,
+    resource_includes: Iterable[str] = (),
 ) -> RuntimePackageExportResult:
     _validate_resource_policy(resource_policy)
     requested_shader_targets = _normalize_shader_targets(shader_targets)
@@ -140,34 +142,25 @@ def export_runtime_package(
 
     diagnostics: list[RuntimePackageExportDiagnostic] = []
     scene_documents: dict[str, dict[str, Any]] = {}
-    refs = None
+    reader = PackageSceneReader(project_root_path)
+    refs = RuntimeRefs()
     for identity, source_path in scene_paths.items():
-        scene_data = read_scene_data(source_path)
+        scene_data = reader.read(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
         resolve_named_pipeline_refs(project_root_path, scene_data, diagnostics)
         scene_documents[identity] = scene_data
-        scene_refs = _collect_runtime_refs(
+        _collect_runtime_refs(
             scene_data,
             diagnostics,
             _packaged_scene_path(identity),
+            refs=refs,
         )
-        if refs is None:
-            refs = scene_refs
-        else:
-            refs.meshes.update(scene_refs.meshes)
-            refs.materials.update(scene_refs.materials)
-            refs.textures.update(scene_refs.textures)
-            refs.pipelines.update(scene_refs.pipelines)
-            refs.sprites.update(scene_refs.sprites)
-            refs.sprite_animation_clips.update(scene_refs.sprite_animation_clips)
-            refs.tile_maps.update(scene_refs.tile_maps)
-            refs.ui_documents.update(scene_refs.ui_documents)
-    if refs is None:
-        raise ValueError("Runtime package must contain at least one scene root")
-    _collect_project_material_refs(project_root_path, refs, diagnostics)
-    glb = collect_glb_sources(project_root_path, refs.meshes, diagnostics)
-    for texture_uuid, (path, _) in glb.textures.items():
-        refs.textures.setdefault(texture_uuid, path.stem)
+    _collect_project_material_refs(
+        project_root_path, refs, diagnostics, excluded=reader.layer_materials.difference(refs.materials),
+    )
+    glb = collect_glb_sources(project_root_path, refs, diagnostics)
+    for texture_uuid, texture in glb.textures.items():
+        refs.textures.setdefault(texture_uuid, texture.name)
     try:
         _prepare_standard_resources(refs.meshes, refs.materials)
         standalone = {key: name for key, name in refs.meshes.items() if key not in glb.meshes}
@@ -176,6 +169,7 @@ def export_runtime_package(
             project_root_path,
             refs.materials,
             diagnostics,
+            glb,
         )
     except Exception as exc:
         diagnostics.append(
@@ -187,6 +181,9 @@ def export_runtime_package(
         )
 
     _write_clean_package_dir(output_dir_path)
+    data_files = export_includes(
+        project_root_path, output_dir_path, resource_includes, scene_documents, refs.textures, diagnostics,
+    )
     packaged_scene_paths: dict[str, Path] = {}
     for identity, scene_data in scene_documents.items():
         packaged_path = output_dir_path / _packaged_scene_path(identity)
@@ -196,6 +193,7 @@ def export_runtime_package(
     scene_path = packaged_scene_paths[entry_identity]
 
     resources: list[dict[str, str]] = []
+    glb.rigs.write(output_dir_path, refs, resources, diagnostics)
     shaders: dict[str, _ShaderSpec] = {}
     shader_programs: dict[str, dict[str, Any]] = {}
     pipeline_shader_requirements: list[dict[str, Any]] = []
@@ -238,6 +236,9 @@ def export_runtime_package(
         resources,
         diagnostics,
     )
+    write_audio_clips(project_root_path, output_dir_path, refs.audio_clips, resources, diagnostics)
+    write_navmeshes(project_root_path, output_dir_path, refs.navmeshes, resources, diagnostics)
+    glb.resolve_textures(refs.textures, diagnostics)
     _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics, glb.textures)
     compiled_pipelines = _write_pipelines(project_root_path, output_dir_path, refs.pipelines, resources, diagnostics)
     temporary_ui_assets = _stage_ui_documents_for_scene_analysis(output_dir_path, resources, diagnostics)
@@ -286,8 +287,7 @@ def export_runtime_package(
         additional_shader_uuids={
             shader_uuid
             for pipeline in compiled_pipelines
-            for pass_type, shader_uuid in _ENGINE_SHADER_UUID_BY_PASS_TYPE.items()
-            if pass_type in pipeline.pass_types
+            for shader_uuid in pipeline.builtin_shader_uuids
         },
     )
     resources.sort(key=_resource_sort_key)
@@ -312,6 +312,8 @@ def export_runtime_package(
             for identity in scene_documents
         ],
     }
+    if data_files:
+        manifest["data_files"] = data_files
     if requested_shader_targets is not None or target_platform is not None:
         target_requirements: dict[str, Any] = {}
         if target_platform is not None:

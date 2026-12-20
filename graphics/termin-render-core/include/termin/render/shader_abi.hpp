@@ -27,6 +27,11 @@ namespace termin {
         SkyVisibility,
         Lightmap,
         LightmapParams,
+        CloudShadow,
+        CloudProjection,
+        SurfaceFog,
+        SurfaceAtmosphere,
+        CoverageTile,
     };
 
     struct ShaderAbiResourceDecl {

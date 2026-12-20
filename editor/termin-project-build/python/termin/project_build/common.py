@@ -42,7 +42,10 @@ def find_project_or_standard_shader(project_root: Path, shader_name: str) -> Pat
     matches = sorted(iter_project_resource_files(project_root, f"{shader_name}.shader"))
     if matches:
         return matches[0]
+    return _standard_shader_path(shader_name)
 
+
+def _standard_shader_path(shader_name: str) -> Path:
     from termin.stdlib import stdlib_root
 
     standard_path = stdlib_root() / "shaders" / f"{shader_name}.shader"
@@ -97,16 +100,20 @@ def preload_project_resources(project_root: Path, log_prefix: str) -> None:
             for extension in processor.extensions
         }
         pending: list[tuple[int, str]] = []
+        project_shaders: set[str] = set()
+        material_paths: list[Path] = []
         for path in iter_project_resource_files(project_root):
-            processor = by_extension.get(path.suffix.lower())
+            extension = path.suffix.lower()
+            processor = by_extension.get(extension)
             if processor is not None:
                 pending.append((processor.priority, str(path)))
+                if extension == ".shader":
+                    project_shaders.add(path.stem)
+                elif extension == ".material":
+                    material_paths.append(path)
 
         _register_standard_shaders_for_project_materials(
-            resource_manager,
-            project_root,
-            [Path(path) for _priority, path in pending if Path(path).suffix == ".material"],
-            log_prefix,
+            resource_manager, project_shaders, material_paths, log_prefix,
         )
         for _priority, path in sorted(pending, key=lambda item: (item[0], item[1])):
             by_extension[Path(path).suffix.lower()].on_file_added(path)
@@ -117,11 +124,11 @@ def preload_project_resources(project_root: Path, log_prefix: str) -> None:
 
 def _register_standard_shaders_for_project_materials(
     resource_manager,
-    project_root: Path,
+    project_shaders: set[str],
     material_paths: list[Path],
     log_prefix: str,
 ) -> None:
-    """Make stdlib shader assets available before material preloaders run."""
+    """Supply SDK dependencies missing from the project's import queue."""
     from termin.base import log
     from termin.default_assets.render.shader_asset import ShaderAsset
     for material_path in material_paths:
@@ -130,13 +137,12 @@ def _register_standard_shaders_for_project_materials(
             shader_name = document.get("shader") if isinstance(document, dict) else None
             if not isinstance(shader_name, str) or not shader_name:
                 continue
-            if resource_manager.get_shader_asset(shader_name) is not None:
+            # The shader importer runs before materials and owns every visible
+            # project file, including synchronized copies of standard shaders.
+            if shader_name in project_shaders or resource_manager.get_shader_asset(shader_name) is not None:
                 continue
 
-            shader_path = find_project_or_standard_shader(
-                project_root,
-                shader_name,
-            )
+            shader_path = _standard_shader_path(shader_name)
             shader_asset = ShaderAsset.from_file(shader_path, name=shader_name)
             resource_manager.register_shader_asset(
                 shader_name,

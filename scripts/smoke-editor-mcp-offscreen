@@ -547,7 +547,7 @@ def _request_shutdown(helper: Path, instance: EditorInstance) -> None:
         _run_helper(
             helper,
             instance,
-            ["exec", "request_editor_close(); print('close requested')"],
+            ["exec", "editor.close(); editor.request_render_update(); print('close requested')"],
         ),
         f"{instance.name} MCP clean shutdown request",
     )

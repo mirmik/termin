@@ -36,8 +36,8 @@ Singular but finite transforms remain valid placement state: they can still be
 painted and inspected, while later hit-testing skips items whose world affine
 cannot map a ray into local space and records that diagnostic.
 
-In [tc_visual_scene3d.c](../src/tc_visual_scene3d.c), live slots form a
-doubly linked list in adoption order. The links store local handles with
+Both scenes keep live slots in a [doubly linked list](../src/tc_visual_order.h)
+in adoption order. The links store local handles with
 generations and survive pool growth. Replacement keeps the slot in place.
 Removing an item unlinks its slot, and a new item reusing it joins the tail.
 Painting, hit testing and enumeration visit each live slot once, even in a
@@ -249,9 +249,19 @@ if (!scene.paint(builder, resources)) {
 }
 ```
 
-Traversal orders roots and siblings by z-order and stable order. That ordered
-tree is cached until adopt/replace/destroy/reparent/z-order changes the scene's
-order revision; content, geometry and data mutations do not rebuild it.
+The [2D storage](../src/tc_visual_scene.c) enumerates live items and handles
+in linear time, in adoption order. The [storage test](../tests/test_visual_scene_storage.cpp)
+measures both copies in dense and sparse pools. This cost excludes sorting.
+
+Painting and hit testing share a tree ordered by sibling z-order and then
+adoption order. Topology changes and z-order setters invalidate the cache.
+When the revision matches, traversal checks sibling ordering to account for
+direct writes to the C `z_order` field. Content and geometry changes reuse
+the tree. Copying a scene facade copies only its handle.
+
+Defer topology changes until traversal returns. If a clip, paint, hit or
+layer callback changes the order revision, traversal logs the change and
+stops before using borrowed pointers again.
 Identity transforms and unit opacity do not emit redundant state commands.
 Traversal feeds each item's affine transform, opacity, visibility and geometric
 clip into `tgfx::CompositionEvaluator2D`, which owns the balanced draw-list

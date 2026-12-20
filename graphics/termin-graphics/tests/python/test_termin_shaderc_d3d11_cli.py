@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from shaderc_test_helpers import (
+    _FAKE_SLANGC_HEADER,
     _expected_scoped_binding,
     _run_shaderc,
     _write_fake_fxc,
@@ -25,9 +26,8 @@ def test_termin_shaderc_compiles_slang_to_d3d11_cso_with_fake_tools(tmp_path: Pa
     fxc_args_path = tmp_path / "fxc_args.json"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, pathlib, sys\n"
-        "args_path = os.environ.get('FAKE_SLANGC_ARGS')\n"
+        _FAKE_SLANGC_HEADER
+        + "args_path = os.environ.get('FAKE_SLANGC_ARGS')\n"
         "if args_path:\n"
         "    pathlib.Path(args_path).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
@@ -174,10 +174,8 @@ def test_d3d11_program_sources_keep_shared_registers_stable_across_stages(
     )
     fake_slangc = tmp_path / "fake_program_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "source = pathlib.Path(sys.argv[1])\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "source = pathlib.Path(sys.argv[1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "is_vertex = source.name.endswith('.vert.slang')\n"
         "resources = [('bone_block', 'draw', 'constantBuffer')] if is_vertex else []\n"
@@ -190,7 +188,8 @@ def test_d3d11_program_sources_keep_shared_registers_stable_across_stages(
         "    else:\n"
         "        hlsl.append(f'cbuffer {name}_0 : register(b{index}) {{ float4 value; }};')\n"
         "hlsl.append('float4 main() : ' + ('SV_Position' if is_vertex else 'SV_Target0') + ' { return 1; }')\n"
-        "out.write_text('\\n'.join(hlsl) + '\\n', encoding='utf-8')\n"
+        "if '-o' in sys.argv:\n"
+        "    pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_text('\\n'.join(hlsl) + '\\n', encoding='utf-8')\n"
         "reflection.write_text(json.dumps({'parameters': [\n"
         "    {'name': name, 'userAttribs': [{'name': 'TerminScope', 'arguments': [scope]}],\n"
         "     'binding': {'kind': 'descriptorTableSlot', 'index': index},\n"
@@ -241,9 +240,8 @@ def test_termin_shaderc_maps_slang_structured_buffer_to_d3d11_srv_register(tmp_p
     output = tmp_path / "out.vs.cso"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -315,9 +313,8 @@ def test_termin_shaderc_creates_nested_d3d11_output_directories(tmp_path: Path) 
     output = tmp_path / "nested" / "shaders" / "d3d11" / "out.ps.cso"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.write_text('// generated hlsl\\nfloat4 main() : SV_Target0 { return 1; }\\n', encoding='utf-8')\n"
         "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n",
@@ -402,9 +399,8 @@ def test_termin_shaderc_merges_bare_slang_sampler2d_when_reflection_is_partial(t
     output = tmp_path / "out.ps.cso"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text('// generated hlsl\\nfloat4 main() : SV_Target0 { return 1; }\\n', encoding='utf-8')\n"
@@ -479,9 +475,8 @@ def test_termin_shaderc_d3d11_preserves_imported_slang_scope_for_hlsl_augmented_
     patched_hlsl = tmp_path / "patched.hlsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -576,9 +571,8 @@ def test_termin_shaderc_d3d11_patches_helper_and_imported_hlsl_resources(tmp_pat
     patched_hlsl = tmp_path / "patched.hlsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"

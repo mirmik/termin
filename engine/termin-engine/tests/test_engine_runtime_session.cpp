@@ -2,12 +2,14 @@
 
 GUARD_TEST_MAIN();
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <inspect/tc_runtime_type_registry.h>
 #include <termin/engine/engine_core.hpp>
 #include <termin/entity/component.hpp>
+#include <termin/entity/component_registry.hpp>
 #include <termin_scene/internal/tc_scene_ownership.h>
 #include <termin/tc_scene.hpp>
 
@@ -16,6 +18,7 @@ extern "C" {
 #include <core/tc_scene_extension_ids.h>
 #include <core/tc_scene_render_mount.h>
 #include <render/tc_display.h>
+#include <tc_profiler.h>
 #include <tc_viewport_config.h>
 }
 
@@ -132,6 +135,27 @@ namespace {
 
         termin::WorldContext start_context;
         termin::WorldContext active_context;
+    };
+
+    class ThrowingComponent final : public termin::CxxComponent {
+    public:
+        enum class Stage { None, Start, Fixed, Update, Late };
+        ThrowingComponent() : CxxComponent("ThrowingComponent") {}
+
+        void start() override { visit(Stage::Start); }
+        void fixed_update(float) override { visit(Stage::Fixed); }
+        void update(float) override { visit(Stage::Update); }
+        void late_update(float) override { visit(Stage::Late); }
+
+        Stage failure = Stage::None;
+        Stage last = Stage::None;
+
+    private:
+        void visit(Stage stage) {
+            last = stage;
+            if (stage == failure)
+                throw std::runtime_error("controlled component failure");
+        }
     };
 
     class PrimaryTransitionProbe final : public termin::CxxComponent {
@@ -329,6 +353,67 @@ TEST_CASE("Null RuntimeSession binds transient scene context before component li
     CHECK_FALSE(retained.valid());
     CHECK_FALSE(component->start_context.valid());
     CHECK(engine.shutdown());
+}
+
+TEST_CASE("A throwing component aborts the frame without keeping its module alive") {
+    using Stage = ThrowingComponent::Stage;
+    constexpr auto type = "ThrowingComponent";
+    constexpr auto owner = "throwing-component-module";
+    auto descriptor = termin::ComponentTypeDescriptorBuilder::native<ThrowingComponent>(type, owner, nullptr);
+    REQUIRE(descriptor.commit());
+    termin::EngineCore engine;
+    for (auto mode : {TC_SCENE_MODE_STOP, TC_SCENE_MODE_PLAY}) {
+        for (auto stage : {Stage::Start, Stage::Fixed, Stage::Update, Stage::Late}) {
+            const termin::SceneKey key{"throwing-scene", termin::SceneRole::Runtime};
+            termin::TcSceneRef scene(engine.scene_manager.create_scene(key));
+            auto entity = scene.create_entity("throwing");
+            auto* component = tc_component_registry_create(type);
+            REQUIRE(component != nullptr);
+            auto* probe = static_cast<ThrowingComponent*>(termin::CxxComponent::from_tc(component));
+            probe->set_lifecycle_capabilities(true, true, true);
+            probe->set_active_in_editor(true);
+            probe->failure = stage;
+            entity.add_component_ptr(component);
+            REQUIRE(engine.scene_manager.set_mode(key, mode));
+            REQUIRE_EQ(tc_component_registry_instance_count(type), 1u);
+            REQUIRE_EQ(probe->ref_count(), 1);
+
+            const bool profiling = tc_profiler_enabled();
+            tc_profiler_set_enabled(true);
+            tc_profiler_begin_frame();
+            std::string message;
+            try {
+                (void)engine.tick(scene.fixed_timestep());
+            } catch (const std::runtime_error& e) {
+                message = e.what();
+            }
+            tc_profiler_begin_section("After failure");
+            tc_profiler_end_section();
+            const auto* frame = tc_profiler_current_frame();
+            CHECK(frame && frame->section_count > 0 && frame->sections[frame->section_count - 1].parent_index == -1);
+            tc_profiler_end_frame();
+            tc_profiler_set_enabled(profiling);
+
+            CHECK(message == "controlled component failure");
+            CHECK(probe->last == stage);
+            CHECK_EQ(probe->ref_count(), 1);
+            CHECK(probe->started() == (stage != Stage::Start));
+            if (stage == Stage::Start && mode == TC_SCENE_MODE_STOP) {
+                // The C entry point logs the exception and still permits a retry.
+                tc_scene_editor_update(scene.handle(), 0.0);
+                CHECK_EQ(probe->ref_count(), 1);
+                CHECK(tc_scene_get_work_state(scene.handle()).pending_update);
+                probe->failure = Stage::None;
+                (void)engine.tick(0.0);
+                CHECK(probe->started());
+                CHECK_EQ(scene.pending_start_count(), 0u);
+            }
+            REQUIRE(engine.scene_manager.close_scene(key));
+            CHECK_EQ(tc_component_registry_instance_count(type), 0u);
+        }
+    }
+    CHECK(tc_runtime_type_registry_prepare_owner_unload(owner, nullptr));
+    CHECK_EQ(tc_runtime_type_registry_unregister_owner_with_context(owner, nullptr), 1u);
 }
 
 TEST_CASE("A delegated scene can join a world only after return and registration") {

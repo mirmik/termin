@@ -133,6 +133,14 @@
 При ширине 321 первая координата станет `0.03125`. В обоих случаях
 `entity.transform.global_position` по-прежнему содержит исходную точку.
 
+## Цвет изображения
+
+Камере в тёмном тоннеле можно прибавить один EV, оставив камеру на
+станции без изменений. Для этого добавьте на первую камеру
+[`ColorGradingComponent`](pipelines.md#camera-grading) и задайте
+`exposure_ev = 1`. Проход `ColorGradingPass` должен присутствовать
+в её графе. При отключении компонента вновь действуют настройки графа.
+
 ## В коде движка
 
 [Камера](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/camera_component.cpp)

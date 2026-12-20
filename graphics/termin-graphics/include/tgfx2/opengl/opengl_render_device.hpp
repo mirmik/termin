@@ -3,6 +3,7 @@
 #include <array>
 #include <glad/glad.h>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -59,6 +60,10 @@ namespace tgfx {
         GLuint gl_shader = 0;
         ShaderStage stage;
         std::string debug_name;
+        // Only populated for drivers which link incompatible GLSL 330 stages.
+        // A fragment supplies inputs, the preceding stage supplies outputs.
+        using Varyings = std::map<std::string, GLenum>;
+        std::unique_ptr<Varyings> named_varyings;
     };
 
     struct GLProgramKey {
@@ -399,8 +404,9 @@ namespace tgfx {
         bool ensure_tc_shader(const tc_shader* shader,
                               ShaderHandle* out_vs,
                               ShaderHandle* out_fs,
-                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
-            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved = nullptr,
+                              const PreparedShader* prepared = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(TcShaderKey key) override {
             tc_shader_cache_.invalidate(*this, key);

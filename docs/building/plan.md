@@ -103,6 +103,14 @@ BUILD_DIR="$PWD/build/other/cmake" SDK_PREFIX="$PWD/build/other/sdk" \
 Сама стадия не повторяет эту подготовку. Уже собранный
 `sdk/bin/termin_python` и Python из `build-env` служат разным целям.
 
+В Linux при переносе из каталога установки CMake в `site-packages`
+сборщик копирует каждый файл во временный файл рядом с целевым,
+затем атомарно заменяет его через `os.replace`. Если редактор уже
+загрузил расширение `.so`, его прежняя копия остаётся доступной
+процессу. Перезапустите редактор, чтобы он загрузил новую версию.
+Весь SDK обновляется в несколько этапов. При смене ABI закройте
+приложения перед сборкой или выберите отдельный `SDK_PREFIX`.
+
 Стадия C и C++ записывает в кэш CMake `TERMIN_BUILD_PYTHON=OFF`.
 Переключившись затем на тесты, можно получить только нативную часть
 проверки. Для явно запрошенной проверки с Python есть
@@ -125,8 +133,9 @@ BUILD_DIR="$PWD/build/other/cmake" SDK_PREFIX="$PWD/build/other/sdk" \
 | --- | --- |
 | Linux, `build` или `build:bindings` | `vulkan` при включённом Vulkan, `opengl` и `opengl330` при включённом OpenGL |
 | Linux, `build:cpp` | По умолчанию `opengl330` при включённом OpenGL. Без него остаются исходники |
-| Linux, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L247) | `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL |
-| Windows, [PowerShell](https://github.com/mirmik/termin/blob/master/scripts/build/bindings.ps1) | `d3d11`, а с OpenGL ещё `opengl330` |
+| Linux, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L248) | `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL. Сохраняет и `opengl`, если эта цель уже выбрана в дереве сборки |
+| Windows, [сборка SDK](https://github.com/mirmik/termin/blob/master/scripts/build/bindings.ps1) | `d3d11`, а с OpenGL ещё `opengl330` |
+| Windows, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.ps1) | `d3d11`, `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL |
 
 Для нативной стадии Linux можно выбрать цели отдельно, например
 `task build:cpp -- --shader-artifacts=vulkan`. Для нескольких целей

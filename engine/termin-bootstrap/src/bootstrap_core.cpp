@@ -20,6 +20,7 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 #include <termin/render/builtin_passes.hpp>
 #include <termin/render/components_bootstrap.hpp>
+#include <termin/render/color_grading_component.hpp>
 #include <termin/render/frame_graph_resource_registry.hpp>
 #include <termin/render/skeleton_components_bootstrap.hpp>
 #include <termin/render_passes/bootstrap.hpp>
@@ -277,6 +278,7 @@ namespace termin::bootstrap {
         register_builtin_physics_fem_ui_component_types();
         register_builtin_skeleton_component_types();
         register_builtin_render_component_types();
+        ColorGradingComponent::register_type();
         register_builtin_foliage_component_types();
         register_builtin_ui_component_types();
 #ifdef TERMIN_BOOTSTRAP_HAS_NAVMESH_COMPONENTS

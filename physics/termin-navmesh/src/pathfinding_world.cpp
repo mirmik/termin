@@ -178,10 +178,9 @@ namespace termin {
             const Pose3 bake_frame = navmesh_bake_frame_from_transform(entity.transform());
             DetourClosestPointResult closest = entry.component->closest_point_world(bake_frame, point);
             if (!closest.success) {
-                tc_log_debug("[PathfindingWorld] skipped point query world: entity='%s' "
-                            "navmesh_uuid='%s' closest_success=0",
-                            entity.name(),
-                            entry.component->navmesh_uuid.c_str());
+                tc_log_debug("[PathfindingWorld] no nearby polygon for point=(%.3f, %.3f, %.3f) "
+                             "entity='%s' navmesh_uuid='%s'",
+                             point.x, point.y, point.z, entity.name(), entry.component->navmesh_uuid.c_str());
                 continue;
             }
 

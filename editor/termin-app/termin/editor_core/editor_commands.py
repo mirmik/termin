@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3
 from termin.kinematic.general_transform import GeneralTransform3
 from termin.scene import Entity, Component
+from termin.scene.scene_overrides import FieldAddress
 from termin.scene import TcComponentRef, TcScene
 from termin.inspect import InspectField
 from termin.render import scene_render_state
@@ -168,6 +170,12 @@ def _component_type_name(component: Component | TcComponentRef) -> str:
     return component.type_name()
 
 
+def _require_editable_component_type(type_name: str) -> None:
+    if type_name == "UnknownComponent":
+        _logger.error("Cannot edit an unresolved component")
+        raise ValueError("UnknownComponent is a read-only placeholder")
+
+
 def _snapshot_entity(entity: Entity) -> dict:
     data = entity.serialize()
     if data is None:
@@ -262,7 +270,14 @@ def _remove_entity_tree(scene, entity: Entity) -> None:
     scene.remove(entity)
 
 
-class TransformEditCommand(UndoCommand):
+class SceneFieldCommand(UndoCommand):
+    """Expose the explicit targets of a field edit to a derived scene."""
+
+    def scene_field_edits(self) -> tuple[TcScene, dict[FieldAddress, Any]]:
+        raise NotImplementedError
+
+
+class TransformEditCommand(SceneFieldCommand):
     """
     Команда изменения положения, ориентации и масштаба сущности
     через TransformInspector.
@@ -285,15 +300,13 @@ class TransformEditCommand(UndoCommand):
         self._transform = transform
         self._old_pose = _clone_pose(old_pose)
         self._new_pose = _clone_pose(new_pose)
-        self._prefab_overrides = tuple(
-            capture
-            for capture in (
-                capture_entity_property(entity, "transform.position", "vec3"),
-                capture_entity_property(entity, "transform.rotation", "quat"),
-                capture_entity_property(entity, "transform.scale", "vec3"),
-            )
-            if capture is not None
-        ) if entity is not None else ()
+        self._prefab_overrides = {}
+        if entity is not None:
+            for address in self.pose_edits(self._entity_uuid, self._old_pose, self._new_pose):
+                kind = "quat" if address.field == "transform.rotation" else "vec3"
+                capture = capture_entity_property(entity, address.field, kind)
+                if capture is not None:
+                    self._prefab_overrides[address.field] = capture
 
     @property
     def entity(self) -> Entity | None:
@@ -312,46 +325,79 @@ class TransformEditCommand(UndoCommand):
         self._transform = _resolve_command_transform(self._scene, self._entity_uuid, self.text)
         return self._transform
 
+    def _relocate(self, transform: GeneralTransform3, pose: GeneralPose3) -> None:
+        # A prefab refresh may have updated inherited fields since the edit.
+        if self._prefab_overrides:
+            current = transform.local_pose()
+            pose = GeneralPose3(
+                lin=pose.lin if "transform.position" in self._prefab_overrides else current.lin,
+                ang=pose.ang if "transform.rotation" in self._prefab_overrides else current.ang,
+                scale=pose.scale if "transform.scale" in self._prefab_overrides else current.scale,
+            )
+        transform.relocate(pose)
+
+    def _set_overrides(self) -> None:
+        if self._prefab_overrides:
+            values = self._override_values(self._new_pose)
+            for field, capture in self._prefab_overrides.items():
+                capture.set(values[field])
+
     def do(self) -> None:
         transform = self._current_transform()
-        transform.relocate(self._new_pose)
+        self._relocate(transform, self._new_pose)
         try:
-            if self._prefab_overrides:
-                values = self._new_override_values()
-                for capture, value in zip(self._prefab_overrides, values, strict=True):
-                    capture.set(value)
+            self._set_overrides()
         except Exception:
             _logger.exception("Failed to record prefab transform overrides")
-            transform.relocate(self._old_pose)
-            for capture in self._prefab_overrides:
+            self._relocate(transform, self._old_pose)
+            for capture in self._prefab_overrides.values():
                 capture.restore()
             raise
 
     def undo(self) -> None:
         transform = self._current_transform()
-        transform.relocate(self._old_pose)
+        self._relocate(transform, self._old_pose)
         try:
-            for capture in self._prefab_overrides:
+            for capture in self._prefab_overrides.values():
                 capture.restore()
         except Exception:
             _logger.exception("Failed to restore prefab transform override metadata")
-            transform.relocate(self._new_pose)
-            if self._prefab_overrides:
-                values = self._new_override_values()
-                for capture, value in zip(self._prefab_overrides, values, strict=True):
-                    capture.set(value)
+            self._relocate(transform, self._new_pose)
+            self._set_overrides()
             raise
 
-    def _new_override_values(self) -> tuple[list[float], list[float], list[float]]:
+    def scene_field_edits(self):
+        return self._scene, self.pose_edits(self._entity_uuid, self._old_pose, self._new_pose)
+
+    @staticmethod
+    def pose_edits(uid: str, old_pose: GeneralPose3, new_pose: GeneralPose3) -> dict:
+        before = TransformEditCommand._override_values(old_pose)
+        after = TransformEditCommand._override_values(new_pose)
+        changes = {}
+        for field, new in after.items():
+            old = before[field]
+            if old == new:
+                continue
+            # The inspector round-trips the orientation via Euler angles even
+            # when only X changed. Both signs describe the same quaternion.
+            if field == "transform.rotation" and any(
+                all(math.isclose(x, sign * y, rel_tol=0, abs_tol=1e-12) for x, y in zip(old, new, strict=True))
+                for sign in (-1, 1)
+            ):
+                continue
+            changes[FieldAddress(uid, None, field)] = new
+        return changes
+
+    @staticmethod
+    def _override_values(pose) -> dict[str, list[float]]:
         # Entity transform overrides use the scene pose wire format, including
         # xyzw rotation. Native Vec3/Quat are not generic Python kind payloads;
         # the component inspect quat serializer has a separate wxyz contract.
-        pose = self._new_pose
-        return (
-            [pose.lin.x, pose.lin.y, pose.lin.z],
-            [pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w],
-            [pose.scale.x, pose.scale.y, pose.scale.z],
-        )
+        return {
+            "transform.position": [pose.lin.x, pose.lin.y, pose.lin.z],
+            "transform.rotation": [pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w],
+            "transform.scale": [pose.scale.x, pose.scale.y, pose.scale.z],
+        }
 
     def merge_with(self, other: UndoCommand) -> bool:
         """
@@ -365,11 +411,14 @@ class TransformEditCommand(UndoCommand):
         if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
 
+        # Undo needs the first pre-edit snapshot of each touched field.
+        for field, capture in other._prefab_overrides.items():
+            self._prefab_overrides.setdefault(field, capture)
         self._new_pose = _clone_pose(other._new_pose)
         return True
 
 
-class ComponentFieldEditCommand(UndoCommand):
+class ComponentFieldEditCommand(SceneFieldCommand):
     """
     Команда изменения значения одного поля компонента через инспектор.
 
@@ -390,6 +439,7 @@ class ComponentFieldEditCommand(UndoCommand):
         self._scene = entity.scene if entity is not None else None
         self._entity_uuid = _entity_uuid(entity)
         self._component_type_name = _component_type_name(component)
+        _require_editable_component_type(self._component_type_name)
         self._component = component
         self._field = field
         self._old_value = _clone_value(old_value)
@@ -418,6 +468,10 @@ class ComponentFieldEditCommand(UndoCommand):
             )
             raise RuntimeError("ComponentFieldEditCommand has no scene")
         raise RuntimeError("ComponentFieldEditCommand has no live component")
+
+    def scene_field_edits(self):
+        key = FieldAddress(self._entity_uuid, self._component_type_name, self._field.path)
+        return self._scene, {key: self._new_value}
 
     def do(self) -> None:
         # При каждом применении берём копию, чтобы не делиться
@@ -465,7 +519,40 @@ class ComponentFieldEditCommand(UndoCommand):
         return True
 
 
-class AddComponentCommand(UndoCommand):
+def _component_by_source_type(entity: Entity, type_name: str) -> TcComponentRef | None:
+    return next((ref for ref in entity.tc_components if ref.source_type == type_name), None)
+
+
+def _add_command_component(
+    entity: Entity, type_name: str, data: dict | None, source_id: str,
+) -> TcComponentRef:
+    if _component_by_source_type(entity, type_name) is not None:
+        _logger.error("Entity '%s' already has component '%s'", entity.uuid, type_name)
+        raise ValueError(f"entity '{entity.uuid}' already has component '{type_name}'")
+    if not source_id:
+        return entity.add_component_by_name(type_name)
+    # Restore the same serialized type, even if its module is currently unloaded.
+    record = {"type": type_name, "source_id": source_id, "data": data}
+    Entity.deserialize_components(entity, {"components": [record]}, scene=entity.scene)
+    ref = _component_by_source_type(entity, type_name)
+    if ref is None or ref.source_id != source_id:
+        _logger.error("Failed to restore component '%s' on entity '%s'", type_name, entity.uuid)
+        raise RuntimeError(f"cannot restore '{type_name}'")
+    return ref
+
+
+class SceneStructureEdit(UndoCommand):
+    """Translate a live command to its document equivalent before any mutation."""
+
+    @property
+    def scene(self) -> TcScene:
+        return self._scene
+
+    def document_command(self, session) -> UndoCommand:
+        raise NotImplementedError
+
+
+class AddComponentCommand(SceneStructureEdit):
     """
     Добавление компонента к сущности.
 
@@ -477,65 +564,72 @@ class AddComponentCommand(UndoCommand):
         self,
         entity: Entity,
         type_name: str,
-        ref: TcComponentRef | None = None,
         text: str = "Add component",
     ) -> None:
         super().__init__(text)
+        _require_editable_component_type(type_name)
         self._entity = entity
         self._scene = entity.scene
         self._entity_uuid = _entity_uuid(entity)
         self._type_name = type_name
-        self._ref = ref
-        self._data: dict | None = None
-        self._source_id = ref.source_id if ref is not None and ref.valid else ""
+        self._added: dict[str, str] = {}
+        self._restore: list[dict] = []
 
-    def _current_entity(self) -> Entity:
+    @property
+    def entity(self) -> Entity:
         if _entity_is_valid(self._entity):
             return self._entity
         self._entity = _resolve_command_entity(self._scene, self._entity_uuid, self.text)
         return self._entity
 
+    def _added_refs(self) -> list[TcComponentRef]:
+        entity = self.entity
+        refs = []
+        for name, source_id in self._added.items():
+            ref = _component_by_source_type(entity, name)
+            if ref is None or ref.source_id != source_id:
+                _logger.error("Added component '%s' no longer matches entity '%s'", name, entity.uuid)
+                raise RuntimeError(f"cannot undo addition of '{name}'")
+            refs.append(ref)
+        return refs
+
+    def added_components(self) -> list[dict]:
+        return [ref.serialize() for ref in self._added_refs()]
+
+    def document_command(self, session) -> UndoCommand:
+        if (self._entity_uuid, self._type_name) in session.view.document.components:
+            raise ValueError(f"duplicate component {self._entity_uuid} / {self._type_name}")
+        return session.addition_action(self)
+
     def do(self) -> None:
-        entity = self._current_entity()
-        # Проверяем, есть ли уже компонент этого типа
-        if entity.has_tc_component(self._type_name):
-            self._ref = entity.get_tc_component(self._type_name)
-            return
+        entity = self.entity
+        existing = {ref.source_type for ref in entity.tc_components}
+        try:
+            if self._restore:
+                for record in self._restore:
+                    _add_command_component(entity, record["type"], record["data"], record["source_id"])
+            else:
+                _add_command_component(entity, self._type_name, None, "")
+        except Exception:
+            _logger.exception("Failed to add '%s' on '%s'", self._type_name, entity.uuid)
+            for ref in reversed(list(entity.tc_components)):
+                if ref.source_type not in existing:
+                    entity.remove_component_ref(ref)
+            raise
+        # The registry can create required components before the requested one.
+        self._added = {ref.source_type: ref.source_id for ref in entity.tc_components
+                       if ref.source_type not in existing}
 
-        # Создаём и добавляем компонент
-        self._ref = entity.add_component_by_name(self._type_name)
-        if self._ref.type_name != self._type_name:
-            actual_type = self._ref.type_name
-            _logger.error(
-                "Component registry created '%s' while '%s' was requested",
-                actual_type,
-                self._type_name,
-            )
-            entity.remove_component_ref(self._ref)
-            self._ref = None
-            raise RuntimeError(
-                f"component registry returned '{actual_type}' for '{self._type_name}'"
-            )
-
-        # Применяем сохранённые данные (при redo)
-        if self._data is not None and self._ref.valid:
-            self._ref.deserialize_data(self._data)
-        if self._source_id and self._ref.valid:
-            self._ref.source_id = self._source_id
+    def discard(self) -> None:
+        for ref in reversed(self._added_refs()):
+            self.entity.remove_component_ref(ref)
 
     def undo(self) -> None:
-        entity = self._current_entity()
-        self._ref = entity.get_tc_component(self._type_name)
-
-        if self._ref is not None and self._ref.valid:
-            # Сохраняем данные перед удалением (для redo)
-            self._data = self._ref.serialize_data()
-            self._source_id = self._ref.source_id
-            entity.remove_component_ref(self._ref)
-            self._ref = None
+        self._restore = self.added_components()
+        self.discard()
 
 
-class RemoveComponentCommand(UndoCommand):
+class RemoveComponentCommand(SceneStructureEdit):
     """
     Удаление компонента из сущности.
 
@@ -550,17 +644,24 @@ class RemoveComponentCommand(UndoCommand):
         text: str = "Remove component",
     ) -> None:
         super().__init__(text)
+        _require_editable_component_type(type_name)
         self._entity = entity
         self._scene = entity.scene
         self._entity_uuid = _entity_uuid(entity)
         self._type_name = type_name
         self._data: dict | None = None
-        existing = entity.get_tc_component(type_name)
-        self._source_id = existing.source_id if existing is not None and existing.valid else ""
-        self._prefab_suppression = (
-            capture_component_suppression(existing)
-            if existing is not None and existing.valid else None
-        )
+        existing = _component_by_source_type(entity, type_name)
+        if existing is None:
+            _logger.error("Entity '%s' has no component '%s' to remove", entity.uuid, type_name)
+            raise ValueError(f"entity '{entity.uuid}' has no component '{type_name}'")
+        self._source_id = existing.source_id
+        self._prefab_suppression = capture_component_suppression(existing)
+
+    def document_command(self, session) -> UndoCommand:
+        record = session.view.document.components.get((self._entity_uuid, self._type_name))
+        if not record or record.get("source_id") != self._source_id:
+            raise ValueError(f"Missing or replaced component {self._type_name}")
+        return session.delete_action(self._entity_uuid, self._type_name)
 
     def _current_entity(self) -> Entity:
         if _entity_is_valid(self._entity):
@@ -570,35 +671,24 @@ class RemoveComponentCommand(UndoCommand):
 
     def do(self) -> None:
         entity = self._current_entity()
-        ref = entity.get_tc_component(self._type_name)
-        if ref is not None and ref.valid:
-            # Сохраняем данные перед удалением (для undo)
-            self._data = ref.serialize_data()
-            self._source_id = ref.source_id
+        ref = _component_by_source_type(entity, self._type_name)
+        if ref is None or ref.source_id != self._source_id:
+            _logger.error("Component '%s' no longer matches entity '%s'", self._type_name, entity.uuid)
+            raise RuntimeError(f"cannot remove '{self._type_name}'")
+        self._data = ref.serialize_data()
+        if self._prefab_suppression is not None:
+            suppress_component(self._prefab_suppression)
+        try:
+            entity.remove_component_ref(ref)
+        except Exception:
+            _logger.exception("Failed to remove component '%s'", self._type_name)
             if self._prefab_suppression is not None:
-                suppress_component(self._prefab_suppression)
-            try:
-                entity.remove_component_ref(ref)
-            except Exception:
-                _logger.exception("Failed to remove source-owned prefab component")
-                if self._prefab_suppression is not None:
-                    self._prefab_suppression.restore()
-                raise
+                self._prefab_suppression.restore()
+            raise
 
     def undo(self) -> None:
         entity = self._current_entity()
-        # Проверяем, что компонента нет
-        if entity.has_tc_component(self._type_name):
-            return
-
-        # Создаём компонент заново
-        ref = entity.add_component_by_name(self._type_name)
-
-        # Восстанавливаем данные
-        if self._data is not None and ref.valid:
-            ref.deserialize_data(self._data)
-        if self._source_id and ref.valid:
-            ref.source_id = self._source_id
+        ref = _add_command_component(entity, self._type_name, self._data, self._source_id)
         if self._prefab_suppression is not None:
             try:
                 self._prefab_suppression.state.rebind_component_mapping(
@@ -610,71 +700,7 @@ class RemoveComponentCommand(UndoCommand):
                 raise
 
 
-class ComponentDisplayNameEditCommand(UndoCommand):
-    """Команда изменения display_name у tc component."""
-
-    def __init__(
-        self,
-        component: TcComponentRef,
-        old_name: str,
-        new_name: str,
-        text: str = "Rename component",
-    ) -> None:
-        super().__init__(text)
-        entity = _component_entity(component)
-        self._scene = entity.scene if entity is not None else None
-        self._entity_uuid = _entity_uuid(entity)
-        self._component_type_name = _component_type_name(component)
-        self._component = component
-        self._old_name = old_name
-        self._new_name = new_name
-        self._prefab_override = capture_component_property(
-            component, "display_name", "string")
-
-    def _current_component(self) -> TcComponentRef:
-        if self._scene is not None:
-            self._component = _resolve_command_component(
-                self._scene,
-                self._entity_uuid,
-                self._component_type_name,
-                self.text,
-            )
-            return self._component
-        if self._component.valid:
-            return self._component
-        _logger.error(
-            "ComponentDisplayNameEditCommand has no live component entity=%s component=%s",
-            self._entity_uuid,
-            self._component_type_name,
-        )
-        raise RuntimeError("ComponentDisplayNameEditCommand has no live component")
-
-    def do(self) -> None:
-        component = self._current_component()
-        component.set_field("display_name", self._new_name)
-        if self._prefab_override is not None:
-            try:
-                self._prefab_override.set(self._new_name)
-            except Exception:
-                _logger.exception("Failed to record prefab component display-name override")
-                component.set_field("display_name", self._old_name)
-                self._prefab_override.restore()
-                raise
-
-    def undo(self) -> None:
-        component = self._current_component()
-        component.set_field("display_name", self._old_name)
-        if self._prefab_override is not None:
-            try:
-                self._prefab_override.restore()
-            except Exception:
-                _logger.exception("Failed to restore prefab component display-name metadata")
-                component.set_field("display_name", self._new_name)
-                self._prefab_override.set(self._new_name)
-                raise
-
-
-class EntityPropertyEditCommand(UndoCommand):
+class EntityPropertyEditCommand(SceneFieldCommand):
     """Команда изменения простых свойств entity."""
 
     def __init__(
@@ -725,6 +751,10 @@ class EntityPropertyEditCommand(UndoCommand):
             return
         _logger.error("Unsupported entity property for undo command: %s", self._property_name)
         raise RuntimeError(f"Unsupported entity property: {self._property_name}")
+
+    def scene_field_edits(self):
+        value = f"0x{self._new_value:016x}" if self._property_name == "flags" else self._new_value
+        return self._scene, {FieldAddress(self._entity_uuid, None, self._property_name): value}
 
     def do(self) -> None:
         self._apply(self._new_value)
@@ -838,7 +868,8 @@ class AddSoAComponentCommand(UndoCommand):
     def do(self) -> None:
         entity = self._current_entity()
         if self._soa_name in entity.soa_component_names:
-            return
+            _logger.error("Entity '%s' already has SoA component '%s'", entity.uuid, self._soa_name)
+            raise ValueError(f"entity '{entity.uuid}' already has SoA component '{self._soa_name}'")
         entity.add_soa_by_name(self._soa_name)
 
     def undo(self) -> None:
@@ -882,7 +913,7 @@ class RemoveSoAComponentCommand(UndoCommand):
         entity.add_soa_by_name(self._soa_name)
 
 
-class ScenePropertyEditCommand(UndoCommand):
+class ScenePropertyEditCommand(SceneFieldCommand):
     """Команда изменения сериализуемого свойства сцены."""
 
     def __init__(
@@ -903,6 +934,9 @@ class ScenePropertyEditCommand(UndoCommand):
         self._property_name = property_name
         self._old_value = _clone_value(old_value)
         self._new_value = _clone_value(new_value)
+
+    def scene_field_edits(self):
+        return self._scene, {FieldAddress("", None, self._property_name): self._new_value}
 
     def do(self) -> None:
         _set_scene_property(self._scene, self._property_name, self._new_value)
@@ -934,7 +968,7 @@ class SkyboxTypeEditCommand(ScenePropertyEditCommand):
         super().__init__(scene, "skybox_type", old_type, new_type, text)
 
 
-class AddEntityCommand(UndoCommand):
+class AddEntityCommand(SceneStructureEdit):
     """
     Добавление сущности вместе с её потомками в сцену.
 
@@ -957,6 +991,11 @@ class AddEntityCommand(UndoCommand):
             effective_parent_transform = entity.transform.parent
         self._parent_uuid = _transform_entity_uuid(effective_parent_transform)
         self._serialized_data = _snapshot_entity(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if self._entity_uuid in session.view.document.entities:
+            raise ValueError(f"Cannot add an existing entity {self._entity_uuid}")
+        return session.addition_action(self)
 
     @property
     def entity(self) -> Entity | None:
@@ -994,7 +1033,7 @@ class AddEntityCommand(UndoCommand):
         self._entity = None
 
 
-class DeleteEntityCommand(UndoCommand):
+class DeleteEntityCommand(SceneStructureEdit):
     """
     Удаление сущности из сцены.
 
@@ -1014,6 +1053,11 @@ class DeleteEntityCommand(UndoCommand):
         self._parent_uuid = _transform_entity_uuid(entity.transform.parent)
         self._serialized_data = _snapshot_entity(entity)
         self._prefab_suppression = capture_entity_suppression(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if not _same_scene(session.scene, self._entity.scene):
+            raise ValueError("Deletion belongs to another document")
+        return session.delete_action(self._entity_uuid)
 
     @property
     def entity(self) -> Entity | None:
@@ -1062,7 +1106,7 @@ class DeleteEntityCommand(UndoCommand):
                 raise
 
 
-class ReparentEntityCommand(UndoCommand):
+class ReparentEntityCommand(SceneStructureEdit):
     """
     Перемещение сущности к другому родителю (drag-drop в SceneTree).
 
@@ -1091,12 +1135,20 @@ class ReparentEntityCommand(UndoCommand):
         self._entity_uuid = _entity_uuid(entity)
         self._old_parent_uuid = _transform_entity_uuid(old_parent)
         self._new_parent_uuid = _transform_entity_uuid(new_parent)
+        self._parent_scene = new_parent.entity.scene if self._new_parent_uuid is not None else self._scene
         self._old_sibling_index = int(entity.sibling_index)
         self._new_sibling_index = new_sibling_index
         self._old_local_pose = _clone_pose(entity.transform.local_pose())
         self._new_local_pose: GeneralPose3 | None = None
         self._applied_new_sibling_index: int | None = None
         self._prefab_placement = capture_entity_placement(entity)
+
+    def document_command(self, session) -> UndoCommand:
+        if not _same_scene(session.scene, self._parent_scene):
+            raise ValueError("Move belongs to another document")
+        if session.view.parents.get(self._entity_uuid) != self._old_parent_uuid:
+            raise ValueError("Parent changed before move")
+        return session.move_entity_action(self._entity_uuid, self._new_parent_uuid, self._new_sibling_index)
 
     @property
     def entity(self) -> Entity | None:
@@ -1162,7 +1214,6 @@ __all__ = [
     "ComponentFieldEditCommand",
     "AddComponentCommand",
     "RemoveComponentCommand",
-    "ComponentDisplayNameEditCommand",
     "EntityPropertyEditCommand",
     "RecursiveLayerChangeCommand",
     "AddSoAComponentCommand",
@@ -1177,7 +1228,7 @@ __all__ = [
 ]
 
 
-class RenameEntityCommand(UndoCommand):
+class RenameEntityCommand(SceneFieldCommand):
     """
     Переименование сущности.
 
@@ -1212,6 +1263,9 @@ class RenameEntityCommand(UndoCommand):
             return self._entity
         self._entity = _resolve_command_entity(self._scene, self._entity_uuid, self.text)
         return self._entity
+
+    def scene_field_edits(self):
+        return self._scene, {FieldAddress(self._entity_uuid, None, "name"): self._new_name}
 
     def do(self) -> None:
         entity = self._current_entity()
@@ -1251,7 +1305,7 @@ class RenameEntityCommand(UndoCommand):
         return True
 
 
-class DuplicateEntityCommand(UndoCommand):
+class DuplicateEntityCommand(SceneStructureEdit):
     """
     Дублирование сущности.
 
@@ -1276,9 +1330,15 @@ class DuplicateEntityCommand(UndoCommand):
         clone_payload, uuid_remap = Entity.make_clone_payload(source_data, "_copy")
         self._serialized_data = Entity.remap_entity_refs(clone_payload, uuid_remap)
 
+    def document_command(self, session) -> UndoCommand:
+        return session.addition_action(self)
+
     @property
     def entity(self) -> Entity | None:
         """The duplicated entity (available after do())."""
+        if self._copy is not None and not _entity_is_valid(self._copy):
+            # Restoring a suppressed ancestor recreates the subtree with new handles.
+            self._copy = _resolve_command_entity(self._scene, self._serialized_data["uuid"], self.text)
         return self._copy
 
     def do(self) -> None:
@@ -1294,6 +1354,7 @@ class DuplicateEntityCommand(UndoCommand):
             raise RuntimeError(f"Failed to duplicate entity '{self._source_name}'")
 
     def undo(self) -> None:
-        if self._copy is not None:
-            _remove_entity_tree(self._scene, self._copy)
+        entity = self.entity
+        if entity is not None:
+            _remove_entity_tree(self._scene, entity)
             self._copy = None

@@ -3,10 +3,9 @@
 #include <cstdint>
 #include <memory>
 
+#include <termin/render/lighting_pixels.hpp>
 #include <termin/render_passes/export.h>
 #include <tgfx2/handles.hpp>
-
-struct tc_sky_visibility;
 
 namespace tgfx {
     class IRenderDevice;
@@ -25,11 +24,6 @@ namespace termin {
     TERMIN_RENDER_PASSES_API MaterialPipelinePassContract
     lightmapped_surface_contract(MaterialPipelinePassContract base);
 
-    struct alignas(16) LightmapParams {
-        float unpack_scale[4];
-    };
-    static_assert(sizeof(LightmapParams) == 16);
-
     // As with the sky grid, passes share a device image only while retained.
     // Serialize prepare and destruction with device use. Parameter references
     // last until replacement.
@@ -40,7 +34,8 @@ namespace termin {
         LightmapTexture(const LightmapTexture&) = delete;
         LightmapTexture& operator=(const LightmapTexture&) = delete;
 
-        bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field);
+        bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field,
+                     const tc_baked_lighting* version = nullptr);
         void destroy();
 
         tgfx::TextureHandle texture() const;

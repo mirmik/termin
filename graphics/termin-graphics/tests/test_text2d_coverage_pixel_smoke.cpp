@@ -98,7 +98,9 @@ namespace {
         context.set_depth_test(false);
         context.set_depth_write(false);
         context.set_blend(true);
-        context.set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
+        // Match Canvas2D source over when comparing all four channels at glyph edges.
+        context.set_blend_func_separate(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha,
+                                        tgfx::BlendFactor::One, tgfx::BlendFactor::OneMinusSrcAlpha);
         context.set_cull(tgfx::CullMode::None);
         renderer.begin(&context, static_cast<int>(kWidth), static_cast<int>(kHeight));
         renderer.draw(text,

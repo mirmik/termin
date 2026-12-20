@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import runpy
 import struct
 from pathlib import Path
 
@@ -69,3 +70,38 @@ def test_runtime_package_blob_rejects_symlink_escape(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="escapes bundle root"):
         build_runtime_package_blob(package)
+
+
+@pytest.mark.parametrize(
+    ("requirements", "message"),
+    [
+        (None, None),
+        ({"backends": ["webgpu"]}, None),
+        ({"backends": ["webgl2"]}, None),
+        ({"platform": {"os": "web", "arch": "wasm32"}, "backends": ["webgpu", "webgl2"]}, None),
+        ({"platform": {"os": "linux", "arch": "x86_64"}, "backends": ["vulkan"]}, "linux/x86_64"),
+        ({"platform": {"os": "web", "arch": "wasm64"}, "backends": ["webgpu"]}, "web/wasm64"),
+        ({"backends": ["vulkan"]}, "vulkan"),
+        ({"backends": []}, "non-empty list"),
+        ({"backends": ["webgpu", "webgpu"]}, "distinct"),
+    ],
+)
+def test_standalone_web_scene_checks_package_target(tmp_path: Path, requirements, message) -> None:
+    root = Path(__file__).resolve().parents[3]
+    bundle = runpy.run_path(str(root / "platform/termin-web-core/tools/package_web_html.py"))["bundle"]
+    package = tmp_path / "package"
+    package.mkdir()
+    manifest = {"version": 4}
+    if requirements is not None:
+        manifest["target_requirements"] = requirements
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (package / "before.txt").write_text("nonzero manifest offset", encoding="utf-8")
+    blob = write_runtime_package_blob(package, tmp_path / "scene.trpkg")
+    viewer = tmp_path / "viewer.html"
+    viewer.write_text('<head></head><script type="module"></script>', encoding="utf-8")
+    (tmp_path / "termin_web_core.wasm").write_bytes(b"wasm")
+    if message:
+        with pytest.raises(ValueError, match=message):
+            bundle(viewer, blob)
+    else:
+        assert 'data-termin-asset="scene.trpkg"' in bundle(viewer, blob)

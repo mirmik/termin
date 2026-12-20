@@ -125,13 +125,18 @@ def test_installed_builder_routes_capabilities_and_rejects_unknown_commands(
     assert "unknown command: not-a-command" in unknown.stderr
 
 
-def test_installed_builder_accepts_attached_values_and_literal_profile_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("executable", ["termin_builder", "termin"])
+def test_installed_builder_accepts_attached_values_and_literal_profile_name(
+    tmp_path: Path, executable: str,
+) -> None:
     project, _ = _write_project(tmp_path)
     profiles = project / "build profiles=custom.json"
     _write_profiles(profiles, {"--help": _desktop_profile()})
+    builder = _installed_termin_builder()
+    cli = builder.with_name(executable + builder.suffix)
     result = subprocess.run(
         [
-            str(_installed_termin_builder()), "profile", f"--project={project}",
+            str(cli), "profile", f"--project={project}",
             f"--profiles={profiles}", "--", "--help",
         ],
         check=True, capture_output=True, text=True,
@@ -297,7 +302,7 @@ def test_profile_build_routes_desktop_typed_request(tmp_path: Path, monkeypatch)
         python={"requirements": ["python-chess"]},
         scenes=["Scenes/Main.scene", "Scenes/Menu.scene"],
         modules=["gameplay"],
-        resources={"policy": "dev_smoke", "include": []},
+        resources={"policy": "dev_smoke", "include": ["game.resources.json"]},
     )
     _write_profiles(profiles_path, {"dev": profile_data})
     calls: list[dict] = []
@@ -349,7 +354,9 @@ def test_profile_build_routes_desktop_typed_request(tmp_path: Path, monkeypatch)
             "target_arch": "x86_64",
             "configuration": "dev",
             "resource_policy": "dev_smoke",
+            "resource_includes": ("game.resources.json",),
             "python_package_policy": "sdk_broad_copy",
+            "use_editor_resources": False,
             "python_requirements": ("python-chess",),
             "modules": ("gameplay",),
         }
@@ -424,6 +431,7 @@ def test_profile_build_routes_android_family_typed_request(
     )
 
     assert calls[0]["abi"] == expected["abi"]
+    assert calls[0]["use_editor_resources"] is False
     assert calls[0]["platform"] == expected["platform"]
     assert calls[0]["shader_targets"] == ("vulkan",)
     assert calls[0]["sdk_root"] == tmp_path / "sdk"

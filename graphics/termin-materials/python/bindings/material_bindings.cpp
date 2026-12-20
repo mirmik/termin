@@ -1,10 +1,12 @@
 #include "termin/materials/shader_parser.hpp"
+#include "termin/materials/slang_vertex_inputs.hpp"
 #include <termin/materials/bake_surface.hpp>
 #include "tgfx/render_state.hpp"
+#include <algorithm>
 #include <cstring>
-#include <initializer_list>
 #include <memory>
 #include <tuple>
+#include <type_traits>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -32,15 +34,6 @@ namespace termin {
 
         constexpr uint32_t STAGE_ALL_GRAPHICS =
             TC_SHADER_STAGE_VERTEX | TC_SHADER_STAGE_FRAGMENT | TC_SHADER_STAGE_GEOMETRY;
-
-        bool source_contains_any(const std::string& source, std::initializer_list<const char*> tokens) {
-            for (const char* token : tokens) {
-                if (source.find(token) != std::string::npos) {
-                    return true;
-                }
-            }
-            return false;
-        }
 
         void require_texture_record(const TcTexture& texture) {
             if (texture.is_pinned()) {
@@ -374,7 +367,8 @@ namespace termin {
         // Debug drawables submit the same small set of values on most frames.
         // Clone the material only on the first change and publish at most once.
         nb::list set_params(TcMaterial& material, nb::dict params, tc_phase_mask phase,
-                            std::optional<nb::dict> textures, std::optional<uint32_t> expected) {
+                            std::optional<nb::dict> textures, std::optional<uint32_t> expected,
+                            std::optional<bool> cull) {
             auto held = material.read_loaded();
             if (!held)
                 throw std::runtime_error("cannot set parameters on an unloaded material");
@@ -411,8 +405,18 @@ namespace termin {
                     auto name = nb::cast<std::string>(key);
                     const auto& texture = nb::cast<const TcTexture&>(value);
                     require_texture_record(texture);
+                    if (tc_material_texture_unchanged(held.get(), name.c_str(), texture.handle))
+                        continue;
                     if (!tc_material_set_texture(begin().get(), name.c_str(), texture.handle))
                         throw std::runtime_error("failed to set texture '" + name + "'");
+                }
+            }
+            if (cull) {
+                for (size_t i = 0; i < held->phase_count; ++i) {
+                    const auto& current = held->phases[i];
+                    if ((phase && current.phase != phase) || tc_material_phase_has_cull(&current, *cull))
+                        continue;
+                    tc_material_phase_set_cull(begin().get_phase(i), *cull);
                 }
             }
             if (draft) {
@@ -421,6 +425,16 @@ namespace termin {
                     throw std::runtime_error("failed to publish material parameters");
             }
             return read_phases(held, phase);
+        }
+
+        // Fall through to update() for read-only, retired or missing slots so
+        // an identical value cannot turn a rejected write into a success.
+        template <class Matches> bool phase_unchanged(const TcMaterialPhaseRef& ref, Matches matches) {
+            if (ref.snapshot)
+                return false;
+            auto held = ref.material.read();
+            const auto* phase = held.get_phase(ref.index);
+            return phase && matches(*phase) && tc_material_still_published(held.get());
         }
 
         void bind_phase_writes(nb::class_<TcMaterialPhaseRef>& cls) {
@@ -457,6 +471,10 @@ namespace termin {
                 })
                 .def("set_texture", [](Target& target, const char* name, const TcTexture& tex) {
                     require_texture_record(tex);
+                    if (phase_unchanged(target, [&](const tc_material_phase& phase) {
+                            return tc_material_phase_has_texture(&phase, name, tex.handle) && tex.is_valid();
+                        }))
+                        return true;
                     return target.update([&](tc_material_phase* phase) {
                         return tc_material_phase_set_texture(phase, name, tex.handle);
                     });
@@ -522,61 +540,6 @@ namespace termin {
                 throw std::runtime_error("Unknown shader ABI resource id");
             }
             return *abi;
-        }
-
-        bool contract_has_vertex_input(const std::vector<tc_shader_contract_vertex_input>& inputs,
-                                       const char* semantic) {
-            for (const auto& input : inputs) {
-                if (std::strncmp(input.semantic, semantic, TC_SHADER_RESOURCE_NAME_MAX) == 0) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void append_contract_vertex_input(std::vector<tc_shader_contract_vertex_input>& inputs,
-                                          const char* semantic,
-                                          uint32_t type) {
-            if (contract_has_vertex_input(inputs, semantic)) {
-                return;
-            }
-
-            tc_shader_contract_vertex_input input{};
-            std::strncpy(input.semantic, semantic, TC_SHADER_RESOURCE_NAME_MAX - 1);
-            input.semantic[TC_SHADER_RESOURCE_NAME_MAX - 1] = '\0';
-            input.type = type;
-            input.required = 1;
-            inputs.push_back(input);
-        }
-
-        std::vector<tc_shader_contract_vertex_input> infer_material_vertex_contract(const ShaderPhase& shader_phase) {
-            std::vector<tc_shader_contract_vertex_input> inputs;
-            auto it = shader_phase.stages.find("vertex");
-            if (it == shader_phase.stages.end()) {
-                return inputs;
-            }
-
-            const std::string& source = it->second.source;
-            if (source_contains_any(source, {": POSITION", ":POSITION", "a_position", "in_position"})) {
-                append_contract_vertex_input(inputs, "position", TC_SHADER_CONTRACT_VALUE_FLOAT3);
-            }
-            if (source_contains_any(source, {": NORMAL", ":NORMAL", "a_normal", "in_normal"})) {
-                append_contract_vertex_input(inputs, "normal", TC_SHADER_CONTRACT_VALUE_FLOAT3);
-            }
-            if (source_contains_any(
-                    source, {": TEXCOORD0", ":TEXCOORD0", ": TEXCOORD", ":TEXCOORD", "a_uv", "in_uv", "a_texcoord"})) {
-                append_contract_vertex_input(inputs, "uv", TC_SHADER_CONTRACT_VALUE_FLOAT2);
-            }
-            if (source_contains_any(source, {": TANGENT", ":TANGENT", "a_tangent", "in_tangent"})) {
-                append_contract_vertex_input(inputs, "tangent", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            if (source_contains_any(source, {": BLENDINDICES", ":BLENDINDICES", "a_joints", "in_joints"})) {
-                append_contract_vertex_input(inputs, "joints", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            if (source_contains_any(source, {": BLENDWEIGHT", ":BLENDWEIGHT", "a_weights", "in_weights"})) {
-                append_contract_vertex_input(inputs, "weights", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            return inputs;
         }
 
         struct ResourceRequirementInfo {
@@ -732,7 +695,9 @@ namespace termin {
                 throw std::runtime_error("Shader edit is invalid");
             }
 
-            std::vector<tc_shader_contract_vertex_input> vertex_inputs = infer_material_vertex_contract(shader_phase);
+            std::vector<tc_shader_contract_vertex_input> vertex_inputs;
+            if (const auto vertex = shader_phase.stages.find("vertex"); vertex != shader_phase.stages.end())
+                vertex_inputs = slang_vertex_inputs(vertex->second.source, vertex->second.entry);
             std::vector<tc_shader_resource_field> material_fields = material_fields_from_layout(layout);
             std::vector<tc_shader_resource_requirement> resources =
                 parser_shader_resource_requirements(shader_phase, layout, material_fields);
@@ -842,6 +807,118 @@ namespace termin {
             if (!tc_shader_has_contract(raw)) {
                 tc::Log::error("Failed to publish interface contract for shader phase '%s'", phase.phase_mark.c_str());
                 throw std::runtime_error("Failed to publish parsed shader contract");
+            }
+        }
+
+        tc_shader_program_property_desc parsed_property(const MaterialProperty& prop, tc_uniform_value& value) {
+            tc_shader_program_property_desc out{};
+            out.name = prop.name.c_str();
+            out.property_type = prop.property_type.c_str();
+            out.label = prop.label ? prop.label->c_str() : nullptr;
+            out.has_range_min = prop.range_min.has_value();
+            out.has_range_max = prop.range_max.has_value();
+            out.range_min = prop.range_min.value_or(0);
+            out.range_max = prop.range_max.value_or(0);
+            if (prop.expected_texture_encoding) {
+                out.has_expected_encoding = 1;
+                out.expected_encoding = tgfx::to_tc_texture_encoding(*prop.expected_texture_encoding);
+            }
+
+            const auto& type = prop.property_type;
+            const auto& source = prop.default_value;
+            if (std::holds_alternative<std::monostate>(source))
+                return out;
+            if ((type == "Texture" || type == "Texture2D") && std::holds_alternative<std::string>(source)) {
+                out.default_text = std::get<std::string>(source).c_str();
+                return out;
+            }
+            if (type == "Bool" && std::holds_alternative<bool>(source)) {
+                value.type = TC_UNIFORM_BOOL;
+                value.data.i = std::get<bool>(source);
+            } else if (type == "Int" && std::holds_alternative<int>(source)) {
+                value.type = TC_UNIFORM_INT;
+                value.data.i = std::get<int>(source);
+            } else if (type == "Float" && (std::holds_alternative<double>(source) || std::holds_alternative<int>(source))) {
+                value.type = TC_UNIFORM_FLOAT;
+                value.data.f = static_cast<float>(std::holds_alternative<int>(source)
+                                                      ? std::get<int>(source) : std::get<double>(source));
+            } else if (const auto* v = std::get_if<std::vector<double>>(&source)) {
+                if (type == "Vec2" && v->size() == 2) {
+                    value.type = TC_UNIFORM_VEC2;
+                    std::copy(v->begin(), v->end(), value.data.v2);
+                } else if (type == "Vec3" && v->size() == 3) {
+                    value.type = TC_UNIFORM_VEC3;
+                    std::copy(v->begin(), v->end(), value.data.v3);
+                } else if (type == "Vec4" && v->size() == 4) {
+                    value.type = TC_UNIFORM_VEC4;
+                    std::copy(v->begin(), v->end(), value.data.v4);
+                } else if (type == "Mat4" && v->size() == 16) {
+                    value.type = TC_UNIFORM_MAT4;
+                    std::copy(v->begin(), v->end(), value.data.m4);
+                } else if (type == "SrgbColor" && v->size() == 4) {
+                    value.type = TC_UNIFORM_SRGB_COLOR;
+                    value.data.srgb_color = {float((*v)[0]), float((*v)[1]), float((*v)[2]), float((*v)[3])};
+                } else if (type == "LinearColor" && v->size() == 4) {
+                    value.type = TC_UNIFORM_LINEAR_COLOR;
+                    value.data.linear_color = {float((*v)[0]), float((*v)[1]), float((*v)[2]), float((*v)[3])};
+                }
+            }
+            if (value.type == TC_UNIFORM_NONE) {
+                tc::Log::error("Invalid default for shader property '%s' (%s)", out.name, out.property_type);
+                throw std::invalid_argument("Invalid shader property default for " + prop.name);
+            }
+            out.default_value = &value;
+            return out;
+        }
+
+        void publish_parsed_program(const TcShaderProgram& target, uint32_t expected,
+                                    const ShaderMultyPhaseProgramm& program, const std::string& name,
+                                    const std::string& source_path) {
+            if (program.phases.empty())
+                throw std::invalid_argument("Shader program has no phases");
+            std::vector<tc_uniform_value> defaults(program.material_properties.size());
+            std::vector<tc_shader_program_property_desc> properties;
+            properties.reserve(defaults.size());
+            for (size_t i = 0; i < defaults.size(); ++i)
+                properties.push_back(parsed_property(program.material_properties[i], defaults[i]));
+
+            std::vector<tc_shader_program_phase_desc> phases(program.phases.size());
+            for (size_t i = 0; i < phases.size(); ++i) {
+                const auto& phase = program.phases[i];
+                require_phase_name(phase.phase_mark);
+                auto& desc = phases[i];
+                const auto options = parsed_phase_options(phase);
+                desc.phase_mark = phase.phase_mark.c_str();
+                desc.priority = std::get<1>(options.front());
+                desc.state = std::get<2>(options.front());
+                for (size_t j = 1; j < options.size(); ++j) {
+                    const auto& [mark, priority, state] = options[j];
+                    require_phase_name(mark);
+                    if (!tc_phase_options_add(&desc.alternatives, mark.c_str(), priority, state))
+                        throw std::invalid_argument("Invalid shader phase alternative " + mark);
+                }
+            }
+            tc_shader_program_payload_desc desc{};
+            desc.name = name.c_str();
+            desc.source_path = source_path.empty() ? nullptr : source_path.c_str();
+            desc.language = program.language.c_str();
+            desc.features = program.has_feature("lighting_ubo") ? TC_SHADER_FEATURE_LIGHTING_UBO : 0;
+            desc.properties = properties.data();
+            desc.property_count = static_cast<uint32_t>(properties.size());
+            desc.phases = phases.data();
+            desc.phase_count = static_cast<uint32_t>(phases.size());
+            TcShaderProgramEdit edit(target, expected, desc);
+            if (!edit) {
+                tc::Log::error("Cannot prepare shader program '%s' at version %u", name.c_str(), expected);
+                throw std::runtime_error("Cannot prepare shader program edit");
+            }
+            for (uint32_t i = 0; i < desc.phase_count; ++i) {
+                const auto& phase = program.phases[i];
+                configure_shader_from_parsed(edit.phase(i), program, phase, name + "/" + phase.phase_mark, source_path);
+            }
+            if (!edit.commit()) {
+                tc::Log::error("Failed to publish shader program '%s'", name.c_str());
+                throw std::runtime_error("Failed to publish shader program");
             }
         }
 
@@ -1130,6 +1207,11 @@ namespace termin {
                              return held->phases[ref.index].state;
                          },
                          [](const TcMaterialPhaseRef& ref, const tc_render_state& state) {
+                             static_assert(std::has_unique_object_representations_v<tc_render_state>);
+                             if (phase_unchanged(ref, [&](const tc_material_phase& phase) {
+                                     return std::memcmp(&phase.state, &state, sizeof(state)) == 0;
+                                 }))
+                                 return;
                              ref.update([&](tc_material_phase* phase) {
                                  phase->state = state;
                                  return true;
@@ -1350,7 +1432,9 @@ namespace termin {
             }, nb::arg("phase") = 0, "Take read-only snapshots of all matching phases in one version.")
             .def("set_params", &set_params, nb::arg("params"), nb::arg("phase") = 0,
                  nb::arg("textures") = nb::none(), nb::arg("expected_version") = nb::none(),
-                 "Update matching phases atomically and return their read-only snapshots. Zero selects all phases.")
+                 nb::arg("cull") = nb::none(),
+                 "Update matching phases atomically and return their read-only snapshots. Zero selects all phases. "
+                 "An explicit cull value applies to all marks of each selected phase.")
             .def("_same_record", [](const TcMaterial& self, const TcMaterial& other) {
                 return self.is_valid() && tc_material_handle_eq(self.handle, other.handle);
             })
@@ -1615,7 +1699,6 @@ namespace termin {
                 return d;
             });
 
-        m.def("_parsed_phase_options", &parsed_phase_options);
         m.def("_publish_material", &publish_material,
               nb::arg("material"), nb::arg("expected_version"), nb::arg("name"), nb::arg("source_path"),
               nb::arg("shader_name"), nb::arg("program_uuid"), nb::arg("program_version"), nb::arg("phases"),
@@ -1637,30 +1720,9 @@ namespace termin {
               "Create a TcMaterial from a parsed ShaderMultyPhaseProgramm");
 
         m.def("configure_shader_from_parsed",
-              [](TcShaderProgramEdit& draft, const ShaderMultyPhaseProgramm& program) {
-                  // Consume the draft, even when Python retains the wrapper after an exception.
-                  TcShaderProgramEdit edit(std::move(draft));
-                  if (!edit || edit.marks.size() != program.phases.size() || edit.marks.empty()) {
-                      tc::Log::error("Invalid shader program draft or mismatched phase count");
-                      throw std::runtime_error("Invalid shader program draft or mismatched phase count");
-                  }
-                  for (uint32_t i = 0; i < program.phases.size(); ++i) {
-                      const auto& phase = program.phases[i];
-                      if (edit.marks[i] != phase.phase_mark) {
-                          tc::Log::error("Shader program phase '%s' does not match draft", phase.phase_mark.c_str());
-                          throw std::runtime_error("Shader program phase does not match draft");
-                      }
-                      configure_shader_from_parsed(edit.phase(i), program, phase,
-                                                   edit.name + "/" + phase.phase_mark, edit.source_path);
-                  }
-                  if (!edit.commit()) {
-                      tc::Log::error("Failed to publish shader program '%s'", edit.name.c_str());
-                      throw std::runtime_error("Failed to publish shader program");
-                  }
-              },
-              nb::arg("draft").lock(),
-              nb::arg("program"),
-              "Consume a program draft and publish all parsed shaders and metadata atomically.");
+              &publish_parsed_program, nb::arg("target"), nb::arg("expected_version"),
+              nb::arg("program").lock(), nb::arg("name"), nb::arg("source_path") = "",
+              "Build and atomically publish a parsed program and its phases at the expected version.");
 
         // Material registry info functions
         m.def(

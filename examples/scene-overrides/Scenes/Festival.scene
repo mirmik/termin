@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "c3df84cc-989b-4e44-ab1f-6f6e6cf1c4f0",
+    "base": {
+      "path": "Scenes/Courtyard.scene",
+      "uuid": "38f6707f-78be-483f-9e7c-cc4823c05843"
+    },
+    "overrides": {
+      "entities": {
+        "2b0a8012-70f6-559c-bae9-d05dfcbf18ce": {
+          "placement": {
+            "parent": null,
+            "after": "e3667a3e-3d6d-53d2-9f68-105cad64c521"
+          },
+          "fields": {
+            "transform.position": [1.45, -0.9, 0]
+          }
+        },
+        "54953b6c-f6b6-582d-9220-8b11c21cbed2": {
+          "components": {
+            "MeshRenderer": {
+              "source_id": "a0162803-19f5-5ff4-9887-9b62d4882166",
+              "after": null
+            }
+          }
+        }
+      }
+    }
+  }
+}

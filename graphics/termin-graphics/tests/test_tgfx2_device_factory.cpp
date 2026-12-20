@@ -11,6 +11,11 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <tcbase/tc_log.h>
 
 #include "tgfx/resources/tc_shader_registry.h"
@@ -1037,6 +1042,65 @@ namespace {
     };
 }
 
+TEST_CASE("scene preparation and device stage reads share artifact keys without sharing a resolver lock") {
+    FailedShaderCompileFixture fixture;
+    auto source = termin::TcShaderRead::read(fixture.handle);
+    REQUIRE(source);
+    const auto target = tgfx::ShaderArtifactTarget::Vulkan;
+    auto prepare = [&](const tc_shader* shader, std::stop_token stop = {}) {
+        const auto resolver = fixture.resolver;
+        return tgfx::prepare_shader_artifacts(resolver, {tgfx::BackendType::Vulkan, target, 0, {}}, shader, stop);
+    };
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    CHECK_FALSE(prepare(source.get(), cancelled.get_token()));
+    CHECK_FALSE(std::filesystem::exists(fixture.root / "attempts"));
+    CHECK_FALSE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 1);
+    fixture.write(fixture.root / "succeed", "");
+    REQUIRE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 3);
+    std::vector<uint8_t> bytes;
+    for (auto stage : {tgfx::ShaderStage::Vertex, tgfx::ShaderStage::Fragment}) {
+        REQUIRE(fixture.load(bytes, nullptr, target, stage));
+        CHECK_EQ(std::string(bytes.begin(), bytes.end()), "COMPILED");
+    }
+    CHECK_EQ(fixture.attempts(), 3);
+    REQUIRE(tc_shader_set_sources(fixture.shader, "void main() { /* changed */ }",
+                                  FailedShaderCompileFixture::fragment, nullptr, "failed_shader", nullptr));
+    REQUIRE(prepare(fixture.shader));
+    CHECK_EQ(fixture.attempts(), 5);
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 5);
+    // The pinned earlier input still has its own identity.
+    REQUIRE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 7);
+}
+
+TEST_CASE("dev compilation keeps stamped shaders out of a built-in artifact tree") {
+    FailedShaderCompileFixture fixture;
+    REQUIRE(fixture.shader != nullptr);
+    const auto offline = fixture.artifact();
+    fixture.write(offline, "OFFLINE");
+    fixture.write(fixture.root / "writable" / "builtin-shader-artifacts.json", "{}");
+    fixture.write(fixture.root / "succeed", "");
+    const auto cached = fixture.artifact();
+    REQUIRE(cached != offline);
+    std::vector<uint8_t> bytes;
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(read_test_text_file(cached), "COMPILED");
+    CHECK(std::filesystem::exists(cached.string() + ".layout.json"));
+    CHECK_FALSE(std::filesystem::exists(offline.string() + ".artifact"));
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 1);
+    fixture.write(cached.string() + ".artifact", "shader_version=999\n");
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 2);
+    fixture.resolver.set_dev_compile_enabled(false);
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(std::string(bytes.begin(), bytes.end()), "OFFLINE");
+}
+
 TEST_CASE("shader artifact failures retry only after changed inputs or explicit retry") {
     using Status = termin::ShaderArtifactLoadStatus;
     FailedShaderCompileFixture fixture;
@@ -1280,6 +1344,32 @@ TEST_CASE("immutable concurrent shader artifact requests share one compile attem
     CHECK(fixture.attempts() == 2);
 }
 
+#ifndef __EMSCRIPTEN__
+TEST_CASE("two player processes sharing a cold shader cache publish one artifact") {
+    FailedShaderCompileFixture fixture;
+    REQUIRE(fixture.shader != nullptr);
+    fixture.write(fixture.root / "pause", "");
+    fixture.write(fixture.root / "succeed", "");
+    const auto load = [&fixture]() {
+        std::vector<uint8_t> bytes;
+        return fixture.load(bytes) && std::string(bytes.begin(), bytes.end()) == "COMPILED" &&
+               read_test_text_file(fixture.artifact().string() + ".layout.json") == R"({"version":1,"resources":[]})";
+    };
+
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+        ::_exit(load() ? 0 : 1);
+    const bool success = load();
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    CHECK(success);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(fixture.attempts() == 1);
+}
+#endif
+
 TEST_CASE("successful shader compiler with empty output logs an error even in verbose mode") {
     using Status = termin::ShaderArtifactLoadStatus;
     FailedShaderCompileFixture fixture;
@@ -1324,6 +1414,12 @@ TEST_CASE("tgfx2 shader runtime lazily compiles stale artifacts in dev mode") {
     ShaderRuntimeTestGuard runtime_config_guard{root};
     setenv("TERMIN_BUILTIN_SHADER_ROOT", include_root.string().c_str(), 1);
 
+    fs::create_directories(include_root / "sub");
+    const auto outer = include_root / "sub/outer.slang";
+    const auto inner = include_root / "sub/inner.slang";
+    std::ofstream(outer) << "# include \"inner.slang\"\n";
+    std::ofstream(inner) << "import test_direct;\n";
+    std::ofstream(include_root / "inner.slang") << "// shadowed by sub/inner.slang\n";
     {
         std::ofstream out(include_root / "test_direct.slang", std::ios::binary);
         out << "import test_transitive;\n";
@@ -1356,7 +1452,9 @@ TEST_CASE("tgfx2 shader runtime lazily compiles stale artifacts in dev mode") {
         compiler, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add);
 
     const char* vs = R"(
-import test_direct;
+// #include "not_an_input.slang"
+/* import missing; */
+#include "sub/outer.slang"
 struct VSOut {
     float4 position : SV_Position;
 };
@@ -1453,6 +1551,28 @@ float4 main() : SV_Target {
         shader, tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, bytes));
     CHECK(bytes == std::vector<uint8_t>({'S', 'P', 'I', 'R', 'V'}));
     CHECK(read_test_text_file(root / "compile_count.txt") == "4");
+
+    const auto reload = [&] {
+        bytes.clear();
+        return termin::tgfx2_load_or_compile_shader_artifact_for_backend(
+            shader, tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, bytes);
+    };
+    std::ofstream(include_root / "inner.slang") << "// still shadowed\n";
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "4");
+    std::ofstream(inner) << "import test_direct;\n// edited nested include\n";
+    REQUIRE(reload());
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "5");
+    std::ofstream(outer) << "#include \"inner.slang\"\n// edited direct include\n";
+    REQUIRE(reload());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "6");
+    CHECK(read_test_text_file(fs::path(artifact.string() + ".layout.json")).find("\"compile_count\":6") !=
+          std::string::npos);
+    fs::remove(outer);
+    CHECK_FALSE(reload());
+    CHECK(bytes.empty());
+    CHECK(read_test_text_file(root / "compile_count.txt") == "6");
 
     tc_shader_release_handle(handle);
     unsetenv("TERMIN_BUILTIN_SHADER_ROOT");
@@ -1573,7 +1693,7 @@ TEST_CASE("tgfx2 engine shader artifact metadata invalidates stale layout schema
     }
     {
         std::ofstream out(include_root / source_filename, std::ios::binary);
-        out << "import engine_direct;\nvoid main() {}\n";
+        out << "#include <engine_direct.slang>\nvoid main() {}\n";
     }
     {
         std::ofstream out(include_root / "engine_direct.slang", std::ios::binary);

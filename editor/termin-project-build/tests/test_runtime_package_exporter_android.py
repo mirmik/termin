@@ -5,14 +5,15 @@ from termin.project_build import android_build, quest_openxr_build
 from termin.project_build.runtime_package_exporter import RuntimePackageExportDiagnostic
 
 from test_runtime_package_exporter import (
-    _write_fake_shader_compiler,
     _write_json,
     full_runtime_package_exporter,
 )
 
 
 @full_runtime_package_exporter
-def test_build_android_project_exports_package_and_copies_apk(tmp_path: Path, monkeypatch) -> None:
+def test_build_android_project_exports_package_and_copies_apk(
+    tmp_path: Path, monkeypatch, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "AndroidGame"
     project.mkdir()
     _write_json(project / "AndroidGame.terminproj", {"version": 1, "name": "AndroidGame"})
@@ -81,7 +82,7 @@ def test_build_android_project_exports_package_and_copies_apk(tmp_path: Path, mo
         termin_root=termin_root,
         build_script=build_script,
         gradle=fake_gradle,
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     assert result.apk_path == project / "dist" / "android" / "AndroidGame" / "apk" / "AndroidGame-debug.apk"
@@ -109,7 +110,9 @@ def test_build_android_project_exports_package_and_copies_apk(tmp_path: Path, mo
 
 
 @full_runtime_package_exporter
-def test_build_quest_openxr_project_exports_package_and_copies_apk(tmp_path: Path, monkeypatch) -> None:
+def test_build_quest_openxr_project_exports_package_and_copies_apk(
+    tmp_path: Path, monkeypatch, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "QuestGame"
     project.mkdir()
     _write_json(project / "QuestGame.terminproj", {"version": 1, "name": "QuestGame"})
@@ -215,7 +218,7 @@ def test_build_quest_openxr_project_exports_package_and_copies_apk(tmp_path: Pat
         termin_root=termin_root,
         build_script=build_script,
         gradle=fake_gradle,
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     assert result.apk_path == project / "dist" / "quest_openxr" / "QuestGame" / "apk" / "QuestGame-quest-openxr-debug.apk"

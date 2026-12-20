@@ -55,6 +55,26 @@ def gate(monkeypatch, asset):
     return entered, release, calls
 
 
+def test_preload_mesh_joins_frame_request_and_does_not_wait_on_submission(catalog, monkeypatch):
+    from termin.base import ResourceLoadStatus
+    from termin.engine import ResourceSet, preload_resources
+
+    _, register = catalog
+    asset, _ = register("PreloadShip")
+    roots = ResourceSet()
+    roots.add(asset.cached_data)
+    entered, release, calls = gate(monkeypatch, asset)
+    try:
+        op = preload_resources(roots)
+        assert entered.wait(5) and op.status == ResourceLoadStatus.PENDING
+        frame = MeshLoadRequest(asset.cached_data, deferred=True)
+        assert frame.status == Status.PENDING and calls[0][0] != get_ident()
+    finally:
+        release.set()
+    assert op.wait() == ResourceLoadStatus.LOADED and frame.wait() == Status.LOADED
+    assert len(calls) == 1 and asset.cached_data.mesh.vertex_count == 3
+
+
 def test_frame_queues_one_canonical_request_and_releases_record(catalog, monkeypatch):
     _, register = catalog
     asset, _ = register("Ship")

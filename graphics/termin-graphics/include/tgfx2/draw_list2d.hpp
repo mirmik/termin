@@ -28,6 +28,13 @@ namespace tgfx {
         Nearest,
     };
 
+    // Image inputs default to straight RGB. A layer rendered by Canvas2D
+    // over transparent black already has its linear RGB multiplied by alpha.
+    enum class DrawTextureAlpha2D : std::uint8_t {
+        Straight,
+        Premultiplied,
+    };
+
     enum class TextAnchor2D : std::uint8_t {
         Left,
         Center,
@@ -110,6 +117,7 @@ namespace tgfx {
         termin::Rect2f uv{0.0f, 0.0f, 1.0f, 1.0f};
         termin::LinearColor tint{1.0f, 1.0f, 1.0f, 1.0f};
         DrawTextureSampling2D sampling = DrawTextureSampling2D::Linear;
+        DrawTextureAlpha2D alpha = DrawTextureAlpha2D::Straight;
     };
 
     struct DrawVertex2D {
@@ -239,7 +247,8 @@ namespace tgfx {
                    termin::Rect2f rect,
                    termin::Rect2f uv = {0.0f, 0.0f, 1.0f, 1.0f},
                    termin::LinearColor tint = termin::LinearColor{1.0f, 1.0f, 1.0f, 1.0f},
-                   DrawTextureSampling2D sampling = DrawTextureSampling2D::Linear);
+                   DrawTextureSampling2D sampling = DrawTextureSampling2D::Linear,
+                   DrawTextureAlpha2D alpha = DrawTextureAlpha2D::Straight);
         bool custom_batch(std::span<const DrawVertex2D> vertices,
                           termin::LinearColor color,
                           TextureHandle texture = {},

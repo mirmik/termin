@@ -136,7 +136,7 @@ static bool ensure_list_handler_impl(const std::string& kind) {
         return result;
     });
 
-    nb::object deserialize_fn = nb::cpp_function([elem_kind](nb::object data) -> nb::object {
+    nb::object deserialize_fn = nb::cpp_function([elem_kind](nb::object data, uintptr_t context_ptr) -> nb::object {
         nb::list result;
         if (!nb::isinstance<nb::list>(data))
             return result;
@@ -144,7 +144,7 @@ static bool ensure_list_handler_impl(const std::string& kind) {
         for (auto item : data) {
             nb::object nb_item = nb::borrow<nb::object>(item);
             if (py_reg.has(elem_kind)) {
-                result.append(py_reg.deserialize(elem_kind, nb_item));
+                result.append(py_reg.deserialize(elem_kind, nb_item, reinterpret_cast<void*>(context_ptr)));
             } else {
                 result.append(nb_item);
             }

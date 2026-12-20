@@ -24,6 +24,7 @@ extern "C" {
 #include <tcbase/tc_log.hpp>
 
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace termin {
@@ -86,79 +87,124 @@ namespace termin {
     // Lazy resource creation
     // ============================================================================
 
-    void SkyBoxPass::ensure_resources(ExecuteContext& ctx) {
-        if (!tc_shader_handle_is_invalid(skybox_shader_handle_))
-            return;
-        if (!ctx.ctx2)
-            return;
-
-        device2_ = &ctx.ctx2->device();
-
-        // Parse the @program .shader text once. Parser auto-generates the
-        // std140 MaterialParams block from the @property entries, rewrites
-        // the stage sources to include the block declaration, and returns a
-        // layout we can use directly for std140_pack / block_size sizing.
-        const tgfx::BuiltinShaderProgramSource shader_program =
-            tgfx::load_builtin_shader_program_from_catalog(SKYBOX_ENGINE_SHADER_UUID);
-        if (shader_program.source.empty()) {
-            return;
+    static TcShader prepare_skybox_shader() {
+        // Read the catalog outside the lock. A package callback can itself
+        // access the registry. Serialize publication for this one builtin.
+        auto shader_program = tgfx::load_builtin_shader_program_from_catalog(SKYBOX_ENGINE_SHADER_UUID);
+        if (shader_program.source.empty())
+            return {};
+        static std::mutex mutex;
+        static tgfx::BuiltinShaderProgramSource published;
+        std::lock_guard lock(mutex);
+        auto shader = TcShader::declare(SKYBOX_ENGINE_SHADER_UUID);
+        const auto current = shader.read();
+        // A packaged runtime may already have published both stages and
+        // their exact layout before any live SkyBoxPass has run.
+        if (current && current->vertex_source && *current->vertex_source &&
+            current->fragment_source && *current->fragment_source &&
+            current->material_ubo_entry_count && current->material_ubo_block_size &&
+            (published.source.empty() ||
+             (published.source == shader_program.source && published.name == shader_program.name))) {
+            if (!tc_shader_retain_static(shader.handle)) {
+                tc::Log::error("[SkyBoxPass] failed to retain published skybox shader");
+                return {};
+            }
+            if (published.source.empty())
+                published = std::move(shader_program);
+            return shader;
         }
+
         ShaderMultyPhaseProgramm parsed = parse_shader_text(shader_program.source);
         if (parsed.phases.empty()) {
             tc::Log::error("[SkyBoxPass] failed to parse shader text");
-            return;
+            return {};
         }
         const ShaderPhase& phase = parsed.phases.front();
-        skybox_layout_ = phase.material_ubo_layout;
-        if (skybox_layout_.block_size == 0) {
+        const auto& layout = phase.material_ubo_layout;
+        if (layout.block_size == 0) {
             tc::Log::error("[SkyBoxPass] parser produced empty material UBO layout");
-            return;
+            return {};
         }
 
         const auto vs_it = phase.stages.find("vertex");
         const auto fs_it = phase.stages.find("fragment");
         if (vs_it == phase.stages.end() || fs_it == phase.stages.end()) {
             tc::Log::error("[SkyBoxPass] parser produced phase without vertex/fragment stage");
-            return;
+            return {};
         }
-
-        // The source and its authored UBO form one immutable publication.
-        auto shader = TcShader::declare(SKYBOX_ENGINE_SHADER_UUID);
-        const auto current = shader.read();
-        if (!current || !current->fragment_source || !current->material_ubo_entry_count) {
-            TcShaderCreateInfo info;
-            info.uuid = SKYBOX_ENGINE_SHADER_UUID;
-            info.sources.vertex = vs_it->second.source;
-            info.sources.fragment = fs_it->second.source;
-            info.sources.name = shader_program.name;
-            info.language = TC_SHADER_LANGUAGE_SLANG;
-            info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
-            auto edit = shader.edit_empty(current ? current->version : 0);
-            std::vector<tc_material_ubo_entry> entries;
-            entries.reserve(skybox_layout_.entries.size());
-            for (const auto& src : skybox_layout_.entries) {
-                tc_material_ubo_entry entry{};
-                std::strncpy(entry.name, src.name.c_str(), TC_MATERIAL_UBO_NAME_MAX - 1);
-                entry.name[TC_MATERIAL_UBO_NAME_MAX - 1] = '\0';
-                std::strncpy(entry.property_type, src.property_type.c_str(), TC_MATERIAL_UBO_TYPE_MAX - 1);
-                entry.property_type[TC_MATERIAL_UBO_TYPE_MAX - 1] = '\0';
-                entry.offset = src.offset;
-                entry.size = src.size;
-                entries.push_back(entry);
-            }
-            if (!edit || !edit.set_desc(info.to_c_desc()) ||
-                !tc_shader_set_material_ubo_layout(edit.get(), entries.data(),
-                                                   static_cast<uint32_t>(entries.size()), skybox_layout_.block_size) ||
-                !edit.commit()) {
-                tc::Log::error("[SkyBoxPass] failed to publish skybox shader layout");
-                return;
-            }
+        TcShaderCreateInfo info;
+        info.uuid = SKYBOX_ENGINE_SHADER_UUID;
+        info.sources.vertex = vs_it->second.source;
+        info.sources.fragment = fs_it->second.source;
+        info.sources.name = shader_program.name;
+        info.language = TC_SHADER_LANGUAGE_SLANG;
+        info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+        auto edit = shader.edit_empty(current ? current->version : 0);
+        std::vector<tc_material_ubo_entry> entries;
+        entries.reserve(layout.entries.size());
+        for (const auto& src : layout.entries) {
+            tc_material_ubo_entry entry{};
+            std::strncpy(entry.name, src.name.c_str(), TC_MATERIAL_UBO_NAME_MAX - 1);
+            entry.name[TC_MATERIAL_UBO_NAME_MAX - 1] = '\0';
+            std::strncpy(entry.property_type, src.property_type.c_str(), TC_MATERIAL_UBO_TYPE_MAX - 1);
+            entry.property_type[TC_MATERIAL_UBO_TYPE_MAX - 1] = '\0';
+            entry.offset = src.offset;
+            entry.size = src.size;
+            entries.push_back(entry);
+        }
+        if (!edit || !edit.set_desc(info.to_c_desc()) ||
+            !tc_shader_set_material_ubo_layout(edit.get(), entries.data(),
+                                               static_cast<uint32_t>(entries.size()), layout.block_size) ||
+            !edit.commit()) {
+            tc::Log::error("[SkyBoxPass] failed to publish skybox shader layout");
+            return {};
         }
         if (!tc_shader_retain_static(shader.handle)) {
             tc::Log::error("[SkyBoxPass] failed to retain skybox shader");
-            return;
+            return {};
         }
-        skybox_shader_handle_ = shader.handle;
+        published = std::move(shader_program);
+        return shader;
+    }
+
+    void SkyBoxPass::collect_scene_shader_usages(tc_scene_handle, const std::function<void(TcShader)>& emit) const {
+        if (emit) {
+            auto shader = prepare_skybox_shader();
+            if (shader.is_valid())
+                emit(std::move(shader));
+        }
+    }
+
+    TcShaderRead SkyBoxPass::ensure_resources(ExecuteContext& ctx) {
+        device2_ = &ctx.ctx2->device();
+        const uint64_t revision = tgfx::builtin_shader_catalog_revision();
+        if (revision != catalog_revision_ || !tc_shader_is_valid(skybox_shader_handle_)) {
+            auto shader = prepare_skybox_shader();
+            if (!shader.is_valid())
+                return {};
+            skybox_shader_handle_ = shader.handle;
+            catalog_revision_ = revision;
+            layout_version_ = 0;
+        }
+        auto read = TcShaderRead::read(skybox_shader_handle_);
+        if (!read || !read->material_ubo_entries || !read->material_ubo_entry_count || !read->material_ubo_block_size) {
+            tc::Log::error("[SkyBoxPass] missing published material layout");
+            return {};
+        }
+        if (layout_version_ != read->version) {
+            if (params_ubo_ && skybox_layout_.block_size != read->material_ubo_block_size) {
+                device2_->destroy(params_ubo_);
+                params_ubo_ = {};
+            }
+            skybox_layout_.block_size = read->material_ubo_block_size;
+            skybox_layout_.entries.clear();
+            for (uint32_t i = 0; i < read->material_ubo_entry_count; ++i) {
+                const auto& src = read->material_ubo_entries[i];
+                skybox_layout_.entries.push_back({src.name, src.property_type, src.offset, src.size});
+            }
+            layout_version_ = read->version;
+        }
+        return read;
     }
 
     // ============================================================================
@@ -230,8 +276,8 @@ namespace termin {
             return false;
         }
 
-        ensure_resources(ctx);
-        if (skybox_layout_.block_size == 0)
+        const auto read = ensure_resources(ctx);
+        if (!read)
             return false;
 
         // Collect material values: variant selector + camera matrices + colors.
@@ -304,13 +350,12 @@ namespace termin {
         // the following scene-color draw.
         ctx.ctx2->set_depth_test(false);
         ctx.ctx2->set_depth_write(false);
-        ctx.ctx2->set_depth_func(tgfx::CompareOp::LessEqual);
+        ctx.ctx2->set_depth_func(depth_compare);
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
 
         Tgfx2ShaderView shader;
-        const auto read = TcShaderRead::read(skybox_shader_handle_);
-        if (!read || !tc_shader_resolve_tgfx2(read.get(), device2_, &shader)) {
+        if (!tc_shader_resolve_tgfx2(read.get(), device2_, &shader)) {
             tc::Log::error("SkyBoxPass: tc_shader_resolve_tgfx2 failed for engine skybox shader");
             if (!raster_scope_already_open)
                 ctx.ctx2->end_pass();
@@ -353,6 +398,9 @@ namespace termin {
             device2_ = nullptr;
         }
         skybox_layout_ = MaterialUboLayout{};
+        skybox_shader_handle_ = tc_shader_handle_invalid();
+        layout_version_ = 0;
+        catalog_revision_ = 0;
     }
 
     void SkyBoxPass::register_type() {

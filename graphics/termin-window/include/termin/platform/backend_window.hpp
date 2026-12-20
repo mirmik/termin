@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -24,6 +25,13 @@ namespace termin {
     class BackendWindow;
     class WindowManager;
     using BackendWindowPtr = std::unique_ptr<BackendWindow>;
+
+    // Both intervals are seconds. Readiness is permission to
+    // submit another buffer, not proof that the previous one was scanned out.
+    struct PresentationTiming {
+        double refresh_interval;
+        double ready_interval;
+    };
 
     // A notification endpoint may outlive its window system. wake() is safe
     // from producer threads; it never accesses a window or application state.
@@ -75,6 +83,13 @@ namespace termin {
         virtual void set_fullscreen(bool enabled) = 0;
         virtual void set_text_input_enabled(bool enabled) = 0;
         virtual void set_cursor(WindowCursor cursor) = 0;
+        virtual bool software_cursor() const = 0;
+        virtual void set_software_cursor(bool enabled) = 0;
+        // Images are immutable for the window lifetime. Empty selection
+        // restores the default arrow. Explicit UI cursor shapes take priority.
+        virtual void register_cursor_image(const std::string& name, int width, int height,
+                                           std::span<const uint8_t> rgba, int hot_x, int hot_y) = 0;
+        virtual void set_cursor_image(const std::string& name) = 0;
         virtual std::string clipboard_text() const = 0;
         virtual bool set_clipboard_text(const std::string& text) = 0;
         virtual void close() = 0;
@@ -94,6 +109,8 @@ namespace termin {
             const auto [width, height] = framebuffer_size();
             return width > 0 && height > 0 && !should_close();
         }
+        virtual void wait_for_events(double timeout);
+        virtual std::optional<PresentationTiming> take_presentation_timing() { return std::nullopt; }
         // Presents display-referred linear color. The physical window sink
         // owns transfer encoding and final target-precision quantization.
         virtual void present(tgfx::TextureHandle color_tex) = 0;

@@ -33,14 +33,6 @@ struct Floor {
     }
 };
 
-struct MeshOwner {
-    RecastBuildResult result;
-    explicit MeshOwner(RecastBuildResult mesh) : result(mesh) {}
-    MeshOwner(const MeshOwner&) = delete;
-    MeshOwner& operator=(const MeshOwner&) = delete;
-    ~MeshOwner() { free_recast_build_result(result); }
-};
-
 void load(DetourQuerySession& query, const Floor& floor, int cell_mm) {
     RecastNavMeshBuildConfig settings;
     settings.cell_size = cell_mm / 1000.0f;
@@ -52,15 +44,11 @@ void load(DetourQuerySession& query, const Floor& floor, int cell_mm) {
     settings.merge_region_area = 0;
     settings.build_detail_mesh = true;
 
-    MeshOwner mesh(build_recast_navmesh(floor.positions.data(), int(floor.positions.size()/3),
-                                        floor.triangles.data(), int(floor.triangles.size()/3), settings));
-    if (!mesh.result.success) throw std::runtime_error(mesh.result.error);
+    const auto mesh = build_recast_navmesh(floor.positions.data(), int(floor.positions.size()/3),
+                                           floor.triangles.data(), int(floor.triangles.size()/3), settings);
+    if (!mesh.success) throw std::runtime_error(mesh.error);
 
-    DetourNavMeshBuildConfig params;
-    params.agent_height = settings.agent_height;
-    params.agent_radius = settings.agent_radius;
-    params.agent_max_climb = settings.agent_max_climb;
-    const auto tile = build_detour_navmesh_tile_data(mesh.result, params);
+    const auto tile = build_detour_navmesh_tile_data(mesh, mesh.detour_config);
     if (!tile.success) throw std::runtime_error(tile.error);
     if (!query.load_single_tile_data(tile.data, "Quay"))
         throw std::runtime_error("Cannot load the tile");

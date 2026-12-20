@@ -42,9 +42,9 @@ def project_native_foliage_extension(
     mode_label.widget.debug_name = "native-foliage-mode"
     asset_label = document.create_status_bar("Asset: <none>")
     asset_label.widget.debug_name = "native-foliage-asset"
-    radius_label = document.create_status_bar("Radius: 0.50")
+    radius_label = document.create_status_bar("Radius: 0.50 m")
     radius_label.widget.debug_name = "native-foliage-radius"
-    count_label = document.create_status_bar("Count: 1")
+    count_label = document.create_status_bar("Count (max): 1")
     count_label.widget.debug_name = "native-foliage-count"
     root.add_fixed_child(title, EDITOR_UI_METRICS.section_row)
     root.add_fixed_child(mode_label.widget, EDITOR_UI_METRICS.compact_status_row)
@@ -80,8 +80,8 @@ def project_native_foliage_extension(
 
     def apply_snapshot(snapshot: FoliageBrushSnapshot) -> None:
         mode_label.text = f"Mode: {snapshot.mode.title() if snapshot.mode != 'idle' else 'Off'}"
-        radius_label.text = f"Radius: {snapshot.radius:.2f}"
-        count_label.text = f"Count: {snapshot.stamp_count}"
+        radius_label.text = f"Radius: {snapshot.radius:.2f} m"
+        count_label.text = f"Count (max): {snapshot.stamp_count}"
         if snapshot.asset_name is None:
             asset_label.text = "Asset: <none>"
         else:

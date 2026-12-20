@@ -13,6 +13,7 @@ from termin.editor_native.ui_host import resolve_native_ui_font
 from termin.gui_native import (
     DrawList,
     DrawListRenderer,
+    EventResult,
     KeyCode,
     KeyEvent,
     KeyEventType,
@@ -83,7 +84,6 @@ def test_native_entity_inspector_selection_edit_undo_and_paint():
             controller,
             request_render=lambda: renders.append(True),
             viewport=lambda: Rect(0.0, 0.0, 420.0, 640.0),
-            show_input=lambda _title, _message, _default, callback: callback("Renamed Probe"),
         )
         assert document.add_root(inspector.root.handle)
         inspector.set_target(entity)
@@ -116,12 +116,10 @@ def test_native_entity_inspector_selection_edit_undo_and_paint():
         pointer.y = inspector.component_list.widget.bounds.y + 8.0
         assert document.dispatch_pointer_event(pointer)
         assert document.overlay_count == 1
-        assert inspector.component_context_model.command_count == 5
-        assert inspector.component_context_model.command_at(0).data.stable_id == "rename-component"
+        assert inspector.component_context_model.command_count == 4
+        assert inspector.component_context_model.command_at(0).data.stable_id == "remove-component"
         inspector.component_context_menu.dismiss()
-        inspector.rename_selected_component()
-        assert entity.tc_components[0].get_field("display_name") == "Renamed Probe"
-        assert inspector.component_model.items[0].text.startswith("Renamed Probe (")
+        assert inspector.component_model.items[0].text == "PythonComponent"
         inspector.show_add_soa_component_menu()
         assert document.overlay_count == 1
         assert inspector.add_soa_component_model.command_count == 1
@@ -156,6 +154,9 @@ def test_native_entity_inspector_selection_edit_undo_and_paint():
         assert document.dispatch_key_event(key)
         assert inspector.component_model.item_count == 2
         assert document.overlay_count == 0
+        inspector.show_add_component_menu()
+        assert inspector.add_component_model.command_at(0).data.stable_id == "empty"
+        inspector.add_component_menu.dismiss()
         stack.undo()
         controller.refresh()
         assert inspector.component_model.item_count == 1
@@ -181,3 +182,134 @@ def test_native_entity_inspector_selection_edit_undo_and_paint():
         scene.destroy()
         ComponentRegistry.instance().unregister_python(probe_type)
     tc_ui_document_destroy(document)
+
+
+def test_native_camera_grading_fields_roundtrip_and_undo():
+    from termin.render_components import CameraComponent
+    from termin.render_passes import ColorGradingComponent, TONEMAP_ACES, TONEMAP_NONE
+
+    scene = TcScene.create("camera-grading-inspector")
+    document = tc_ui_document_create()
+    try:
+        camera = scene.create_entity("Camera")
+        camera.add_component(CameraComponent())
+        stack = UndoStack()
+        controller = EntityInspectorController(undo_handler=stack.push)
+        controller.set_scene(scene)
+        inspector = build_native_entity_inspector(
+            document, controller, request_render=lambda: None,
+            viewport=lambda: Rect(0.0, 0.0, 460.0, 800.0),
+        )
+        inspector.set_target(camera)
+        assert any(t.type_name == "ColorGradingComponent" and t.category == "Rendering"
+                   for t in controller.available_component_types())
+        controller.add_component("ColorGradingComponent")
+        grade = camera.get_component(ColorGradingComponent)
+        assert grade.pass_name == "ColorGrading" and grade.target_name == ""
+        fields = inspector.fields.field_widgets
+        assert fields["method"].selected_index == TONEMAP_ACES
+        assert fields["method"].item_text(TONEMAP_NONE) == "None"
+        fields["method"].selected_index = TONEMAP_NONE
+        assert grade.method == TONEMAP_NONE
+        stack.undo()
+        controller.refresh()
+        assert grade.method == TONEMAP_ACES
+        inspector.fields.field_widgets["exposure_ev"].value = -1.5
+        inspector.fields.field_widgets["gain"][2].value = 1.25
+        assert grade.exposure_ev == -1.5 and grade.gain.z == 1.25
+        data = grade.serialize_data()
+        assert data["gain"] == [1, 1, 1.25]
+        assert data["exposure_ev"] == -1.5
+        other = ColorGradingComponent()
+        other.deserialize_data(data)
+        assert other.serialize_data() == data
+    finally:
+        tc_ui_document_destroy(document)
+        scene.destroy()
+
+
+def test_native_scene_override_actions_show_local_and_base_values():
+    scene = TcScene.create("native-derived-scene-inspector")
+    document = tc_ui_document_create()
+    renderer = DrawListRenderer()
+    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
+    renderer.bind_text_measurer(document)
+    try:
+        entity = scene.create_entity("lamp")
+        entity.add_component(PythonComponent())
+        local = {"transform.position"}
+        called = []
+        base = {
+            "transform.position": [2, 0, 0],
+            "transform.rotation": [0, 0, 0, 1],
+            "transform.scale": [1, 1, 1],
+            "enabled": True,
+        }
+
+        def query(uuid, component, field):
+            if uuid == entity.uuid and field in base:
+                return field in local, base[field], "City.scene"
+            return None
+
+        def action(uuid, component, field, reset):
+            called.append((uuid, component, field, reset))
+            if reset:
+                local.remove(field)
+            else:
+                local.add(field)
+
+        def click(widget):
+            pointer = PointerEvent()
+            pointer.x = widget.bounds.x + widget.bounds.width * 0.5
+            pointer.y = widget.bounds.y + widget.bounds.height * 0.5
+            pointer.type = PointerEventType.Down
+            assert widget.dispatch_pointer_event(pointer) == EventResult.Handled
+            pointer.type = PointerEventType.Up
+            assert widget.dispatch_pointer_event(pointer) == EventResult.Handled
+
+        controller = EntityInspectorController(
+            field_collector=lambda _: {
+                "enabled": InspectField(path="enabled", label="Enabled", kind="bool",
+                                        getter=lambda target: target.enabled)
+            },
+            metadata_collector=lambda _: {},
+        )
+        viewport = Rect(0.0, 0.0, 360.0, 900.0)
+        inspector = build_native_entity_inspector(
+            document, controller, request_render=lambda: None, viewport=lambda: viewport,
+        )
+        assert document.add_root(inspector.root.handle)
+        inspector.set_target(entity)
+        assert not inspector.transform_overrides.root.visible
+        assert not inspector.component_overrides.root.visible
+        controller.set_scene_override_handlers(query, action)
+        controller.select_component(0)
+        document.layout_roots(viewport)
+        pose = inspector.transform_overrides.widgets
+        position = pose["transform.position"]
+        assert position.value.text == "2, 0, 0"
+        assert position.label.text == "• Position"
+        assert pose["transform.rotation"].value.text == "0.000, 0.000, 0.000"
+        assert inspector.component_overrides.root.visible
+        enabled = inspector.component_overrides.widgets["enabled"]
+        assert enabled.value.text == "True"
+        assert position.button.widget.bounds.width > 0
+        assert position.button.widget.bounds.y > inspector.transform_boxes[-1][-1].widget.bounds.y
+        assert enabled.button.widget.bounds.y > position.button.widget.bounds.y
+        assert not called
+        click(position.button.widget)
+        assert called[-1] == (entity.uuid, None, "transform.position", True)
+        assert position.label.text == "Position"
+        click(enabled.button.widget)
+        assert called[-1] == (entity.uuid, "PythonComponent", "enabled", False)
+        assert enabled.label.text == "• Enabled"
+        local.clear()
+        controller.refresh()
+        assert enabled.label.text == "Enabled"
+        controller.clear()
+        assert not inspector.transform_overrides.root.visible
+        assert not inspector.component_overrides.root.visible
+    finally:
+        renderer.release_gpu()
+        tc_ui_document_destroy(document)
+        scene.destroy()

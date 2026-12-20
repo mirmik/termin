@@ -3,14 +3,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 import pytest
 
 
 _REPO = Path(__file__).resolve().parents[3]
-_SOURCE_PROJECT = _REPO / "test-projects" / "kinematic-point-tracking"
 _TERMIN = _REPO / "sdk" / "bin" / ("termin.exe" if os.name == "nt" else "termin")
 _CUBE_UUID = "00000000-0000-0000-0003-000000000001"
 
@@ -110,11 +108,8 @@ def test_installed_validate_reports_all_scene_findings_without_changing_source(t
     assert scene_path.read_bytes() == original
 
 
-def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_path):
-    project = tmp_path / "source project"
-    shutil.copytree(
-        _SOURCE_PROJECT, project, ignore=shutil.ignore_patterns(".venv", ".termin", "__pycache__", "stdlib"),
-    )
+def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_path, tracking_project):
+    project = tracking_project
     module = project / "Scripts" / "point_tracking" / "__init__.py"
     with module.open("a", encoding="utf-8") as stream:
         stream.write("\nimport os\nprint('project module stdout')\nos.write(1, b'project native stdout\\n')\n")
@@ -125,9 +120,10 @@ def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_pa
     scene_path = project / "Scenes" / "Main.scene"
     document = json.loads(scene_path.read_text(encoding="utf-8"))
     scene = document["scene"]
-    scene["entities"][0]["components"].append(
+    lazy = {"uuid": "lazy-object", "name": "Lazy", "components": [
         {"type": "MeshComponent", "data": {"mesh": _mesh_ref("lazy-mesh")}},
-    )
+    ]}
+    scene["entities"].append(lazy)
     project_file = project / "KinematicPointTracking.terminproj"
     scene_path.write_text(json.dumps(scene), encoding="utf-8")
 
@@ -138,7 +134,7 @@ def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_pa
     assert "project native stdout" in completed.stderr
     assert "[AssetRuntimeLoad]" not in completed.stderr
 
-    scene["entities"][0]["components"].append({
+    lazy["components"].append({
         "type": "MeshRenderer",
         "data": {"materials": [{"type": "uuid", "role": "material", "uuid": "missing-material"}]},
     })

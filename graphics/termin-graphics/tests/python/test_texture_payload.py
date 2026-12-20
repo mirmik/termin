@@ -178,6 +178,30 @@ def test_declaration_and_temporary_wrappers_release_their_own_reference():
     assert not TcTexture.from_uuid(uuid).is_valid
 
 
+def test_texture_draft_copies_input_and_checks_generation_and_revision_at_commit():
+    uuid = str(uuid4())
+    owner = tc_texture_declare(uuid, "staged")
+    pixels = np.arange(24, dtype=np.uint8).reshape((2, 3, 4))
+    original = pixels.copy()
+    draft = owner.prepare(0, pixels, 3, 2, mipmap=True)
+    pixels.fill(1)
+    assert not tc_texture_is_loaded(owner)
+    assert draft.commit()
+    assert _texture_info(uuid)[0]["memory_bytes"] == original.nbytes + 4
+    np.testing.assert_array_equal(owner.data, original)
+    with pytest.raises(RuntimeError, match="already consumed"):
+        draft.commit()
+    stale = owner.prepare(owner.revision, pixels, 3, 2)
+    assert owner.set_filters(TextureFilter.NEAREST, TextureFilter.NEAREST, TextureFilter.NEAREST)
+    assert not stale.commit()
+    np.testing.assert_array_equal(owner.data, original)
+    retired = owner.prepare(owner.revision, pixels, 3, 2)
+    assert owner._unpublish()
+    replacement = tc_texture_declare(uuid, "replacement")
+    assert not retired.commit()
+    assert not tc_texture_is_loaded(replacement)
+
+
 def test_pinned_texture_keeps_pixels_and_sampler_after_reload_and_uuid_reuse():
     uuid = str(uuid4())
     pixels = np.arange(24, dtype=np.uint8).reshape((2, 3, 4))

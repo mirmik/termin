@@ -279,6 +279,8 @@ namespace {
 
     void test_cpp_rebuild_ignores_generated_native_outputs() {
         TempDir tmp;
+        TempDir sdk;
+        const auto version = sdk.path / "include" / "tcbase" / "tc_version.h";
         const std::filesystem::path descriptor = tmp.path / "native.module";
         const std::filesystem::path artifact = tmp.path / "build" / "libnative.so";
         const std::filesystem::path source = tmp.path / "src" / "native.cpp";
@@ -290,6 +292,7 @@ namespace {
         write_text_file(descriptor,
                         "name: native\n"
                         "build:\n"
+                        "  command: build-native\n"
                         "  output: build/libnative.so\n"
                         "  inputs: [schema/native.idl]\n");
         write_text_file(source, "int native_value() { return 1; }\n");
@@ -307,11 +310,19 @@ namespace {
         std::filesystem::last_write_time(generated_extension, baseline + std::chrono::minutes(90));
 
         ModuleRuntime runtime;
-        runtime.set_environment(ModuleEnvironment{});
+        ModuleEnvironment environment;
+        environment.sdk_prefix = sdk.path;
+        runtime.set_environment(environment);
         runtime.register_backend(std::make_shared<CppModuleBackend>());
         expect(runtime.discover(tmp.path), runtime.last_error());
         expect(!runtime.needs_rebuild("native"),
                "generated native Python extension must not make a fresh C++ artifact stale");
+
+        write_text_file(version, "#define TC_VERSION_PATCH 12\n");
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(2));
+        expect(runtime.needs_rebuild("native"), "a newer SDK version header must invalidate a project binary");
+        std::filesystem::last_write_time(version, baseline);
+        expect(!runtime.needs_rebuild("native"), "a module already built against the SDK must stay fresh");
 
         std::filesystem::last_write_time(source, baseline + std::chrono::hours(2));
         expect(runtime.needs_rebuild("native"), "newer C++ source must make the module stale");
@@ -340,7 +351,13 @@ namespace {
                         "    windows: cmake --build build --target ${name}\n"
                         "  output:\n"
                         "    linux: build/lib${name}.so\n"
-                        "    windows: build/Release/${name}.dll\n");
+                        "    windows: build/Release/${name}.dll\n"
+                        "  runtime_files:\n"
+                        "    linux: [libaux.so]\n"
+                        "    windows: [aux.dll]\n"
+                        "  additional_outputs:\n"
+                        "    linux: [\"python/_${name}.so\"]\n"
+                        "    windows: [\"python/_${name}.pyd\"]\n");
 
         write_text_file(tmp.path / "beta.pymodule",
                         "name: beta\n"
@@ -362,10 +379,16 @@ namespace {
         auto alpha_config = std::dynamic_pointer_cast<CppModuleConfig>(alpha->spec.config);
         expect(alpha_config != nullptr, "alpha config type");
         expect(alpha_config->build_command.find("alpha") != std::string::npos, "alpha command template resolved");
+        REQUIRE(alpha_config->additional_outputs.size() == 1);
+        REQUIRE(alpha_config->runtime_files.size() == 1);
 #ifdef _WIN32
         expect(alpha_config->artifact_path.filename().string() == "alpha.dll", "alpha windows artifact path");
+        CHECK(alpha_config->additional_outputs.front() == tmp.path / "python" / "_alpha.pyd");
+        CHECK(alpha_config->runtime_files.front() == "aux.dll");
 #else
         expect(alpha_config->artifact_path.filename().string() == "libalpha.so", "alpha linux artifact path");
+        CHECK(alpha_config->additional_outputs.front() == tmp.path / "python" / "_alpha.so");
+        CHECK(alpha_config->runtime_files.front() == "libaux.so");
 #endif
 
         const ModuleRecord* beta = runtime.find("beta");
@@ -1640,6 +1663,194 @@ TEST_CASE("module runtime rebuild distinguishes clean outcomes") {
 
 TEST_CASE("cpp rebuild ignores generated native outputs") {
     test_cpp_rebuild_ignores_generated_native_outputs();
+}
+
+TEST_CASE("cpp descriptors reject invalid additional outputs") {
+    TempDir tmp;
+    const auto descriptor = tmp.path / "native.module";
+    ModuleDescriptorParser parser;
+    for (const std::string value : {R"("extra")", R"([123])", R"([""])", R"({"other":["extra"]})",
+                                    R"(["build/./native"])", R"(["extra","./extra"])"}) {
+        write_text_file(descriptor,
+                        R"({"build":{"output":"build/native","additional_outputs":)" + value + "}}");
+        std::string error;
+        CHECK(!parser.parse(descriptor, error));
+        CHECK(error.find("additional_outputs") != std::string::npos);
+    }
+}
+
+TEST_CASE("a successful incremental cpp build need not relink the single output") {
+    TempDir tmp;
+    const auto artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
+    const auto descriptor = tmp.path / "shadow_test.module";
+    const auto calls = tmp.path / "calls";
+    write_text_file(descriptor,
+                    "name: shadow_test\nbuild:\n  output: build/" + artifact.filename().string() +
+                        "\n  command: cmake -E touch calls\n");
+    const auto baseline = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
+    std::filesystem::last_write_time(artifact, baseline);
+    std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(1));
+    {
+        ModuleRuntime builder;
+        builder.register_backend(std::make_shared<CppModuleBackend>());
+        REQUIRE(builder.discover(tmp.path));
+        REQUIRE(builder.needs_rebuild("shadow_test"));
+        REQUIRE(builder.build_module("shadow_test"));
+        REQUIRE(std::filesystem::remove(calls));
+    }
+
+    ModuleRuntime editor;
+    editor.register_backend(std::make_shared<CppModuleBackend>());
+    REQUIRE(editor.discover(tmp.path));
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+    REQUIRE(editor.load_module("shadow_test"));
+    CHECK_FALSE(std::filesystem::exists(calls));
+    REQUIRE(editor.unload_module("shadow_test"));
+
+    const auto stamp = tmp.path / "build/.termin/shadow_test.module.last_incremental_build";
+    std::string ticks;
+    {
+        std::ifstream input(stamp);
+        REQUIRE(std::getline(input, ticks).good());
+    }
+    REQUIRE_FALSE(ticks.empty());
+    for (const auto& invalid : {std::string{}, ticks + "x", ticks + "\n0", std::string(50, '9')}) {
+        write_text_file(stamp, invalid + "\n");
+        CHECK(editor.needs_rebuild("shadow_test"));
+    }
+    write_text_file(stamp, ticks + "\n");
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+
+    // A replacement from an external build must be judged by its own date.
+    std::filesystem::last_write_time(artifact, baseline - std::chrono::hours(1));
+    CHECK(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(artifact, baseline + std::chrono::minutes(90));
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(artifact, baseline);
+    const auto source = tmp.path / "native.cpp";
+    write_text_file(source, "int value = 2;\n");
+    std::filesystem::last_write_time(source, baseline + std::chrono::hours(3));
+    CHECK(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(source, baseline);
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(3));
+    CHECK(editor.needs_rebuild("shadow_test"));
+}
+
+TEST_CASE("cpp builds track the complete output set across runtime sessions") {
+    TempDir tmp;
+    const auto artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
+    const auto descriptor = tmp.path / "shadow_test.module";
+    const auto extra = tmp.path / "generated" / "companion.hpp";
+    const auto calls = tmp.path / "calls";
+    const std::string build = "name: shadow_test\nbuild:\n  output: build/" + artifact.filename().string() +
+                              "\n  additional_outputs: [generated/companion.hpp]\n";
+    write_text_file(descriptor, build + "  command: cmake -P produce.cmake\n"
+                                        "  clean_command: cmake -E echo clean\n");
+    write_text_file(tmp.path / "produce.cmake", R"(
+file(APPEND calls "x")
+if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/omit")
+    file(WRITE generated/companion.hpp "generated")
+endif()
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/fail")
+    message(FATAL_ERROR "failed after publishing")
+endif()
+)");
+    const auto baseline = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
+    std::filesystem::last_write_time(artifact, baseline);
+    const auto original_time = std::filesystem::last_write_time(artifact);
+    const auto start = [&](ModuleRuntime& runtime) {
+        runtime.register_backend(std::make_shared<CppModuleBackend>());
+        REQUIRE(runtime.discover(tmp.path / "."));
+    };
+
+    {
+        ModuleRuntime runtime;
+        start(runtime);
+        REQUIRE(runtime.load_module("shadow_test"));
+        REQUIRE(std::filesystem::is_regular_file(extra));
+        CHECK(std::filesystem::file_size(calls) == 1);
+        REQUIRE(runtime.unload_module("shadow_test"));
+        // Even a generated header newer than the build stamp is an output,
+        // including when discovery leaves a "." component in directory paths.
+        std::filesystem::last_write_time(extra, baseline + std::chrono::hours(3));
+        REQUIRE(!runtime.needs_rebuild("shadow_test"));
+
+        // Only the companion is missing. Its regeneration leaves the main
+        // library older than the descriptor and build script.
+        REQUIRE(std::filesystem::remove(extra));
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        REQUIRE(runtime.load_module("shadow_test"));
+        CHECK(std::filesystem::is_regular_file(extra));
+        CHECK(std::filesystem::last_write_time(artifact) == original_time);
+        CHECK(std::filesystem::file_size(calls) == 2);
+    }
+    {
+        // The SDK header is an input to the whole build. An unchanged primary
+        // must not cause a loop, and a newer primary must not mask an SDK update.
+        TempDir sdk;
+        const auto version = sdk.path / "include" / "tcbase" / "tc_version.h";
+        write_text_file(version, "#define TC_VERSION_PATCH 12\n");
+        ModuleEnvironment environment;
+        environment.sdk_prefix = sdk.path;
+        ModuleRuntime runtime;
+        runtime.set_environment(environment);
+        start(runtime);
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(1));
+        CHECK(!runtime.needs_rebuild("shadow_test"));
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(3));
+        std::filesystem::last_write_time(artifact, baseline + std::chrono::hours(4));
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        std::filesystem::last_write_time(artifact, original_time);
+    }
+    {
+        ModuleRuntime runtime;
+        start(runtime);
+        CHECK(!runtime.needs_rebuild("shadow_test"));
+        REQUIRE(runtime.load_module("shadow_test"));
+        CHECK(std::filesystem::file_size(calls) == 2);
+        REQUIRE(runtime.unload_module("shadow_test"));
+
+        // A partial external rebuild of the primary alone cannot acknowledge
+        // changes to inputs of the other target.
+        const auto source = tmp.path / "companion.cpp";
+        write_text_file(source, "// new input");
+        std::filesystem::last_write_time(source, baseline + std::chrono::hours(3));
+        std::filesystem::last_write_time(artifact, baseline + std::chrono::hours(4));
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        std::filesystem::last_write_time(source, baseline);
+        REQUIRE(!runtime.needs_rebuild("shadow_test"));
+        REQUIRE(runtime.clean_module("shadow_test"));
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        REQUIRE(runtime.build_module("shadow_test"));
+        CHECK(!runtime.needs_rebuild("shadow_test"));
+
+        // Even a command that recreated every file can fail. The previous
+        // successful build must no longer acknowledge this output set.
+        REQUIRE(std::filesystem::remove(extra));
+        write_text_file(tmp.path / "fail", "");
+        CHECK(!runtime.build_module("shadow_test"));
+        REQUIRE(std::filesystem::is_regular_file(extra));
+    }
+    {
+        ModuleRuntime runtime;
+        start(runtime);
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        REQUIRE(std::filesystem::remove(tmp.path / "fail"));
+        REQUIRE(std::filesystem::remove(extra));
+        write_text_file(tmp.path / "omit", "");
+        CHECK(!runtime.load_module("shadow_test"));
+        CHECK(runtime.last_error().find("companion.hpp") != std::string::npos);
+        CHECK(runtime.find("shadow_test")->handle == nullptr);
+    }
+    // Prebuilt modules still require every declared output before loading.
+    write_text_file(descriptor, build);
+    ModuleRuntime runtime;
+    start(runtime);
+    CHECK(!runtime.load_module("shadow_test"));
+    CHECK(runtime.last_error().find("companion.hpp") != std::string::npos);
+    write_text_file(extra, "prebuilt");
+    CHECK(runtime.load_module("shadow_test"));
 }
 
 TEST_CASE("module runtime rejects duplicate ids and simultaneous cycles atomically") {

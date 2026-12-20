@@ -503,6 +503,7 @@ float4 main(VSOut input) : SV_Target {
         caps_.supports_geometry_shaders = true;
         caps_.supports_timestamp_queries = true;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = true;
         caps_.supports_dynamic_uniform_offsets = false;
         caps_.supports_storage_textures = false;
         caps_.max_color_attachments = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;

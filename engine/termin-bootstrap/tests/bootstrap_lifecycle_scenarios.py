@@ -59,14 +59,13 @@ def runtime_bootstrap_registers_component_base_fields() -> None:
 
     registry = InspectRegistry.instance()
     before = {field.path for field in registry.fields("Component")}
-    assert "display_name" not in before
     assert "enabled" not in before
 
     try:
         termin.bootstrap.bootstrap_runtime()
         after = {field.path for field in registry.fields("Component")}
-        assert "display_name" in after
-        assert "enabled" in after
+        assert "display_name" not in after
+        assert {"enabled", "update_priority", "fixed_update_priority", "late_update_priority"} <= after
     finally:
         termin.bootstrap.shutdown_runtime()
 

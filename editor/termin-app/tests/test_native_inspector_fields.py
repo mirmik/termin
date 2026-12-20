@@ -1,5 +1,6 @@
 from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -338,6 +339,92 @@ def test_native_inspector_resource_selection_and_creation():
     _click(controls.create_button.widget)
     assert target.texture == {"uuid": "uuid-3", "name": "created"}
     tc_ui_document_destroy(document)
+
+
+def test_audio_source_preview_and_live_clip_selection():
+    from termin.audio import AudioEngine, AudioSource, TcAudioClip
+    from termin.bootstrap import bootstrap_player, shutdown_player
+    from termin.editor_core.entity_inspector_model import EntityInspectorController
+    from termin.engine import SceneMode
+    from termin.scene import TcScene
+
+    bootstrap_player()
+    engine = AudioEngine()
+    scene = TcScene.create("audio-inspector")
+    document = tc_ui_document_create()
+    try:
+        assert engine.initialize(no_device=True)
+        path = Path(__file__).resolve().parents[3] / "engine/termin-audio/tests/fixtures/tone.ogg"
+        first = TcAudioClip.declare("preview-first", "first", str(path))
+        second = TcAudioClip.declare("preview-second", "second", str(path))
+
+        class Resources:
+            allow_none = True
+            create_item = None
+
+            def get_handle_accessors(self, kind):
+                return self if kind == "audio_clip_handle" else None
+
+            def list_items(self):
+                return [(clip.name, clip.uuid) for clip in (first, second)]
+
+        entity = scene.create_entity("speaker")
+        source = AudioSource(clip=first, loop=True)
+        entity.add_component(source)
+        scene.set_mode(SceneMode.STOP)
+        stack = UndoStack()
+        inspector = EntityInspectorController(undo_handler=stack.push)
+        inspector.set_scene(scene)
+        inspector.set_target(entity)
+        panel = build_native_inspector_fields(
+            document, inspector.fields, request_render=lambda: None,
+            resource_catalog=InspectorResourceCatalog(Resources()),
+        )
+        assert document.add_root(panel.root.handle)
+        panel.rebuild(inspector.select_component(0).fields)
+
+        def click(key):
+            document.layout_roots(Rect(0, 0, 420, 600))
+            _click(panel.field_widgets[key].widget)
+
+        saved = source.serialize_data()
+        assert "play" not in saved and "stop" not in saved
+        click("play")
+        assert source.is_playing and not scene.is_playing
+        assert source.serialize_data() == saved
+        panel.field_widgets["volume"].value = 0.5
+        scene.editor_update(0.01)
+        slot, = [i for i in range(engine.num_channels) if engine.is_channel_playing(i)]
+        assert engine.get_channel_volume(slot) == pytest.approx(0.5)
+        click("stop")
+        assert not source.is_playing and not source.active_in_editor
+        click("play")
+        scene.set_mode(SceneMode.INACTIVE)
+        assert not source.is_playing and not source.is_paused
+
+        scene.set_mode(SceneMode.PLAY)
+        scene.update(0.01)
+        assert not source.is_playing
+        click("play")
+        panel.field_widgets["clip"].combo.selected_index = 2
+        assert source.is_playing and source.clip.uuid == second.uuid and second.is_loaded
+        assert sum(engine.is_channel_playing(i) for i in range(engine.num_channels)) == 1
+        stack.undo()
+        assert source.is_playing and source.clip.uuid == first.uuid
+        panel.refresh()
+        panel.field_widgets["clip"].combo.selected_index = 0
+        assert source.clip is None and not source.is_playing
+        panel.field_widgets["clip"].combo.selected_index = 1
+        assert source.clip.uuid == first.uuid and not source.is_playing
+        click("play")
+        assert source.is_playing
+        click("stop")
+        assert not source.is_playing
+    finally:
+        tc_ui_document_destroy(document)
+        scene.destroy()
+        engine.shutdown()
+        shutdown_player()
 
 
 def test_native_inspector_list_reorder_remove_and_undo():

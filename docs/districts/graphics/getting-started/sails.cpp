@@ -45,27 +45,27 @@ void render(tgfx::GraphicsHost& host, tgfx::Canvas2DRenderer& canvas,
     check(opened && drawn, "Drawing failed");
 }
 
-// PNG contains the displayed RGB on an opaque page. The measured alpha
-// stays in the CSV, independently of the encoding used by the viewer.
 struct Sheet {
-    std::vector<std::uint8_t> rgb;
-    Sheet() : rgb(width * height * 4 * 9, 255) {}
+    std::vector<std::uint8_t> rgba;
+    Sheet() : rgba(width * height * 4 * 9) {}
 
     void add(const std::vector<float>& pixels, int step) {
         for (int y = 0; y != height; ++y) {
             for (int x = 0; x != width; ++x) {
                 const float* p = pixels.data() + 4 * (y * width + x);
-                const auto c = termin::linear_to_srgb({p[0], p[1], p[2], 1});
+                check(p[3] == 1.0f, "Source over an opaque harbor must stay opaque");
+                const auto c = termin::linear_to_srgb({p[0], p[1], p[2], p[3]});
                 const int to = ((step / 3 * height + y) * 3 * width + step % 3 * width + x) * 4;
-                rgb[to] = std::lround(255 * c.r);
-                rgb[to + 1] = std::lround(255 * c.g);
-                rgb[to + 2] = std::lround(255 * c.b);
+                rgba[to] = std::lround(255 * c.r);
+                rgba[to + 1] = std::lround(255 * c.g);
+                rgba[to + 2] = std::lround(255 * c.b);
+                rgba[to + 3] = std::lround(255 * c.a);
             }
         }
     }
 
     void save(const std::string& path) const {
-        auto png = termin::image::encode_png_rgba8(rgb, width * 3, height * 3);
+        auto png = termin::image::encode_png_rgba8(rgba, width * 3, height * 3);
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char*>(png.data()), png.size());
         out.close();

@@ -3,6 +3,7 @@
 #include <termin/camera/camera_component.hpp>
 #include <termin/camera/orbit_camera_controller.hpp>
 #include <termin/lighting/light_component.hpp>
+#include <termin/lighting/light_probe_volume.hpp>
 #include <termin/render/depth_pass.hpp>
 #include <termin/render/line_renderer.hpp>
 #include <termin/render/material_pass.hpp>
@@ -23,6 +24,7 @@ namespace termin {
         CameraComponent::register_type();
         OrbitCameraController::register_type();
         LightComponent::register_type();
+        LightProbeVolume::register_type();
         MeshRenderer::register_type();
         SkinnedMeshRenderer::register_type();
         LineRenderer::register_type();

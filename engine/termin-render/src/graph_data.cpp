@@ -161,6 +161,22 @@ namespace tc {
             }
         }
 
+        auto mark_optional = [&](const char* key, std::vector<SocketData>& sockets) {
+            const tc_value* optional = tc_value_dict_get(graph, key);
+            if (!optional || optional->type != TC_VALUE_LIST)
+                return;
+            for (size_t i = 0; i < optional->data.list.count; ++i) {
+                const auto& name = optional->data.list.items[i];
+                if (name.type == TC_VALUE_STRING && name.data.s) {
+                    for (auto& socket : sockets)
+                        if (socket.name == name.data.s)
+                            socket.optional = true;
+                }
+            }
+        };
+        mark_optional("optional_inputs", node.inputs);
+        mark_optional("optional_outputs", node.outputs);
+
         tc_value_free(&metadata);
     }
 

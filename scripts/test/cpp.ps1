@@ -166,18 +166,17 @@ switch ($VulkanMode) {
     }
 }
 $TerminEnableOpenGl = if ($OpenGlMode -eq "on") { "ON" } else { "OFF" }
-# The Windows test graph always contains D3D11.  Its shader bytecode must not
-# disappear merely because the optional OpenGL backend is disabled.
+# Offscreen tests select Vulkan first when available. Keep D3D11 bytecode
+# for the Windows-specific tests regardless of the other enabled backends.
 $TerminBuildBuiltinShaderArtifacts = "ON"
-$TerminBuiltinShaderArtifactTargets = if ($TerminEnableOpenGl -eq "ON") {
-    "d3d11;opengl330"
-} else {
-    "d3d11"
-}
+$ShaderTargets = @("d3d11")
+if ($TerminEnableVulkan -eq "ON") { $ShaderTargets += "vulkan" }
+if ($TerminEnableOpenGl -eq "ON") { $ShaderTargets += "opengl330" }
 if ($SdkProfile -eq "core") {
     $TerminBuildBuiltinShaderArtifacts = "OFF"
-    $TerminBuiltinShaderArtifactTargets = ""
+    $ShaderTargets = @()
 }
+$TerminBuiltinShaderArtifactTargets = $ShaderTargets -join ";"
 $TerminEnableSdl = if ($SdlMode -eq "on") { "ON" } else { "OFF" }
 $TerminUseCcache = if ($CcacheMode -eq "on") { "ON" } else { "OFF" }
 $TerminEnableUnityBuild = if ($UnityMode -eq "on") { "ON" } else { "OFF" }
@@ -260,6 +259,7 @@ Write-Host "SDK prefix:  $SdkPrefix"
 Write-Host "Vulkan:      $VulkanModeLabel"
 Write-Host "OpenGL:      $TerminEnableOpenGl"
 Write-Host "SDL2:        $TerminEnableSdl"
+Write-Host "Shaders:     $TerminBuiltinShaderArtifactTargets"
 Write-Host "Window tests:$TerminBuildWindowTests ($WindowTestsMode)"
 Write-Host "Full set:    $Full"
 Write-Host "Python:      $TerminBuildPython ($PythonMode)"
@@ -373,16 +373,6 @@ if (Test-CMakeCacheBoolean $BuildDir "TERMIN_TGFX2_GLFW_AVAILABLE") {
     $RepositoryCapabilities += @("--capability", "glfw")
 }
 
-& $PythonExe @RepositoryControl check-ctest `
-    --build-dir $BuildDir `
-    --profile $RepositoryProfile --sdk-profile $SdkProfile `
-    --config $BuildType `
-    @RepositoryCapabilities
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CTest inventory validation failed"
-    exit 1
-}
-
 $CtestPlanArgs = @(
     "ctest-plan",
     "--build-dir", $BuildDir,
@@ -392,36 +382,12 @@ $CtestPlanArgs = @(
     "--config", $BuildType
 ) + $RepositoryCapabilities
 $CtestSelectionPath = Join-Path $BuildDir "ctest-selection.json"
-$CtestSelection = & $PythonExe @RepositoryControl @CtestPlanArgs --json
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CTest planner selection failed"
+$CtestRun = @(& $PythonExe @RepositoryControl @CtestPlanArgs --prepare-run $CtestSelectionPath)
+if ($LASTEXITCODE -ne 0 -or $CtestRun.Count -ne 2 -or !$CtestRun[0] -or !$CtestRun[1]) {
+    Write-Error "CTest inventory validation or planning failed"
     exit 1
 }
-$Utf8NoBom = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText(
-    $CtestSelectionPath,
-    ($CtestSelection -join [Environment]::NewLine) + [Environment]::NewLine,
-    $Utf8NoBom
-)
-$CtestRegex = (& $PythonExe @RepositoryControl @CtestPlanArgs --regex | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CTest planner regex generation failed"
-    exit 1
-}
-if ($CtestRegex -eq "^()$") {
-    Write-Error "CTest planner selected no tests"
-    exit 1
-}
-
-$CtestBuildAggregate = (& $PythonExe @RepositoryControl @CtestPlanArgs --build-aggregate | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CTest build aggregate resolution failed"
-    exit 1
-}
-if (-not $CtestBuildAggregate) {
-    Write-Error "CTest planner resolved no CMake build aggregate"
-    exit 1
-}
+$CtestBuildAggregate, $CtestRegex = $CtestRun
 if (-not $RunOnly) {
     Write-Host "Building selected CTest graph: $CtestBuildAggregate"
     Invoke-TerminCMakeBuild `

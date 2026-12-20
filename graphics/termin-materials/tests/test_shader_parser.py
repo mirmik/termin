@@ -403,6 +403,23 @@ def test_create_material_from_unconstrained_texture_property_uses_linear_default
     assert texture.is_valid
     assert texture.encoding == TextureEncoding.LINEAR
 
+    phase = material.get_phase(0)
+    version = material.version
+    # The parser binds the default to the phase only. The first explicit
+    # assignment also populates the inspector slot.
+    assert material.set_texture("u_input", texture) == 1
+    assert material.version == version + 1
+    for _ in range(2):
+        assert material.set_texture("u_input", texture) == 1
+        pinned, = material.set_params({}, textures={"u_input": texture})
+        assert phase.set_texture("u_input", texture)
+        phase.state = phase.state
+        assert material.version == version + 1
+        with pytest.raises(RuntimeError, match="read-only"):
+            pinned.set_texture("u_input", texture)
+        with pytest.raises(RuntimeError, match="read-only"):
+            pinned.state = pinned.state
+
 
 @pytest.mark.parametrize(
     ("directive", "message"),
@@ -621,6 +638,50 @@ def test_slang_shader_synthesizes_material_params_for_scalar_properties():
     assert "register(" not in fragment
     assert "output.color = material.u_color;" in fragment
     assert "struct MaterialParams" not in phase.stages["vertex"].source
+
+
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize("textured", [True, False])
+def test_slang_mesh_contract_only_uses_selected_vertex_entry_inputs(structured, textured):
+    import termin.graphics  # noqa: F401
+
+    fields = ["float3 position : POSITION"]
+    if textured:
+        fields.append("float2 uv : TEXCOORD0")
+    declaration = "struct Input { " + "; ".join(fields) + "; };" if structured else ""
+    params = "in Input v" if structured else ", ".join(fields)
+    prefix = "v." if structured else ""
+    coords = prefix + ("uv" if textured else "position.xy")
+    source = f"""
+@program MeshInputs_{structured}_{textured}
+@language slang
+@phase opaque
+@stage vertex vs_main
+{declaration}
+// float4 ignored : TANGENT;
+/* void vs_main(float3 ignored : NORMAL); */
+struct Output {{ float4 position : SV_Position; float2 coords : TEXCOORD0; }};
+float4 other(float4 color : COLOR0) {{ return color; }}
+[shader("vertex")]
+Output vs_main({params}, out float3 normal : NORMAL) {{
+    Output result;
+    result.position = float4({prefix}position, 1);
+    result.coords = {coords};
+    normal = float3(0, 0, 1);
+    return result;
+}}
+@endstage
+@stage fragment fs_main
+[shader("fragment")]
+float4 fs_main(float2 coords : TEXCOORD0) : SV_Target0 {{ return float4(coords, 0, 1); }}
+@endstage
+@endphase
+"""
+    material = create_material_from_parsed(parse_shader_text(source))
+    shader = material.get_phase(0).shader
+    inputs = shader.contract["vertex_inputs"]
+    assert [item["semantic"] for item in inputs] == (["position", "uv"] if textured else ["position"])
+    assert all(item["required"] for item in inputs)
 
 
 @pytest.mark.parametrize(("field", "semantic"), [

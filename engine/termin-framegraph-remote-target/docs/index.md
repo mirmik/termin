@@ -11,9 +11,12 @@
 
 ## Что принадлежит потоку отрисовки
 
-Службу создаёт владелец отладчика. Ему же принадлежат `start`,
-`stop`, `attach_debugger`, `detach_debugger` и `pump_render_thread`.
-Запросить `status()` можно из другого потока. Пакету нужен
+Служба сериализует вызовы `start`, `stop`, `attach_debugger`,
+`detach_debugger` и `pump_render_thread` независимо от потока создания.
+Вызывайте `pump_render_thread` на границе кадра. Согласуйте прямой доступ
+к отладчику с этими вызовами и сохраняйте его до возврата из
+`detach_debugger`. Остановка отменяет захват, сохраняя привязку для
+повторного запуска. Запросить `status()` можно из любого потока. Пакету нужен
 `termin-engine`, редактор и Python для работы службы не требуются.
 
 В [TargetServiceConfig](../include/termin/framegraph_remote_target/target_service.hpp)

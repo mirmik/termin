@@ -2,10 +2,13 @@
 import argparse
 import base64
 import gzip
+import hashlib
 from html import escape
+import json
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 
@@ -19,6 +22,58 @@ STATIC_IMPORT = re.compile(
 MODULE_SCRIPT = re.compile(r'<script type="module">(.*?)</script>', re.DOTALL)
 
 
+def scene_manifest(blob):
+    """Read only the manifest. The native reader validates the complete index and all payloads."""
+    if len(blob) < 12 or not blob.startswith(b"TRPKG01\n"):
+        raise ValueError("expected a TRPKG01 scene package")
+    start = 12 + struct.unpack_from("<I", blob, 8)[0]
+    if start > len(blob):
+        raise ValueError("truncated TRPKG01 index")
+    index = json.loads(blob[12:start])
+    if not isinstance(index, dict) or index.get("version") != 1 or not isinstance(index.get("entries"), list):
+        raise ValueError("expected a TRPKG01 version 1 index with entries")
+    manifests = [entry for entry in index["entries"] if isinstance(entry, dict) and entry.get("path") == "manifest.json"]
+    if len(manifests) != 1:
+        raise ValueError("expected exactly one manifest.json in the scene package")
+    entry = manifests[0]
+    offset, size = entry.get("offset"), entry.get("size")
+    if type(offset) is not int or type(size) is not int or offset < 0 or size <= 0 or start + offset + size > len(blob):
+        raise ValueError("invalid manifest.json bounds in the scene package")
+    data = blob[start + offset:start + offset + size]
+    if hashlib.sha256(data).hexdigest() != entry.get("sha256"):
+        raise ValueError("scene package hash mismatch: manifest.json")
+    manifest = json.loads(data)
+    if not isinstance(manifest, dict):
+        raise ValueError("scene package manifest.json must be an object")
+    return manifest
+
+
+def validate_web_target(manifest):
+    if "target_requirements" not in manifest:
+        return
+    target = manifest["target_requirements"]
+    if not isinstance(target, dict):
+        raise ValueError("manifest target_requirements must be an object")
+    if "platform" in target:
+        platform = target["platform"]
+        if not isinstance(platform, dict) or not all(
+            isinstance(platform.get(key), str) and platform[key] for key in ("os", "arch")
+        ):
+            raise ValueError("manifest target_requirements.platform requires non-empty os and arch")
+        if (platform["os"], platform["arch"]) != ("web", "wasm32"):
+            raise ValueError(
+                f"incompatible target_requirements.platform: package {platform['os']}/{platform['arch']}, "
+                "expected web/wasm32. Re-export the project with task package:web:project"
+            )
+    backends = target.get("backends")
+    if not isinstance(backends, list) or not backends:
+        raise ValueError("manifest target_requirements.backends must be a non-empty list")
+    if not all(isinstance(name, str) and name for name in backends) or len(set(backends)) != len(backends):
+        raise ValueError("manifest target_requirements.backends requires distinct non-empty strings")
+    if not {"webgpu", "webgl2"}.intersection(backends):
+        raise ValueError(f"incompatible target_requirements.backends: package {backends}, expected webgpu or webgl2")
+
+
 def packed_asset(name, mime, data):
     packed = gzip.compress(data, compresslevel=9, mtime=0)
     encoded = base64.b64encode(packed).decode("ascii")
@@ -28,6 +83,10 @@ def packed_asset(name, mime, data):
 def bundle(source, scene_package, project_name=None, *, wasm_name="termin_web_core.wasm"):
     modules = {}
     directory = source.parent
+    package_name = "scene.trpkg" if scene_package else "graphics.trpkg"
+    package = (scene_package or directory / package_name).read_bytes()
+    if scene_package:
+        validate_web_target(scene_manifest(package))
 
     def resolve(match):
         prefix, quote, specifier = match.groups()
@@ -51,13 +110,8 @@ def bundle(source, scene_package, project_name=None, *, wasm_name="termin_web_co
     script = scripts[0]
     entry = STATIC_IMPORT.sub(resolve, script[1])
     embedded = list(modules.values())
-    package_name = "scene.trpkg" if scene_package else "graphics.trpkg"
-    assets = (
-        (wasm_name, directory / wasm_name, "application/wasm"),
-        (package_name, scene_package or directory / package_name, "application/octet-stream"),
-    )
-    for name, path, mime in assets:
-        embedded.append(packed_asset(name, mime, path.read_bytes()))
+    embedded.append(packed_asset(wasm_name, "application/wasm", (directory / wasm_name).read_bytes()))
+    embedded.append(packed_asset(package_name, "application/octet-stream", package))
     if html.count("</head>") != 1 or html.index("</head>") > script.start():
         raise ValueError("expected the page entry module after </head>")
     loader = Path(__file__).with_name("standalone-loader.js").read_text(encoding="utf-8")
@@ -127,7 +181,10 @@ def main():
     if args.project:
         html = bundle_project(args.source, args.project, args.entry_scene)
     else:
-        html = bundle(args.source, args.scene_package, wasm_name=args.wasm or "termin_web_core.wasm")
+        try:
+            html = bundle(args.source, args.scene_package, wasm_name=args.wasm or "termin_web_core.wasm")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(html, encoding="utf-8")
 

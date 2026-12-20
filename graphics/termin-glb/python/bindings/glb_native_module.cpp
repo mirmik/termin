@@ -6,9 +6,11 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
@@ -58,6 +60,31 @@ namespace {
         PreparedMesh(const PreparedMesh&) = delete;
         PreparedMesh& operator=(const PreparedMesh&) = delete;
         ~PreparedMesh() { tc_mesh_data_builder_discard(&builder_); }
+
+        PreparedMesh(termin::TcMesh target, uint32_t expected, termin::TcMeshDraft& draft, const std::string& name)
+            : target_(std::move(target)), expected_(expected), name_(name) {
+            if (!target_.is_valid() || !draft.data.vertices)
+                throw std::runtime_error("invalid target or empty GLB mesh draft");
+            builder_ = std::exchange(draft.data, {});
+        }
+
+        static std::vector<termin::TcMesh> publish_batch(const std::vector<PreparedMesh*>& candidates) {
+            std::vector<tc_mesh_publication> batch;
+            std::vector<termin::TcMesh> targets;
+            batch.reserve(candidates.size());
+            targets.reserve(candidates.size());
+            for (auto* candidate : candidates) {
+                if (!candidate || !candidate->target_.is_valid())
+                    throw std::runtime_error("invalid prepared GLB mesh");
+                batch.push_back({candidate->target_.handle, candidate->expected_, &candidate->builder_,
+                                 candidate->name_.c_str()});
+            }
+            if (!batch.empty() && !tc_mesh_data_builder_commit_batch(batch.data(), batch.size()))
+                throw std::runtime_error("could not publish prepared GLB meshes");
+            for (auto* candidate : candidates)
+                targets.push_back(std::move(candidate->target_));
+            return targets;
+        }
 
         nb::dict diagnostics() const {
             const size_t vertex_bytes = builder_.vertex_count * builder_.layout.stride;
@@ -436,6 +463,8 @@ NB_MODULE(_glb_native, module) {
 
     nb::module_::import_("termin.mesh");
     nb::class_<PreparedMesh>(module, "PreparedMesh")
+        .def(nb::init<termin::TcMesh, uint32_t, termin::TcMeshDraft&, const std::string&>())
+        .def_static("publish_batch", &PreparedMesh::publish_batch)
         .def("diagnostics", &PreparedMesh::diagnostics)
         .def("publish", &PreparedMesh::publish);
 

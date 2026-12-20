@@ -312,6 +312,7 @@ namespace tgfx {
         caps_.supports_geometry_shaders = gl_features_.supports_geometry_shaders;
         caps_.supports_timestamp_queries = gl_features_.supports_timestamp_queries;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = gl_features_.shader_target == ShaderArtifactTarget::OpenGL450;
 #if defined(__EMSCRIPTEN__)
         caps_.supports_hdr_msaa4 = tgfx_webgl2_supports_sample_count(GL_RGBA16F, 4) &&
                                    tgfx_webgl2_supports_sample_count(GL_DEPTH_COMPONENT32F, 4);
@@ -572,7 +573,12 @@ namespace tgfx {
         "vec4  _tgfx_gl_texel_fetch(highp sampler2D s, ivec2 p, int lod) {\n"
         "    ivec2 sz = textureSize(s, lod);\n"
         "    return texelFetch(s, ivec2(p.x, sz.y - 1 - p.y), lod);\n"
-        "}\n";
+        "}\n"
+        "#if !defined(GL_ES) && __VERSION__ >= 330\n"
+        "vec4  _tgfx_gl_texel_fetch(sampler2DMS s, ivec2 p, int sampleIndex) {\n"
+        "    return texelFetch(s, ivec2(p.x, textureSize(s).y - 1 - p.y), sampleIndex);\n"
+        "}\n"
+        "#endif\n";
 
     // The optional bias overload of texture() is fragment-only in desktop
     // GLSL and ESSL. Injecting these helpers into a vertex shader makes an
@@ -588,7 +594,12 @@ namespace tgfx {
         "#define texture _tgfx_gl_texture\n"
         "#define textureLod _tgfx_gl_texture_lod\n"
         "#define textureGrad _tgfx_gl_texture_grad\n"
-        "#define texelFetch _tgfx_gl_texel_fetch\n";
+        "#define texelFetch _tgfx_gl_texel_fetch\n"
+        // Slang emits a uint sample index. Desktop GLSL requires int, and
+        // the first argument must remain an interpolant (no wrapper function).
+        "#if !defined(GL_ES) && __VERSION__ >= 400\n"
+        "#define interpolateAtSample(v, i) interpolateAtSample(v, int(i))\n"
+        "#endif\n";
 
     static constexpr const char* kWebGL2PrecisionOverlay =
         "// tgfx2-WebGL2-default-precision\n"
@@ -726,32 +737,9 @@ namespace tgfx {
             throw std::runtime_error("Pipeline requires valid vertex and fragment shaders");
         }
 
-        GLuint program = glCreateProgram();
-        glAttachShader(program, vs->gl_shader);
-        glAttachShader(program, fs->gl_shader);
-
-        if (desc.geometry_shader && desc.geometry_shader.id != 0) {
-            auto* gs = get_shader(desc.geometry_shader);
-            if (gs) {
-                glAttachShader(program, gs->gl_shader);
-            }
-        }
-
-        glLinkProgram(program);
-
-        GLint status;
-        glGetProgramiv(program, GL_LINK_STATUS, &status);
-        if (!status) {
-            GLint log_size = 0;
-            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_size);
-            std::string log(static_cast<size_t>(std::max(log_size, 1)), '\0');
-            glGetProgramInfoLog(program, log_size, nullptr, log.data());
-            glDeleteProgram(program);
-            const char* gs_name = "<none>";
-            if (desc.geometry_shader) {
-                if (const auto* gs = get_shader(desc.geometry_shader))
-                    gs_name = gs->debug_name.c_str();
-            }
+        auto* gs = desc.geometry_shader ? get_shader(desc.geometry_shader) : nullptr;
+        const auto link_error = [&](const std::string& log) {
+            const char* gs_name = gs ? gs->debug_name.c_str() : "<none>";
             tc_log_error("OpenGL program link failed: target=%s vertex='%s' fragment='%s' geometry='%s': %s",
                          shader_artifact_target_name(gl_features_.shader_target),
                          vs->debug_name.c_str(),
@@ -762,6 +750,28 @@ namespace tgfx {
                                      std::string(shader_artifact_target_name(gl_features_.shader_target)) +
                                      " vertex='" + vs->debug_name + "' fragment='" + fs->debug_name +
                                      "' geometry='" + gs_name + "': " + log);
+        };
+
+        std::string error;
+        if (!gl_operations_->validate_varyings(gs ? *gs : *vs, *fs, error))
+            link_error(error);
+
+        GLuint program = glCreateProgram();
+        glAttachShader(program, vs->gl_shader);
+        glAttachShader(program, fs->gl_shader);
+        if (gs)
+            glAttachShader(program, gs->gl_shader);
+        glLinkProgram(program);
+
+        GLint status;
+        glGetProgramiv(program, GL_LINK_STATUS, &status);
+        if (!status) {
+            GLint log_size = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_size);
+            std::string log(static_cast<size_t>(std::max(log_size, 1)), '\0');
+            glGetProgramInfoLog(program, log_size, nullptr, log.data());
+            glDeleteProgram(program);
+            link_error(log);
         }
 
         auto& shared = program_cache_[key];

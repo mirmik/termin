@@ -226,6 +226,21 @@ TEST_CASE("odd mip extents include every source texel") {
     CHECK_EQ(levels[1][0], 85u);
 }
 
+TEST_CASE("tc texture upload rejects an empty mip chain before writing the base level") {
+    uint8_t pixel[4]{};
+    tc_texture texture{};
+    texture.width = 1;
+    texture.height = 0;
+    texture.mipmap = 1;
+    texture.data = pixel;
+    tgfx::TcTextureUpload upload;
+    for (auto format : {TC_TEXTURE_RGB8, TC_TEXTURE_RGBA8}) {
+        texture.format = format;
+        CHECK_FALSE(tgfx::prepare_tc_texture_upload(&texture, upload));
+        CHECK(upload.levels.empty());
+    }
+}
+
 TEST_CASE("tc texture upload policy produces a complete normalized mip chain") {
     std::vector<uint8_t> rgb(4u * 2u * 3u, 64u);
     tc_texture texture{};

@@ -185,7 +185,8 @@ namespace {
         bool ensure_tc_shader(const tc_shader* shader,
                               tgfx::ShaderHandle* out_vertex,
                               tgfx::ShaderHandle* out_fragment,
-                              std::shared_ptr<const tc_shader>* resolved) override {
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader*) override {
             if (!shader || !out_fragment)
                 return false;
             const uint64_t artifact_revision = shader_artifact_revision();

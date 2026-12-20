@@ -212,7 +212,10 @@ class DevToolsSocket:
                 continue
             if "error" in response:
                 raise RuntimeError(f"DevTools {method} failed: {response['error']}")
-            return response.get("result", {})
+            result = response.get("result", {})
+            if method == "Page.navigate" and result.get("errorText"):
+                raise RuntimeError(f"Cannot open {params['url']}: {result['errorText']}")
+            return result
 
     def close(self) -> None:
         try:
@@ -487,6 +490,31 @@ def evaluate(devtools: DevToolsSocket, expression: str):
         description = details.get("exception", {}).get("description") or details["text"]
         raise RuntimeError(f"Page script failed: {description}")
     return response["result"].get("value")
+
+
+def check_viewer_density(devtools: DevToolsSocket) -> list[dict]:
+    """Keep the CSS extent fixed. A screenshot could trigger an unrelated resize."""
+    measurements = []
+    for dpr in (1, 2, 1):
+        devtools.call("Emulation.setDeviceMetricsOverride", {
+            "width": 960, "height": 129, "deviceScaleFactor": dpr, "mobile": False,
+        })
+        state = evaluate(devtools, """(async () => {
+            const {host, input} = __terminViewer;
+            await host.waitForFrames(host.frameCount() + 4, 10000);
+            const rect = input.canvas.getBoundingClientRect();
+            return {dpr: devicePixelRatio, css: [rect.width, rect.height],
+                    pixels: [input.canvas.width, input.canvas.height],
+                    frames: host.frameCount(), resizes: input.metrics.resizes,
+                    events: input.metrics.events};
+        })()""")
+        if state["dpr"] != dpr or state["css"] != [960, 129] or state["pixels"] != [960 * dpr, 129 * dpr]:
+            raise RuntimeError(f"Viewer did not follow devicePixelRatio={dpr}: {state}")
+        if measurements and (state["resizes"] != measurements[-1]["resizes"] + 1
+                             or state["events"] != measurements[-1]["events"] + 1):
+            raise RuntimeError(f"Expected a single resize per density change: {measurements[-1]} -> {state}")
+        measurements.append(state)
+    return measurements
 
 
 def check_viewer_late_device(devtools: DevToolsSocket) -> dict:
@@ -1738,6 +1766,7 @@ def main() -> int:
                 "after_frame": after_metrics,
                 "device_loss": check_viewer_device_loss(devtools),
                 "late_device": check_viewer_late_device(devtools),
+                "density": check_viewer_density(devtools),
             }
 
             devtools.call("Emulation.setDeviceMetricsOverride", {

@@ -18,6 +18,7 @@
 #include <tgfx2/enums.hpp>
 #include <tgfx2/i_render_device.hpp>
 
+#include "c_enum.hpp"
 #include "plot_scene3d_render_item_encoder.hpp"
 #include "orbit_camera_state.hpp"
 #include "cartesian_grid3d.hpp"
@@ -682,25 +683,26 @@ namespace {
             z_label_ = std::move(z);
         }
 
-        size_t display_axis_index(tc_plot_axis3d axis) const {
-            if ((spherical_ && axis == TC_PLOT_AXIS3D_RADIUS) ||
-                (!spherical_ && axis >= TC_PLOT_AXIS3D_X && axis <= TC_PLOT_AXIS3D_Z))
-                return static_cast<size_t>(axis);
+        size_t display_axis_index(const tc_plot_axis3d& axis) const {
+            const auto index = tcplot::detail::c_enum_value(axis);
+            if ((spherical_ && index == TC_PLOT_AXIS3D_RADIUS) ||
+                (!spherical_ && index >= TC_PLOT_AXIS3D_X && index <= TC_PLOT_AXIS3D_Z))
+                return static_cast<size_t>(index);
             throw std::invalid_argument("display axis is unavailable in this coordinate system");
         }
 
-        void set_axis_display_offset(tc_plot_axis3d axis, double offset) {
+        void set_axis_display_offset(const tc_plot_axis3d& axis, double offset) {
             const auto index = display_axis_index(axis);
             if (!std::isfinite(offset))
                 throw std::invalid_argument("axis display offset must be finite");
             axis_display_[index].offset = offset;
         }
 
-        double axis_display_offset(tc_plot_axis3d axis) const {
+        double axis_display_offset(const tc_plot_axis3d& axis) const {
             return axis_display_[display_axis_index(axis)].offset;
         }
 
-        void set_axis_tick_label(tc_plot_axis3d axis, double value, const char* label) {
+        void set_axis_tick_label(const tc_plot_axis3d& axis, double value, const char* label) {
             const auto index = display_axis_index(axis);
             if (!std::isfinite(value))
                 throw std::invalid_argument("axis tick value must be finite");
@@ -710,7 +712,7 @@ namespace {
                 axis_display_[index].tick_labels.erase(value);
         }
 
-        void clear_axis_tick_labels(tc_plot_axis3d axis) {
+        void clear_axis_tick_labels(const tc_plot_axis3d& axis) {
             axis_display_[display_axis_index(axis)].tick_labels.clear();
         }
 
@@ -774,14 +776,14 @@ namespace {
         }
 
         void set_camera(const tc_orbit_camera3d_state& state) {
+            const auto projection = tcplot::detail::c_enum_value(state.projection_type);
             if (!std::isfinite(state.target_x) || !std::isfinite(state.target_y) || !std::isfinite(state.target_z) ||
                 !std::isfinite(state.distance) || state.distance <= 0 || !std::isfinite(state.azimuth) ||
                 !std::isfinite(state.elevation) || !std::isfinite(state.fov_y) || state.fov_y <= 0 ||
                 state.fov_y >= 3.14159265358979323846 ||
                 !std::isfinite(state.near_clip) || state.near_clip <= 0 || !std::isfinite(state.far_clip) ||
                 state.far_clip <= state.near_clip || !std::isfinite(state.ortho_size) || state.ortho_size <= 0 ||
-                (state.projection_type != TC_CAMERA_PROJECTION3D_PERSPECTIVE &&
-                 state.projection_type != TC_CAMERA_PROJECTION3D_ORTHOGRAPHIC)) {
+                (projection != TC_CAMERA_PROJECTION3D_PERSPECTIVE && projection != TC_CAMERA_PROJECTION3D_ORTHOGRAPHIC)) {
                 throw std::invalid_argument("invalid orbit camera state");
             }
             tcplot::detail::apply_camera_state(camera_, state);
@@ -894,6 +896,8 @@ namespace {
                                                                                             color_,
                                                                                             width,
                                                                                             height);
+            if (!render_result.success)
+                return 0;
             for (const tcplot::PlotScene3DRenderedItem& rendered_item : render_result.rendered_items) {
                 if (rendered_item.object_id >= slots_.size()) {
                     continue;
@@ -903,7 +907,7 @@ namespace {
                     slot.gpu_revision = slot.render_revision;
                 }
             }
-            return render_result.success ? color_.id : 0;
+            return color_.id;
         }
 
         void release_gpu() {

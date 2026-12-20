@@ -1,5 +1,6 @@
 #include "tcplot/plot_heatmap_item2d.hpp"
 
+#include "c_enum.hpp"
 #include "tcplot/styles.hpp"
 #include <algorithm>
 #include <array>
@@ -26,10 +27,12 @@ namespace tcplot {
                    std::isfinite(b.y_max()) && std::isfinite(b.x_span()) && std::isfinite(b.y_span()) &&
                    b.x_span() > 0 && b.y_span() > 0;
         }
-        bool valid_style(tc_plot_heatmap_style2d s) {
-            return s.colormap >= TC_PLOT_COLORMAP_JET_2D && s.colormap < TC_PLOT_COLORMAP_SOLID_2D &&
+        bool valid_style(const tc_plot_heatmap_style2d& s) {
+            const auto colormap = detail::c_enum_value(s.colormap);
+            const auto interpolation = detail::c_enum_value(s.interpolation);
+            return colormap >= TC_PLOT_COLORMAP_JET_2D && colormap < TC_PLOT_COLORMAP_SOLID_2D &&
                    std::isfinite(s.scalar_min) && std::isfinite(s.scalar_max) && s.scalar_max > s.scalar_min &&
-                   (s.interpolation == TC_PLOT_HEATMAP_NEAREST_2D || s.interpolation == TC_PLOT_HEATMAP_BILINEAR_2D);
+                   (interpolation == TC_PLOT_HEATMAP_NEAREST_2D || interpolation == TC_PLOT_HEATMAP_BILINEAR_2D);
         }
         bool valid_data(std::span<const double> values, uint32_t rows, uint32_t columns, PlotRange2D bounds) {
             return rows > 0 && columns > 0 && uint64_t(rows) * columns == values.size() && valid_bounds(bounds) &&
@@ -311,10 +314,10 @@ namespace tcplot {
 
     PlotHeatmapItem2D::PlotHeatmapItem2D(
         PlotProjection2D p, std::vector<double> v, uint32_t r, uint32_t c, PlotRange2D b, tc_plot_heatmap_style2d style)
-        : NativeGraphicItem2D(kType),
-          state_(std::make_shared<State>(p, std::move(v), r, c, b, style)) {
-        if (!p.valid() || !valid_data(state_->values, r, c, b) || !valid_style(style))
+        : NativeGraphicItem2D(kType) {
+        if (!p.valid() || !valid_data(v, r, c, b) || !valid_style(style))
             throw std::invalid_argument("invalid heatmap state");
+        state_ = std::make_shared<State>(p, std::move(v), r, c, b, style);
         batch_ = std::make_shared<HeatmapBatch>(state_);
     }
     PlotHeatmapItem2D::~PlotHeatmapItem2D() = default;

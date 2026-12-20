@@ -124,10 +124,10 @@ namespace termin::runtime {
             }
         }
 
-        TcSceneRef load_scene(const RuntimePackageReader& reader,
+        TcSceneRef load_scene(const std::shared_ptr<RuntimePackageReader>& reader,
                               const std::string& relative,
                               const RuntimePackageLoadOptions& options) {
-            const std::string source = read_text_file(reader, relative);
+            const std::string source = read_text_file(*reader, relative);
             nos::trent data;
             try {
                 data = nos::json::parse(source);
@@ -147,7 +147,7 @@ namespace termin::runtime {
                 }
             }
 
-            TcSceneRef scene = TcSceneRef::create("runtime-scene");
+            TcSceneRef scene = TcSceneRef::create("runtime-scene", string_field(data, "uuid"));
             if (!scene.valid()) {
                 throw std::runtime_error("failed to create runtime scene");
             }
@@ -157,7 +157,8 @@ namespace termin::runtime {
                     throw std::runtime_error("minimal runtime profile does not register requested scene extension '" +
                                              std::string(name ? name : "<unregistered>") + "'");
                 }
-                scene.set_source_path(reader.describe(relative));
+                detail::attach_package_reader(scene.handle(), reader);
+                scene.set_source_path(reader->describe(relative));
                 scene.load_from_data(data);
             } catch (...) {
                 scene.destroy();
@@ -249,7 +250,7 @@ namespace termin::runtime {
                 if (!paths.insert(path).second) {
                     throw std::runtime_error("duplicate runtime scene path '" + path + "'");
                 }
-                result.scenes.push_back({identity, path, load_scene(*reader, path, options)});
+                result.scenes.push_back({identity, path, load_scene(reader, path, options)});
             }
             result.scene = result.find_scene(result.entry_scene_identity);
             if (!result.scene.valid()) {

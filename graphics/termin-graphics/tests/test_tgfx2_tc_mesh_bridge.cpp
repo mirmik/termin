@@ -8,9 +8,11 @@
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
+#include "tgfx2/tc_mesh_transfer.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_shader_cache.hpp"
 #include "tgfx2/tc_texture_cache.hpp"
+#include "tgfx2/tc_texture_transfer.hpp"
 
 #include <cstdio>
 #include <functional>
@@ -32,6 +34,7 @@ namespace {
         std::vector<tgfx::TextureDesc> created_textures;
         std::vector<tgfx::TextureHandle> destroyed_textures;
         std::vector<uint8_t> uploaded_pixels;
+        std::vector<const uint8_t*> upload_sources;
         tgfx::TcTextureCache texture_cache;
         bool fail_texture = false;
         std::function<void()> before_upload;
@@ -45,8 +48,9 @@ namespace {
         bool ensure_tc_shader(const tc_shader* source,
                               tgfx::ShaderHandle* vs,
                               tgfx::ShaderHandle* fs,
-                              std::shared_ptr<const tc_shader>* resolved) override {
-            return shader_cache.ensure(*this, retirements, source, vs, fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader* prepared) override {
+            return shader_cache.ensure(*this, retirements, source, vs, fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(tgfx::TcShaderKey key) override {
             retired_shaders.push_back(key);
@@ -121,6 +125,7 @@ namespace {
                 callback();
             }
             uploaded_pixels.push_back(data.front());
+            upload_sources.push_back(data.data());
         }
         void upload_texture_region(tgfx::TextureHandle,
                                    uint32_t,
@@ -375,6 +380,248 @@ TEST_CASE("mesh cache retries a failed index upload without leaking the vertex b
     CHECK_EQ(device.destroyed.size(), 3u);
 }
 
+namespace {
+    termin::TcMesh upload_triangle() {
+        auto owner = termin::TcMesh::adopt(tc_mesh_create("batched-triangle"));
+        const auto layout = tc_vertex_layout_pos();
+        const float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        const uint32_t indices[] = {0, 1, 2};
+        if (!tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 3, nullptr))
+            return {};
+        return owner;
+    }
+} // namespace
+
+TEST_CASE("Mesh batches split both buffers and publish only after every completion") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    REQUIRE(upload.status() == Status::Recording);
+    CHECK_FALSE(cache.publish(upload).first);
+    CHECK_EQ(device.upload_buffer_count, 0);
+
+    // The limit allows 16 whole bytes per interior copy. Only eight
+    // index bytes fit after the last four vertex bytes in this slot.
+    Batch first(device, 46, 17);
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    CHECK(first.append(upload) == Batch::Result::Full);
+    CHECK_EQ(first.size_bytes(), 44u);
+    REQUIRE_EQ(first.count(), 4u);
+    const auto vbo = first.copy(0).destination;
+    const auto ibo = first.copy(3).destination;
+    REQUIRE(vbo && ibo && vbo != ibo);
+    for (size_t i = 0; i < 3; ++i) {
+        const auto copy = first.copy(i);
+        CHECK(copy.destination == vbo);
+        CHECK_EQ(copy.offset, i * 16);
+        CHECK_EQ(copy.destination_offset, i * 16);
+        CHECK_EQ(copy.bytes.size(), i == 2 ? 4u : 16u);
+        CHECK(copy.bytes.data() == static_cast<const uint8_t*>(read->vertices) + i * 16);
+    }
+    const auto* indices = reinterpret_cast<const uint8_t*>(read->indices);
+    CHECK_EQ(first.copy(3).offset, 36u);
+    CHECK_EQ(first.copy(3).destination_offset, 0u);
+    CHECK_EQ(first.copy(3).bytes.size(), 8u);
+    CHECK(first.copy(3).bytes.data() == indices);
+
+    Batch second(device, 16);
+    REQUIRE(second.append(upload) == Batch::Result::Recorded);
+    CHECK(second.copy(0).destination == ibo);
+    CHECK_EQ(second.copy(0).offset, 0u);
+    CHECK_EQ(second.copy(0).destination_offset, 8u);
+    CHECK_EQ(second.copy(0).bytes.size(), 4u);
+    CHECK(second.copy(0).bytes.data() == indices + 8);
+    REQUIRE(upload.status() == Status::Waiting);
+    second.finish(true);
+    CHECK(upload.status() == Status::Waiting);
+    CHECK_FALSE(cache.publish(upload).first);
+    first.finish(true);
+    REQUIRE(upload.status() == Status::Complete);
+    const auto pair = cache.publish(upload);
+    CHECK(pair.first == vbo && pair.second == ibo);
+
+    auto section = read->submeshes[0];
+    section.material_slot = 3;
+    REQUIRE(owner.set_submeshes({section}));
+    auto edited = owner.read();
+    REQUIRE(edited);
+    auto hit = cache.begin_upload(device, edited.get());
+    REQUIRE(hit.status() == Status::Complete);
+    CHECK(cache.publish(hit) == pair);
+    CHECK(cache.ensure(device, edited.get()) == pair);
+    CHECK_EQ(device.create_buffer_count, 2);
+    CHECK_EQ(device.upload_buffer_count, 0);
+    hit = {};
+    read = {};
+    edited = {};
+    owner = {};
+    cache.collect(device);
+    CHECK(device.destroyed.empty());
+    upload = {};
+    cache.collect(device);
+    cache.clear(device);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == vbo && device.destroyed[1] == ibo);
+}
+
+TEST_CASE("Failed and cancelled mesh batches never expose a partial pair") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    device.fail_buffer_number = 2;
+    CHECK(cache.begin_upload(device, read.get()).status() == Status::Failed);
+    REQUIRE_EQ(device.destroyed.size(), 1u);
+    CHECK_EQ(device.destroyed.front().id, 101u);
+
+    Batch vertices(device, 36), indices(device, 12);
+    auto failed = cache.begin_upload(device, read.get());
+    REQUIRE(vertices.append(failed) == Batch::Result::Recorded);
+    REQUIRE(indices.append(failed) == Batch::Result::Recorded);
+    indices.finish(false);
+    CHECK(failed.status() == Status::Failed);
+    CHECK_FALSE(cache.publish(failed).first);
+    CHECK_EQ(device.destroyed.size(), 1u);
+    vertices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 3u);
+    CHECK(failed.status() == Status::Failed);
+    failed = {};
+
+    auto cancelled = cache.begin_upload(device, read.get());
+    REQUIRE(vertices.append(cancelled) == Batch::Result::Recorded);
+    REQUIRE(indices.append(cancelled) == Batch::Result::Recorded);
+    cancelled = {};
+    vertices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 3u);
+    indices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 5u);
+    auto abandoned = cache.begin_upload(device, read.get());
+    {
+        Batch dropped(device, 48);
+        REQUIRE(dropped.append(abandoned) == Batch::Result::Recorded);
+    }
+    CHECK(abandoned.status() == Status::Failed);
+    abandoned = {};
+    CHECK_EQ(device.destroyed.size(), 7u);
+    auto pair = cache.ensure(device, read.get());
+    CHECK(pair.first && pair.second);
+    CHECK_EQ(device.upload_buffer_count, 2);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed.size(), 9u);
+}
+
+TEST_CASE("Mesh copies respect vertex tails, staging alignment and the owning device") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device, other;
+    tgfx::TcMeshBufferCache cache, foreign;
+    auto owner = termin::TcMesh::adopt(tc_mesh_create("odd-stride"));
+    auto layout = tc_vertex_layout_pos();
+    layout.stride = 13;
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(owner.handle, nullptr, 3, &layout, indices, 3, nullptr));
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    Batch wrong(other, 52);
+    CHECK(wrong.append(upload) == Batch::Result::Failed);
+    CHECK_EQ(wrong.count(), 0u);
+    Batch batch(device, 56);
+    CHECK(batch.append(upload, SIZE_MAX) == Batch::Result::Full);
+    CHECK(batch.append(upload, 55) == Batch::Result::Full);
+    CHECK_EQ(batch.size_bytes(), 0u);
+    REQUIRE(batch.append(upload, 3) == Batch::Result::Recorded);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    CHECK_EQ(batch.copy(0).offset, 4u);
+    CHECK_EQ(batch.copy(0).bytes.size(), 39u);
+    CHECK_EQ(batch.copy(1).offset, 44u);
+    CHECK_EQ(batch.copy(1).destination_offset, 0u);
+    CHECK_EQ(batch.copy(1).bytes.size(), 12u);
+    CHECK_EQ(batch.size_bytes(), 56u);
+    batch.finish(true);
+    REQUIRE(upload.status() == Status::Complete);
+    CHECK_FALSE(foreign.publish(upload).first);
+    CHECK(cache.publish(upload).first);
+    cache.clear(device);
+    CHECK_FALSE(cache.publish(upload).first);
+    CHECK(upload.status() == Status::Failed);
+    CHECK_EQ(device.destroyed.size(), 2u);
+    CHECK(other.destroyed.empty());
+}
+
+TEST_CASE("Synchronous mesh ensure can win while both private copies await completion") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    Batch batch(device, 48);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    const auto vbo = batch.copy(0).destination;
+    const auto ibo = batch.copy(1).destination;
+    const auto winner = cache.ensure(device, read.get());
+    REQUIRE(winner.first && winner.second);
+    CHECK(winner.first != vbo && winner.second != ibo);
+    CHECK(device.destroyed.empty());
+    batch.finish(true);
+    CHECK(cache.publish(upload) == winner);
+    CHECK(cache.ensure(device, read.get()) == winner);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == vbo && device.destroyed[1] == ibo);
+    cache.clear(device);
+    REQUIRE_EQ(device.destroyed.size(), 4u);
+    CHECK(device.destroyed[2] == winner.first && device.destroyed[3] == winner.second);
+}
+
+TEST_CASE("An in-flight mesh read survives slot reuse and retires only its own buffers") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto original = owner.read();
+    REQUIRE(original);
+    const auto key = tgfx::describe_mesh_buffers(original.get()).key;
+    auto upload = cache.begin_upload(device, original.get());
+    Batch batch(device, 48);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    original = {};
+    owner = {};
+    owner = upload_triangle();
+    auto next = owner.read();
+    REQUIRE(next);
+    const auto next_key = tgfx::describe_mesh_buffers(next.get()).key;
+    REQUIRE_EQ(next_key.index, key.index);
+    REQUIRE(next_key.generation != key.generation);
+    REQUIRE_EQ(next_key.version, key.version);
+    const auto replacement = cache.ensure(device, next.get());
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    batch.finish(true);
+    const auto old = cache.publish(upload);
+    REQUIRE(old.first && old.second);
+    CHECK(old.first != replacement.first && old.second != replacement.second);
+    cache.collect(device);
+    CHECK(device.destroyed.empty());
+    upload = {};
+    cache.collect(device);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == old.first && device.destroyed[1] == old.second);
+    CHECK(cache.ensure(device, next.get()) == replacement);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed.size(), 4u);
+}
+
 TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused slot twice") {
     FakeRenderDevice device;
     tgfx::TcDependencyRetirements retirements;
@@ -547,6 +794,223 @@ TEST_CASE("Texture cache publishes only a completed upload and discards a duplic
     CHECK(device.destroyed_textures[1] == image);
 }
 
+TEST_CASE("Texture batches borrow odd RGB mip levels and publish only after every completion") {
+    using Batch = tgfx::TcTextureUploadBatch;
+    using Status = tgfx::TcTextureTransferStatus;
+    FakeRenderDevice device;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    uint8_t rgb[7 * 5 * 3]{};
+    for (size_t i = 0; i < sizeof(rgb); ++i)
+        rgb[i] = uint8_t(i);
+    REQUIRE(owner.set_data({rgb, sizeof(rgb), 7, 5, 3}));
+    REQUIRE(tc_texture_set_encoding(owner.handle, TC_TEXTURE_ENCODING_SRGB));
+    REQUIRE(owner.set_mipmap(true));
+    auto read = owner.read();
+    const auto* levels = tc_texture_get_upload(read.get());
+    REQUIRE(levels && levels->count == 3);
+    auto& cache = device.texture_cache;
+    auto upload = cache.begin_upload(device, read.get());
+    REQUIRE(upload.status() == Status::Recording);
+    REQUIRE_EQ(device.created_textures.size(), 1u);
+    CHECK(device.created_textures[0].format == tgfx::PixelFormat::RGBA8_sRGB);
+    CHECK_EQ(device.created_textures[0].mip_levels, 3u);
+    CHECK_FALSE(cache.publish(device.retirements, upload));
+
+    // Two rows per strip, 28 bytes per row. The second strip starts at
+    // offset 64. A full batch must not consume the last row.
+    Batch first(device, 120, 16, 56);
+    REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    CHECK(first.append(upload) == Batch::Result::Full);
+    REQUIRE_EQ(first.count(), 2u);
+    CHECK_EQ(first.size_bytes(), 120u);
+    CHECK_EQ(first.copy(0).offset, 0u);
+    CHECK_EQ(first.copy(1).offset, 64u);
+    CHECK_EQ(first.copy(1).row, 2u);
+    CHECK_EQ(first.copy(1).width, 7u);
+    CHECK_EQ(first.copy(1).height, 2u);
+    CHECK(first.copy(0).bytes.data() == levels->levels[0].data);
+    CHECK(first.copy(1).bytes.data() == levels->levels[0].data + 56);
+    const auto image = first.copy(0).destination;
+    Batch second(device, 120, 16, 56);
+    for (int i = 0; i < 3; ++i)
+        REQUIRE(second.append(upload) == Batch::Result::Recorded);
+    REQUIRE(upload.status() == Status::Waiting);
+    CHECK_EQ(second.size_bytes(), 68u);
+    CHECK_EQ(second.copy(0).row, 4u);
+    CHECK_EQ(second.copy(0).height, 1u);
+    CHECK(second.copy(0).bytes.data() == levels->levels[0].data + 112);
+    for (uint32_t m = 1; m < 3; ++m) {
+        const auto copy = second.copy(m);
+        CHECK(copy.destination == image);
+        CHECK_EQ(copy.mip, m);
+        CHECK_EQ(copy.row, 0u);
+        CHECK_EQ(copy.width, 7u >> m);
+        CHECK_EQ(copy.height, 5u >> m);
+        CHECK_EQ(copy.offset, 32u * m);
+        CHECK(copy.bytes.data() == levels->levels[m].data);
+        CHECK_EQ(copy.bytes.size(), levels->levels[m].size);
+    }
+    // Simulate an executor polling the later fence first.
+    second.finish(true);
+    CHECK(upload.status() == Status::Waiting);
+    CHECK_FALSE(cache.publish(device.retirements, upload));
+    first.finish(true);
+    REQUIRE(upload.status() == Status::Complete);
+    CHECK(cache.publish(device.retirements, upload) == image);
+    CHECK(device.ensure_tc_texture(read.get()) == image);
+    CHECK(device.uploaded_pixels.empty());
+
+    auto sampler = read->sampler;
+    sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
+    REQUIRE(owner.set_sampler(sampler));
+    auto resampled = owner.read();
+    auto hit = cache.begin_upload(device, resampled.get());
+    REQUIRE(hit.status() == Status::Complete);
+    CHECK(cache.publish(device.retirements, hit) == image);
+    CHECK_EQ(device.created_textures.size(), 1u);
+    CHECK(device.uploaded_pixels.empty());
+    cache.clear(device);
+}
+
+TEST_CASE("Cancelled texture transfer keeps outstanding copies alive and never enters the cache") {
+    using Batch = tgfx::TcTextureUploadBatch;
+    FakeRenderDevice device;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t pixels[] = {17, 81, 209};
+    REQUIRE(owner.set_data({pixels, sizeof(pixels), 1, 3, 1}));
+    auto read = owner.read();
+    auto upload = device.texture_cache.begin_upload(device, read.get());
+    Batch first(device, 1, 4), second(device, 1, 4);
+    REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    REQUIRE(second.append(upload) == Batch::Result::Recorded);
+    const auto abandoned = first.copy(0).destination;
+    upload = {};
+    auto ready = device.ensure_tc_texture(read.get());
+    REQUIRE(ready && ready != abandoned);
+    CHECK_EQ(device.created_textures.size(), 2u);
+    REQUIRE(owner.set_data({pixels + 2, 1, 1, 1, 1}));
+    read = {};
+    first.finish(true);
+    device.retirements.collect(device);
+    CHECK(device.destroyed_textures.empty());
+    CHECK_EQ(second.copy(0).bytes.front(), 81u);
+    second.finish(true);
+    REQUIRE_EQ(device.destroyed_textures.size(), 1u);
+    CHECK(device.destroyed_textures[0] == abandoned);
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_textures.size(), 2u);
+}
+
+TEST_CASE("Texture transfer rejects invalid input, insufficient space and a failed batch, then retries") {
+    using Batch = tgfx::TcTextureUploadBatch;
+    using Status = tgfx::TcTextureTransferStatus;
+    FakeRenderDevice device;
+    auto& cache = device.texture_cache;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t bytes[] = {1, 2, 3, 4, 5, 6};
+    REQUIRE(owner.set_data({bytes, sizeof(bytes), 3, 2, 1}));
+    auto read = owner.read();
+    REQUIRE(read);
+    tc_texture detached = *read.get();
+    CHECK(cache.begin_upload(device, &detached).status() == Status::Failed);
+    device.fail_texture = true;
+    CHECK(cache.begin_upload(device, read.get()).status() == Status::Failed);
+    device.fail_texture = false;
+    CHECK(device.created_textures.empty());
+    {
+        auto upload = cache.begin_upload(device, read.get());
+        Batch small(device, 2, 4);
+        CHECK(small.append(upload) == Batch::Result::Failed);
+        CHECK(upload.status() == Status::Failed);
+        CHECK_EQ(small.count(), 0u);
+    }
+    CHECK_EQ(device.destroyed_textures.size(), 1u);
+    auto upload = cache.begin_upload(device, read.get());
+    Batch first(device, 6, 4), second(device, 6, 4);
+    REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    first.finish(false);
+    CHECK(upload.status() == Status::Failed);
+    CHECK_FALSE(cache.publish(device.retirements, upload));
+    upload = cache.begin_upload(device, read.get());
+    {
+        Batch discarded(device, 8, 4);
+        REQUIRE(discarded.append(upload) == Batch::Result::Recorded);
+    }
+    CHECK(upload.status() == Status::Failed);
+    upload = cache.begin_upload(device, read.get());
+    REQUIRE(second.append(upload) == Batch::Result::Recorded);
+    CHECK(upload.status() == Status::Waiting);
+    second.finish(true);
+    REQUIRE(cache.publish(device.retirements, upload));
+    CHECK_EQ(device.destroyed_textures.size(), 3u);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed_textures.size(), 4u);
+}
+
+TEST_CASE("A synchronous cache winner survives delayed upload and an independent replacement version") {
+    using Batch = tgfx::TcTextureUploadBatch;
+    FakeRenderDevice device, other;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t bytes[] = {17, 81, 82, 83, 84};
+    REQUIRE(owner.set_data({bytes, 1, 1, 1, 1}));
+    auto read = owner.read();
+    auto& cache = device.texture_cache;
+    auto old = cache.begin_upload(device, read.get());
+    Batch wrong(other, 8, 4);
+    CHECK(wrong.append(old) == Batch::Result::Failed);
+    Batch batch(device, 16, 3);
+    REQUIRE(batch.append(old) == Batch::Result::Recorded);
+    const auto loser = batch.copy(0).destination;
+    const auto winner = device.ensure_tc_texture(read.get());
+    REQUIRE(winner && winner != loser);
+    REQUIRE(owner.set_data({bytes + 1, 4, 1, 1, 4}));
+    auto current = owner.read();
+    auto next = cache.begin_upload(device, current.get());
+    REQUIRE(batch.append(next) == Batch::Result::Recorded);
+    // Both the three-byte staging alignment and the RGBA texel size apply.
+    CHECK_EQ(batch.copy(1).offset, 12u);
+    CHECK_EQ(batch.size_bytes(), 16u);
+    const auto replacement = batch.copy(1).destination;
+    CHECK_EQ(batch.copy(1).bytes.front(), 81u);
+    CHECK(device.destroyed_textures.empty());
+    batch.finish(true);
+    CHECK_FALSE(other.texture_cache.publish(other.retirements, old));
+    CHECK(cache.publish(device.retirements, old) == winner);
+    REQUIRE_EQ(device.destroyed_textures.size(), 1u);
+    CHECK(device.destroyed_textures[0] == loser);
+    CHECK(cache.publish(device.retirements, next) == replacement);
+    CHECK(device.ensure_tc_texture(current.get()) == replacement);
+    CHECK(device.ensure_tc_texture(read.get()) == winner);
+    CHECK_EQ(device.uploaded_pixels.size(), 1u);
+    cache.clear(device);
+}
+
+TEST_CASE("device caches borrow the same normalized mip levels from a CPU image") {
+    FakeRenderDevice a, b;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t rgb[] = {0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255};
+    REQUIRE(owner.set_data({rgb, sizeof(rgb), 4, 1, 3}));
+    REQUIRE(tc_texture_set_encoding(owner.handle, TC_TEXTURE_ENCODING_SRGB));
+    REQUIRE(owner.set_mipmap(true));
+    auto read = owner.read();
+    const auto* upload = tc_texture_get_upload(read.get());
+    REQUIRE(upload && upload->count == 3);
+    CHECK_EQ(upload->extra_bytes, 16u + 8u + 4u);
+    CHECK_EQ(upload->levels[0].data[3], 255u);
+    CHECK_EQ(upload->levels[1].data[0], 188u);
+    CHECK_EQ(upload->levels[2].data[3], 255u);
+    for (auto* device : {&a, &b}) {
+        REQUIRE(device->ensure_tc_texture(read.get()));
+        REQUIRE_EQ(device->created_textures.size(), 1u);
+        CHECK(device->created_textures[0].format == tgfx::PixelFormat::RGBA8_sRGB);
+        CHECK_EQ(device->created_textures[0].mip_levels, 3u);
+        REQUIRE_EQ(device->upload_sources.size(), 3u);
+        for (size_t i = 0; i < 3; ++i)
+            CHECK(device->upload_sources[i] == upload->levels[i].data);
+    }
+}
+
 TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU uploads") {
     FakeRenderDevice device;
     auto target = termin::TcTexture::adopt(tc_texture_create_transient());
@@ -554,6 +1018,8 @@ TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU 
     REQUIRE(tc_texture_configure_target(target.handle, 21, 14, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR, usage));
     auto before = target.read();
     REQUIRE(before);
+    CHECK(tc_texture_get_upload(before.get()) == nullptr);
+    CHECK(device.texture_cache.begin_upload(device, before.get()).status() == tgfx::TcTextureTransferStatus::Failed);
     auto first = device.ensure_tc_texture(before.get());
     REQUIRE(first);
     REQUIRE(tc_texture_configure_target(target.handle, 42, 28, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_SRGB, usage));
@@ -661,6 +1127,71 @@ TEST_CASE("Shader device cache keeps both stages and reflection across equivalen
     current = {};
     device.retirements.collect(device);
     CHECK_EQ(device.destroyed_shaders.size(), 4u);
+}
+
+TEST_CASE("Prepared stages carry reflection into the matching device cache without a second artifact read") {
+    FakeRenderDevice device;
+    int reads = 0;
+    termin::ShaderArtifactResolver settings("memory", {}, {}, false, false,
+        [&](std::string_view path, std::vector<uint8_t>& out) {
+            ++reads;
+            if (path.ends_with(".layout.json")) {
+                constexpr std::string_view layout =
+                    R"({"resources":[{"name":"from_worker","kind":"constant_buffer","set":0,"binding":0,"stage_mask":1,"size":16}]})";
+                out.assign(layout.begin(), layout.end());
+                return true;
+            }
+            if (!path.ends_with(".spv")) return false;
+            out = {1, 2, 3, 4};
+            return true;
+        });
+    device.configure_shader_artifacts(settings);
+    termin::TcShaderCreateInfo info;
+    info.uuid = "prepared-device-program";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    info.sources.vertex = "vertex A";
+    info.sources.fragment = "fragment A";
+    auto owner = termin::TcShader::from_sources(info);
+    auto source = owner.read();
+    REQUIRE(source);
+    const auto target = tgfx::ShaderPreparationTarget::capture(device);
+    // Test the handoff on the owner. Applications with a read callback need
+    // not allow running their callback on a loader thread.
+    auto program = tgfx::prepare_shader_artifacts(settings, target, source.get());
+    REQUIRE(program);
+    const int prepared_reads = reads;
+    CHECK(prepared_reads > 0);
+    CHECK_EQ(device.shader_count, 0u);
+    CHECK_FALSE(tc_shader_has_resource_layout(source.get()));
+    termin::Tgfx2ShaderView view;
+    FakeRenderDevice other;
+    other.configure_shader_artifacts(settings);
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &other, &view, program.get()));
+    CHECK_EQ(other.shader_count, 0u);
+    device.fail_fragment = true;
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &view, program.get()));
+    CHECK_FALSE(view.resolved_shader);
+    REQUIRE_EQ(device.destroyed_shaders.size(), 1u);
+    device.fail_fragment = false;
+    REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &view, program.get()));
+    CHECK(tc_shader_has_contract(view.resolved_shader.get()));
+    CHECK(tc_shader_find_resource_binding(view.resolved_shader.get(), "from_worker") != nullptr);
+    termin::Tgfx2ShaderView hit;
+    REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &hit));
+    CHECK(hit.resolved_shader == view.resolved_shader);
+    CHECK_EQ(device.shader_count, 3u);
+    REQUIRE(owner.set_sources("vertex B", "fragment B"));
+    auto changed = owner.read();
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(changed.get(), &device, &hit, program.get()));
+    device.configure_shader_artifacts(settings);
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &hit, program.get()));
+    CHECK_EQ(reads, prepared_reads);
+    CHECK_EQ(device.shader_count, 3u);
+    source = {};
+    view = {};
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 3u); // Keeping program alive cannot pin the registry version.
 }
 
 TEST_CASE("Shader device cache retains old frames through failed and successful reload and slot reuse") {

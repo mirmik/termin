@@ -324,12 +324,17 @@ namespace termin::rendering_manager_detail {
             Impl* planner;
             tc_scene_handle scene;
             uint32_t consumer;
+            SceneMaterialPlan& materials;
             bool valid = true;
         };
 
         static bool emit_material_edge(tc_material_handle handle, void* user_data) {
             auto& context = *static_cast<MaterialEdgeContext*>(user_data);
             auto material = TcMaterialRead::read_for_frame(handle);
+            if (!context.materials.record(context.scene, handle, material.get())) {
+                context.valid = false;
+                return false;
+            }
             if (!material) {
                 if (tc_material_is_valid(handle))
                     return true; // Pending publication has no edges in this frame.
@@ -355,8 +360,9 @@ namespace termin::rendering_manager_detail {
             return true;
         }
 
-        void collect_material_dependencies(tc_render_target_handle output, uint32_t consumer_index, bool& valid) {
-            MaterialEdgeContext context{this, tc_render_target_get_scene(output), consumer_index};
+        void collect_material_dependencies(tc_render_target_handle output, uint32_t consumer_index,
+                                           SceneMaterialPlan& materials, bool& valid) {
+            MaterialEdgeContext context{this, tc_render_target_get_scene(output), consumer_index, materials};
             tc_material_sink sink{emit_material_edge, &context};
             bool collected = false;
             if (material_callback) {
@@ -437,13 +443,13 @@ namespace termin::rendering_manager_detail {
                 for (size_t i = 0; i < outputs; ++i)
                     next.outputs.push_back(output_stamp(output_at(consumer, i)));
             }
+            OffscreenRenderExecution execution;
             for (size_t output_index = 0; output_index < outputs; ++output_index) {
                 const tc_render_target_handle output = output_at(consumer, output_index);
                 if (tc_render_target_alive(output) && tc_render_target_get_enabled(output))
-                    collect_material_dependencies(output, index, valid);
+                    collect_material_dependencies(output, index, execution.materials, valid);
             }
 
-            OffscreenRenderExecution execution;
             if (valid) {
                 if (capture_callbacks.prepare)
                     capture_callbacks.prepare(job_user_data, &consumer, execution.captures);
@@ -584,6 +590,13 @@ namespace termin::rendering_manager_detail {
             }
 
             prepare_job_scratch(jobs.size());
+
+            // A snapshot is an explicit root, not a persistent viewport or
+            // material dependency. Its request already advanced the output revision.
+            for (const ProducerEntry& producer : producers) {
+                if (tc_render_target_take_snapshot_request(producer.target))
+                    roots[producer.job] = 1;
+            }
 
             for (size_t i = 0; i < topology->viewport_attachment_count(); ++i) {
                 const RenderTopology::ViewportAttachment* attachment = topology->viewport_attachment_at(i);

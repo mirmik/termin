@@ -4,6 +4,7 @@
 #include <barrier>
 #include <tgfx/tgfx_material_handle.hpp>
 #include <thread>
+#include <vector>
 
 namespace {
     using termin::TcMaterial;
@@ -167,6 +168,28 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(tc_texture_owner_count(texture) == 0);
     CHECK(!tc_texture_is_valid(texture));
     CHECK(!tc_texture_is_valid(inspect_only));
+}
+
+TEST_CASE("repeated texture assignments respect the current schema and explicit edits still publish") {
+    Registries registries;
+    auto material = TcMaterial::adopt(tc_material_declare("texture-repeat", "repeat"));
+    const auto shader = tc_shader_create("texture-repeat");
+    const auto texture = tc_texture_create("texture-repeat");
+    REQUIRE(publish(material, 0, shader, texture, 2));
+    REQUIRE(tc_shader_release_handle(shader));
+    REQUIRE(tc_texture_release_handle(texture));
+    const auto first = material.read();
+    REQUIRE(material.set_texture("sample", texture) == 2);
+    CHECK(material.version() == 1);
+    auto explicit_edit = material.edit();
+    REQUIRE(explicit_edit.commit());
+    CHECK(material.version() == 2);
+    auto schema = material.edit();
+    REQUIRE(tc_material_phase_declare_texture_slot(schema.get_phase(1), "different"));
+    REQUIRE(schema.commit());
+    CHECK(material.set_texture("sample", texture) == 0);
+    CHECK(material.version() == 3);
+    CHECK(matches(first, 1, 2));
 }
 
 TEST_CASE("uniform writes update the current material in place across all phases") {
@@ -342,6 +365,56 @@ TEST_CASE("only one material writer can commit a given revision") {
     CHECK(current.default_phase()->priority == (ok[0] ? 10 : 11));
     CHECK(tc_shader_owner_count(shader) == 1);
     CHECK(tc_texture_owner_count(texture) == 1);
+}
+
+TEST_CASE("bulk declarations stay cold and a late material loader prepares only the requested UUID") {
+    Registries registries;
+    std::vector<TcMaterial> materials;
+    auto declare = [&] {
+        std::string uuid = "cold-" + std::to_string(materials.size());
+        materials.push_back(TcMaterial::adopt(tc_material_declare(uuid.c_str(), nullptr)));
+    };
+    for (size_t i = 0; i < 512; ++i)
+        declare();
+
+    unsigned calls = 0;
+    tc_resource_load_provider provider{};
+    provider.user = &calls;
+    provider.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+        ++*static_cast<unsigned*>(user);
+        if (std::strcmp(context->uuid, "cold-17") != 0 || context->expected_version != 0)
+            return nullptr;
+        auto* draft = tc_material_edit_empty(context->handle, 0);
+        if (draft && !tc_material_add_phase(draft, tc_shader_handle_invalid(), "opaque", 0)) {
+            tc_material_edit_discard(draft);
+            return nullptr;
+        }
+        return draft;
+    };
+    provider.discard = [](void* draft, void*) { tc_material_edit_discard(static_cast<tc_material*>(draft)); };
+    provider.commit = [](const tc_resource_load_context*, void* draft, void*) {
+        return tc_material_edit_commit(static_cast<tc_material*>(draft));
+    };
+    const auto token = tc_material_register_loader(provider);
+    REQUIRE(token);
+    for (size_t i = 0; i < 512; ++i)
+        declare();
+    CHECK(tc_material_count() == materials.size());
+    for (const auto& owner : materials) {
+        CHECK(owner.is_valid());
+        CHECK(owner.version() == 0);
+        CHECK(!owner.read());
+    }
+    CHECK(calls == 0);
+    CHECK(materials[17].phase_count() == 1);
+    CHECK(materials[17].phase_count() == 1);
+    for (size_t i = 0; i < materials.size(); ++i) {
+        CHECK(materials[i].is_loaded() == (i == 17));
+        CHECK(materials[i].version() == (i == 17 ? 1u : 0u));
+        CHECK(bool(materials[i].read()) == (i == 17));
+    }
+    CHECK(calls == 1);
+    CHECK(tc_resource_load_unregister(token));
 }
 
 TEST_CASE("material loader may grow the pool, fail and retry without reviving an old declaration") {

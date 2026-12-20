@@ -219,7 +219,6 @@ struct VertexInput {
         ctx.ctx2->set_depth_test(true);
         ctx.ctx2->set_depth_write(true);
         ctx.ctx2->set_blend(false);
-        ctx.ctx2->set_cull(tgfx::CullMode::Back);
 
         MaterialPipelineShaderBinding id_shader{};
         if (!ensure_material_pipeline_shader(*ctx.ctx2, device, id_shader_handle_, "IdPass", id_shader)) {
@@ -247,7 +246,6 @@ struct VertexInput {
             ctx.ctx2->set_depth_test(true);
             ctx.ctx2->set_depth_write(true);
             ctx.ctx2->set_blend(false);
-            ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(id_shader.vertex, id_shader.fragment);
             ctx.ctx2->use_shader_resource_layout(id_shader.resolved_shader);
         };
@@ -273,6 +271,7 @@ struct VertexInput {
 
         auto draw_item = [&](const DrawCall& dc) {
             const tc_render_item& item = snapshot->items()[dc.item_index];
+            ctx.ctx2->set_cull(render_item_cull_mode(item));
             const char* name = dc.entity.name();
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);

@@ -29,11 +29,6 @@ namespace termin {
                 return;
             }
 
-            tc_value* display_name = tc_value_dict_get(const_cast<tc_value*>(data), "display_name");
-            if (display_name != nullptr && display_name->type == TC_VALUE_STRING) {
-                tc_component_set_display_name(component, display_name->data.s ? display_name->data.s : "");
-            }
-
             tc_value* enabled = tc_value_dict_get(const_cast<tc_value*>(data), "enabled");
             if (enabled != nullptr && enabled->type == TC_VALUE_BOOL) {
                 component->enabled = enabled->data.b;
@@ -46,27 +41,7 @@ namespace termin {
         }
 
         bool is_component_core_field(const char* path) {
-            return path != nullptr && (std::string(path) == "display_name" || std::string(path) == "enabled" ||
-                                       std::string(path) == "active_in_editor");
-        }
-
-        bool validate_component_core_field(const char* path, const tc_value* value) {
-            if (std::string(path) == "display_name") {
-                return value != nullptr && value->type == TC_VALUE_STRING;
-            }
-            return value != nullptr && value->type == TC_VALUE_BOOL;
-        }
-
-        void discard_unattached_component(tc_component* component) {
-            if (component == nullptr) {
-                return;
-            }
-            if (component->factory_retained) {
-                component->factory_retained = false;
-                tc_component_release(component);
-            } else {
-                tc_component_drop(component);
-            }
+            return path != nullptr && (std::string(path) == "enabled" || std::string(path) == "active_in_editor");
         }
 
         const char* apply_status_name(tc_inspect_apply_status status) {
@@ -187,11 +162,6 @@ namespace termin {
             if (!tc_value_dict_has(&original_data, "active_in_editor")) {
                 tc_value_dict_set(&original_data, "active_in_editor", tc_value_bool(component->active_in_editor));
             }
-            const char* display_name = tc_component_get_display_name(component);
-            if (display_name != nullptr && display_name[0] != '\0' &&
-                !tc_value_dict_has(&original_data, "display_name")) {
-                tc_value_dict_set(&original_data, "display_name", tc_value_string(display_name));
-            }
 
             tc_component* unknown_tc = hooks.create_replacement ? hooks.create_replacement()
                                                                 : tc_component_registry_create("UnknownComponent");
@@ -204,7 +174,7 @@ namespace termin {
 
             auto* unknown_obj = dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unknown_tc));
             if (unknown_obj == nullptr) {
-                discard_unattached_component(unknown_tc);
+                tc_component_discard_unattached(unknown_tc);
                 tc_value_free(&original_data);
                 if (error)
                     *error = "UnknownComponent instance is not a CxxComponent";
@@ -219,13 +189,12 @@ namespace termin {
 
             unknown_tc->enabled = component->enabled;
             unknown_tc->active_in_editor = component->active_in_editor;
-            tc_component_set_display_name(unknown_tc, display_name);
             tc_component_set_source_id(unknown_tc, tc_component_get_source_id(component));
 
             if (replacement) {
                 *replacement = unknown_tc;
             } else {
-                discard_unattached_component(unknown_tc);
+                tc_component_discard_unattached(unknown_tc);
             }
             return replacement != nullptr;
         }
@@ -288,7 +257,7 @@ namespace termin {
 
             void* upgraded_obj = component_object_ptr(upgraded_tc);
             if (upgraded_obj == nullptr) {
-                discard_unattached_component(upgraded_tc);
+                tc_component_discard_unattached(upgraded_tc);
                 if (error) {
                     *error = "Created component object pointer is null";
                 }
@@ -300,7 +269,7 @@ namespace termin {
             tc_value empty_data = tc_value_dict_new();
             const tc_value* data_to_apply = target_data != nullptr ? target_data : &empty_data;
             if (data_to_apply->type != TC_VALUE_DICT) {
-                discard_unattached_component(upgraded_tc);
+                tc_component_discard_unattached(upgraded_tc);
                 tc_value_free(&empty_data);
                 if (error) {
                     *error = "Component restore payload is not a dictionary";
@@ -313,8 +282,8 @@ namespace termin {
                 const char* key = nullptr;
                 tc_value* value = tc_value_dict_get_at(const_cast<tc_value*>(data_to_apply), i, &key);
                 if (is_component_core_field(key)) {
-                    if (!validate_component_core_field(key, value)) {
-                        discard_unattached_component(upgraded_tc);
+                    if (value == nullptr || value->type != TC_VALUE_BOOL) {
+                        tc_component_discard_unattached(upgraded_tc);
                         tc_value_free(&inspect_data);
                         tc_value_free(&empty_data);
                         if (error) {
@@ -334,7 +303,7 @@ namespace termin {
                                                      ? " at field '" + std::string(apply_result.field_path) + "'"
                                                      : std::string();
                 tc_value_free(&inspect_data);
-                discard_unattached_component(upgraded_tc);
+                tc_component_discard_unattached(upgraded_tc);
                 tc_value_free(&empty_data);
                 if (error) {
                     *error = "Failed to restore " + target_type + failed_field + ": " +
@@ -350,9 +319,6 @@ namespace termin {
             if (preserve_runtime_state && !data_has_field(data_to_apply, "active_in_editor")) {
                 upgraded_tc->active_in_editor = component->active_in_editor;
             }
-            if (preserve_runtime_state && !data_has_field(data_to_apply, "display_name")) {
-                tc_component_set_display_name(upgraded_tc, tc_component_get_display_name(component));
-            }
 
             apply_component_core_fields(upgraded_tc, data_to_apply);
             tc_component_set_source_id(upgraded_tc, tc_component_get_source_id(component));
@@ -362,7 +328,7 @@ namespace termin {
             const size_t index = entity.component_index(component);
             Entity mutable_entity = entity;
             if (index == SIZE_MAX || !mutable_entity.replace_component_at_checked(index, component, upgraded_tc)) {
-                discard_unattached_component(upgraded_tc);
+                tc_component_discard_unattached(upgraded_tc);
                 if (error) {
                     *error = "UnknownComponent source identity changed before replacement";
                 }
@@ -463,7 +429,7 @@ namespace termin {
 
         ~Impl() {
             for (Entry& entry : entries) {
-                discard_unattached_component(entry.replacement);
+                tc_component_discard_unattached(entry.replacement);
                 entry.replacement = nullptr;
             }
         }
@@ -781,7 +747,7 @@ namespace termin {
         const size_t index = entity.component_index(component);
         Entity mutable_entity = entity;
         if (index == SIZE_MAX || !mutable_entity.replace_component_at_checked(index, component, replacement)) {
-            discard_unattached_component(replacement);
+            tc_component_discard_unattached(replacement);
             if (error)
                 *error = "Component source identity changed before replacement";
             return false;

@@ -100,6 +100,7 @@ extern "C" {
 #endif
 
 TC_UI_INTERNAL tc_ui_document* tc_ui_internal_resolve_document(tc_ui_document_handle handle);
+TC_UI_INTERNAL void tc_ui_internal_mark_widget(tc_ui_paint_context* context, const tc_widget* widget);
 TC_UI_INTERNAL tc_ui_document* tc_ui_internal_resolve_document_checked(tc_ui_document_handle handle,
                                                                        const char* operation);
 TC_UI_INTERNAL uint64_t tc_ui_internal_add_layout_prepare(tc_ui_document_handle document,

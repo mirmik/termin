@@ -69,6 +69,10 @@ set(TERMIN_ENGINE_SOURCES
     src/render_display_registry.cpp
     src/render_frame_planner.cpp
     src/scene_manager.cpp
+    src/scene_resources.cpp
+    src/scene_shader_preparation.cpp
+    src/scene_upload_preparation.cpp
+    src/resource_preload.cpp
     src/scene_light_collector.cpp
     src/tc_scene_render_ext.cpp
     src/render_target_context_builder.cpp
@@ -149,6 +153,7 @@ if(TERMIN_BUILD_PYTHON)
         python/engine_module.cpp
         bindings/engine_core_bindings.cpp
         bindings/scene_manager_bindings.cpp
+        bindings/scene_resources_bindings.cpp
         bindings/scene_render_ext_bindings.cpp
         bindings/rendering_manager_bindings.cpp
         bindings/term_modules_integration_bindings.cpp
@@ -241,6 +246,8 @@ if(TERMIN_BUILD_TESTS)
     add_executable(termin_engine_runtime_session_test
         tests/test_engine_runtime_session.cpp
         tests/test_scene_loading.cpp
+        tests/test_scene_upload_preparation.cpp
+        tests/test_scene_pipeline_preparation.cpp
     )
     target_include_directories(termin_engine_runtime_session_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
@@ -250,6 +257,14 @@ if(TERMIN_BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
     add_test(NAME termin_engine_runtime_session_test COMMAND termin_engine_runtime_session_test)
+
+    add_executable(termin_engine_scene_resources_test tests/test_scene_resources.cpp)
+    target_include_directories(termin_engine_scene_resources_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_engine_scene_resources_test PRIVATE termin_engine)
+    set_target_properties(termin_engine_scene_resources_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME termin_engine_scene_resources_test COMMAND termin_engine_scene_resources_test)
 
     if(TERMIN_BUILD_PYTHON)
         nanobind_add_module(_world_controller_test_native NB_SHARED
@@ -270,10 +285,7 @@ if(TERMIN_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
             ${NB_DIR}/include
         )
-        target_link_libraries(termin_engine_python_world_controller_test PRIVATE
-            termin_engine
-            Python::Python
-        )
+        target_link_libraries(termin_engine_python_world_controller_test PRIVATE termin_engine)
         termin_nanobind_link_runtime(termin_engine_python_world_controller_test PRIVATE)
         target_compile_definitions(termin_engine_python_world_controller_test PRIVATE
             TERMIN_ENGINE_WORLD_CONTROLLER_TEST_MODULE_DIR="$<TARGET_FILE_DIR:_world_controller_test_native>"
@@ -284,8 +296,7 @@ if(TERMIN_BUILD_TESTS)
         )
         add_test(NAME termin_engine_python_world_controller_test
             COMMAND termin_engine_python_world_controller_test)
-        termin_add_test_labels(termin_engine_python_world_controller_test
-            "termin:capability:python-bindings")
+        termin_configure_embedded_python_test(termin_engine_python_world_controller_test)
     endif()
 
     add_library(termin_engine_cpp_hot_reload_test_module SHARED
@@ -296,7 +307,7 @@ if(TERMIN_BUILD_TESTS)
             termin_scene::termin_scene
             termin_inspect::termin_inspect
             termin_render::termin_render
-            termin_modules::termin_modules
+            termin_modules::reloadable
     )
     set_target_properties(termin_engine_cpp_hot_reload_test_module PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

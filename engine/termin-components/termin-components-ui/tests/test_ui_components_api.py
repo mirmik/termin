@@ -160,7 +160,7 @@ def test_native_scene_deserialization_does_not_import_tcgui() -> None:
                 late = UIComponent()
                 late.ui_layout = asset
                 assert not late.has_document
-                entity.add_component(late)
+                entity.create_child("late").add_component(late)
                 assert late.has_document
                 assert component.priority == 31
                 assert "tcgui" not in sys.modules

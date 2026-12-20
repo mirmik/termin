@@ -3,6 +3,16 @@
 #include <tc_inspect_cpp.hpp>
 #include <termin/entity/component_registry.hpp>
 
+extern "C" const char* tc_component_source_type(tc_component* component) {
+    const char* type = tc_component_type_name(component);
+    if (strcmp(type, "UnknownComponent") == 0) {
+        auto* unknown = dynamic_cast<termin::UnknownComponent*>(termin::CxxComponent::from_tc(component));
+        if (unknown && !unknown->original_type.empty())
+            return unknown->original_type.c_str();
+    }
+    return type;
+}
+
 namespace termin {
 
     UnknownComponent::UnknownComponent()
@@ -61,6 +71,8 @@ namespace termin {
 
                 info.setter = [](void* obj, tc_value value, void*) -> bool {
                     auto* c = static_cast<UnknownComponent*>(obj);
+                    if (c->entity().valid())
+                        return false;
                     if (value.type == TC_VALUE_STRING && value.data.s) {
                         c->original_type = value.data.s;
                         return true;

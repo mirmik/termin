@@ -301,6 +301,7 @@ def test_project_modules_runtime_marks_cpp_module_dirty_for_native_input(tmp_pat
                 id="native_core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(descriptor),
+                native_additional_outputs=[],
             )
         ]
     )
@@ -324,6 +325,7 @@ def test_project_modules_runtime_ignores_cpp_build_directory_inputs(tmp_path: Pa
                 id="native_core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(descriptor),
+                native_additional_outputs=[],
             )
         ]
     )
@@ -377,6 +379,7 @@ def test_project_modules_runtime_reload_dirty_modules_coalesces_loaded_dependent
                 id="core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(core_descriptor),
+                native_additional_outputs=[],
                 dependencies=[],
                 state=ModuleState.Loaded,
             ),
@@ -384,6 +387,7 @@ def test_project_modules_runtime_reload_dirty_modules_coalesces_loaded_dependent
                 id="leaf",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(leaf_descriptor),
+                native_additional_outputs=[],
                 dependencies=["core"],
                 state=ModuleState.Loaded,
             ),
@@ -600,9 +604,12 @@ def test_project_file_watcher_registers_stdlib_pipeline_and_reports_user_collisi
 
     sync_stdlib(tmp_path)
     source = tmp_path / "stdlib/pipelines/DeferredPrototype.pipeline"
-    sidecar = source.with_suffix(".pipeline.meta")
-    assert source.is_file()
-    assert sidecar.is_file()
+    sources = set(source.parent.glob("*.pipeline"))
+    assert {
+        source, source.with_name("HomogeneousFog.pipeline"), source.with_name("Atmosphere.pipeline"),
+        source.with_name("SunlitAtmosphere.pipeline"),
+    } <= sources
+    expected = {str(path): {read_spec_file(str(path))["uuid"]} for path in sources}
 
     errors = []
     monkeypatch.setattr(watcher_module.log, "error", errors.append)
@@ -618,11 +625,14 @@ def test_project_file_watcher_registers_stdlib_pipeline_and_reports_user_collisi
         watcher._project_path = str(tmp_path)
         watcher._scan_directory(str(tmp_path))
 
+        for path in sources:
+            asset = manager.get_pipeline_asset(path.stem)
+            assert asset is not None
+            assert asset.source_path == path
+            assert {asset.uuid} == expected[str(path)]
+            assert str(path.with_suffix(".pipeline.meta")) in watcher.watched_files
         pipeline = manager.get_pipeline_asset("DeferredPrototype")
-        assert pipeline is not None
-        assert pipeline.source_path == source
-        assert str(sidecar) in watcher.watched_files
-        assert preloader.get_tracked_files() == {str(source): {pipeline.uuid}}
+        assert preloader.get_tracked_files() == expected
         assert not errors
 
         collision = tmp_path / "Assets/DeferredPrototype.pipeline"
@@ -633,7 +643,7 @@ def test_project_file_watcher_registers_stdlib_pipeline_and_reports_user_collisi
         collisions = [message for message in errors if "UUID collision" in message]
         assert len(collisions) == 1
         assert str(collision) in collisions[0]
-        assert preloader.get_tracked_files() == {str(source): {pipeline.uuid}}
+        assert preloader.get_tracked_files() == expected
         assert manager.get_pipeline_asset("DeferredPrototype") is pipeline
     finally:
         manager.clear_runtime_state()

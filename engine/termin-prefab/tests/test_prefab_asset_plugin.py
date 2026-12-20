@@ -330,6 +330,63 @@ def test_prefab_placement_key_reproduces_saved_scene_in_fresh_processes(tmp_path
     )
 
 
+def test_prefab_reconcile_reproduces_new_child_ids_without_overwriting_collisions() -> None:
+    _run_python(
+        """
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.prefab import PrefabAsset, PrefabDocument, PrefabInstanceState
+        from termin.scene import Entity, TcScene
+
+        bootstrap_player()
+        source = TcScene.create("source")
+        base = TcScene.create("base", "city")
+        restored = TcScene.create("restored")
+        fresh = TcScene.create("fresh")
+        try:
+            house = source.create_entity("House")
+            house.create_child("Door")
+            original = PrefabAsset.from_entity(house)
+            first = original.instantiate(scene=base, placement_key="first")
+            second = original.instantiate(scene=base)
+            door_id = first.find_child("Door").uuid
+            restored.load_from_data(base.serialize())
+
+            house.create_child("Lamp")
+            window = house.create_child("Window")
+            data = PrefabDocument.capture(original.uuid, house).data
+            updated = PrefabAsset(data=data, uuid=original.uuid)
+            updated.apply_to_scenes((base,))
+            assert first.find_child("Door").uuid == door_id
+            window_id = first.find_child("Window").uuid
+            assert second.find_child("Window").uuid != window_id
+            fresh.uuid = base.uuid
+            generated = updated.instantiate(scene=fresh, placement_key="first")
+            assert generated.find_child("Window").uuid == window_id
+
+            occupant = restored.add(Entity("Local", uuid=window_id))
+            root = restored.get_entity(first.uuid)
+            state = root.get_component(PrefabInstanceState)
+            before = state.source_revision
+            conflict = updated.apply_to_instance(root)
+            assert not conflict.ok and window_id in conflict.failures[0].message
+            assert restored.get_entity(window_id) == occupant
+            assert state.source_revision == before
+            assert not state.entity_for_source(window.uuid).valid()
+            assert not root.find_child("Lamp").valid()
+
+            restored.remove_entity(occupant)
+            updated.apply_to_scenes((restored,))
+            for placed in (first, second):
+                copy = restored.get_entity(placed.uuid)
+                assert copy.find_child("Window").uuid == placed.find_child("Window").uuid
+        finally:
+            for scene in (fresh, restored, base, source):
+                scene.destroy()
+            shutdown_player()
+        """
+    )
+
+
 def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
     _run_python(
         """
@@ -480,6 +537,90 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
         unrelated_scene.destroy()
         source_scene.destroy()
         termin.bootstrap.shutdown_player()
+        """
+    )
+
+
+def test_saved_scene_refreshes_changed_prefab_fields_and_keeps_overrides() -> None:
+    _run_python(
+        """
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.engine import SceneKey, SceneManager, SceneRole
+        from termin.prefab import (
+            PrefabAsset, PrefabInstanceState, PrefabOverrideValue, find_live_instances,
+        )
+        from termin.prefab.persistence import PrefabPersistence, load_document
+        from termin.render_components import MeshRenderer
+        from termin.scene import TcScene
+
+        bootstrap_player()
+        manager = SceneManager()
+        source = TcScene.create("Paving source")
+        key = SceneKey("Yard", SceneRole.AUTHORING)
+        try:
+            with TemporaryDirectory() as directory:
+                prefab_path = Path(directory) / "Paving.prefab"
+                scene_path = str(Path(directory) / "Yard.scene")
+                paving = source.create_entity("Paving")
+                renderer = MeshRenderer(cast_shadow=True)
+                paving.add_component(renderer)
+                asset = PrefabAsset.from_entity(paving)
+                component = next(c for c in asset.root_data["components"] if c["type"] == "MeshRenderer")
+                # The original asset predates the static_batching field.
+                del component["data"]["static_batching"]
+                assert asset.save_to_file(prefab_path)
+                original = PrefabAsset.from_file(prefab_path)
+                scene = manager.create_scene(key, [])
+                standard = original.instantiate(scene=scene)
+                custom = original.instantiate(scene=scene)
+                state = custom.get_component(PrefabInstanceState)
+                state.set_property_override(
+                    paving.uuid, component["source_id"], "static_batching", "bool",
+                    PrefabOverrideValue.from_python(False, kind="bool"),
+                )
+                old_revision = state.source_revision
+                standard_id, custom_id = standard.uuid, custom.uuid
+                assert manager.save_scene(key, scene_path)
+                assert manager.close_scene(key)
+
+                renderer.static_batching = True
+                renderer.cast_shadow = False
+                PrefabPersistence().save(paving, prefab_path)
+                updated = PrefabAsset.from_file(prefab_path)
+                new_revision = load_document(prefab_path).source_revision
+                assert updated.uuid == original.uuid
+                assert new_revision != old_revision
+
+                def check(scene, revision, batching, shadow):
+                    for uuid, expected_batching, overrides in (
+                        (standard_id, batching, 0), (custom_id, False, 1),
+                    ):
+                        root = scene.get_entity(uuid)
+                        state = root.get_component(PrefabInstanceState)
+                        assert state.mapping_valid and state.source_revision == revision
+                        assert state.property_override_count == overrides
+                        renderer = root.get_component(MeshRenderer)
+                        assert renderer.static_batching is expected_batching
+                        assert renderer.cast_shadow is shadow
+
+                scene = manager.load_scene(key, scene_path)
+                check(scene, old_revision, batching=False, shadow=True)
+                for root in find_live_instances(scene, updated.uuid):
+                    result = updated.apply_to_instance(root)
+                    assert result.ok and result.revision_updated
+                    assert result.overrides_applied == (1 if root.uuid == custom_id else 0)
+                check(scene, new_revision, batching=True, shadow=False)
+                assert manager.save_scene(key, scene_path)
+                assert manager.close_scene(key)
+                scene = manager.load_scene(key, scene_path)
+                check(scene, new_revision, batching=True, shadow=False)
+        finally:
+            manager.close_all_scenes()
+            source.destroy()
+            shutdown_player()
         """
     )
 

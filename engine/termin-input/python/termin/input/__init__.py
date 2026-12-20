@@ -15,11 +15,13 @@ from termin.input._input_native import (
 from termin.input.input_component import InputComponent
 
 _DISPLAY_EVENT_EXPORTS = {
+    "InputFocusEvent",
     "KeyEvent",
     "MouseButtonEvent",
     "MouseMoveEvent",
     "PointerEvent",
     "ScrollEvent",
+    "TextEvent",
 }
 
 
@@ -35,6 +37,7 @@ def __getattr__(name: str):
 
 __all__ = [
     "InputComponent",
+    "InputFocusEvent",
     "INPUT_SOURCE_EDITOR",
     "INPUT_SOURCE_RUNTIME",
     "KeyEvent",
@@ -42,6 +45,7 @@ __all__ = [
     "MouseMoveEvent",
     "PointerEvent",
     "ScrollEvent",
+    "TextEvent",
     "XrHand",
     "XrInput",
     "XrRigInputState",

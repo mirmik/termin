@@ -9,6 +9,7 @@
 
 Пакет входит в полный SDK. Из корня монорепозитория выполняются
 `task build` и `task test:python -- editor/termin-project-modules/tests`.
-Для потребителей C++ установленный пакет CMake экспортирует цель
-`termin_modules::termin_modules`. Два связанных модуля и программу на C++
+Для хоста установленный пакет CMake экспортирует цель
+`termin_modules::termin_modules`, а для [перезагружаемых модулей](docs/native.md#reloadable)
+предоставляет `termin_modules::reloadable`. Два связанных модуля и программу на C++
 можно посмотреть в [examples/basic](examples/basic/).

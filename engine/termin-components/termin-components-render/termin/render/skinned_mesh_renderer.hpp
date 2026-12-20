@@ -77,6 +77,7 @@ namespace termin {
         /**
          * Component lifecycle: find skeleton controller on start.
          */
+        void collect_contact_shadows(ContactShadowCollector& contacts) const override;
         void start() override;
 
         void on_editor_start() override {

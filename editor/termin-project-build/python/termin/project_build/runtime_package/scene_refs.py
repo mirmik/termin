@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +36,11 @@ def collect_runtime_refs(
     scene_data: dict[str, Any],
     diagnostics: list[RuntimePackageExportDiagnostic] | None = None,
     diagnostic_path: str = "scene.json",
+    *,
+    refs: RuntimeRefs | None = None,
 ) -> RuntimeRefs:
-    refs = RuntimeRefs()
+    if refs is None:
+        refs = RuntimeRefs()
     collect_refs_recursive(scene_data, refs, "", diagnostics, "$", diagnostic_path)
     return refs
 
@@ -50,6 +54,14 @@ def collect_refs_recursive(
     diagnostic_path: str = "scene.json",
 ) -> None:
     if isinstance(value, dict):
+        for kind, uid, name, _ in component_references(value, diagnostics, f"{diagnostic_path}:{ref_path}"):
+            target = {
+                "animation_clip": refs.animation_clips,
+                "skeleton": refs.skeletons,
+                "navmesh": refs.navmeshes,
+                "audio_clip": refs.audio_clips,
+            }[kind]
+            target[uid] = name
         collect_pipeline_refs(value, refs, field_name)
         collect_typed_ref(value, refs, field_name, diagnostics, ref_path, diagnostic_path)
         for key, child in value.items():
@@ -70,6 +82,63 @@ def collect_refs_recursive(
             )
 
 
+def _component_resource_ref(ref: object) -> tuple[str, str] | None:
+    if not isinstance(ref, dict):
+        return None
+    uid = ref.get("uuid")
+    if not isinstance(uid, str) or not uid or any(c in uid for c in "/\\:\0") or len(uid.encode()) >= 64:
+        return None
+    name = ref.get("name")
+    return uid, name if isinstance(name, str) and name else uid
+
+
+def component_references(
+    component: dict[str, Any],
+    diagnostics: list[RuntimePackageExportDiagnostic] | None,
+    context: str,
+) -> Iterator[tuple[str, str, str, str]]:
+    """Only interpret references without a kind marker in their owning component fields."""
+    data = component.get("data")
+    if not isinstance(data, dict):
+        return
+    component_type = component.get("type")
+    if component_type == "AnimationPlayer":
+        clips = data.get("clips", [])
+        if not isinstance(clips, list):
+            if diagnostics is not None:
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", f"{context}.data.clips", "AnimationPlayer.clips must be a list",
+                ))
+            return
+        kind = "animation_clip"
+        entries = [(f"clips[{i}]", clip) for i, clip in enumerate(clips)]
+    elif component_type == "SkeletonController" and data.get("skeleton") is not None:
+        kind = "skeleton"
+        entries = [("skeleton", data["skeleton"])]
+    elif component_type in ("NavMeshKeeperComponent", "DetourPathfindingWorldComponent"):
+        navmesh = data.get("navmesh")
+        if navmesh is None or navmesh == {} or navmesh == {"type": "none"}:
+            return
+        kind = "navmesh"
+        entries = [("navmesh", navmesh)]
+    elif component_type == "AudioSource" and data.get("clip") is not None:
+        kind = "audio_clip"
+        entries = [("clip", data["clip"])]
+    else:
+        return
+    for field, ref in entries:
+        path = f"{context}.data.{field}"
+        resource = _component_resource_ref(ref)
+        if resource is None:
+            if diagnostics is not None:
+                label = kind.replace("_", " ")
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", path, f"{component_type}.{field} requires a valid {label} UUID",
+                ))
+            continue
+        yield kind, resource[0], resource[1], path
+
+
 def collect_typed_ref(
     value: dict[str, Any],
     refs: RuntimeRefs,
@@ -87,6 +156,10 @@ def collect_typed_ref(
 
     name_value = value.get("name")
     name = name_value if isinstance(name_value, str) and name_value != "" else uuid_value
+
+    if value.get("kind") == "texture":
+        refs.textures[uuid_value] = name
+        return
 
     mesh_reason = resource_ref_match_reason(value, field_name, "mesh")
     if mesh_reason is not None:
@@ -148,6 +221,8 @@ def collect_project_material_refs(
     project_root: Path,
     refs: RuntimeRefs,
     diagnostics: list[RuntimePackageExportDiagnostic],
+    *,
+    excluded: set[str],
 ) -> None:
     for path in iter_project_material_paths(project_root):
         try:
@@ -184,7 +259,8 @@ def collect_project_material_refs(
             )
             continue
 
-        refs.materials[uuid_value] = path.stem
+        if uuid_value not in excluded:
+            refs.materials[uuid_value] = path.stem
 
 
 def iter_project_material_paths(project_root: Path):

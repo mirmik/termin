@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.default_assets.default_preloaders import create_default_preloaders
@@ -18,6 +19,27 @@ def test_resource_manager_reset_restores_process_factory() -> None:
         assert get_resource_manager() is rm
     finally:
         DefaultResourceManager.shutdown_instance()
+
+
+def test_packaged_resource_manager_is_shared_without_claiming_native_loaders() -> None:
+    from termin.base import clear_resource_loader, request_resource_load, set_resource_loader
+
+    DefaultResourceManager.shutdown_instance()
+    set_resource_manager_factory(None)
+    set_resource_loader(lambda uuid: uuid == "packaged")
+    try:
+        manager = DefaultResourceManager.initialize_for_package()
+        assert DefaultResourceManager.instance() is manager
+        assert get_resource_manager() is manager
+        with pytest.raises(RuntimeError, match="unclaimed resource catalog"):
+            DefaultResourceManager.initialize_for_package()
+        assert request_resource_load("packaged")
+        DefaultResourceManager.shutdown_instance()
+        assert get_resource_manager() is None
+        assert request_resource_load("packaged")
+    finally:
+        DefaultResourceManager.shutdown_instance()
+        clear_resource_loader()
 
 
 def test_mesh_register_file_uses_asset_plugin(tmp_path) -> None:

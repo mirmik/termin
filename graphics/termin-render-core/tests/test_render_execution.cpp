@@ -308,16 +308,16 @@ namespace {
         }
 
         std::set<const char*> compute_writes() const override {
-            return {"OUTPUT"};
+            return {"RT_COLOR"};
         }
 
         std::vector<std::pair<std::string, std::string>> get_inplace_aliases() const override {
-            return {{kExternalAliasIntermediate, "OUTPUT"}};
+            return {{kExternalAliasIntermediate, "RT_COLOR"}};
         }
 
         void execute(termin::ExecuteContext& context) override {
             const auto input = context.tex2_reads.find(kExternalAliasIntermediate);
-            const auto output = context.tex2_writes.find("OUTPUT");
+            const auto output = context.tex2_writes.find("RT_COLOR");
             REQUIRE(input != context.tex2_reads.end());
             REQUIRE(output != context.tex2_writes.end());
             CHECK_EQ(input->second.id, 777u);
@@ -582,7 +582,7 @@ TEST_CASE("external composed attachment clears follow each consuming viewport") 
     pipeline.add_pass((new ExternalReadProbe("Left"))->tc_pass_ptr());
     pipeline.add_pass((new ExternalReadProbe("Right"))->tc_pass_ptr());
     pipeline.cache().fbo_compositions.emplace("external_composed",
-                                              termin::FboComposition{"OUTPUT", "RT_DEPTH"});
+                                              termin::FboComposition{"RT_COLOR", "RT_DEPTH"});
     pipeline.set_color_export("external_composed", termin::ColorContent::DisplayLinear, "Left");
     pipeline.set_color_export("external_composed", termin::ColorContent::DisplayLinear, "Right");
     termin::ResourceSpec spec{"external_composed", "fbo", std::pair<int, int>{16, 16},
@@ -1311,6 +1311,7 @@ TEST_CASE("reachable outputs and debug pins select execution and allocation") {
     add("display", "base", "final", true);
     add("unused-reader", "base", "debug-only");
     add("unrelated", nullptr, "unrelated");
+    add("ordinary-name", nullptr, "OUTPUT");
     add("auxiliary", nullptr, "auxiliary");
     add("observable", "auxiliary", nullptr)->side_effect = true;
     add("caller-output", nullptr, "RT_DEPTH");
@@ -1344,6 +1345,9 @@ TEST_CASE("reachable outputs and debug pins select execution and allocation") {
     CHECK(ordinary.reasons[base] == FrameGraphPassReason::Dependency);
     CHECK(ordinary.reasons[display] == FrameGraphPassReason::ColorExport);
     CHECK(ordinary.reasons[unused] == FrameGraphPassReason::Unreachable);
+    const size_t named_output = tc_frame_graph_writer_index(graph, "OUTPUT");
+    REQUIRE(named_output < tc_frame_graph_schedule_count(graph));
+    CHECK(ordinary.reasons[named_output] == FrameGraphPassReason::Unreachable);
     CHECK(ordinary.reasons[caller_output] == FrameGraphPassReason::ExternalOutput);
     CHECK(ordinary.count == 5);
 

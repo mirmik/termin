@@ -1,4 +1,8 @@
 #include <termin/render/execute_context.hpp>
+#include <termin/render/color_pass.hpp>
+#include <tc_profiler.h>
+#include <algorithm>
+#include <cstdlib>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 
@@ -40,8 +44,9 @@ extern "C" {
 
 namespace {
 
-    constexpr uint32_t WIDTH = 64;
-    constexpr uint32_t HEIGHT = 64;
+    const bool benchmark = std::getenv("TERMIN_BENCH_CONTACT_SHADOWS") != nullptr;
+    const uint32_t WIDTH = benchmark ? 1280 : 64;
+    const uint32_t HEIGHT = benchmark ? 720 : 64;
 
     constexpr const char* STANDARD_EVALUATOR = R"slang(
 struct FragmentInput {
@@ -202,13 +207,100 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         return scene;
     }
 
-    tgfx::TextureHandle create_color_target(tgfx::IRenderDevice& device) {
+    tgfx::TextureHandle create_color_target(tgfx::IRenderDevice& device, uint32_t samples = 1) {
         tgfx::TextureDesc desc;
         desc.width = WIDTH;
         desc.height = HEIGHT;
+        desc.sample_count = samples;
         desc.format = tgfx::PixelFormat::RGBA16F;
-        desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc | tgfx::TextureUsage::Sampled;
+        desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc |
+                     tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
         return device.create_texture(desc);
+    }
+
+    // Both RGB and the normal encode barycentric weights. At partially
+    // covered pixels an extrapolation outside any edge makes a channel
+    // negative, even after resolving against the black clear colour.
+    bool check_msaa_edges(termin::StandardGBufferPass& pass, termin::ExecuteContext& context,
+                          termin::TcSceneRenderItemSource& source, termin::RenderItemSnapshot& snapshot,
+                          tc_entity_handle receiver) {
+        struct Vertex {
+            SmokeVertex geometry;
+            float color[4];
+        };
+        const Vertex vertices[] = {
+            {{{-0.7f, -0.7f, 0}, {1, 0, 0}, {0, 0}, {0, 1, 0, 1}}, {1, 0, 0, 1}},
+            {{{0.7f, -0.7f, 0}, {0, 1, 0}, {1, 0}, {1, 0, 0, 1}}, {0, 1, 0, 1}},
+            {{{0, 0.7f, 0}, {0, 0, 1}, {0.5f, 1}, {1, 0, 0, 1}}, {0, 0, 1, 1}},
+        };
+        const uint32_t indices[] = {0, 1, 2};
+        auto layout = tc_vertex_layout_pos_normal_uv_tangent();
+        if (!tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 5))
+            return false;
+        termin::TcMeshCreateInfo info;
+        info.data = termin::TcMeshInterleavedDataView{vertices, 3, indices, 3, &layout};
+        info.name = "StandardGBufferMSAAEdges";
+        const auto mesh = termin::TcMesh::from_interleaved(info);
+        if (!mesh.is_valid())
+            return false;
+        auto* component = termin::Entity(receiver).get_component<termin::MeshComponent>();
+        if (!component)
+            return false;
+        component->set_mesh(mesh);
+        if (!source.publish(snapshot, {}))
+            return false;
+
+        auto& render = *context.ctx2;
+        auto& device = render.device();
+        auto msaa = context;
+        msaa.tex2_writes.clear();
+        for (const auto& name : {pass.base_ao_res, pass.normal_rough_res, pass.metal_emit_res})
+            msaa.tex2_writes.emplace(name, create_color_target(device, 4));
+        auto depth = device.texture_desc(context.tex2_depth_writes.at(pass.depth_res));
+        depth.sample_count = 4;
+        msaa.tex2_depth_writes[pass.depth_res] = device.create_texture(depth);
+        const auto depth_target = msaa.tex2_depth_writes.at(pass.depth_res);
+        const bool allocated = depth_target && std::all_of(msaa.tex2_writes.begin(), msaa.tex2_writes.end(),
+                                                          [](const auto& target) { return bool(target.second); });
+        if (allocated) {
+            render.begin_frame();
+            pass.execute(msaa);
+            for (const auto& name : {pass.base_ao_res, pass.normal_rough_res})
+                render.blit(msaa.tex2_writes.at(name), context.tex2_writes.at(name));
+            render.end_frame();
+            device.wait_idle();
+        }
+        for (const auto& [name, handle] : msaa.tex2_writes)
+            if (handle)
+                device.destroy(handle);
+        if (depth_target)
+            device.destroy(depth_target);
+        if (!allocated) {
+            std::fprintf(stderr, "Failed to create MSAA G-buffer textures\n");
+            return false;
+        }
+
+        std::vector<float> pixels(WIDTH * HEIGHT * 4u);
+        for (const auto& name : {pass.base_ao_res, pass.normal_rough_res}) {
+            if (!device.read_texture_rgba_float(context.tex2_writes.at(name), pixels.data()))
+                return false;
+            size_t partial = 0;
+            const float alpha = name == pass.base_ao_res ? 0.75f : 0.35f;
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                if (pixels[i + 3] <= 0 || pixels[i + 3] > 0.9f * alpha)
+                    continue;
+                ++partial;
+                for (size_t c = 0; c < 3; ++c) {
+                    if (!(pixels[i + c] >= -0.0001f)) {
+                        std::fprintf(stderr, "Extrapolated %s at pixel %zu: %g\n", name.c_str(), i / 4, pixels[i + c]);
+                        return false;
+                    }
+                }
+            }
+            if (!partial)
+                return false;
+        }
+        return true;
     }
 
     int run_smoke() {
@@ -266,7 +358,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         context.tex2_depth_writes.emplace("scene_depth", depth);
         context.render_rect = {0, 0, static_cast<int>(WIDTH), static_cast<int>(HEIGHT)};
         context.view.primary = termin::RenderCamera{};
-        const termin::SceneRenderServices scene_services(scene);
+        termin::SceneRenderServices scene_services(scene);
         termin::RenderExecutionCapabilities capabilities;
         capabilities.add(scene_services);
         context.capabilities = &capabilities;
@@ -351,6 +443,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         device->wait_idle();
         std::vector<float> hdr_pixels(WIDTH * HEIGHT * 4u);
         const bool lightmap_read = device->read_texture_rgba_float(base_ao, base_pixels.data()) &&
+                                   device->read_texture_rgba_float(normal_rough, normal_pixels.data()) &&
                                    device->read_texture_rgba_float(metal_emit, metal_pixels.data()) &&
                                    device->read_texture_rgba_float(hdr, hdr_pixels.data());
         const float* lit = &hdr_pixels[center * 4u];
@@ -359,14 +452,88 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                                       0.06f + 0.6f * 4.0f * weight};
         std::printf("lightmapped G-buffer AO %.3f, metallic %.3f, lighting %.3f %.3f %.3f\n",
                     base[3], metal[0], lit[0], lit[1], lit[2]);
-        bool lightmap_ok = lightmap_read && near(base[3], 0, 0.001f) && near(metal[0], 0.25f, 0.001f) &&
+        bool lightmap_ok = lightmap_read && near(base[3], 0.75f, 0.001f) && near(normal[3], -0.35f, 0.001f) &&
+                           near(metal[0], 0.25f, 0.001f) &&
                            lightmap_usages.size() == 1 &&
                            lightmap_usages.front().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos;
         for (size_t c = 0; c < 3; ++c)
             lightmap_ok &= near(metal[c + 1], expected[c], 0.005f) && near(lit[c], expected[c], 0.005f);
+        // The true emissive term and lightmapped diffuse share metal_emit.
+        // Only the latter should be attenuated, exactly once.
+        termin::ViewLighting plan;
+        scene_services.view_lighting = &plan;
+        for (const double lift : {0.0, 0.075, 0.18, 0.0}) {
+            termin::ContactShadowCollector contacts(context.view);
+            const double x = 1.0 / WIDTH;
+            contacts.add({x, -0.1, lift}, {x, 0.1, lift}, 0.18);
+            contacts.finish(plan.contacts);
+            render_context.begin_frame();
+            pass.execute(context);
+            resolve.execute(context);
+            render_context.end_frame();
+            device->wait_idle();
+            lightmap_ok &= device->read_texture_rgba_float(hdr, hdr_pixels.data());
+            const float visibility = lift == 0 ? 0.38f : lift < 0.15 ? 0.69f : 1.f;
+            for (size_t c = 0; c < 3; ++c) {
+                const float emission = 0.02f * float(c + 1);
+                lightmap_ok &= near(lit[c], emission + (expected[c] - emission) * visibility, 0.005f);
+            }
+            std::printf("G-buffer contact lift %.3f, lighting %.3f %.3f %.3f\n", lift, lit[0], lit[1], lit[2]);
+        }
+        if (benchmark) {
+            termin::ColorPassConfig config;
+            config.environment_res.clear();
+            config.shadow_res.clear();
+            config.output_res = resolve.output_res;
+            termin::ColorPass forward(config);
+            tc_profiler_set_enabled(true);
+            for (const bool deferred : {false, true}) {
+                for (int feet : {0, 2, 16}) {
+                    termin::ContactShadowCollector contacts(context.view);
+                    for (int i = 0; i < feet; ++i) {
+                        const double x = (i % 4) * 0.2 - 0.3;
+                        const double y = (i / 4) * 0.2 - 0.4;
+                        contacts.add({x, y, 0}, {x, y + 0.12, 0}, 0.15);
+                    }
+                    contacts.finish(plan.contacts);
+                    for (int frame = 0; frame < 144; ++frame) {
+                        tc_profiler_begin_frame();
+                        render_context.begin_frame();
+                        if (deferred) {
+                            pass.execute(context);
+                            resolve.execute(context);
+                        } else {
+                            forward.execute(context);
+                        }
+                        render_context.end_frame();
+                        tc_profiler_end_frame();
+                    }
+                    device->wait_idle();
+                    std::vector<double> times;
+                    for (int i = 0; i < tc_profiler_history_count(); ++i) {
+                        const auto* frame = tc_profiler_history_at(i);
+                        if (frame && frame->has_gpu_duration) times.push_back(frame->gpu_duration_ms);
+                    }
+                    if (times.size() < 16 || (!deferred && forward.entity_names.empty())) {
+                        std::fprintf(stderr, "Missing contact benchmark draws or GPU timestamps\n");
+                        return 1;
+                    }
+                    std::sort(times.begin(), times.end());
+                    std::printf("Contact %s %ux%u, %d segments, %zu samples, median GPU %.5f ms\n",
+                                deferred ? "Deferred" : "Forward", WIDTH, HEIGHT, feet, times.size(),
+                                times[times.size() / 2]);
+                }
+            }
+            tc_profiler_set_enabled(false);
+            forward.destroy();
+        }
+        scene_services.view_lighting = nullptr;
         if (!lightmap_ok)
             std::fprintf(stderr, "Lightmap was not applied exactly once in the G-buffer and deferred resolve\n");
 
+        const bool edges_ok = check_msaa_edges(pass, context, source, snapshot, receiver);
+        if (!edges_ok)
+            std::fprintf(stderr, "Standard G-buffer MSAA edge interpolation failed\n");
         resolve.destroy();
         pass.destroy();
         device->destroy(hdr);
@@ -377,7 +544,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         const bool usage_ok =
             packaged_usages.size() == 1u && packaged_usages[0].is_executable() &&
             packaged_usages[0].fragment_source().find("termin_standard_gbuffer_fs") != std::string::npos;
-        if (!read_ok || !center_ok || !corner_ok || cache.size() == 0u || !usage_ok || !lightmap_ok) {
+        if (!read_ok || !center_ok || !corner_ok || cache.size() == 0u || !usage_ok || !lightmap_ok || !edges_ok) {
             std::fprintf(stderr,
                          "StandardGBufferPass pixel smoke failed: read=%s center=%s corner=%s cache=%zu usage=%s\n",
                          read_ok ? "true" : "false",

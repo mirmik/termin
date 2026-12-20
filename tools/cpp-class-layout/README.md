@@ -13,7 +13,7 @@ included by multiple translation units.
 Ubuntu with LLVM 18:
 
 ```bash
-sudo apt-get install libclang-18-dev llvm-18-dev
+sudo apt-get install clang-18 libclang-18-dev llvm-18-dev
 ```
 
 ## Repository runner

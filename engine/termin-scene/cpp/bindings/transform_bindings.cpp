@@ -97,6 +97,9 @@ namespace termin {
                  &GeneralTransform3::lossy_global_pose,
                  "Logical world pose paired with lossy_scale().")
             .def("try_rigid_pose", &GeneralTransform3::try_rigid_pose)
+            .def_static("try_oriented_pose", &GeneralTransform3::try_oriented_pose,
+                        nb::arg("affine"), nb::arg("orientation"), nb::arg("tolerance") = 1.0e-10,
+                        "Return the exact local TRS with this orientation, or None if it would require shear.")
             .def("set_local_pose", [](GeneralTransform3& self, const GeneralPose3& pose) { self.set_local_pose(pose); })
             .def("local_position", &GeneralTransform3::local_position)
             .def("local_rotation", &GeneralTransform3::local_rotation)

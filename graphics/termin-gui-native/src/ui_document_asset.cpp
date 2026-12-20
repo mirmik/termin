@@ -17,6 +17,7 @@ namespace termin::gui_native {
             std::uint32_t generation = 1;
             std::shared_ptr<const UiDocumentAsset> declaration;
             std::shared_ptr<const UiDocumentAsset> leased_recipe;
+            std::shared_ptr<const UiDocumentAssetLease::CompiledLoader> loader;
             std::size_t leases = 0;
             bool loading = false;
 
@@ -58,6 +59,7 @@ namespace termin::gui_native {
         void reset_slot_locked(AssetSlot& slot) {
             slot.declaration.reset();
             slot.leased_recipe.reset();
+            slot.loader.reset();
             slot.leases = 0;
             slot.loading = false;
             if (++slot.generation == 0) {
@@ -197,24 +199,52 @@ namespace termin::gui_native {
                                                      std::move(description));
         }
 
+        bool same_source(const UiDocumentAsset& left, const UiDocumentAsset& right) {
+            return left.source_identity().empty() || right.source_identity().empty() ||
+                   left.source_identity() == right.source_identity();
+        }
+
         UiDocumentAssetHandle register_asset(UiDocumentAssetRegistry& registry,
                                              std::shared_ptr<const UiDocumentAsset> asset,
-                                             bool declared) {
-            std::lock_guard lock(registry.mutex);
+                                             bool declared,
+                                             std::shared_ptr<const UiDocumentAssetLease::CompiledLoader> loader = {}) {
+            std::unique_lock lock(registry.mutex);
             auto& slots = registry.slots;
             auto& uuids = registry.uuids;
             const auto found = uuids.find(asset->uuid());
             std::uint32_t index;
             if (found != uuids.end()) {
                 index = found->second;
+                // Overlapping registrations have to prove that their recipes
+                // agree. Never silently replace another package's provider.
+                const bool pending = static_cast<bool>(slots[index].loader);
+                if ((loader && (pending || slots[index].current()->revision())) || (pending && asset->revision())) {
+                    const UiDocumentAssetHandle handle{index, slots[index].generation};
+                    lock.unlock();
+                    if (pending && !TcUiDocumentAsset(handle).resolve())
+                        return {};
+                    if (loader) {
+                        asset = build_compiled_asset((*loader)(), asset->uuid());
+                        loader.reset();
+                    }
+                    lock.lock();
+                    auto* original = resolve_slot_locked(registry, handle);
+                    if (!original || original->loader || !original->current()->revision()) {
+                        lock.unlock();
+                        tc_log_error("[gui-native-ui-asset] registration changed while comparing '%s'",
+                                     asset->uuid().c_str());
+                        return {};
+                    }
+                }
                 const auto existing = slots[index].current();
-                if (!existing->source_identity().empty() && !asset->source_identity().empty() &&
-                    existing->source_identity() != asset->source_identity()) {
+                if (!same_source(*existing, *asset)) {
+                    lock.unlock();
                     tc_log_error("[gui-native-ui-asset] UUID collision for '%s'", asset->uuid().c_str());
                     return {};
                 }
                 if (existing->revision() && asset->revision()) {
                     if (existing->compiled_json(-1) != asset->compiled_json(-1)) {
+                        lock.unlock();
                         tc_log_error("[gui-native-ui-asset] conflicting compiled recipes for '%s'", asset->uuid().c_str());
                         return {};
                     }
@@ -242,6 +272,7 @@ namespace termin::gui_native {
                 }
             } else {
                 slot.leased_recipe = std::move(asset);
+                slot.loader = std::move(loader);
                 ++slot.leases;
             }
             return {index, slot.generation};
@@ -302,31 +333,57 @@ namespace termin::gui_native {
 
     std::shared_ptr<const UiDocumentAsset> TcUiDocumentAsset::resolve() const {
         auto& registry = *asset_registry();
+        const auto handle = handle_;
         std::shared_ptr<const UiDocumentAsset> declared;
+        std::shared_ptr<const UiDocumentAssetLease::CompiledLoader> loader;
         {
-            std::lock_guard lock(registry.mutex);
-            auto* slot = resolve_slot_locked(registry, handle_);
+            std::unique_lock lock(registry.mutex);
+            auto* slot = resolve_slot_locked(registry, handle);
             if (!slot)
                 return {};
             declared = slot->current();
             if (declared->revision())
                 return declared;
             if (slot->loading) {
+                lock.unlock();
                 tc_log_error("[gui-native-ui-asset] load already in progress for '%s'", declared->uuid().c_str());
                 return {};
             }
+            loader = slot->loader;
             slot->loading = true;
         }
 
         // The loader may re-enter this registry, grow it, or remove this handle.
-        const bool requested = tc_resource_request_load(declared->uuid().c_str());
-        std::lock_guard lock(registry.mutex);
-        auto* slot = resolve_slot_locked(registry, handle_);
-        if (slot) {
-            slot->loading = false;
-            const auto asset = slot->current();
-            if (requested && asset->revision())
-                return asset;
+        std::shared_ptr<const UiDocumentAsset> compiled;
+        bool requested = false;
+        try {
+            if (loader)
+                compiled = build_compiled_asset((*loader)(), declared->uuid());
+            else
+                requested = tc_resource_request_load(declared->uuid().c_str());
+        } catch (const std::exception& error) {
+            tc_log_error("[gui-native-ui-asset] failed to load '%s': %s", declared->uuid().c_str(), error.what());
+        } catch (...) {
+            tc_log_error("[gui-native-ui-asset] unknown error loading '%s'", declared->uuid().c_str());
+        }
+        {
+            std::unique_lock lock(registry.mutex);
+            if (auto* slot = resolve_slot_locked(registry, handle)) {
+                slot->loading = false;
+                if (compiled && slot->loader == loader && slot->current() == declared) {
+                    if (slot->declaration && !same_source(*slot->declaration, *compiled)) {
+                        lock.unlock();
+                        tc_log_error("[gui-native-ui-asset] UUID collision for '%s'", declared->uuid().c_str());
+                        return {};
+                    }
+                    slot->leased_recipe = std::move(compiled);
+                    slot->loader.reset();
+                    return slot->leased_recipe;
+                }
+                const auto asset = slot->current();
+                if (requested && asset->revision())
+                    return asset;
+            }
         }
         tc_log_error("[gui-native-ui-asset] no compiled recipe after loading '%s'", declared->uuid().c_str());
         return {};
@@ -508,9 +565,12 @@ namespace termin::gui_native {
 
     void TcUiDocumentAsset::clear_registry_for_tests() {
         auto& registry = *asset_registry();
+        std::vector<std::shared_ptr<const UiDocumentAssetLease::CompiledLoader>> retired;
         std::lock_guard lock(registry.mutex);
         registry.uuids.clear();
         for (AssetSlot& slot : registry.slots) {
+            if (slot.loader)
+                retired.push_back(std::move(slot.loader));
             reset_slot_locked(slot);
         }
     }
@@ -543,6 +603,24 @@ namespace termin::gui_native {
         return resolve_slot_locked(*registry_, handle_) != nullptr;
     }
 
+    UiDocumentAssetLease
+    UiDocumentAssetLease::acquire_deferred(std::string uuid, std::string name, CompiledLoader loader) {
+        if (uuid.empty() || !loader) {
+            tc_log_error("[gui-native-ui-asset] deferred registration requires a UUID and a loader");
+            return {};
+        }
+        try {
+            auto registry = asset_registry();
+            auto metadata = std::make_shared<UiDocumentAsset>(std::move(uuid), std::move(name), std::string{});
+            const auto handle = register_asset(
+                *registry, std::move(metadata), false, std::make_shared<const CompiledLoader>(std::move(loader)));
+            return UiDocumentAssetLease(std::move(registry), handle);
+        } catch (const std::exception& error) {
+            tc_log_error("[gui-native-ui-asset] failed to acquire deferred asset: %s", error.what());
+            return {};
+        }
+    }
+
     UiDocumentAssetLease UiDocumentAssetLease::acquire_compiled_json(const std::string& compiled_json,
                                                                     const std::string& expected_uuid) {
         try {
@@ -559,9 +637,12 @@ namespace termin::gui_native {
         if (!registry_ || handle_.generation == 0) {
             return;
         }
+        // Destroy any captured provider state only after releasing the registry lock.
+        std::shared_ptr<const CompiledLoader> retired;
         std::lock_guard lock(registry_->mutex);
         if (auto* slot = resolve_slot_locked(*registry_, handle_)) {
             if (--slot->leases == 0) {
+                retired = std::move(slot->loader);
                 const auto previous = std::move(slot->leased_recipe);
                 retire_unowned_slot_locked(*registry_, *slot, previous->uuid());
             }

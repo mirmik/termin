@@ -35,6 +35,12 @@ namespace termin {
         std::optional<double> next_deadline;
     };
 
+    struct EngineFrameFeedback {
+        double refresh_interval = 0.0; // seconds, zero if unknown
+        double ready_interval = 0.0;
+        bool resumed = false;
+    };
+
     // Complete external integration required by EngineCore::run(). Keeping these
     // callbacks in one value prevents frontends from exposing a partially attached
     // loop client.
@@ -49,11 +55,15 @@ namespace termin {
         // May be invoked from a producer. Signal a persistent event even
         // before wait_until starts. Do not call back into the engine here.
         std::function<void()> wake;
+        // Both loop variants report their frame interval after polling, before the tick.
         std::function<void(double)> before_frame;
         std::function<void()> after_frame;
         // Injectable monotonic clock for deterministic scheduling tests. When
         // empty the native steady clock is used, matching platform wait_until.
         std::function<double()> monotonic_time;
+        // Frame-driven hosts may dispatch events while awaiting the previous
+        // presentation. Runs outside the completed frame, before the FPS cap.
+        std::function<EngineFrameFeedback()> wait_for_presentation;
     };
 
     // Cadence observed by a frontend that owns the application frame loop.
@@ -182,7 +192,7 @@ namespace termin {
         friend class engine_detail::RuntimeSession;
         std::unique_ptr<engine_detail::SceneLoader> _scene_loader;
         std::unique_ptr<engine_detail::RuntimeSession> _runtime_session;
-        std::atomic<double> _target_fps{60.0};
+        std::atomic<double> _target_fps{0.0};
         bool _profile_ui = false;
         bool _shutdown = false;
         bool _last_frame_rendered = false;
@@ -197,6 +207,8 @@ namespace termin {
 
         bool begin_session_owned(WorldControllerInstance&& controller);
         bool session_mutation_is_safe() const noexcept;
+        void run_frame_driven(const EngineLoopClient& client,
+                              const std::shared_ptr<std::function<void()>>& frame_completion);
         void run_planned(const EngineLoopClient& client,
                          const std::shared_ptr<std::function<void()>>& frame_completion);
 
@@ -272,9 +284,16 @@ namespace termin {
         // A language host can drop its interpreter lock strictly around join().
         // Cancellation is requested before this call, cleanup follows on return.
         using SceneWorkerJoin = void (*)(std::jthread&);
+        // The source host can extend automatic collection at the safe point.
+        // Optional CPU work receives no scene and returns a publication for
+        // the next safe point. Only the owner may access mutable registries.
+        using ScenePublication = std::function<void()>;
+        using SceneResourceWork = std::function<ScenePublication(std::stop_token)>;
+        using SceneResourcePlanner = std::function<SceneResourceWork(tc_scene_handle, ResourceSet&)>;
         bool set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
                                      std::vector<tc_scene_ext_type_id> extensions = {},
-                                     SceneWorkerJoin join = nullptr);
+                                     SceneWorkerJoin join = nullptr,
+                                     SceneResourcePlanner planner = {});
         // The initial scene is filled synchronously with a WorldContext. A one-shot
         // provider can supply an unsaved document without replacing the file loader.
         tc_scene_handle load_initial_scene(const std::string& identity, SceneLoadProvider populate = {});

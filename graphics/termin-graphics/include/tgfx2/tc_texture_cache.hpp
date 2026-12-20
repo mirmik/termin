@@ -12,6 +12,7 @@ struct tc_texture;
 namespace tgfx {
     class IRenderDevice;
     class TcDependencyRetirements;
+    class TcTextureTransfer;
 
     struct TcTextureKey {
         uint32_t index = 0;
@@ -20,6 +21,8 @@ namespace tgfx {
 
         auto operator<=>(const TcTextureKey&) const = default;
     };
+
+    TGFX2_API TcTextureKey texture_image_key(const tc_texture& source);
 
     // The device owns the GPU handles. Callers hold the corresponding
     // published texture reads through recording. The cache never holds a read
@@ -30,6 +33,10 @@ namespace tgfx {
         ~TcTextureCache();
 
         TextureHandle ensure(IRenderDevice& device, TcDependencyRetirements& retirements, const tc_texture* source);
+        // See tc_texture_transfer.hpp. The transfer pins the CPU publication.
+        // Only publish after all its batches have completed on this device.
+        [[nodiscard]] TcTextureTransfer begin_upload(IRenderDevice& device, const tc_texture* source);
+        TextureHandle publish(TcDependencyRetirements& retirements, TcTextureTransfer& transfer);
         void invalidate(IRenderDevice& device, TcTextureKey key);
         void clear(IRenderDevice& device);
 

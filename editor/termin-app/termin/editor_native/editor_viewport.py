@@ -66,6 +66,7 @@ class NativeEditorViewport:
         self._camera_overlay = None
         self._orientation_cube = None
         self._overlay_drawer: Callable[[], bool] | None = None
+        self._syncing_selection = False
         self._closed = False
         from termin.editor_core.viewport_geometry_controller import (
             ViewportGeometryController,
@@ -268,7 +269,11 @@ class NativeEditorViewport:
         on_transform_end: Callable[[object, object], None] | None = None,
         draw_overlays: Callable[[], bool] | None = None,
     ) -> None:
-        self.interaction.selection.on_selection_changed = on_selection_changed
+        def viewport_selection_changed(entity):
+            if not self._syncing_selection:
+                on_selection_changed(entity)
+
+        self.interaction.selection.on_selection_changed = viewport_selection_changed
         self.interaction.selection.on_hover_changed = on_hover_changed
         self.interaction.on_request_update = self._request_render
         self.interaction.on_entity_click = on_entity_click
@@ -280,10 +285,16 @@ class NativeEditorViewport:
     def select_scene_object(self, obj: object | None, *, active_tools: int = 0) -> None:
         from termin.scene import Entity
 
-        if isinstance(obj, Entity) and obj.valid():
-            self.interaction.selection.select(obj)
-        else:
-            self.interaction.selection.clear()
+        # A document selection without a live instance clears the gizmo. The
+        # resulting synchronous clear notification must not deselect its row.
+        self._syncing_selection = True
+        try:
+            if isinstance(obj, Entity) and obj.valid():
+                self.interaction.selection.select(obj)
+            else:
+                self.interaction.selection.clear()
+        finally:
+            self._syncing_selection = False
         self.sync_gizmo_target(active_tools)
 
     def sync_gizmo_target(self, active_tools: int) -> None:

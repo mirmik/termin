@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from shaderc_test_helpers import (
+    _FAKE_SLANGC_HEADER,
     _expected_scoped_binding,
     _run_shaderc,
     _write_fake_slangc,
@@ -53,9 +54,8 @@ def test_termin_shaderc_patches_opengl_slang_constant_buffer_bindings(tmp_path: 
     output = tmp_path / "out.vert.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -131,9 +131,8 @@ def test_termin_shaderc_patches_opengl_slang_transient_texture_bindings(tmp_path
     output = tmp_path / "out.frag.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -193,9 +192,8 @@ def test_termin_shaderc_patches_opengl_slang_material_texture_bindings(tmp_path:
     output = tmp_path / "out.frag.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -275,9 +273,8 @@ def test_termin_shaderc_packs_opengl_pbr_material_texture_units(tmp_path: Path) 
     output = tmp_path / "out.frag.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "names = [\n"
         + "".join(f"    '{name}',\n" for name in texture_names)
@@ -341,9 +338,8 @@ def test_termin_shaderc_filters_inactive_opengl_slang_reflection_resources(tmp_p
     output = tmp_path / "out.frag.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text('void main() {}\\n', encoding='utf-8')\n"
@@ -394,9 +390,8 @@ def test_termin_shaderc_patches_imported_opengl_slang_constant_buffer_by_instanc
     output = tmp_path / "out.frag.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -458,9 +453,8 @@ def test_termin_shaderc_legalizes_opengl_slang_instance_index_builtin(tmp_path: 
     output = tmp_path / "out.vert.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -510,9 +504,8 @@ def test_termin_shaderc_rejects_unsafe_opengl_slang_version_lowering(
     output = tmp_path / "out.vert.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.write_text('#version 460\\nvoid main() {}\\n', encoding='utf-8')\n"
         "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n",
@@ -555,9 +548,8 @@ def test_termin_shaderc_patches_opengl_slang_storage_buffer_bindings(tmp_path: P
     output = tmp_path / "out.vert.glsl"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"

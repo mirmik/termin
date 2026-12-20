@@ -347,6 +347,42 @@ def test_resource_manager_factory_is_publicly_readable() -> None:
     assert get_resource_manager() is None
 
 
+def test_catalog_with_external_loaders_leaves_native_providers_untouched(monkeypatch) -> None:
+    from termin.base import clear_resource_loader, set_resource_loader
+    from termin_assets import resource_handle as handles
+
+    handles.shutdown_resource_providers()
+    monkeypatch.setattr(handles, "_providers", [])
+    manager = object()
+    calls = []
+
+    def install(factory, submit):
+        calls.append(("install", factory()))
+        return lambda: calls.append(("detach", factory()))
+
+    handles.register_resource_provider(install)
+    set_resource_loader(lambda uuid: uuid == "packaged")
+    try:
+        handles.set_resource_manager_factory(lambda: manager, install_source_loaders=False)
+        handles.register_resource_provider(install)  # A plugin imported after startup.
+        assert get_resource_manager() is manager
+        assert request_resource_load("packaged")
+        handles.shutdown_resource_providers()
+        assert get_resource_manager() is None
+        assert request_resource_load("packaged")
+        assert calls == []
+    finally:
+        handles.shutdown_resource_providers()
+        clear_resource_loader()
+
+    try:
+        handles.set_resource_manager_factory(lambda: manager)
+        assert calls == [("install", manager)] * 2
+    finally:
+        handles.shutdown_resource_providers()
+    assert calls[2:] == [("detach", manager)] * 2
+
+
 def test_process_resource_loader_uses_current_canonical_manager() -> None:
     first_asset = MemoryAsset(data="first", name="first", uuid="first-uuid")
     second_asset = MemoryAsset(data="second", name="second", uuid="second-uuid")

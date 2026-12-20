@@ -119,12 +119,6 @@ namespace termin {
 
     public:
         // Accessors for tc_component flags
-        std::string display_name() const {
-            return tc_component_get_display_name(&_c);
-        }
-        void set_display_name(const std::string& v) {
-            tc_component_set_display_name(&_c, v.c_str());
-        }
         std::string source_id() const {
             return tc_component_get_source_id(&_c);
         }
@@ -232,22 +226,13 @@ namespace termin {
 
         // Serialization uses C API tc_inspect fields registered during bootstrap.
         virtual tc_value serialize_data() const {
-            tc_value data = tc_inspect_serialize(const_cast<void*>(static_cast<const void*>(this)), type_name());
-            const char* name = tc_component_get_display_name(&_c);
-            if (data.type == TC_VALUE_DICT && name && name[0] && !tc_value_dict_has(&data, "display_name")) {
-                tc_value_dict_set(&data, "display_name", tc_value_string(name));
-            }
-            return data;
+            return tc_inspect_serialize(const_cast<void*>(static_cast<const void*>(this)), type_name());
         }
 
         virtual void deserialize_data(const tc_value* data, tc_scene_handle scene = TC_SCENE_HANDLE_INVALID) {
             if (!data)
                 return;
             if (data->type == TC_VALUE_DICT) {
-                tc_value* display_name = tc_value_dict_get(const_cast<tc_value*>(data), "display_name");
-                if (display_name && display_name->type == TC_VALUE_STRING) {
-                    tc_component_set_display_name(&_c, display_name->data.s);
-                }
                 tc_value* enabled = tc_value_dict_get(const_cast<tc_value*>(data), "enabled");
                 if (enabled && enabled->type == TC_VALUE_BOOL) {
                     _c.enabled = enabled->data.b;

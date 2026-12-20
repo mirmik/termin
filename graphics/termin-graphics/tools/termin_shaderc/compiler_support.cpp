@@ -295,16 +295,38 @@ namespace termin_shaderc::internal {
         return dirs;
     }
 
-    int run_command(const std::vector<std::string>& args) {
+    static int execute_command(const std::vector<std::string>& args, bool report_success) {
         tgfx::internal::ProcessResult result = tgfx::internal::run_process(args, true);
         if (!result.start_error.empty()) {
             std::cerr << "termin_shaderc: failed to run " << (args.empty() ? "<empty>" : args[0]) << ": "
                       << result.start_error << "\n";
         }
-        if (!result.output.empty()) {
+        if (!result.output.empty() && (report_success || result.exit_code != 0)) {
             std::cerr << result.output;
         }
         return result.exit_code;
+    }
+
+    int run_command(const std::vector<std::string>& args) {
+        return execute_command(args, true);
+    }
+
+    int run_slang_with_reflection(std::vector<std::string> args, const std::string& reflection_path,
+                                  const std::string& output_path) {
+        // Slang 2026.5.2 and 2026.11 can dereference a missing layout when
+        // -reflection-json follows a semantic error. Check the same translation
+        // unit first. Only the final command should print successful warnings.
+        args.emplace_back("-no-codegen");
+        const int rc = execute_command(args, false);
+        if (rc != 0)
+            return rc;
+
+        if (!output_path.empty())
+            args.pop_back();
+        args.insert(args.end(), {"-reflection-json", reflection_path});
+        if (!output_path.empty())
+            args.insert(args.end(), {"-o", output_path});
+        return run_command(args);
     }
 
 } // namespace termin_shaderc::internal

@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from termin.player import native_runtime
+import termin.scene
+import termin.viewport
+from termin.player import mcp_server, native_runtime
 from termin.player import runtime as player_runtime
 
 
@@ -13,6 +15,11 @@ class _FakeExecutor:
     def __init__(self) -> None:
         self.closed = False
         self.processed = 0
+
+    has_pending = False
+
+    def set_wakeup(self, wakeup):
+        self.wakeup = wakeup
 
     def process_pending(self) -> int:
         self.processed += 1
@@ -44,6 +51,8 @@ def _bridge() -> SimpleNamespace:
 
     return SimpleNamespace(
         state=state,
+        delta_time=lambda: 0.025,
+        notify_automation=lambda: None,
         engine_capsule=lambda: "engine-capsule",
         scene_handle=lambda: state.scene_handle,
         display_handle=lambda: (3, 4),
@@ -52,6 +61,7 @@ def _bridge() -> SimpleNamespace:
         window_should_close=lambda: state.should_close,
         set_window_should_close=set_window_should_close,
         project_path=lambda: "/tmp/native-player-bundle",
+        application_id=lambda: "org.termin.test",
         scene_name=lambda: state.scene_name,
         exit_code=lambda: 7,
         request_quit=lambda code: state.quit_codes.append(code),
@@ -77,8 +87,6 @@ def _bridge() -> SimpleNamespace:
 def test_native_player_session_exposes_live_host_context_and_closes(
     monkeypatch, cli_options, expected_options,
 ) -> None:
-    import termin.default_assets.resource_manager as resource_manager_module
-
     bridge = _bridge()
     engine = SimpleNamespace(rendering_manager="rendering-manager")
     resource_manager = object()
@@ -87,13 +95,9 @@ def test_native_player_session_exposes_live_host_context_and_closes(
     start_calls = []
 
     monkeypatch.setattr(native_runtime, "_borrow_engine_core", lambda capsule: engine)
+    monkeypatch.setattr(native_runtime, "get_resource_manager", lambda: resource_manager)
     monkeypatch.setattr(
-        resource_manager_module,
-        "DefaultResourceManager",
-        SimpleNamespace(instance=lambda: resource_manager),
-    )
-    monkeypatch.setattr(
-        native_runtime,
+        termin.scene,
         "TcScene",
         SimpleNamespace(from_handle=lambda index, generation: ("scene", index, generation)),
     )
@@ -103,7 +107,7 @@ def test_native_player_session_exposes_live_host_context_and_closes(
         SimpleNamespace(from_handle=lambda index, generation: ("display", index, generation)),
     )
     monkeypatch.setattr(
-        native_runtime,
+        termin.viewport,
         "Viewport",
         SimpleNamespace(_from_handle=lambda handle: ("viewport", *handle)),
     )
@@ -112,7 +116,7 @@ def test_native_player_session_exposes_live_host_context_and_closes(
         start_calls.append((runtime, explicit, manifest_options))
         return executor, server
 
-    monkeypatch.setattr(native_runtime, "start_player_mcp_server", start_mcp)
+    monkeypatch.setattr(mcp_server, "start_player_mcp_server", start_mcp)
 
     session = native_runtime.create_native_player_session(
         bridge,
@@ -132,6 +136,7 @@ def test_native_player_session_exposes_live_host_context_and_closes(
     assert runtime.project_path.name == "native-player-bundle"
     assert runtime.scene_name == "Main"
     assert runtime.exit_code == 7
+    assert runtime.delta_time == 0.025
     assert start_calls == [(runtime, True, expected_options)]
 
     bridge.state.scene_handle = (10, 20)
@@ -153,6 +158,14 @@ def test_native_player_session_exposes_live_host_context_and_closes(
     assert server.stopped
     assert player_runtime.active_runtime() is None
     assert session.process_pending() == 0
+
+
+def test_native_player_does_not_create_a_source_catalog(monkeypatch) -> None:
+    engine = SimpleNamespace(rendering_manager="rendering-manager")
+    monkeypatch.setattr(native_runtime, "_borrow_engine_core", lambda capsule: engine)
+    monkeypatch.setattr(native_runtime, "get_resource_manager", lambda: None)
+    with pytest.raises(RuntimeError, match="no active resource catalog"):
+        native_runtime.NativePlayerRuntime(_bridge())
 
 
 def test_native_player_session_rejects_non_object_manifest_options() -> None:

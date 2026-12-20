@@ -235,6 +235,24 @@ TEST_CASE("SkeletonInstance survives skeleton pool growth with instance-only own
     CHECK_EQ(target->header.ref_count, 1u);
 }
 
+TEST_CASE("a retired skeleton cannot call its old loader or load a replacement UUID") {
+    int calls = 0;
+    auto load = [](const char*, void* user) {
+        ++*static_cast<int*>(user);
+        return true;
+    };
+    termin::TcSkeleton old(tc_skeleton_declare_with_loader("shared-rig", "old", load, &calls));
+    REQUIRE(old.is_valid());
+    REQUIRE(tc_skeleton_unpublish(old.native_handle()));
+    termin::TcSkeleton next(tc_skeleton_declare_with_loader("shared-rig", "next", load, &calls));
+    REQUIRE(next.is_valid());
+    CHECK_FALSE(old.ensure_loaded());
+    CHECK_FALSE(next.is_loaded());
+    CHECK_EQ(calls, 0);
+    REQUIRE(next.ensure_loaded());
+    CHECK_EQ(calls, 1);
+}
+
 TEST_CASE("skeleton lazy loading reacquires its slot after reentrant pool growth") {
     const std::string target_uuid = "lazy-load-growth-target";
     const tc_skeleton_handle handle = tc_skeleton_declare(target_uuid.c_str(), "LazyLoadTarget");

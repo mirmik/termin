@@ -435,8 +435,9 @@ namespace termin {
         }
         const Vec3 start_projection = closest_surface_point(graph.faces[corridor.faces.front()], corridor.start);
         const Vec3 end_projection = closest_surface_point(graph.faces[corridor.faces.back()], corridor.end);
-        if (!start_projection.is_finite() || !end_projection.is_finite() ||
-            (start_projection - corridor.start).norm() > epsilon * 10 ||
+        if (!start_projection.is_finite() || !end_projection.is_finite())
+            return failure("cannot project corridor endpoint onto its supporting face");
+        if ((start_projection - corridor.start).norm() > epsilon * 10 ||
             (end_projection - corridor.end).norm() > epsilon * 10)
             return failure("corridor endpoint is not on its supporting face");
         SurfacePath output;

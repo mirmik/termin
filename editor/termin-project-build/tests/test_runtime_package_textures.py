@@ -43,6 +43,7 @@ def test_runtime_texture_export_copies_source_and_import_settings(tmp_path: Path
         {
             "type": "texture",
             "uuid": "albedo-uuid",
+            "name": "Albedo",
             "path": "textures/albedo-uuid.texture.json",
         }
     ]

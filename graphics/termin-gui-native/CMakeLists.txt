@@ -330,6 +330,7 @@ if(TERMIN_BUILD_TESTS)
 
     termin_gui_native_add_test(termin_gui_native_document_test
         tests/test_tc_ui_document.cpp
+        tests/root_layout_input.c
     )
     termin_gui_native_add_test(termin_gui_native_draw_list_test
         tests/test_ui_draw_list.cpp

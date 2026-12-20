@@ -302,7 +302,10 @@ add_custom_target(termin_web_core_node_smoke
 )
 
 add_custom_target(termin_web_core_browser_smoke
-    COMMAND "${TERMIN_HOST_PYTHON}"
+    # Snap Chromium has a private /tmp. Put the temporary profile and
+    # standalone pages under the build tree shared with the test driver.
+    COMMAND "${CMAKE_COMMAND}" -E env "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "${TERMIN_HOST_PYTHON}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_smoke.py"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     DEPENDS termin_web_standalone_demos

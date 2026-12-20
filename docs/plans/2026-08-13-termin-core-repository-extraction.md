@@ -2,7 +2,12 @@
 
 Date: 2026-08-13
 
-Canonical architecture:
+**Historical plan.** The [district monorepo decision](../architecture/2026-08-14-district-monorepo.md)
+superseded this plan. Desktop, Android and Web builds use Core from this
+checkout. The old source-hiding scripts have been retired. Use `task smoke`
+and `task smoke:installed:graphics` for [installed SDK checks](../embedding/move.md).
+
+Original architecture:
 
 - [Core SDK and domain repository boundary](../architecture/2026-08-13-core-domain-repositories.md)
 

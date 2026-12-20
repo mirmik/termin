@@ -77,6 +77,7 @@ termin_add_module(
         src/orbit_camera_controller.cpp
         src/geometry_pass_base.cpp
         src/light_component.cpp
+        src/light_probe_volume.cpp
         src/xr_origin_component.cpp
         src/xr_thumbstick_locomotion_component.cpp
         src/xr_interaction_components.cpp
@@ -129,6 +130,7 @@ if(TERMIN_COMPONENTS_RENDER_CORE_ONLY)
         src/camera_component.cpp
         src/orbit_camera_controller.cpp
         src/light_component.cpp
+        src/light_probe_volume.cpp
         src/mesh_renderer.cpp
         src/sprite_asset.cpp
         src/sprite_animation_clip.cpp
@@ -154,6 +156,7 @@ if(TERMIN_BUILD_TESTS)
 
     add_executable(termin_components_render_line_renderer_contract_test
         tests/test_line_renderer_contract.cpp
+        tests/test_mesh_renderer_phase_overrides.cpp
     )
     target_include_directories(termin_components_render_line_renderer_contract_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../termin-thirdparty/guard
@@ -165,6 +168,14 @@ if(TERMIN_BUILD_TESTS)
         NAME termin_components_render_line_renderer_contract_test
         COMMAND termin_components_render_line_renderer_contract_test
     )
+    add_executable(termin_components_render_lightmap_plan_test
+        tests/test_lightmap_plan.cpp
+        tests/test_light_probe_volume.cpp
+    )
+    target_include_directories(termin_components_render_lightmap_plan_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../termin-thirdparty/guard)
+    target_link_libraries(termin_components_render_lightmap_plan_test PRIVATE termin_components_render)
+    add_test(NAME termin_components_render_lightmap_plan_test COMMAND termin_components_render_lightmap_plan_test)
     add_executable(termin_components_render_sprite_renderer_2d_test
         tests/test_sprite_renderer_2d.cpp
     )
@@ -213,6 +224,7 @@ if(TERMIN_BUILD_TESTS)
         COMMAND termin_components_render_world_text_font_cache_test)
     set_target_properties(
         termin_components_render_line_renderer_contract_test
+        termin_components_render_lightmap_plan_test
         termin_components_render_world_text_font_cache_test
         termin_components_render_sprite_renderer_2d_test
         termin_components_render_sprite_animator_2d_test

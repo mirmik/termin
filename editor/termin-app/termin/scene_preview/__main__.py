@@ -8,7 +8,10 @@ from pathlib import Path
 
 from termin.player.authoring_cli import resolve_authoring_project
 
-from . import _VIEWS, PreviewCamera, PreviewFrame, ScenePreviewError, list_debug_geometry, render_frames, show_preview
+from . import (
+    _VIEWS, PreviewCamera, PreviewFrame, ScenePreviewError, _render_play,
+    list_debug_geometry, render_frames, show_preview,
+)
 
 
 def _size(value: str) -> tuple[int, int]:
@@ -49,8 +52,19 @@ def _camera(args) -> PreviewCamera | str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="termin preview", description="Preview a saved source scene.")
-    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path, including external files")
+    parser = argparse.ArgumentParser(
+        prog="termin preview",
+        description="Preview a saved scene with a separate camera, or use --play for the game camera, pipeline and HUD.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  termin preview Scenes/Main.scene --output-dir views
+  termin preview Scenes/Main.scene --play --frames 60 --size 1280x720 -o game.png
+  termin image-diff reference.png game.png -o diff.png
+
+For several shots in one game session, use termin.player.PlayerRuntime.controlled()
+with step(), capture(), capture_widget() or capture_stages() in SDK Python.""",
+    )
+    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path (external files are static only)")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("-o", "--output", type=Path, help="Destination .png file")
@@ -59,6 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--window", action="store_true", help="Show the preview in a native window")
     output.add_argument("--list-debug", action="store_true", help="List registered debug geometry layers")
     parser.add_argument("--size", type=_size, default=(1280, 720), metavar="WIDTHxHEIGHT")
+    play = parser.add_argument_group(
+        "windowed source Player",
+        "Requires a display (Linux: xvfb-run -a). Camera overrides, debug layers and --output-dir are static only.",
+    )
+    play.add_argument("--play", action="store_true", help="Run the project and capture its game display with -o")
+    play.add_argument("--frames", type=int, help="Updates after activation (default: 1, use 0 for the initial scene)")
+    play.add_argument("--dt", type=float, help="Seconds per update (default: 1/60)")
+    play.add_argument("--timeout", type=float, help="Seconds to wait for declared scene resources (default: 30)")
     parser.add_argument("--view", choices=_VIEWS, action="append",
                         help="Automatically frame the scene (repeatable with --output-dir)")
     parser.add_argument("--eye", type=float, nargs=3, metavar=("X", "Y", "Z"), help="World camera position")
@@ -74,13 +96,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.play:
+            if not args.output:
+                raise ValueError("--play requires -o/--output")
+            if args.view or args.debug or not isinstance(_camera(args), str):
+                raise ValueError("--play uses the game's camera and pipeline, remove camera and --debug options")
+        elif any(value is not None for value in (args.frames, args.dt, args.timeout)):
+            raise ValueError("--frames, --dt and --timeout require --play")
         scene = args.scene.expanduser()
         if args.project is None and scene.is_file():
             scene = scene.resolve()
         project = args.project or resolve_authoring_project(None, scene)
         if args.view and len(args.view) > 1 and not args.output_dir:
             raise ValueError("multiple --view presets require --output-dir")
-        if args.list_debug:
+        if args.play:
+            print(_render_play(
+                project, scene, args.output, args.size,
+                frames=args.frames if args.frames is not None else 1,
+                dt=args.dt if args.dt is not None else 1 / 60,
+                timeout=args.timeout if args.timeout is not None else 30,
+            ))
+        elif args.list_debug:
             for layer in list_debug_geometry(project, scene):
                 print(f"{layer.stable_id}\t{layer.display_name}")
         elif args.window:

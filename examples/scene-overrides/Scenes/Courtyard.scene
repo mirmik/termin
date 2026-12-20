@@ -1,0 +1,26 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "38f6707f-78be-483f-9e7c-cc4823c05843",
+    "base": {
+      "path": "Scenes/City.scene",
+      "uuid": "8fd405d5-de0c-484b-8806-203fc2eb1ecf"
+    },
+    "overrides": {
+      "entities": {
+        "e3667a3e-3d6d-53d2-9f68-105cad64c521": {
+          "suppressed": true
+        },
+        "2b0a8012-70f6-559c-bae9-d05dfcbf18ce": {
+          "placement": {
+            "parent": "e3667a3e-3d6d-53d2-9f68-105cad64c521",
+            "after": "5a6273c5-299b-5ede-8bc0-c263197b6d22"
+          },
+          "fields": {
+            "transform.position": [1.45, -2.55, 0]
+          }
+        }
+      }
+    }
+  }
+}

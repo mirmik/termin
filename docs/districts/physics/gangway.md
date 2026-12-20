@@ -152,8 +152,8 @@ cmake --build build/gangway
 на каждый тайл. На плане показаны только X и Y. У высоты точки,
 в которой остановился луч, есть [своё правило интерполяции](../../navigation/detour.md).
 
-Программа освобождает `RecastBuildResult` один раз после изготовления
-тайла. У [сессии](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/include/termin/navmesh/detour_query_session.hpp)
+Сетки освобождаются при уничтожении последней копии `RecastBuildResult`.
+У [сессии](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/include/termin/navmesh/detour_query_session.hpp)
 своя копия данных. Ссылки на полигоны из `surface_snapshot()` годятся
 до очистки, загрузки следующего тайла или уничтожения самой сессии.
 Номера 9 и 8 в другом тайле могут указывать совсем на другие полигоны.

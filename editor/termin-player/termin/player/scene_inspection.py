@@ -10,11 +10,12 @@ from pathlib import Path
 import sys
 
 from termin.base import log
-from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.authoring_cli import read_scene_sources, reserve_json_output, resolve_authoring_project
 from termin.player.project_authoring import AuthoringProject, open_authoring_project
 from termin.player.project_runtime_support import iter_project_files
+from termin.project_modules.scene_source import SceneSource, assemble_scene
 from termin.scene import ComponentRegistry
-from termin.scene.scene_file import read_scene_data
+from termin.scene.scene_overrides import FieldAddress
 from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
 
@@ -125,6 +126,47 @@ def _catalog(project: AuthoringProject, args: argparse.Namespace) -> dict:
     return {**report, "diagnostics": diagnostics[:args.limit], "diagnostic_count": len(diagnostics)}
 
 
+def _scene_source(path: Path, args: argparse.Namespace) -> SceneSource:
+    project = resolve_authoring_project(args.project, path) if args.project is not None or args.catalog else None
+    documents = read_scene_sources(path, project.parent if project else None)
+    if args.catalog:
+        with without_implicit_asset_metadata_writes(), open_authoring_project(project) as catalog:
+            return assemble_scene(documents, catalog.resource_manager.get_prefab_by_uuid)
+    if len(documents) == 1:
+        return assemble_scene(documents)
+
+    # Builtin field kinds are available without importing any project modules.
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    try:
+        bootstrap_player()
+        return assemble_scene(documents)
+    finally:
+        shutdown_player()
+
+
+def _scene_report(source: SceneSource, args: argparse.Namespace) -> dict:
+    top = source.documents[-1]
+    diagnostics = source.diagnostics()
+    result = {
+        "uuid": top.uuid, "chain": source.chain,
+        "checks": {
+            "project_types": "checked" if args.catalog else "unverified",
+            "unverified_types": source.unverified_types,
+        },
+        "diagnostics": diagnostics, "diagnostic_count": len(diagnostics),
+    }
+    if args.document:
+        result["document"] = top.data
+        if source.resolved is not None:
+            result["suppressed"] = [
+                {"entity_uuid": uid, "component_type": name,
+                 "file": source.owner(FieldAddress(uid, name, "suppressed"))}
+                for uid, name in sorted(source.resolved.suppressed, key=lambda pair: (pair[0], pair[1] or ""))
+            ]
+    return result
+
+
 def _graph(path: Path, args: argparse.Namespace) -> dict:
     if path.suffix.lower() == ".prefab":
         from termin.prefab.persistence import load_document
@@ -133,17 +175,21 @@ def _graph(path: Path, args: argparse.Namespace) -> dict:
         roots = [document.data["root"]]
         result = {"uuid": document.uuid}
     elif path.suffix.lower() == ".scene":
-        data = read_scene_data(path)
+        source = _scene_source(path, args)
+        result = _scene_report(source, args)
+        if args.document:
+            return {"file": str(path), **result}
+        data = source.checked_data()
         roots = data.get("entities", [])
         extensions = data.get("extensions", {})
         if not isinstance(extensions, dict) or not isinstance(extensions.get("render_mount", {}), dict):
             raise ValueError(f"{path}: extensions and render_mount must be objects")
         mount = extensions.get("render_mount", {})
-        result = {
-            "uuid": data.get("uuid", ""),
-            "viewports": mount.get("viewport_configs", []),
-            "render_targets": mount.get("render_target_configs", []),
-        }
+        result["viewports"] = mount.get("viewport_configs", [])
+        result["render_targets"] = mount.get("render_target_configs", [])
+        for key in ("time_scale", "fixed_timestep"):
+            if key in data:
+                result[key] = data[key]
     else:
         raise ValueError(f"expected a .scene or .prefab file: {path}")
 
@@ -168,7 +214,7 @@ def _graph(path: Path, args: argparse.Namespace) -> dict:
             types = [component["type"] for component in components]
             if _matches(args.search, label, uuid, *types):
                 row = {"path": label, "uuid": uuid, "components": components if args.details else types}
-                for key in ("pose", "scale", "layer", "flags", "enabled", "visible"):
+                for key in ("pose", "scale", "layer", "flags", "enabled", "visible", "pickable", "selectable"):
                     if key in entity:
                         row[key] = entity[key]
                 rows.append(row)
@@ -193,13 +239,15 @@ def main() -> int:
         prog="termin inspect",
         description="Print one JSON report. With no selector, list scenes, asset counts,\n"
                     "named layers, flags and render phases. Catalog queries load project\n"
-                    "modules. Reading a scene or prefab requires only the file.",
+                    "modules. File queries use saved data unless --catalog is set.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples
   termin inspect --assets mesh --search cube
   termin inspect --components --search light
   termin inspect --component LightComponent --search shadow
   termin inspect Scenes/Main.scene --search CameraComponent --details --limit 2
+  termin inspect Scenes/City.scene --document
+  termin inspect Scenes/CityNight.scene --catalog --details
   termin inspect Prefabs/Span.prefab
 
 Graph search matches entity paths, entity UUIDs and component type names.
@@ -213,16 +261,22 @@ Exit status
     )
     parser.add_argument("--project", type=Path, help=".terminproj file or directory (default: discover)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("file", nargs="?", type=Path, help="Saved .scene or .prefab with local transforms")
+    mode.add_argument("file", nargs="?", type=Path, help="Visible scene graph or saved prefab with local transforms")
     mode.add_argument("--components", action="store_true", help="List registered component types")
     mode.add_argument("--component", action="append", metavar="TYPE", help="Show requirements and fields (repeatable)")
     mode.add_argument("--assets", nargs="?", const="", metavar="TYPE", help="List assets, optionally by type, e.g. mesh")
     parser.add_argument("--search", default="", help="Case-insensitive substring in a graph, list or component fields")
     parser.add_argument("--limit", type=int, help="Maximum rows to return, matched counts all matches")
     parser.add_argument("--details", action="store_true", help="Include saved component data in graph rows")
+    parser.add_argument("--document", action="store_true", help="Show the exact selected .scene document and diagnostics")
+    parser.add_argument("--catalog", action="store_true", help="Load trusted project modules and resolve scene prefabs")
     parser.add_argument("--verbose", action="store_true", help="Include SDK startup logs on stderr")
     args = parser.parse_args()
     args.search = args.search.casefold()
+    if (args.document or args.catalog) and (args.file is None or args.file.suffix.lower() != ".scene"):
+        parser.error("--document and --catalog require a .scene file")
+    if args.document and (args.details or args.search or args.limit):
+        parser.error("--document shows the complete file and cannot be filtered or combined with --details")
     if args.details and args.file is None:
         parser.error("--details requires a .scene or .prefab")
     if args.limit is not None and args.limit < 1:

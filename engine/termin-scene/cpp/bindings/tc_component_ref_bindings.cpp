@@ -55,15 +55,6 @@ namespace termin {
             tc_component_set_active_in_editor(_c, v);
         }
 
-        std::string display_name() const {
-            return _c ? tc_component_get_display_name(_c) : "";
-        }
-
-        void set_display_name(const std::string& v) {
-            if (_c)
-                tc_component_set_display_name(_c, v.c_str());
-        }
-
         std::string source_id() const {
             return _c ? tc_component_get_source_id(_c) : "";
         }
@@ -151,9 +142,6 @@ namespace termin {
                 if (dict.contains("source_id") && !dict["source_id"].is_none()) {
                     set_source_id(nb::cast<std::string>(dict["source_id"]));
                 }
-                if (dict.contains("display_name") && !dict["display_name"].is_none()) {
-                    set_display_name(nb::cast<std::string>(dict["display_name"]));
-                }
                 if (dict.contains("enabled") && !dict["enabled"].is_none()) {
                     set_enabled(nb::cast<bool>(dict["enabled"]));
                 }
@@ -188,9 +176,6 @@ namespace termin {
         nb::object field_value_or_throw(const std::string& field_name) const {
             if (!_c) {
                 throw std::runtime_error("Cannot read field '" + field_name + "' from an invalid component reference");
-            }
-            if (field_name == "display_name") {
-                return nb::str(tc_component_get_display_name(_c));
             }
             if (field_name == "enabled") {
                 return nb::bool_(_c->enabled);
@@ -253,10 +238,6 @@ namespace termin {
 
     private:
         bool apply_field(const std::string& field_name, nb::object value, TcSceneRef scene) {
-            if (field_name == "display_name") {
-                set_display_name(nb::cast<std::string>(value));
-                return true;
-            }
             if (field_name == "enabled") {
                 set_enabled(nb::cast<bool>(value));
                 return true;
@@ -369,10 +350,12 @@ namespace termin {
                      return std::string("<TcComponentRef: ") + self.type_name() + ">";
                  })
             .def_prop_ro("type_name", &TcComponentRef::type_name)
+            .def_prop_ro("source_type", [](const TcComponentRef& ref) {
+                return ref.valid() ? tc_component_source_type(ref._c) : "";
+            })
             .def_prop_rw("source_id", &TcComponentRef::source_id, &TcComponentRef::set_source_id)
             .def_prop_rw("enabled", &TcComponentRef::enabled, &TcComponentRef::set_enabled)
             .def_prop_rw("active_in_editor", &TcComponentRef::active_in_editor, &TcComponentRef::set_active_in_editor)
-            .def_prop_rw("display_name", &TcComponentRef::display_name, &TcComponentRef::set_display_name)
             // is_drawable moved to termin-render bindings
             .def_prop_ro("tc_component_ptr",
                          [](TcComponentRef& self) -> uintptr_t { return reinterpret_cast<uintptr_t>(self._c); })

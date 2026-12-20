@@ -3,7 +3,10 @@
 
 GUARD_TEST_MAIN();
 
+#include <atomic>
 #include <cmath>
+#include <stdexcept>
+#include <thread>
 
 #include <termin/render/render_camera.hpp>
 #include <termin/render/render_item_submission.hpp>
@@ -15,6 +18,40 @@ GUARD_TEST_MAIN();
 
 extern "C" {
 #include <tgfx/resources/tc_texture_registry.h>
+}
+
+TEST_CASE("2D asset providers coalesce UUID reads and unregister independently from live handles") {
+    using termin::TcSpriteAsset;
+    constexpr auto uuid = "sprite-source-ownership";
+    std::atomic<int> calls{0};
+    auto source = TcSpriteAsset::provide(uuid, "hero", [&](TcSpriteAsset& sprite) {
+        ++calls;
+        if (!sprite.update("atlas", {0, 0, 1, 1}, 1, 1, 0.5f, 0.5f, 1.0f, termin::SpriteSampling::Nearest))
+            throw std::runtime_error("invalid sprite");
+    });
+    CHECK_EQ(calls.load(), 0);
+    TcSpriteAsset first, second;
+    std::thread worker([&] { first = TcSpriteAsset::from_uuid(uuid); });
+    second = TcSpriteAsset::from_uuid(uuid);
+    worker.join();
+    REQUIRE(first.is_loaded());
+    CHECK(first.get() == second.get());
+    CHECK_EQ(calls.load(), 1);
+    {
+        int failures = 0;
+        auto broken = TcSpriteAsset::provide(uuid, "broken", [&](TcSpriteAsset&) {
+            ++failures;
+            throw std::runtime_error("broken descriptor");
+        });
+        CHECK_FALSE(TcSpriteAsset::from_uuid(uuid).is_valid());
+        CHECK_FALSE(TcSpriteAsset::from_uuid(uuid).is_valid());
+        CHECK_EQ(failures, 1);
+        CHECK(source->get().get() == first.get());
+    }
+    CHECK(TcSpriteAsset::from_uuid(uuid).get() == first.get());
+    source.reset();
+    CHECK_FALSE(TcSpriteAsset::from_uuid(uuid).is_valid());
+    CHECK(first.is_loaded());
 }
 
 TEST_CASE("SpriteRenderer2D emits canonical XZ world quad and typed asset ref") {

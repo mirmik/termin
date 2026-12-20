@@ -1000,7 +1000,7 @@ public:
 
     PresentToScreenPass(
         const std::string& input_res = "color",
-        const std::string& output_res = "OUTPUT"
+        const std::string& output_res = "present_color"
     );
     virtual ~PresentToScreenPass();
 

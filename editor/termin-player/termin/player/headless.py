@@ -166,6 +166,12 @@ class HeadlessRuntime:
                 log.error("[HeadlessRuntime] RuntimeSession shutdown reported lifecycle failures")
             self._session_started = False
 
+        if self._bootstrap_started:
+            # Release cached meshes and pipelines while their native registries are still alive.
+            from termin.default_assets.resource_manager import DefaultResourceManager
+
+            DefaultResourceManager.shutdown_instance()
+
         if self._engine is not None:
             if not self._engine.shutdown():
                 log.error("[HeadlessRuntime] EngineCore shutdown reported lifecycle failures")
@@ -231,12 +237,13 @@ class HeadlessRuntime:
         )
 
     def _activate_primary_scene(self) -> None:
-        from termin.engine import require_world_context
+        from termin.engine import SceneResourcePolicy, require_world_context
 
         if self._engine is None or self.scene is None:
             raise HeadlessRuntimeError("Cannot activate a headless scene without EngineCore")
         context = require_world_context(self.scene, "HeadlessRuntime initial scene")
-        if not context.transition_to(self.scene_name):
+        # Synchronous entry must publish the primary in a single warm-up tick.
+        if not context.transition_to(self.scene_name, resources=SceneResourcePolicy.skip()):
             raise HeadlessRuntimeError("RuntimeSession rejected the initial headless scene")
         self._engine.tick(0.0)
 

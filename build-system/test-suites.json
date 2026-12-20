@@ -390,6 +390,18 @@
         "reason": "Native mip-zero attachments, full-chain sampling and depth/stencil aspects."
       },
       {
+        "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_texture_uploads.cpp",
+        "profiles": ["pr", "linux-full"],
+        "capabilities": ["vulkan"],
+        "reason": "Checks shared Vulkan texture and mesh uploads, fence ownership, cancellation and GPU contents."
+      },
+      {
+        "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_pipeline_preparation.cpp",
+        "profiles": ["pr", "linux-full"],
+        "capabilities": ["vulkan"],
+        "reason": "Exercises Vulkan pipeline preparation and pipeline cache persistence."
+      },
+      {
         "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_pipeline_contracts.cpp",
         "profiles": ["pr", "linux-full"],
         "capabilities": ["vulkan"],
@@ -802,7 +814,7 @@
       "required_capabilities": [
         "d3d11"
       ],
-      "reason": "Builds SceneApp without OpenGL and presents 30 frames from a display-owned D3D11 offscreen texture through WPF D3DImage with the debug layer enabled."
+      "reason": "Builds SceneApp without OpenGL, requests the D3D11 debug layer and checks cube coverage across a scene replacement during 30 WPF D3DImage presentations."
     },
     {
       "id": "android-apk-build-gate",
@@ -1099,6 +1111,15 @@
       ]
     },
     {
+      "id": "termin-image-tests-python",
+      "module": "termin-image",
+      "sdk_profiles": ["full", "graphics"],
+      "executor": "pytest",
+      "roots": [
+        "graphics/termin-image/python/tests"
+      ]
+    },
+    {
       "id": "termin-framegraph-remote-tests-native",
       "module": "termin-framegraph-remote",
       "sdk_profiles": ["full"],
@@ -1252,6 +1273,24 @@
       ]
     },
     {
+      "id": "termin-openxr-tests-native",
+      "module": "termin-openxr",
+      "sdk_profiles": ["full"],
+      "executor": "ctest",
+      "roots": [
+        "platform/termin-openxr/tests"
+      ]
+    },
+    {
+      "id": "termin-player-tests-native",
+      "module": "termin-player",
+      "sdk_profiles": ["full"],
+      "executor": "ctest",
+      "roots": [
+        "editor/termin-player/tests/native"
+      ]
+    },
+    {
       "id": "termin-runtime-tests-native",
       "module": "termin-runtime",
       "sdk_profiles": ["full"],
@@ -1390,7 +1429,15 @@
       "sdk_profiles": ["full", "graphics", "core"],
       "executor": "pytest",
       "roots": [
-        "core/termin-build-tools/tests",
+        "core/termin-build-tools/tests"
+      ]
+    },
+    {
+      "id": "termin-build-script-tests",
+      "module": "termin-build-tools",
+      "sdk_profiles": ["full", "graphics", "core"],
+      "executor": "pytest",
+      "roots": [
         "scripts/tests"
       ]
     },
@@ -1409,7 +1456,34 @@
       "sdk_profiles": ["full"],
       "executor": "pytest",
       "roots": [
-        "editor/termin-cli/tests"
+        "editor/termin-cli/tests/test_bake_lighting.py"
+      ]
+    },
+    {
+      "id": "termin-cli-command-tests",
+      "module": "termin-cli",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": [
+        "editor/termin-cli/tests/test_first_camera_guide.py",
+        "editor/termin-cli/tests/test_setup_sdk_path.py",
+        "editor/termin-cli/tests/test_termin_agent_setup.py",
+        "editor/termin-cli/tests/test_termin_arguments.py",
+        "editor/termin-cli/tests/test_termin_image_diff.py",
+        "editor/termin-cli/tests/test_termin_init.py",
+        "editor/termin-cli/tests/test_termin_play.py",
+        "editor/termin-cli/tests/test_termin_show.py"
+      ]
+    },
+    {
+      "id": "termin-cli-project-tests",
+      "module": "termin-cli",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": [
+        "editor/termin-cli/tests/test_derived_scene_tools.py",
+        "editor/termin-cli/tests/test_termin_inspect.py",
+        "editor/termin-cli/tests/test_termin_validate.py"
       ]
     },
     {

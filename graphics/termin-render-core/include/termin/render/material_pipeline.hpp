@@ -16,6 +16,7 @@
 #include "termin/render/vertex_transform_contracts.hpp"
 #include "tgfx/tgfx_shader_handle.hpp"
 #include "tgfx2/handles.hpp"
+#include "tgfx2/vertex_layout.hpp"
 
 extern "C" {
 #include "tgfx/resources/tc_material.h"
@@ -109,6 +110,7 @@ namespace termin {
         std::optional<MaterialPipelinePassContract> pass_contract;
         tc_shader_variant_op shader_variant_op = TC_SHADER_VARIANT_NONE;
         const char* debug_context = nullptr;
+        bool vertex_color = false;
     };
 
     // Returns a registry-owned canonical variant for the complete shader/pass/
@@ -127,13 +129,15 @@ namespace termin {
     public:
         explicit MaterialShaderVariantBatch(const MaterialPipelinePassContract& contract);
         const MaterialPipelinePassContract& contract() const { return contract_; }
-        TcShader resolve(TcShader original, VertexTransformKind kind, const char* debug_context);
+        TcShader resolve(TcShader original, VertexTransformKind kind, const char* debug_context,
+                         bool vertex_color = false);
 
     private:
         struct Entry {
             tc_shader_handle original;
             uint32_t source_version;
             VertexTransformKind kind;
+            bool vertex_color;
             TcShader shader;
         };
         const MaterialPipelinePassContract contract_;
@@ -156,6 +160,12 @@ namespace termin {
         PositionPickId,
         PositionUv,
         LightmappedMaterial,
+        SkinnedColoredMaterial,
+        ColoredMaterial,
+        LightmappedColoredMaterial,
+        PositionNormalColor,
+        PositionNormalLightmap,
+        PositionNormalLightmapColor,
     };
 
     RENDER_CORE_API MaterialMeshVertexInput material_mesh_vertex_input_for_shader(const tc_shader* shader,
@@ -163,6 +173,9 @@ namespace termin {
 
     RENDER_CORE_API bool
     draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input);
+
+    RENDER_CORE_API bool material_mesh_vertex_layout(const tgfx::VertexLayoutDesc& layout,
+                                                      MaterialMeshVertexInput input, tgfx::VertexLayoutDesc& out);
 
     RENDER_CORE_API bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
                                                         const tc_mesh* mesh,

@@ -3,6 +3,7 @@
 // upload metadata on that image shares the same immutable bytes.
 #include "tgfx/resources/tc_texture_registry.h"
 #include "tc_dependency_registry_internal.h"
+#include "tc_texture_upload_internal.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -28,13 +29,21 @@ typedef struct texture_pixels {
 typedef struct texture_image {
     _Atomic uint32_t refs;
     texture_pixels* pixels;
+    tc_texture_upload upload;
 } texture_image;
 
-typedef struct texture_storage {
+typedef struct tc_texture_draft {
     tc_texture view;
     texture_image* image;
+    bool rename;
     char strings[];
 } texture_storage;
+
+const tc_texture_upload* tc_texture_get_upload(const tc_texture* read) {
+    if (!read || !read->data || tc_resource_snapshot_data(read->_snapshot) != read)
+        return NULL;
+    return &((const texture_storage*)read)->image->upload;
+}
 
 static bool retain_shared(_Atomic uint32_t* refs) {
     uint32_t count = atomic_load_explicit(refs, memory_order_relaxed);
@@ -55,6 +64,7 @@ static void dispose_texture(void* payload) {
         // must not retire a concurrent winner with the same proposed key.
         if (t->_snapshot)
             dependency_notify(&hooks, t->pool_index, t->pool_generation, t->version);
+        free((void*)image->upload.levels);
         if (image->pixels && atomic_fetch_sub_explicit(&image->pixels->refs, 1, memory_order_acq_rel) == 1)
             free(image->pixels);
         free(image);
@@ -192,7 +202,7 @@ const tc_texture* tc_texture_read_for_frame(tc_texture_handle h) {
     const tc_texture* held = tc_texture_read(h);
     if (held || !store || tc_handle_is_invalid(h))
         return held;
-    return tc_texture_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
+    return tc_resource_load_enqueue_observed(store, h) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
 }
 bool tc_texture_ensure_loaded(tc_texture_handle h) {
     const tc_texture* t = tc_texture_read_loaded(h);
@@ -282,6 +292,7 @@ static texture_storage* prepare_update(const texture_update* u, image_change cha
     }
     atomic_init(&image->refs, 1);
     image->pixels = NULL;
+    image->upload = (tc_texture_upload){0};
     ++storage->view.version;
     if (change == NEW_PIXELS) {
         size_t bytes = tc_texture_data_size(t);
@@ -300,29 +311,50 @@ static texture_storage* prepare_update(const texture_update* u, image_change cha
         image->pixels = old->image->pixels;
     }
     storage->view.data = image->pixels ? image->pixels->bytes : NULL;
+    if (image->pixels && !tc_texture_build_levels(&storage->view, &image->upload)) {
+        dispose_texture(storage);
+        return NULL;
+    }
     return storage;
 }
 
-static bool commit_update(texture_update* u, image_change change, const char* catalog_name) {
+static texture_storage* build_update(texture_update* u, image_change change, bool rename) {
     // The CPU upload path expands RGB8 to RGBA8 before sRGB conversion.
     // Numeric, depth and floating-point textures have no sRGB view.
     if (u->next.encoding == TC_TEXTURE_ENCODING_SRGB && u->next.format != TC_TEXTURE_RGBA8 &&
         u->next.format != TC_TEXTURE_RGB8) {
         tc_log_error("tc_texture: sRGB is unsupported for format %u", (unsigned)u->next.format);
-        tc_texture_read_release(u->base);
-        return false;
+        return NULL;
     }
     texture_storage* draft = prepare_update(u, change);
-    bool ok = false;
-    if (draft) {
-        tc_texture* d = &draft->view;
-        ok = tc_resource_store_publish_named(
-            store, (tc_handle){d->pool_index, d->pool_generation}, d->revision - 1, draft, catalog_name, &d->_snapshot);
-        if (!ok)
-            dispose_texture(draft);
-    } else {
+    if (draft)
+        draft->rename = rename;
+    else
         tc_log_error("tc_texture: cannot prepare publication for '%s'", u->next.uuid);
-    }
+    return draft;
+}
+
+void tc_texture_discard(tc_texture_draft* draft) {
+    if (draft)
+        dispose_texture(draft);
+}
+
+bool tc_texture_commit(tc_texture_draft* draft) {
+    if (!draft)
+        return false;
+    tc_texture* d = &draft->view;
+    if (store && tc_resource_store_publish_named(store, (tc_handle){d->pool_index, d->pool_generation},
+                                                d->revision - 1, draft, draft->rename ? d->name : NULL, &d->_snapshot))
+        return true;
+    tc_log_warn("tc_texture: rejected publication for '%s' at revision %u", d->uuid, d->revision - 1);
+    tc_texture_discard(draft);
+    return false;
+}
+
+static bool commit_update(texture_update* u, image_change change, const char* catalog_name) {
+    // A sampler-only draft shares the old image. Hold its published read
+    // through rejection so its final release always notifies device caches.
+    bool ok = tc_texture_commit(build_update(u, change, catalog_name != NULL));
     tc_texture_read_release(u->base);
     return ok;
 }
@@ -576,21 +608,22 @@ static void assign_pixels(tc_texture* t, const void* data, uint32_t width, uint3
     t->channels = tc_texture_format_channels(format);
 }
 
-bool tc_texture_publish(tc_texture_handle h, uint32_t expected, const tc_texture_desc* desc) {
+tc_texture_draft* tc_texture_prepare(tc_texture_handle h, uint32_t expected, const tc_texture_desc* desc) {
     tc_texture_format format;
     if (!desc || !tc_texture_validate_pixel_data(&desc->pixels, &format) || !valid_encoding(desc->encoding) ||
         !tc_sampler_desc_validate(&desc->sampler))
-        return false;
+        return NULL;
     texture_update u;
     if (!begin_cpu(h, &u))
-        return false;
+        return NULL;
     tc_texture* t = &u.next;
     if (expected != t->revision - 1) {
         tc_log_warn("tc_texture: stale publication for '%s', expected %u but current is %u",
                     t->uuid,
                     expected,
                     t->revision - 1);
-        return finish_unchanged(&u, false);
+        tc_texture_read_release(u.base);
+        return NULL;
     }
     assign_pixels(t, desc->pixels.data, desc->pixels.width, desc->pixels.height, format);
     if (desc->name)
@@ -602,7 +635,13 @@ bool tc_texture_publish(tc_texture_handle h, uint32_t expected, const tc_texture
     t->transpose = desc->transpose;
     t->mipmap = desc->mipmap;
     t->sampler = desc->sampler;
-    return commit_update(&u, NEW_PIXELS, desc->name);
+    texture_storage* draft = build_update(&u, NEW_PIXELS, desc->name != NULL);
+    tc_texture_read_release(u.base);
+    return draft;
+}
+
+bool tc_texture_publish(tc_texture_handle h, uint32_t expected, const tc_texture_desc* desc) {
+    return tc_texture_commit(tc_texture_prepare(h, expected, desc));
 }
 
 bool tc_texture_set_data(tc_texture_handle h, const tc_texture_pixel_data* pixels, const char* name, const char* path) {
@@ -840,8 +879,10 @@ tc_texture_handle tc_texture_get_white_1x1_srgb(void) {
 }
 
 tc_texture_handle tc_texture_get_normal_1x1(void) {
-    static const uint8_t pixel[4] = {128, 128, 255, 255};
-    return builtin("__normal_1x1__", pixel, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR);
+    // Binary16 represents (0.5, 0.5, 1, 1) exactly. An 8-bit UNORM
+    // midpoint tilts both tangent components by 1/255 at grazing light.
+    static const uint16_t pixel[4] = {0x3800, 0x3800, 0x3c00, 0x3c00};
+    return builtin("__normal_1x1__", pixel, TC_TEXTURE_RGBA16F, TC_TEXTURE_ENCODING_LINEAR);
 }
 
 tc_texture_handle tc_texture_get_dummy_shadow_1x1(void) {
@@ -884,7 +925,7 @@ bool tc_texture_get_info(tc_texture_handle h, tc_texture_info* out) {
         out->format = t->format;
         out->encoding = t->encoding;
         out->is_loaded = 1;
-        out->memory_bytes = t->data ? tc_texture_data_size(t) : 0;
+        out->memory_bytes = t->data ? tc_texture_data_size(t) + tc_texture_get_upload(t)->extra_bytes : 0;
         tc_resource_snapshot_release(held);
     }
     return true;

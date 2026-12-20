@@ -72,8 +72,14 @@ else()
     find_package(termin_components_render REQUIRED)
 endif()
 if(NOT TERMIN_RUNTIME_RENDER_ONLY AND COMMAND termin_require_package)
+    termin_require_package(termin_animation termin_animation::termin_animation)
+    termin_require_package(termin_skeleton termin_skeleton::termin_skeleton)
+    termin_require_package(termin_audio termin_audio::termin_audio)
     termin_require_package(termin_components_foliage termin_components_foliage::termin_components_foliage)
 elseif(NOT TERMIN_RUNTIME_RENDER_ONLY)
+    find_package(termin_animation REQUIRED)
+    find_package(termin_skeleton REQUIRED)
+    find_package(termin_audio REQUIRED)
     find_package(termin_components_foliage REQUIRED)
 endif()
 if(COMMAND termin_require_package)
@@ -91,6 +97,12 @@ include(TerminRpath)
 set(TERMIN_RUNTIME_SOURCES
     src/runtime_package.cpp
     src/runtime_package_resources.cpp
+    src/runtime_package_geometry.cpp
+    src/runtime_package_2d.cpp
+    src/runtime_package_ui.cpp
+    src/runtime_package_providers.cpp
+    src/runtime_package_pipeline_plan.cpp
+    src/runtime_package_scene_assets.cpp
     src/runtime_package_reader.cpp
     src/runtime_shader_inference.cpp
 )
@@ -149,8 +161,13 @@ target_link_libraries(termin_runtime PUBLIC
         termin_image::termin_image
 )
 if(NOT TERMIN_RUNTIME_RENDER_ONLY)
+target_sources(termin_runtime PRIVATE src/runtime_package_rigs.cpp)
 target_link_libraries(termin_runtime PUBLIC
         termin_components_foliage::termin_components_foliage
+    PRIVATE
+        termin_animation::termin_animation
+        termin_skeleton::termin_skeleton
+        termin_audio::termin_audio
 )
 endif()
 endif()
@@ -173,15 +190,38 @@ if(TERMIN_BUILD_PYTHON)
     )
 endif()
 
-if(TERMIN_BUILD_TESTS AND NOT TERMIN_RUNTIME_MINIMAL_ONLY)
+if(TERMIN_BUILD_TESTS)
     enable_testing()
 
     add_executable(termin_runtime_package_loader_test
         tests/test_runtime_package_loader.cpp
     )
-    find_package(Python REQUIRED COMPONENTS Interpreter)
     set(TERMIN_RUNTIME_READER_FIXTURE_ROOT
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reader-package")
+    target_compile_definitions(termin_runtime_package_loader_test PRIVATE
+        TERMIN_RUNTIME_READER_FIXTURE_ROOT="${TERMIN_RUNTIME_READER_FIXTURE_ROOT}")
+    target_include_directories(termin_runtime_package_loader_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
+    )
+    target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_runtime)
+    set_target_properties(termin_runtime_package_loader_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+    add_test(NAME termin_runtime_package_loader_test COMMAND termin_runtime_package_loader_test)
+endif()
+
+if(TERMIN_BUILD_TESTS AND NOT TERMIN_RUNTIME_MINIMAL_ONLY)
+    target_sources(termin_runtime_package_loader_test PRIVATE
+        tests/runtime_package_fixture.cpp
+        tests/test_runtime_package_textures.cpp
+    )
+    target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_image::termin_image)
+    if(NOT TERMIN_RUNTIME_RENDER_ONLY)
+        target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_audio::termin_audio)
+        target_compile_definitions(termin_runtime_package_loader_test PRIVATE
+            TERMIN_RUNTIME_TEST_TONE="${CMAKE_CURRENT_SOURCE_DIR}/../termin-audio/tests/fixtures/tone.ogg")
+    endif()
+    find_package(Python REQUIRED COMPONENTS Interpreter)
     set(TERMIN_RUNTIME_READER_FIXTURE_BLOB
         "${CMAKE_CURRENT_BINARY_DIR}/reader-package.trpkg")
     add_custom_command(
@@ -201,19 +241,7 @@ if(TERMIN_BUILD_TESTS AND NOT TERMIN_RUNTIME_MINIMAL_ONLY)
         termin_runtime_package_loader_test
         termin_runtime_reader_fixture)
     target_compile_definitions(termin_runtime_package_loader_test PRIVATE
-        TERMIN_RUNTIME_READER_FIXTURE_ROOT="${TERMIN_RUNTIME_READER_FIXTURE_ROOT}"
         TERMIN_RUNTIME_READER_FIXTURE_BLOB="${TERMIN_RUNTIME_READER_FIXTURE_BLOB}")
-    target_include_directories(termin_runtime_package_loader_test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
-    )
-    target_link_libraries(termin_runtime_package_loader_test PRIVATE
-        termin_runtime
-        termin_image::termin_image
-    )
-    set_target_properties(termin_runtime_package_loader_test PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-    add_test(NAME termin_runtime_package_loader_test COMMAND termin_runtime_package_loader_test)
 endif()
 
 if(NOT EMSCRIPTEN)

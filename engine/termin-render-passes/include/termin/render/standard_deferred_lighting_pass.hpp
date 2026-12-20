@@ -24,6 +24,8 @@ namespace termin {
         std::string depth_res = "scene_depth";
         std::string background_res = "background_color";
         std::string shadow_res = "shadow_maps";
+        std::string environment_res;
+        std::string cloud_shadow_res;
         std::string output_res = "color_hdr";
         std::string camera_name;
 
@@ -33,6 +35,8 @@ namespace termin {
         INSPECT_FIELD(StandardDeferredLightingPass, depth_res, "Scene Depth", "string")
         INSPECT_FIELD(StandardDeferredLightingPass, background_res, "Background", "string")
         INSPECT_FIELD(StandardDeferredLightingPass, shadow_res, "Shadow Maps", "string")
+        INSPECT_FIELD(StandardDeferredLightingPass, environment_res, "Environment Lighting", "string")
+        INSPECT_FIELD(StandardDeferredLightingPass, cloud_shadow_res, "Cloud Shadow", "string")
         INSPECT_FIELD(StandardDeferredLightingPass, output_res, "HDR Color", "string")
         INSPECT_FIELD(StandardDeferredLightingPass, camera_name, "Camera", "string")
         INSPECT_TYPE_METADATA(StandardDeferredLightingPass,
@@ -42,8 +46,11 @@ namespace termin {
                                                         {"metal_emit_res", "color_texture"},
                                                         {"depth_res", "depth_texture"},
                                                         {"background_res", "color_texture"},
-                                                        {"shadow_res", "shadow"}},
-                                                       {{"output_res", "color_texture"}}))
+                                                        {"shadow_res", "shadow"},
+                                                        {"environment_res", "environment_lighting"},
+                                                        {"cloud_shadow_res", "cloud_shadow"}},
+                                                       {{"output_res", "color_texture"}}, {},
+                                                       {"environment_res", "cloud_shadow_res"}))
 
         StandardDeferredLightingPass();
         static void register_type();

@@ -322,7 +322,12 @@ namespace termin::bake {
         nodes_[index].escape = static_cast<uint32_t>(nodes_.size());
     }
 
-    bool StaticVisibility::trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest, bool include_origin) const {
+    bool StaticVisibility::trace(Vec3 origin,
+                                 Vec3 direction,
+                                 double radius,
+                                 Hit* nearest,
+                                 bool include_origin,
+                                 const ReceiverGroups* ignore) const {
         // A zero inverse marks a parallel slab, including origins on its faces.
         const Vec3 inverse{direction.x == 0 ? 0 : 1 / direction.x,
                            direction.y == 0 ? 0 : 1 / direction.y,
@@ -347,6 +352,8 @@ namespace termin::bake {
                                          u,
                                          v,
                                          include_origin))
+                    continue;
+                if (ignore && ignore->contains(t.source))
                     continue;
                 if (!nearest)
                     return true;
@@ -585,26 +592,14 @@ namespace termin::bake {
             throw std::overflow_error("surface lighting exceeds float32 range");
     }
 
-    void StaticVisibility::filter_indirect(const float* rgb,
-                                           float* output,
-                                           ProbeFormat format,
-                                           Vec3i shape,
-                                           Vec3 origin,
-                                           float spacing,
-                                           float bias) const {
+    std::array<std::vector<float>, 3>
+    StaticVisibility::probe_axes(Vec3i shape, Vec3 origin, float spacing, float bias) {
         if (!std::isfinite(spacing) || spacing <= 0)
             throw std::invalid_argument("spacing must be finite and positive");
         if (!std::isfinite(bias) || bias < 0)
             throw std::invalid_argument("bias must be finite and non-negative");
         if (!origin.is_finite() || origin.cwise_abs().max_component() > std::numeric_limits<float>::max())
             throw std::invalid_argument("origin must contain finite float32 coordinates");
-        const size_t count = static_cast<size_t>(shape.x) * shape.y * shape.z;
-        const size_t channels = format == ProbeFormat::SH1 ? 12 : 3;
-        for (size_t i = 0; i < count * channels; ++i) {
-            if (!std::isfinite(rgb[i]) || (rgb[i] < 0 && i % channels < 3))
-                throw std::invalid_argument("invalid indirect RGB at probe " + std::to_string(i / channels));
-        }
-
         // Match the float32 lattice used when tracing the probes, including
         // the additional positive Z offset. No dense XYZ array is needed.
         std::array<std::vector<float>, 3> axes;
@@ -619,6 +614,23 @@ namespace termin::bake {
                     throw std::invalid_argument("probe grid exceeds float32 coordinate precision");
                 axes[k][i] = coordinate;
             }
+        }
+        return axes;
+    }
+
+    void StaticVisibility::filter_indirect(const float* rgb,
+                                           float* output,
+                                           ProbeFormat format,
+                                           Vec3i shape,
+                                           Vec3 origin,
+                                           float spacing,
+                                           float bias) const {
+        const auto axes = probe_axes(shape, origin, spacing, bias);
+        const size_t count = static_cast<size_t>(shape.x) * shape.y * shape.z;
+        const size_t channels = format == ProbeFormat::SH1 ? 12 : 3;
+        for (size_t i = 0; i < count * channels; ++i) {
+            if (!std::isfinite(rgb[i]) || (rgb[i] < 0 && i % channels < 3))
+                throw std::invalid_argument("invalid indirect RGB at probe " + std::to_string(i / channels));
         }
         const auto cell = [&](size_t i) {
             return Vec3i{static_cast<int>(i % shape.x),

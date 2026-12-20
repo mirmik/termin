@@ -202,14 +202,10 @@ if(TERMIN_BUILD_TESTS)
 
     if(TI_BUILD_PYTHON_BRIDGE)
         add_executable(termin_inspect_python_test tests/test_python_inspect.cpp)
-        target_link_libraries(
-            termin_inspect_python_test
-            PRIVATE termin_inspect_python Python::Python
-        )
+        target_link_libraries(termin_inspect_python_test PRIVATE termin_inspect_python)
         target_include_directories(termin_inspect_python_test PRIVATE ${NB_DIR}/include)
         add_test(NAME termin_inspect_python_test COMMAND termin_inspect_python_test)
-        termin_add_test_labels(termin_inspect_python_test
-            "termin:capability:python-bindings")
+        termin_configure_embedded_python_test(termin_inspect_python_test)
         set_target_properties(termin_inspect_python_test PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         )

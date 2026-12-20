@@ -180,7 +180,7 @@ namespace termin {
         table[static_cast<unsigned char>('=')] = padding;
 
         std::vector<unsigned char> out;
-        int value = 0;
+        unsigned int value = 0;
         int bits = -8;
         for (unsigned char ch : input) {
             if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {

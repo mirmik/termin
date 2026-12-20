@@ -41,6 +41,7 @@ typedef struct tc_mesh_query_cache {
     _Atomic uint32_t refs;
     mesh_mutex mutex;
     struct tc_mesh_bounds_cache_entry* entries;
+    tc_aabbf* ray_blocks;
     size_t count;
     bool initialized;
 } tc_mesh_query_cache;

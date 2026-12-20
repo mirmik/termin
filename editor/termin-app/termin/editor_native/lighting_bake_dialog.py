@@ -26,7 +26,8 @@ def _light_text(lights: dict) -> str:
 
 def _lightmap_text(lightmap: dict) -> str:
     width, height = lightmap["size"]
-    info = f'{width} × {height} at {lightmap["density"]:g} texels/m   {lightmap["instances"]:,} instances'
+    base = " base" if lightmap.get("overrides") else ""
+    info = f'{width} × {height} at {lightmap["density"]:g}{base} texels/m   {lightmap["instances"]:,} instances'
     if lightmap["texels"] is None:
         return f"Estimated lightmap {info}"
     return f'Lightmap {info}, {lightmap["texels"]:,} texels'
@@ -45,6 +46,24 @@ def _report(message: str, result: dict | None, saved: dict | None = None) -> str
     lightmap = result.get("lightmap")
     if lightmap and lightmap != saved.get("lightmap"):
         lines.append(_lightmap_text(lightmap))
+    current = result if result.get("grid") else saved
+    volumes = current.get("volumes", ())
+    if volumes:
+        for row in volumes:
+            lines.append(f'{row["name"]}   {_grid_text(row["grid"])}, {row["blend_distance"]:g} m fade')
+    atlas = current.get("probe_atlas")
+    if atlas:
+        width, height = atlas["size"]
+        note = " before visibility masks" if atlas.get("estimated_without_bsp") else ""
+        lines.append(f'{atlas["probes"]:,} probes total   {width} × {height} atlas{note}')
+    storage = current.get("storage")
+    if storage:
+        lines.append(f'Lighting arrays   {storage["cpu_array_bytes"] / 2**20:.1f} MiB CPU, '
+                     f'{storage["gpu_texture_bytes"] / 2**20:.1f} MiB GPU textures')
+    overrides = current.get("lightmap", {}).get("overrides", ())
+    if overrides:
+        skipped = sum(1 for row in overrides if row["density"] == 0)
+        lines.append(f'Lightmap scale overrides   {len(overrides)} meshes ({skipped} using probes only)')
     sampling = (lightmap or saved.get("lightmap") or {}).get("sampling")
     if sampling:
         lines.append(f'Lightmap sampling   {sampling["recovered_texels"]:,} recovered, '
@@ -62,7 +81,8 @@ def _report(message: str, result: dict | None, saved: dict | None = None) -> str
         corners = [[round(v, 3) for v in bounds[key]] for key in ("min", "max")]
         lines.append(f"Affected area in metres, from {corners[0]} to {corners[1]}.")
     for item in result.get("changed_entities", ()):
-        description = "surface changed" if item.get("reason") == "surface" else item["change"]
+        description = {"surface": "surface changed", "lightmap_scale": "lightmap scale changed"}.get(
+            item.get("reason"), item["change"])
         lines.append(f'{item["name"]} ({description})')
     for issue in result.get("diagnostics", ()):
         if issue["message"] not in message:
@@ -116,9 +136,9 @@ class NativeLightingBakeDialog:
             root.add_fixed_child(row, METRICS.field_row)
         for text in (
             "Choose 0 bounces for sky visibility or 1–4 for Surface Bake on Vulkan.",
-            "Directional probes include sky, emission, mixed and baked lights.",
+            "Add LightProbeVolume for denser probes in a room. Use 1–4 bounces.",
             "Mixed lights bake indirect light. Baked lights also bake direct light.",
-            "Use 0 texels/m for probes only. Lightmaps on static meshes need 1–4 bounces.",
+            "Lightmap Scale multiplies texels/m per mesh. Zero uses probes only.",
         ):
             root.add_fixed_child(document.create_label(text), METRICS.section_row)
         self.probes = document.create_label("", "lighting-probes")

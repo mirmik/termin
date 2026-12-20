@@ -652,6 +652,8 @@ namespace termin {
                              sz.append(spec.size->second);
                              spec_dict["size"] = sz;
                          }
+                         if (spec.scale != 1.0f)
+                             spec_dict["scale"] = spec.scale;
                          if (spec.clear_color) {
                              const auto& cc = *spec.clear_color;
                              nb::list color;
@@ -803,6 +805,8 @@ namespace termin {
                                 nb::list sz = nb::cast<nb::list>(spec_data["size"]);
                                 spec.size = std::make_pair(nb::cast<int>(sz[0]), nb::cast<int>(sz[1]));
                             }
+                            if (spec_data.contains("scale"))
+                                spec.scale = nb::cast<float>(spec_data["scale"]);
                             if (spec_data.contains("clear_color")) {
                                 nb::list cc = nb::cast<nb::list>(spec_data["clear_color"]);
                                 spec.clear_color = termin::LinearColor{nb::cast<float>(cc[0]),

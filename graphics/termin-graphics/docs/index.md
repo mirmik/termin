@@ -92,13 +92,22 @@ renderer.draw(label, {.x = left, .y = top, .size = size}, unit);
 ревизией. В `tc_texture_desc` инициализируйте sampler через
 `tc_sampler_desc_default()`.
 
-При загрузке RGB8 расширяется до RGBA8. Кодировка sRGB допустима
-для обоих этих форматов. Уровни mip строятся из базового изображения.
+При подготовке изображения RGB8 расширяется до RGBA8, RGB16F до RGBA16F.
+Кодировка sRGB допустима для RGB8 и RGBA8. Уровни mip строятся до
+публикации. RGB в sRGB декодируется перед фильтрацией и кодируется снова
+после неё. Альфа и линейные каналы усредняются напрямую.
 `tc_texture_set_mipmap` меняет версию изображения, когда меняется цепочка
 уровней. Фильтры и адресация принадлежат sampler. Их замена через
 `tc_texture_set_sampler` меняет ревизию текстуры и сохраняет изображение.
 Для изменения части настроек на основе прочитанного описания используйте
 `tc_texture_set_sampler_if_current` с его ревизией.
+
+`tc_texture_get_upload(read)` возвращает заимствованную таблицу уровней
+на время чтения CPU-изображения. Уровень ноль использует исходные байты,
+кроме случаев расширения RGB. В `tc_texture_info.memory_bytes` учитываются
+исходные байты, расширенный уровень и уменьшенные копии. У целей GPU
+такой таблицы нет. Последнее освобождение версии изображения освобождает
+и её уровни, даже если на устройство они так и не попали.
 
 `IRenderDevice::ensure_tc_texture` принимает уже удерживаемую версию.
 `TcTextureCache` разделяет изображения по индексу, поколению и версии
@@ -116,6 +125,100 @@ renderer.draw(label, {.x = left, .y = top, .size = size}, unit);
 в этом случае возвращает ошибку, а для CPU-first проверяет наличие
 данных. Подробности подготовки массивов и Python API приведены
 в [описании импорта текстур](../../../docs/assets/textures.md).
+
+### Порционная загрузка текстур
+
+Код устройства может заполнить тот же `TcTextureCache` по частям. Интерфейс
+из `<tgfx2/tc_texture_transfer.hpp>` рассчитан на несжатые двумерные цветовые
+изображения с готовыми уровнями в памяти CPU. Все операции выполняются
+последовательно с остальными операциями устройства.
+
+1. Вызовите `cache.begin_upload(device, read.get())`. Полученный
+   `TcTextureTransfer` удерживает версию. Если изображение есть в кеше,
+   статус сразу `Complete`. Иначе устройство создаёт отдельное изображение,
+   которое пока видит только код загрузки.
+2. Пока статус `Recording`, вызывайте `batch.append(transfer)`. Каждый
+   `Recorded` добавляет полосу целых строк одного уровня. Конструктор
+   `TcTextureUploadBatch` принимает устройство, ёмкость, выравнивание и
+   лимит полосы в байтах (по умолчанию 2 МиБ). В `size_bytes()` входят
+   отступы. При `Full` перенесите следующую полосу в новый пакет. Если
+   строка не помещается даже в пустой пакет или превышает лимит полосы,
+   загрузка завершается с ошибкой.
+3. Прочитайте `batch.copy(i)` для каждой из `batch.count()` полос. Поле
+   `bytes` ссылается на исходные данные, а `offset` задаёт позицию
+   во временном буфере пакета. Выделение буфера, запись и отправка команд
+   остаются за устройством. Сохраните пакет и буфер до завершения команд.
+   Только после подтверждения устройства вызовите `batch.finish(true)`.
+   В Vulkan ожидание `wait_idle()` само по себе не отправляет записанные команды.
+4. Когда все полосы выданы, статус остаётся `Waiting` до подтверждения всех
+   пакетов. При `Complete` вызовите `cache.publish(retirements, transfer)`.
+   Если обычный `ensure` уже опубликовал эту версию, вернётся его дескриптор.
+   Освободите объект передачи, чтобы отпустить чтение.
+
+Для отмены сбросьте `transfer = {}`. Отправленные пакеты продолжают
+удерживать данные и изображение до завершения. При ошибке пакета вызовите
+`finish(false)`, когда устройство больше не обращается к его данным.
+Уничтожение неотправленного пакета с полосами имеет тот же эффект. Все
+затронутые передачи переходят в `Failed`, публиковать их нельзя.
+
+### Очередь загрузки Vulkan
+
+Код подготовки ресурсов получает `ITcUploadQueue*` из
+`<tgfx2/tc_upload_queue.hpp>` через `IRenderDevice::upload_queue()`.
+Текстуры и меши делят одну очередь. Указатель принадлежит устройству.
+При отсутствии поддержки метод возвращает `nullptr`. Вызовы выполняются
+владельцем устройства на том же потоке, что и обычная отправка кадра.
+
+* Для каждой выбранной версии вызовите `queue->begin(read.get())` один раз.
+  Проверяйте статус до отправки. Готовую версию можно сразу опубликовать
+  через `queue->publish(transfer)` и отпустить чтение.
+* В начале очередного шага вызовите `queue->poll()`. Этот метод проверяет
+  готовность буферов и fence занятых пакетов без ожидания. Опубликуйте
+  завершённые версии. При отмене сбросьте передачи и продолжайте опрос,
+  пока в `queue->stats()` выполняется `allocating || in_flight`. Для этого
+  не требуется рисовать кадр.
+* Передайте активные операции в `queue->submit(textures, meshes, max_copies, deadline)`.
+  Для отсутствующей группы передайте `{}`. Срок задаётся по
+  `std::chrono::steady_clock`. Проверка между копированиями ограничивает
+  время на CPU лишь приблизительно. Один вызов отправляет максимум один
+  пакет из 32 полос текстур и диапазонов буферов суммарно. При двух
+  отправках за шаг используйте общий срок и вычтите прирост `stats().copies`
+  из оставшегося лимита. Создание ресурсов учитывает вызывающий код.
+* `Submitted` означает, что пакет отправлен. При `Busy` оба буфера заняты,
+  при `Idle` ничего не отправлено. В обоих случаях продолжайте на следующем
+  шаге. При `Failed` прервите подготовку. Ошибки Vulkan при отправке и работе
+  с fence переводят устройство в терминальное состояние и вызывают исключение.
+
+У Vulkan каждый из двух буферов выделяется при первом использовании
+и остаётся у устройства для следующих загрузок. В `stats()` поле
+`staging_capacity` показывает их суммарную ёмкость (до 32 МиБ),
+`staging_allocation_bytes` — размер выделений по данным VMA. Это размеры
+отдельных выделений внутри блоков аллокатора. Счётчики `texture_allocation_bytes`
+и `mesh_allocation_bytes` суммируют выделения под назначения за время жизни
+устройства, включая отменённые передачи. `texture_bytes` и `mesh_bytes`
+учитывают только полезные данные успешно отправленных пакетов.
+
+В начале пакета располагаются полосы текстур. Если остаётся место,
+очередь заполняет его диапазонами вершин и индексов до 2 МиБ каждый.
+`TcMeshUploadBatch::append` получает размер занятого начала буфера.
+Смещения staging отсчитываются от начала всего пакета, смещения назначения
+начинаются заново при переходе от вершин к индексам. В Vulkan каждый
+записанный диапазон становится доступен для соответствующего чтения
+вершин или индексов после барьера в том же командном буфере.
+
+На встроенных GPU в Linux, кроме Android, очередь создаёт пару VBO и IBO
+в фоне, если хотя бы один буфер занимает от 16 МиБ. При промахе кеша
+`begin` резервирует оба дескриптора. Первый `submit` с доступным бюджетом
+запускает выделение памяти. Пока оно идёт, `submit` может передать текстуры
+или вернуть `Idle`. Поле `allocating` учитывает эту работу отдельно от
+`in_flight`, который считает только отправленные пакеты. После отмены
+очередь освобождает результат при очередном опросе по завершении работы.
+
+Операция `TcMeshTransfer` удерживает чтение исходного меша и оба дескриптора.
+Только после завершения всех её пакетов `publish` может вернуть пару VBO
+и IBO из кеша. При отмене уже отправленные буферы освобождаются сразу
+после последнего подтверждения. Для опубликованной пары действует обычное
+отложенное освобождение с учётом уже записанных кадров.
 
 ## tgfx2 Backend Contract
 
@@ -135,8 +238,20 @@ Buffer uploads and command-list buffer copies record range-scoped dependencies
 before transfer accesses and after transfer writes. Destination usages select
 vertex/index/uniform/storage consumers. This covers both visibility of the new
 bytes and overwriting buffers read by earlier GPU commands, without queue idle.
-Host writes to mapped buffers still require a CPU/GPU lifetime contract; see
-board investigation #2246.
+
+The caller can reuse the source bytes once `upload_buffer` returns. The graphics
+queue owns the destination write, including for uniform and `cpu_visible`
+buffers. A persistent mapping or coherent memory alone gives the CPU no right
+to overwrite bytes still in use by an earlier submission. Vulkan records a
+`vkCmdUpdateBuffer` for host-visible updates of at most 64 KiB with four-byte
+aligned offset and size. Other uploads use a staging copy. Both paths use the
+same transfer barriers. Submit the upload before reading the destination back.
+
+Direct host writes in `ring_ubo_write` and `transient_vertex_write` use fresh
+slices of the current frame slot. The slot fence protects reuse, including
+after wraparound. Use `bind_uniform_data` for different values needed by
+several draws within one submission. A reusable buffer such as the lighting
+or skybox UBO can receive its next value after the previous submission.
 
 Image transitions include transfer reads and all supported shader stages.
 Copy/blit prepares sampled images for shader reads; non-sampled images preserve
@@ -167,7 +282,10 @@ readback needs CopySrc; host-visible buffers are read directly after completion.
 
 Native regressions: `tgfx2_vulkan_buffer_sync_test` and
 `tgfx2_vulkan_image_sync_test`, run through root `task test:cpp` with mandatory
-Vulkan synchronization validation.
+Vulkan synchronization validation. On Vulkan 1.2 devices with timeline semaphores
+the buffer test holds frame A until the CPU has uploaded B. It checks both
+frames' pixels from a reused vertex buffer, a reused UBO and a uniform ring
+control. Validation alone cannot detect an early host overwrite.
 `tgfx2_vulkan_readback_test` covers buffer/color/depth sync and async results;
 `tgfx2_vulkan_readback_memory_test` uses an instrumented non-coherent allocator
 to verify cache refresh and failure paths independently of the GPU memory type.

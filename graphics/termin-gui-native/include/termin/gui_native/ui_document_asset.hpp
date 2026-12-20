@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -78,7 +79,7 @@ namespace termin::gui_native {
             return valid();
         }
         bool is_loaded() const;
-        // Request the compiled recipe from the process resource loader if necessary.
+        // Request the compiled recipe from its lease or the process resource loader.
         std::shared_ptr<const UiDocumentAsset> resolve() const;
         std::string uuid() const;
         std::string name() const;
@@ -107,7 +108,7 @@ namespace termin::gui_native {
         UiDocumentAssetHandle handle_;
     };
 
-    // Keeps a compiled registration alive for the lifetime of one package.
+    // Keeps a UI declaration and its compiled recipe alive for one package.
     class TERMIN_GUI_NATIVE_API UiDocumentAssetLease {
     public:
         UiDocumentAssetLease() = default;
@@ -118,6 +119,10 @@ namespace termin::gui_native {
         UiDocumentAssetLease& operator=(const UiDocumentAssetLease&) = delete;
 
         bool valid() const;
+        using CompiledLoader = std::function<std::string()>;
+        // Metadata is immediately available. Resolve reads and validates the
+        // recipe on demand, or earlier when an overlapping lease needs comparison.
+        static UiDocumentAssetLease acquire_deferred(std::string uuid, std::string name, CompiledLoader loader);
         static UiDocumentAssetLease acquire_compiled_json(const std::string& compiled_json,
                                                           const std::string& expected_uuid);
 

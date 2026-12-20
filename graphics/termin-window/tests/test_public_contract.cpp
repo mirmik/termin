@@ -43,6 +43,10 @@ namespace {
         void set_fullscreen(bool) override {}
         void set_text_input_enabled(bool) override {}
         void set_cursor(termin::WindowCursor) override {}
+        bool software_cursor() const override { return false; }
+        void set_software_cursor(bool) override {}
+        void register_cursor_image(const std::string&, int, int, std::span<const uint8_t>, int, int) override {}
+        void set_cursor_image(const std::string&) override {}
         std::string clipboard_text() const override {
             return clipboard_;
         }

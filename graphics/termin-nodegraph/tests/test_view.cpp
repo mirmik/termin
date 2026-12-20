@@ -76,6 +76,42 @@ namespace {
         }
     };
 
+    void test_vector_parameter() {
+        const auto handle = tc_ui_document_create();
+        ui::TcDocument document(handle);
+        ng::Graph graph;
+        auto node = editable_node("rgb");
+        node.params["lift"] = tc::trent::list();
+        for (const double value : {0.25, 0.5, 0.75})
+            node.params["lift"].push_back(value);
+        node.data["param_specs"]["lift"]["kind"] = "vec3";
+        node.data["param_specs"]["lift"]["label"] = "Lift";
+        node.data["param_specs"]["lift"]["components"] = "RGB";
+        const auto created = graph.create_node(node);
+        assert(created);
+        ng::NodeGraphView view(document, &graph);
+        assert(document.add_root(*view.scene_view()));
+        document.layout_roots({0, 0, 900, 650});
+        auto* red = widget_body<ui::SpinBox>(document, view.parameter_widget(created.value, "lift[0]"));
+        auto* green = widget_body<ui::SpinBox>(document, view.parameter_widget(created.value, "lift[1]"));
+        auto* blue = widget_body<ui::SpinBox>(document, view.parameter_widget(created.value, "lift[2]"));
+        assert(red && green && blue);
+        assert(red->value() == 0.25 && green->value() == 0.5 && blue->value() == 0.75);
+        int changes = 0;
+        view.set_parameter_changed_callback([&](const ng::Node&, const std::string& name, tc::trent_view value) {
+            assert(name == "lift" && value.is_list() && value.size() == 3);
+            ++changes;
+        });
+        red->set_value(-0.25);
+        blue->set_value(0.125);
+        const auto snapshot = graph.node(created.value);
+        const auto rgb = snapshot->params.view().get("lift");
+        assert(changes == 2 && !snapshot->params.contains("lift[0]"));
+        assert(rgb[0].as_numer() == -0.25 && rgb[1].as_numer() == 0.5 && rgb[2].as_numer() == 0.125);
+        view.close();
+        tc_ui_document_destroy(handle);
+    }
+
     void test_exact_numeric_parameters() {
         const auto document_handle = tc_ui_document_create();
         ui::TcDocument document(document_handle);
@@ -296,6 +332,7 @@ namespace {
 } // namespace
 
 int main() {
+    test_vector_parameter();
     test_exact_numeric_parameters();
     test_external_teardown(false);
     test_external_teardown(true);

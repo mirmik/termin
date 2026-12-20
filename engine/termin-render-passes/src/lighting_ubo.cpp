@@ -35,15 +35,19 @@ namespace termin {
                                          const Vec3& camera_position,
                                          const ShadowSettings& shadow_settings,
                                          bool environment_lighting_enabled,
-                                         const SkyVisibilityStd140& sky_visibility) {
+                                         const SkyVisibilityParams& sky_visibility,
+                                         const ViewLighting* plan, uint64_t shadowed) {
         int count = static_cast<int>(std::min(lights.size(), static_cast<size_t>(UBO_MAX_LIGHTS)));
         for (int i = 0; i < count; ++i) {
             const Light& light = lights[i];
             LightDataStd140& ld = data.lights[i];
             ld.color = Vec3f{float(light.color.x), float(light.color.y), float(light.color.z)};
-            ld.intensity = float(light.intensity);
+            // A missing cube/spot map must not turn a wall into a light leak.
+            const bool missing = light.type != LightType::Directional && light.shadows.enabled &&
+                                 !(shadowed & (uint64_t{1} << i));
+            ld.intensity = missing ? 0.f : float(light.intensity);
             ld.direction = Vec3f{float(light.direction.x), float(light.direction.y), float(light.direction.z)};
-            ld.range = light.range ? float(*light.range) : 1e9f;
+            ld.range = float(light.range.value_or(0.0));
             ld.position = Vec3f{float(light.position.x), float(light.position.y), float(light.position.z)};
             ld.type = light.type == LightType::Directional ? 0.0f : light.type == LightType::Point ? 1.0f : 2.0f;
             ld.attenuation = Vec3f{
@@ -64,7 +68,11 @@ namespace termin {
         data.shadow_softness = float(shadow_settings.softness);
         data.shadow_bias = float(shadow_settings.bias);
         data.environment_lighting_enabled = environment_lighting_enabled ? 1.0f : 0.0f;
-        data.sky_visibility = sky_visibility;
+        data.sky_visibility = sky_visibility.base;
+        data.probe_volumes = sky_visibility.local;
+        if (plan && plan->clusters.enabled) data.clusters = plan->clusters;
+        else data.clusters.enabled = 0;
+        data.contacts = plan ? plan->contacts : ContactShadows{};
     }
 
     void LightingUBO::upload() {

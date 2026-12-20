@@ -259,6 +259,58 @@ def _write_reload_probe(tmp_dir: Path, source_path: Path) -> Path:
     return probe
 
 
+def _check_play_reload(
+    helper: Path,
+    session_file: Path,
+    project_root: Path,
+    env: dict[str, str],
+) -> None:
+    """Keep runtime wrappers in MCP globals across Stop and a real source edit."""
+    probe = session_file.parent / "probe_play_reload.py"
+
+    def run(code: str) -> dict[str, Any]:
+        probe.write_text("import json\n" + textwrap.dedent(code), encoding="utf-8")
+        return _read_probe_status(helper, session_file, probe, env)
+
+    started = run("""
+        components = component = None
+        game = game_mode_controller.model
+        game.toggle_game_mode()
+        print(json.dumps({"playing": game.is_game_mode}))
+    """)
+    if not started["playing"]:
+        raise SmokeError("Could not start Play before testing runtime component lifetime")
+
+    stopped = run("""
+        held_scene = scene
+        held_entity = scene.find_entity_by_name("Probe")
+        held_component, = scene.get_components_of_type("HotReloadProbeComponent")
+        game.toggle_game_mode()
+        print(json.dumps({"playing": game.is_game_mode, "valid": held_entity.valid()}))
+    """)
+    if stopped["playing"] or stopped["valid"]:
+        raise SmokeError(f"Stop did not invalidate the retained runtime entity: {stopped}")
+
+    _write_component_sources(project_root, step=20, mtime=1_800_000_040)
+    resumed = run(f"""
+        runtime.mark_modules_dirty_for_path({str(project_root / 'gameplay' / 'components.py')!r})
+        game.toggle_game_mode()
+        print(json.dumps({{"playing": game.is_game_mode, "valid": held_entity.valid()}}))
+    """)
+    if not resumed["playing"] or resumed["valid"]:
+        raise SmokeError(f"Could not reload with retained runtime references: {resumed}")
+
+    result = run("""
+        current, = scene.get_components_of_type("HotReloadProbeComponent")
+        result = {"step": current.step, "replaced": current is not held_component}
+        game.toggle_game_mode()
+        print(json.dumps(result))
+    """)
+    if result != {"step": 20, "replaced": True}:
+        raise SmokeError(f"Second Play did not use the updated component: {result}")
+    print("[smoke] Play reload:", json.dumps(result, sort_keys=True))
+
+
 def _run(
     command: list[str],
     *,
@@ -510,6 +562,7 @@ def main() -> int:
                 timeout=args.timeout,
             )
             print("[smoke] restored:", json.dumps(restored, sort_keys=True))
+            _check_play_reload(helper, session_file, project_root, env)
 
         print("[smoke] PASS")
         return 0

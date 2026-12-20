@@ -33,6 +33,7 @@ extern "C" {
 
 namespace tgfx {
     struct EngineShaderStageSource;
+    struct PreparedShader;
     class IRenderDevice;
 } // namespace tgfx
 
@@ -42,8 +43,8 @@ namespace termin {
 
     enum class ShaderArtifactLoadStatus { Success, Failure, CachedFailure };
 
-    // Hash imported modules using exactly the search roots and transitive
-    // traversal of the development compiler. Does not require a render device.
+    // Hash transitive Slang imports and literal includes using the development
+    // compiler's search roots. Does not require a render device.
     TGFX2_API bool shader_dependency_fingerprint(tc_shader_language language, std::string_view source, std::string& out);
 
     // Authoritative per-device view of one registry shader. Re-resolving the
@@ -75,7 +76,8 @@ namespace termin {
 
     TGFX2_API bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                            tgfx::IRenderDevice* device,
-                                           Tgfx2ShaderView* out_view);
+                                           Tgfx2ShaderView* out_view,
+                                           const tgfx::PreparedShader* prepared = nullptr);
 
     // Resolve a process-lifetime built-in by UUID, reacquiring a generation-
     // stale registry handle and replacing the whole view atomically on

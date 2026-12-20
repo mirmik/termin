@@ -26,6 +26,7 @@ namespace {
         // This is the single list consumed by real-time lighting and shadow passes.
         if (lights.size() != (expect_baked ? 3u : 2u) || (directional != lights.end()) != expect_baked ||
             point == lights.end() || spot == lights.end() || !spot->shadows.enabled ||
+            !point->stable_id || !spot->stable_id || point->stable_id == spot->stable_id ||
             (expect_baked && !directional->shadows.enabled)) {
             std::fprintf(stderr, "Unexpected dynamic, mixed or baked light/shadow membership\n");
             return false;

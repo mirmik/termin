@@ -45,9 +45,6 @@ class _DisplayController:
     def set_name(self, _value):
         raise AssertionError("not exercised")
 
-    def set_editor_only(self, _value):
-        raise AssertionError("not exercised")
-
 
 class _ViewportController:
     def set_target(self, viewport):
@@ -183,6 +180,7 @@ def test_native_inspector_host_switches_rendering_object_panels():
     assert host.display_inspector.root.visible
     assert not entity.root.visible
     assert host.display_inspector.controls["name"].text == "Editor"
+    assert host.display_inspector.controls["editor_only"].text == "No"
 
     model.show_viewport(viewport)
     assert host.viewport_inspector.root.visible

@@ -80,6 +80,7 @@ def build_android_project(
     platform: str = "android-26",
     configuration: str = "dev",
     resource_policy: str = "strict",
+    use_editor_resources: bool = False,
 ) -> AndroidBuildResult:
     context = create_build_context(
         project_root=project_root,
@@ -94,6 +95,7 @@ def build_android_project(
         context=context,
         target_name="Android",
         preload_log_tag="[AndroidBuild]",
+        use_editor_resources=use_editor_resources,
         prepare_output=_prepare_android_output,
         run_target_preflight=lambda: _android_target_preflight(
             termin_root=termin_root,

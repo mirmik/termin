@@ -19,27 +19,38 @@ namespace termin {
     class ENTITY_API MeshRenderer : public Component, public Drawable {
     public:
         TcMaterial material;
+        // Inspect and resource discovery see the durable sources. Rendering
+        // and scripting resolve each local copy through material_for_slot.
         std::vector<TcMaterial> materials;
         bool cast_shadow = true;
+        bool contact_shadows = true;
+        float contact_shadow_radius = 0.0f; // Zero: derive from feet, no implicit contact for ordinary meshes.
         bool static_batching = false;
         bool visible_in_camera = true;
         bool bake_static = false;
+        // Relative to the scene density. Zero keeps this mesh in the ray
+        // tracer but leaves it on the ordinary probe receiver path.
+        float lightmap_scale = 1.0f;
         bool _override_material = false;
         TcMaterial _overridden_material;
         tc_value _pending_override_data = {TC_VALUE_NIL, {}};
 
     private:
         MeshComponent* _mesh_component = nullptr;
+        struct SlotOverride;
+        std::vector<std::unique_ptr<SlotOverride>> _slot_overrides;
 
         void bind_mesh_component();
         TcMeshRead current_mesh_read() const;
         enum class MaterialAccess { Frame, Synchronous };
         tc_material_handle active_material_handle(MaterialAccess access) const;
+        const TcMaterial& material_for_slot(size_t slot, MaterialAccess access) const;
         tc_material_handle material_handle_for_slot(size_t slot, MaterialAccess access) const;
         tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* selected) const;
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready(MaterialAccess access);
-        void apply_pending_override_data();
+        static void ensure_instance(const TcMaterial& source, TcMaterial& instance, tc_value& pending,
+                                    MaterialAccess access, const char* name);
         bool allows_phase(tc_phase_mask phase) const {
             return phase == TC_PHASE_SHADOW ? cast_shadow : visible_in_camera;
         }
@@ -78,8 +89,12 @@ namespace termin {
             return materials.size();
         }
         TcMaterial get_material_for_slot(size_t slot) const;
+        std::vector<TcMaterial> get_material_slots() const;
         TcMaterial get_material_for_submesh(size_t submesh_index) const;
         void set_material_slot(size_t slot, const TcMaterial& mat);
+        TcMaterial create_material_slot_instance(size_t slot, const TcMaterial& source, const std::string& name);
+        tc_value serialize_material_slots() const;
+        void deserialize_material_slots(const tc_value* value);
         void set_material(const TcMaterial& mat);
         void set_material_by_name(const std::string& name);
         bool override_material() const {
@@ -97,6 +112,7 @@ namespace termin {
         void deserialize_data(const tc_value* data, tc_scene_handle scene = TC_SCENE_HANDLE_INVALID) override;
         Mat44f get_model_matrix(const Entity& entity) const override;
         bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink) override;
+        void collect_contact_shadows(ContactShadowCollector& contacts) const override;
         bool collect_render_items(const tc_render_item_collect_context& context, tc_render_item_sink& sink) override;
         tc_value get_override_data() const;
         void set_override_data(const tc_value* val);

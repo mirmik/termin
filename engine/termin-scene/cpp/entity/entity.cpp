@@ -1,4 +1,5 @@
 #include "component_serialization.hpp"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_scene.h"
 #include "inspect/tc_inspect.h"
 #include "inspect/tc_inspect_context.h"
@@ -155,9 +156,9 @@ namespace termin {
             data["uuid"] = uuid;
             data["name"] = name;
             data["priority"] = static_cast<int64_t>(entity.priority());
-            data["visible"] = entity.visible();
+            data["visible"] = tc_entity_requested_visible(entity.handle());
             data["enabled"] = entity.enabled();
-            data["pickable"] = entity.pickable();
+            data["pickable"] = tc_entity_requested_pickable(entity.handle());
             data["selectable"] = entity.selectable();
             data["layer"] = static_cast<int64_t>(entity.layer());
             data["flags"] = serialize_uint64(entity.flags());
@@ -664,6 +665,7 @@ namespace termin {
             tc::Log::error("[Entity] hierarchy deserialization failed: data must be a dict");
             return Entity();
         }
+        check_component_types(data);
         tc_entity_pool* target_pool =
             tc_scene_handle_valid(scene) ? tc_scene_entity_pool(scene) : Entity::standalone_pool();
         if (target_pool == nullptr) {
@@ -685,8 +687,12 @@ namespace termin {
             return Entity();
         }
 
-        for (auto& [entity, entity_data] : entity_data_pairs) {
-            entity.deserialize_components_trent(entity_data, scene);
+        try {
+            for (auto& [entity, entity_data] : entity_data_pairs)
+                entity.deserialize_components_trent(entity_data, scene);
+        } catch (...) {
+            rollback_deserialized_entities(entity_data_pairs);
+            throw;
         }
 
         return cloned_root;
@@ -738,9 +744,9 @@ namespace termin {
         tc_value_dict_set(&data, "uuid", tc_value_string(uuid()));
         tc_value_dict_set(&data, "name", tc_value_string(name()));
         tc_value_dict_set(&data, "priority", tc_value_int(priority()));
-        tc_value_dict_set(&data, "visible", tc_value_bool(visible()));
+        tc_value_dict_set(&data, "visible", tc_value_bool(tc_entity_requested_visible(handle())));
         tc_value_dict_set(&data, "enabled", tc_value_bool(enabled()));
-        tc_value_dict_set(&data, "pickable", tc_value_bool(pickable()));
+        tc_value_dict_set(&data, "pickable", tc_value_bool(tc_entity_requested_pickable(handle())));
         tc_value_dict_set(&data, "selectable", tc_value_bool(selectable()));
         tc_value_dict_set(&data, "layer", tc_value_int(static_cast<int64_t>(layer())));
         tc_value_dict_set(&data, "flags", tc_value_string(serialize_uint64(flags()).c_str()));
@@ -1063,6 +1069,12 @@ namespace termin {
         const std::vector<size_t> component_order = mode == ComponentDeserializationMode::Direct
                                                         ? component_deserialization_order(components_data)
                                                         : std::vector<size_t>();
+        // Dependencies determine attachment order only. Keep the serialized order
+        // for inspection, subsequent edits and round trips through the scene.
+        const size_t first_index = component_count();
+        std::vector<tc_component*> serialized;
+        if (!std::is_sorted(component_order.begin(), component_order.end()))
+            serialized.resize(components.size(), nullptr);
 
         for (size_t ordered_index = 0; ordered_index < components.size(); ++ordered_index) {
             const size_t component_index =
@@ -1078,47 +1090,31 @@ namespace termin {
                 continue;
             const std::string source_id = comp_data["source_id"].as_string_default("");
 
-            if (mode == ComponentDeserializationMode::UnknownOnly) {
-                tc_component* unk = tc_component_registry_create("UnknownComponent");
-                if (unk == nullptr) {
-                    tc::Log::warn("[Entity] Failed to create UnknownComponent for %s", type_name.c_str());
-                    continue;
+            auto attach = [&](tc_component* component) {
+                if (!add_component_ptr_checked(component)) {
+                    tc_component_discard_unattached(component);
+                    throw std::runtime_error("Cannot attach component '" + type_name + "' to entity '" + name() + "'");
                 }
+                if (!serialized.empty())
+                    serialized[component_index] = component;
+            };
 
+            if (mode == ComponentDeserializationMode::UnknownOnly || !tc_component_registry_has(type_name.c_str())) {
+                if (mode != ComponentDeserializationMode::UnknownOnly)
+                    tc::Log::warn("[Entity] Unknown component type: %s (creating placeholder)", type_name.c_str());
+                tc_component* unk = tc_component_registry_create("UnknownComponent");
+                auto* unknown = dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk));
+                if (!unknown) {
+                    tc_component_discard_unattached(unk);
+                    tc::Log::error("[Entity] Failed to create UnknownComponent for %s", type_name.c_str());
+                    throw std::runtime_error("Cannot create placeholder for " + type_name);
+                }
                 tc_component_set_source_id(unk, source_id.c_str());
-                add_component_ptr(unk);
-                auto* unknown_obj = (unk->kind == TC_CXX_COMPONENT)
-                                        ? dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk))
-                                        : nullptr;
-                if (unknown_obj != nullptr) {
-                    unknown_obj->original_type = type_name;
-                    tc_value_free(&unknown_obj->original_data);
-                    unknown_obj->original_data =
-                        comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
-                }
-
-                continue;
-            }
-
-            // Check if type is registered
-            if (!tc_component_registry_has(type_name.c_str())) {
-                tc::Log::warn("[Entity] Unknown component type: %s (creating placeholder)", type_name.c_str());
-                // Create UnknownComponent placeholder
-                tc_component* unk = tc_component_registry_create("UnknownComponent");
-                if (unk) {
-                    tc_component_set_source_id(unk, source_id.c_str());
-                    add_component_ptr(unk);
-                    // Store original type and data
-                    auto* unknown_obj = (unk->kind == TC_CXX_COMPONENT)
-                                            ? dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk))
-                                            : nullptr;
-                    if (unknown_obj) {
-                        unknown_obj->original_type = type_name;
-                        tc_value_free(&unknown_obj->original_data);
-                        unknown_obj->original_data =
-                            comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
-                    }
-                }
+                unknown->original_type = type_name;
+                tc_value_free(&unknown->original_data);
+                unknown->original_data =
+                    comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
+                attach(unk);
                 continue;
             }
 
@@ -1149,7 +1145,16 @@ namespace termin {
             }
 
             // Add to entity (triggers on_added with deserialized fields)
-            add_component_ptr(tc);
+            attach(tc);
+        }
+
+        size_t index = first_index;
+        for (auto* component : serialized) {
+            if (!component)
+                continue;
+            if (component_index(component) == SIZE_MAX || !set_component_index(component, index))
+                throw std::runtime_error(std::string("Cannot restore component order on entity '") + name() + "'");
+            ++index;
         }
     }
 

@@ -94,6 +94,35 @@ def test_build_and_publish_use_one_canonical_wheel_payload(tmp_path: Path) -> No
     assert (public_wheels / LOCAL_WHEEL_MANIFEST_NAME).is_file()
 
 
+@pytest.mark.parametrize("failure", [None, "exit", "collision"])
+def test_parallel_wheel_batches_publish_only_complete_sets(tmp_path: Path, failure: str | None):
+    sdk_prefix = tmp_path / "sdk"
+    _write_sdk_manifest(sdk_prefix)
+    destination = tmp_path / "wheels"
+
+    def run(command, *, cwd, env):
+        output = Path(command[command.index("--wheel-dir") + 1])
+        package = Path(command[-1]).name
+        assert command[-2] == str(output)
+        if failure == "exit" and package == "two":
+            return 7
+        name = "one" if failure == "collision" else package
+        (output / f"{name}-1-py3-none-any.whl").write_bytes(package.encode())
+        return 0
+
+    result = build_local_wheel_artifact_set(
+        repo_root=tmp_path, sdk_prefix=sdk_prefix, bindings_dir=tmp_path / "bindings",
+        wheel_dir=destination, build_python=tmp_path / "python", packages=_packages(),
+        run=run, clear_build_caches=lambda root: None, jobs=8,
+    )
+    if failure:
+        assert result != 0
+        assert not destination.exists()
+    else:
+        assert result == 0
+        validate_local_wheel_artifact_set(destination, sdk_prefix=sdk_prefix, expected_wheel_count=2)
+
+
 def test_build_can_bundle_runtime_libraries(tmp_path: Path) -> None:
     sdk_prefix = tmp_path / "sdk"
     _write_sdk_manifest(sdk_prefix)

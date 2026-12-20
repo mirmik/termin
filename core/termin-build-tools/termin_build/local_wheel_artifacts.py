@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -209,6 +210,7 @@ def build_local_wheel_artifact_set(
     clear_build_caches: Callable[[Path], None],
     bundle_runtime_libraries: bool = False,
     package_version: str | None = None,
+    jobs: int = 1,
 ) -> int:
     try:
         require_wheel_output_dir(wheel_dir)
@@ -252,22 +254,43 @@ def build_local_wheel_artifact_set(
         print(f"  Building {len(packages)} Termin wheels")
         print("========================================")
         print("")
-        result = run(
-            [
-                *pip_cmd,
-                "wheel",
-                "--no-build-isolation",
-                "--no-deps",
-                "--no-cache-dir",
-                "--wheel-dir",
-                str(prepared),
-                *(str(repo_root / package.path) for package in packages),
-            ],
-            cwd=repo_root,
-            env=env,
-        )
-        if result != 0:
-            return result
+        # SDK wheels consume prebuilt bindings and use --no-deps. Each package
+        # owns its setuptools build tree. Keep pip processes in separate output
+        # directories so duplicate filenames cannot overwrite each other.
+        workers = min(jobs, max(1, len(packages)))
+        print(f"Wheel build workers: {workers}", flush=True)
+
+        def build_batch(index: int) -> int:
+            output = prepared if workers == 1 else prepared.parent / f"batch-{index}"
+            if workers > 1:
+                output.mkdir()
+            return run(
+                [
+                    *pip_cmd, "wheel", "--no-build-isolation", "--no-deps",
+                    "--no-cache-dir", "--wheel-dir", str(output),
+                    *(str(repo_root / package.path) for package in packages[index::workers]),
+                ],
+                cwd=repo_root,
+                env=env,
+            )
+
+        if workers == 1:
+            result = build_batch(0)
+            if result != 0:
+                return result
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(build_batch, range(workers)))
+            for index, result in enumerate(results):
+                if result != 0:
+                    print(f"ERROR: wheel batch {index} failed ({result})", file=sys.stderr)
+                    return result
+            for wheel in prepared.parent.glob("batch-*/*.whl"):
+                destination = prepared / wheel.name
+                if destination.exists():
+                    print(f"ERROR: duplicate wheel {wheel.name}", file=sys.stderr)
+                    return 1
+                wheel.replace(destination)
         try:
             write_local_wheel_manifest(
                 prepared,

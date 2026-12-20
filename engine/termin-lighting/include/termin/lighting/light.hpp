@@ -3,6 +3,7 @@
 #define _USE_MATH_DEFINES
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
@@ -88,6 +89,7 @@ namespace termin {
         AttenuationCoefficients attenuation;
         LightShadowParams shadows;
         std::string name;
+        uint64_t stable_id = 0;
 
     public:
         Light() = default;

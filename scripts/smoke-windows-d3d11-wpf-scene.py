@@ -101,7 +101,9 @@ def main() -> int:
         return 1
 
     for line in output.splitlines():
-        if line.startswith("SCENEAPP_D3D11_SAMPLE "):
+        if line.startswith("SCENEAPP_D3D11_") or (
+            "D3D11RenderDevice:" in line and "debug layer" in line
+        ):
             print(line)
     print("WPF D3D11 scene smoke passed")
     return 0

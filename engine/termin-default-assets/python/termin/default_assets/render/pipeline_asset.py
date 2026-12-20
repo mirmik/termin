@@ -26,7 +26,7 @@ class _PipelineCandidate:
     pipeline: "RenderPipeline"
     pass_parameters: tuple[str, ...]
     targets: tuple[dict, ...]
-    material_names: frozenset[str]
+    material_refs: frozenset[tuple[str, str]]
     external_params: tuple[str, ...]
     source_format: str
     execution_model: str
@@ -40,6 +40,27 @@ def _pass_parameters(pipeline: "RenderPipeline") -> tuple[str, ...]:
         data = pass_data.get("data", {}) if isinstance(pass_data, dict) else {}
         result.append(json.dumps(data, separators=(",", ":"), sort_keys=True))
     return tuple(result)
+
+
+def _graph_targets(exports: list[dict], frames: list[dict]) -> list[dict]:
+    # PipelineOutput defines the export even outside a viewport frame. Frames
+    # add dimensions to named targets and may supply an explicit export name.
+    remaining = {item["viewport_name"]: item for item in exports}
+    targets = []
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        name = str(frame.get("viewport_name", "main"))
+        export = remaining.pop(name, {})
+        targets.append({
+            "viewport_name": name,
+            "export_name": str(frame.get("export_name") or export.get("export_name", "")),
+            "color_content": export.get("color_content", "display_linear"),
+            "width": int(frame.get("target_width", 0)),
+            "height": int(frame.get("target_height", 0)),
+        })
+    targets.extend(remaining.values())
+    return targets
 
 
 def _deserialize_pass_list_pipeline(data: dict, resource_manager):
@@ -121,7 +142,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         self._data = pipeline_template
         self._loaded = False
         self._source_format: str | None = None
-        self._material_names: frozenset[str] = frozenset()
+        self._material_refs: frozenset[tuple[str, str]] = frozenset()
         self._external_params: tuple[str, ...] = ()
         self._resource_manager = None
 
@@ -166,7 +187,19 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
     def uses_material_names(self, material_names: set[str]) -> bool:
         if not self._loaded:
             return False
-        return bool(self._material_names & material_names)
+        return any(name in material_names for _, name in self._material_refs)
+
+    def set_declared_materials(self, refs: frozenset[tuple[str, str]]) -> None:
+        if not self._loaded:
+            self._material_refs = refs
+
+    def collect_materials(self, manager, resources) -> None:
+        """Resolve declarations in this catalog, never open the pipeline or its materials."""
+        for uuid, name in self._material_refs:
+            asset = manager.get_material_asset_by_uuid(uuid) if uuid else manager.get_material_asset(name)
+            if asset is None or asset.cached_data is None:
+                raise RuntimeError(f"Pipeline '{self.name}' cannot resolve material '{uuid or name}'")
+            resources.add(asset.cached_data)
 
     def bind_resource_manager(self, resource_manager) -> None:
         """Bind the manager needed to deserialize Python-authored pass data."""
@@ -226,34 +259,10 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         try:
             graph_pipeline = compile_graph_from_json(json.dumps(data))
             pass_list = graph_pipeline.serialize()
-            serialized_targets = {
-                str(item.get("viewport_name", "")): item
-                for item in pass_list.get("targets", [])
-                if isinstance(item, dict)
-            }
             pass_list["name"] = str(data.get("name", self._name))
             pass_list["uuid"] = self.uuid
             pass_list["execution_model"] = str(data.get("execution_model", "single_view"))
-            pass_list["targets"] = [
-                {
-                    "viewport_name": str(frame.get("viewport_name", "main")),
-                    "export_name": str(
-                        frame.get("export_name")
-                        or serialized_targets.get(str(frame.get("viewport_name", "main")), {}).get(
-                            "export_name", ""
-                        )
-                    ),
-                    "color_content": str(
-                        serialized_targets.get(str(frame.get("viewport_name", "main")), {}).get(
-                            "color_content", "display_linear"
-                        )
-                    ),
-                    "width": int(frame.get("target_width", 0)),
-                    "height": int(frame.get("target_height", 0)),
-                }
-                for frame in data.get("viewport_frames", [])
-                if isinstance(frame, dict)
-            ]
+            pass_list["targets"] = _graph_targets(pass_list["targets"], data.get("viewport_frames", []))
             candidate = self._prepare_pass_list_candidate(pass_list, source_format="graph")
             if candidate is None:
                 return None
@@ -268,7 +277,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
                 pipeline=candidate.pipeline,
                 pass_parameters=candidate.pass_parameters,
                 targets=candidate.targets,
-                material_names=candidate.material_names,
+                material_refs=candidate.material_refs,
                 external_params=external_params,
                 source_format=candidate.source_format,
                 execution_model=candidate.execution_model,
@@ -287,7 +296,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         source_format: str,
     ) -> _PipelineCandidate | None:
         from termin_assets import get_resource_manager
-        from termin.default_assets.render.pipeline_dependencies import material_pass_materials
+        from termin.default_assets.render.pipeline_dependencies import material_pass_references
         targets = data.get("targets", [])
         execution_model = data.get("execution_model", "single_view")
         rm = self._resource_manager or get_resource_manager()
@@ -314,7 +323,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
             pipeline=pipeline,
             pass_parameters=_pass_parameters(pipeline),
             targets=tuple(dict(item) for item in targets),
-            material_names=frozenset(material_pass_materials(data)),
+            material_refs=material_pass_references(data),
             external_params=external_params,
             source_format=source_format,
             execution_model=execution_model,
@@ -327,13 +336,13 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         source_format: str,
     ) -> _PipelineCandidate:
         serialized = pipeline.serialize()
-        from termin.default_assets.render.pipeline_dependencies import material_pass_materials
+        from termin.default_assets.render.pipeline_dependencies import material_pass_references
 
         return _PipelineCandidate(
             pipeline=pipeline,
             pass_parameters=_pass_parameters(pipeline),
             targets=tuple(dict(item) for item in serialized.get("targets", [])),
-            material_names=frozenset(material_pass_materials(serialized)),
+            material_refs=material_pass_references(serialized),
             external_params=(),
             source_format=source_format,
             execution_model="single_view",
@@ -354,7 +363,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
             log.error(f"[PipelineAsset] Failed to publish pipeline '{self._name}'", exc_info=True)
             return False
         self._source_format = candidate.source_format
-        self._material_names = candidate.material_names
+        self._material_refs = candidate.material_refs
         self._external_params = candidate.external_params
         return True
 
@@ -397,7 +406,6 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         """Keep the declared strong resource handle while discarding load state."""
         self._loaded = False
         self._source_format = None
-        self._material_names = frozenset()
         self._external_params = ()
 
     @classmethod

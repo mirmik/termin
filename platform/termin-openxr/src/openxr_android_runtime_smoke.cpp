@@ -2,6 +2,9 @@
 
 #if defined(TERMIN_OPENXR_HAS_HEADERS)
 #if defined(__ANDROID__)
+#include "openxr_frame_submission.hpp"
+#include "openxr_startup.hpp"
+#include "openxr_tracking.hpp"
 #include <dlfcn.h>
 #endif
 #endif
@@ -27,6 +30,7 @@
 #include <termin/bootstrap/bootstrap.hpp>
 #include <termin/engine/engine_core.hpp>
 #include <termin/entity/component_registry.hpp>
+#include <termin/entity/entity.hpp>
 #include <termin/lighting/light_component.hpp>
 #include <termin/profiler_remote/target_service.hpp>
 #include <termin/render/execute_context.hpp>
@@ -95,11 +99,6 @@ namespace termin::openxr {
 
             ProfilerSectionScope(const ProfilerSectionScope&) = delete;
             ProfilerSectionScope& operator=(const ProfilerSectionScope&) = delete;
-        };
-
-        struct SmokeControl {
-            std::atomic<bool> running{false};
-            std::thread thread;
         };
 
         SmokeControl g_smoke;
@@ -429,7 +428,7 @@ namespace termin::openxr {
                 uint32_t width = 0;
                 uint32_t height = 0;
                 tgfx::PixelFormat color_format = tgfx::PixelFormat::Undefined;
-                std::array<XrView, 2> views{};
+                StereoViews views{};
                 bool valid = false;
             };
 
@@ -439,18 +438,18 @@ namespace termin::openxr {
             termin::RenderPipeline pipeline;
             tc_render_target_handle xr_render_target = TC_RENDER_TARGET_HANDLE_INVALID;
             termin::XrOriginComponent* xr_origin = nullptr;
-            termin::Mat44 origin_from_xr_reference = termin::Mat44::identity();
+            termin::Pose3 origin_from_xr_reference;
             MultiviewFrame active_multiview_frame;
             bool reference_alignment_initialized = false;
             bool stereo_contract_logged = false;
             bool ready = false;
 
             void reset_reference_alignment() {
-                origin_from_xr_reference = termin::Mat44::identity();
+                origin_from_xr_reference = termin::Pose3::identity();
                 reference_alignment_initialized = false;
             }
 
-            bool update_reference_alignment(const XrView& view, XrViewStateFlags view_state_flags) {
+            bool update_reference_alignment(const termin::Pose3& head_in_reference) {
                 if (reference_alignment_initialized) {
                     return true;
                 }
@@ -459,19 +458,14 @@ namespace termin::openxr {
                 }
 
                 if (xr_origin->reference_alignment == termin::XrReferenceAlignment::StageAxes) {
-                    origin_from_xr_reference = termin::Mat44::identity();
+                    origin_from_xr_reference = termin::Pose3::identity();
                     reference_alignment_initialized = true;
                     tc_log_info("[OpenXR scene] XR reference alignment initialized "
                                 "mode=stage_axes yaw_degrees=0");
                     return true;
                 }
 
-                if ((view_state_flags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
-                    return false;
-                }
-
-                termin::Vec3 forward = xr_direction_to_scene_direction(
-                    rotate_xr_vector(view.pose.orientation, XrVector3f{0.0f, 0.0f, -1.0f}));
+                termin::Vec3 forward = head_in_reference.forward_in_global();
                 forward.z = 0.0;
                 const double len = forward.norm();
                 if (len < 1e-6) {
@@ -482,7 +476,7 @@ namespace termin::openxr {
                 forward = forward / len;
 
                 const double yaw = std::atan2(forward.x, forward.y);
-                origin_from_xr_reference = termin::Mat44::rotation_axis_angle(termin::Vec3{0.0, 0.0, 1.0}, yaw);
+                origin_from_xr_reference = termin::Pose3::rotate_z(yaw);
                 reference_alignment_initialized = true;
 
                 constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
@@ -792,23 +786,17 @@ namespace termin::openxr {
                 // +Z up. OpenXR reference poses are first converted from +X right, +Y
                 // up, -Z forward into that engine basis, then optionally yaw-aligned
                 // under the origin by XrOriginComponent::reference_alignment.
-                termin::Mat44 scene_to_origin = origin_pose3.inverse().as_mat44();
-                termin::Mat44 scene_from_origin = scene_to_origin.inverse();
-                termin::Mat44 reference_to_origin = origin_from_xr_reference.inverse();
+                const termin::Pose3 scene_from_reference = origin_pose3 * origin_from_xr_reference;
                 termin::StereoRenderViews stereo;
                 termin::RenderCamera* cameras[2] = {&stereo.left, &stereo.right};
                 for (uint32_t eye = 0; eye < 2; ++eye) {
-                    const XrView& xr_view = frame.views[eye];
+                    const XrView& xr_view = frame.views[eye].xr;
                     termin::RenderCamera& camera = *cameras[eye];
-                    termin::Vec3 eye_position_in_reference = xr_position_to_scene_position(xr_view.pose.position);
-                    termin::Vec3 eye_position_in_origin =
-                        origin_from_xr_reference.transform_point(eye_position_in_reference);
-                    camera.view = make_xr_to_scene_matrix() *
-                                  mat44_from_float_array(make_view_matrix_from_xr_pose(xr_view.pose)) *
-                                  make_scene_to_xr_matrix() * reference_to_origin * scene_to_origin;
+                    const termin::Pose3 eye_in_scene = scene_from_reference * frame.views[eye].in_reference;
+                    camera.view = eye_in_scene.inverse().as_mat44();
                     camera.projection = make_engine_projection_from_xr_fov(
                         xr_view.fov, static_cast<float>(xr_origin->near_clip), static_cast<float>(xr_origin->far_clip));
-                    camera.position = scene_from_origin.transform_point(eye_position_in_origin);
+                    camera.position = eye_in_scene.lin;
                     camera.near_clip = xr_origin->near_clip;
                     camera.far_clip = xr_origin->far_clip;
                 }
@@ -824,7 +812,7 @@ namespace termin::openxr {
                                 stereo.right.position.z,
                                 baseline.norm());
                     for (uint32_t eye = 0; eye < 2; ++eye) {
-                        const XrView& xr_view = frame.views[eye];
+                        const XrView& xr_view = frame.views[eye].xr;
                         const termin::RenderCamera& camera = *cameras[eye];
                         tc_log_info("[OpenXR scene] eye[%u]: xr_pose=(%.6f,%.6f,%.6f) "
                                     "fov=(%.6f,%.6f,%.6f,%.6f) "
@@ -861,7 +849,7 @@ namespace termin::openxr {
                                   uint32_t width,
                                   uint32_t height,
                                   tgfx::PixelFormat color_format,
-                                  const std::vector<XrView>& views) {
+                                  const StereoViews& views) {
                 if (!ready || !engine || !xr_origin) {
                     return;
                 }
@@ -870,16 +858,11 @@ namespace termin::openxr {
                     return;
                 }
 
-                if (views.size() != 2) {
-                    tc_log_error("[OpenXR scene] multiview rendering requires exactly two views");
-                    return;
-                }
                 active_multiview_frame.color_texture = color_texture;
                 active_multiview_frame.width = width;
                 active_multiview_frame.height = height;
                 active_multiview_frame.color_format = color_format;
-                active_multiview_frame.views[0] = views[0];
-                active_multiview_frame.views[1] = views[1];
+                active_multiview_frame.views = views;
                 active_multiview_frame.valid = true;
                 engine->rendering_manager.render_render_target_tree_offscreen(xr_render_target);
                 active_multiview_frame.valid = false;
@@ -956,7 +939,8 @@ namespace termin::openxr {
                 ready = false;
             }
         };
-        void smoke_thread_main(void* java_vm, void* activity_or_context, OpenXRSmokeStartConfig start_config) {
+        void smoke_thread_main(void* java_vm, void* activity_or_context, const OpenXRSmokeStartConfig& start_config,
+                               StartupPromise& startup) {
             install_android_tc_log_callback_once();
             log_info("OpenXR runtime thread start");
 
@@ -967,7 +951,7 @@ namespace termin::openxr {
             void* loader = dlopen("libopenxr_loader.so", RTLD_NOW | RTLD_LOCAL);
             if (!loader) {
                 log_error("dlopen", dlerror());
-                g_smoke.running.store(false);
+                startup.set_value({false, "dlopen", "OpenXR loader unavailable"});
                 return;
             }
 
@@ -975,7 +959,7 @@ namespace termin::openxr {
                 reinterpret_cast<PFN_xrGetInstanceProcAddr>(dlsym(loader, "xrGetInstanceProcAddr"));
             if (!xr.get_instance_proc_addr) {
                 log_error("dlsym", "xrGetInstanceProcAddr not found");
-                g_smoke.running.store(false);
+                startup.set_value({false, "dlsym", "xrGetInstanceProcAddr not found"});
                 return;
             }
 
@@ -983,7 +967,7 @@ namespace termin::openxr {
                                     XR_NULL_HANDLE,
                                     "xrInitializeLoaderKHR",
                                     reinterpret_cast<PFN_xrVoidFunction*>(&xr.initialize_loader))) {
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrInitializeLoaderKHR", "loader entry point unavailable"});
                 return;
             }
             if (!load_instance_proc(
@@ -991,7 +975,7 @@ namespace termin::openxr {
                     XR_NULL_HANDLE,
                     "xrEnumerateInstanceExtensionProperties",
                     reinterpret_cast<PFN_xrVoidFunction*>(&xr.enumerate_instance_extension_properties))) {
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrEnumerateInstanceExtensionProperties", "entry point unavailable"});
                 return;
             }
 
@@ -1003,7 +987,7 @@ namespace termin::openxr {
                 xr.initialize_loader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loader_init));
             if (XR_FAILED(result)) {
                 log_error("xrInitializeLoaderKHR", "loader initialization failed");
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrInitializeLoaderKHR", "loader initialization failed"});
                 return;
             }
 
@@ -1048,7 +1032,7 @@ namespace termin::openxr {
                                     XR_NULL_HANDLE,
                                     "xrCreateInstance",
                                     reinterpret_cast<PFN_xrVoidFunction*>(&xr.create_instance))) {
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrCreateInstance", "entry point unavailable"});
                 return;
             }
 
@@ -1056,7 +1040,7 @@ namespace termin::openxr {
             result = xr.create_instance(&instance_create_info, &instance);
             if (XR_FAILED(result) || instance == XR_NULL_HANDLE) {
                 __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrCreateInstance failed: %d", result);
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrCreateInstance", "instance creation failed"});
                 return;
             }
 
@@ -1182,7 +1166,7 @@ namespace termin::openxr {
             if (XR_FAILED(result) || system_id == XR_NULL_SYSTEM_ID) {
                 __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrGetSystem failed: %d", result);
                 xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrGetSystem", "HMD system unavailable"});
                 return;
             }
 
@@ -1193,7 +1177,7 @@ namespace termin::openxr {
                 __android_log_print(
                     ANDROID_LOG_ERROR, kLogTag, "xrGetVulkanGraphicsRequirementsKHR failed: %d", result);
                 xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrGetVulkanGraphicsRequirementsKHR", "graphics requirements unavailable"});
                 return;
             }
 
@@ -1204,7 +1188,7 @@ namespace termin::openxr {
                 !query_openxr_vulkan_extensions(
                     xr.get_vulkan_device_extensions, instance, system_id, device_extension_storage)) {
                 xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                startup.set_value({false, "Vulkan extensions", "required extensions unavailable"});
                 return;
             }
             std::vector<const char*> instance_extensions = extension_cstrs(instance_extension_storage);
@@ -1250,7 +1234,7 @@ namespace termin::openxr {
             } catch (const std::exception& e) {
                 log_error("tgfx2 Vulkan", e.what());
                 xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                startup.set_value({false, "tgfx2 Vulkan", "device initialization failed"});
                 return;
             }
 
@@ -1281,7 +1265,7 @@ namespace termin::openxr {
                 __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrCreateSession failed: %d", result);
                 release_render_device();
                 xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                startup.set_value({false, "xrCreateSession", "session creation failed"});
                 return;
             }
             configure_display_refresh_rate(xr, session);
@@ -1290,19 +1274,15 @@ namespace termin::openxr {
             const bool runtime_scene_requested = !asset_root.empty();
             const bool runtime_scene_ready = runtime_scene_requested && runtime_scene.load(asset_root, *graphics_host);
 
-            XrReferenceSpaceCreateInfo space_create_info{};
-            space_create_info.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
-            space_create_info.referenceSpaceType =
+            SessionStartup setup{xr, instance, session, runtime_scene, release_render_device};
+            const auto space_type =
                 runtime_scene_ready && runtime_scene.xr_origin &&
                         runtime_scene.xr_origin->reference_space == termin::XrReferenceSpace::Stage
                     ? XR_REFERENCE_SPACE_TYPE_STAGE
                     : XR_REFERENCE_SPACE_TYPE_LOCAL;
-            space_create_info.poseInReferenceSpace.orientation.w = 1.0f;
-            XrSpace app_space = XR_NULL_HANDLE;
-            result = xr.create_reference_space(session, &space_create_info, &app_space);
-            if (XR_FAILED(result)) {
-                __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrCreateReferenceSpace failed: %d", result);
-            }
+            if (!setup.create_space(space_type, startup))
+                return;
+            const XrSpace app_space = setup.space;
 
             uint32_t view_count = 0;
             xr.enumerate_view_configuration_views(
@@ -1319,14 +1299,8 @@ namespace termin::openxr {
                                                   view_configs.data());
             if (view_count != 2) {
                 log_error("OpenXR", "explicit multiview path requires exactly two primary stereo views");
-                runtime_scene.destroy();
-                if (app_space != XR_NULL_HANDLE) {
-                    xr.destroy_space(app_space);
-                }
-                xr.destroy_session(session);
-                release_render_device();
-                xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                setup.discard();
+                startup.set_value({false, "xrEnumerateViewConfigurationViews", "two stereo views required"});
                 return;
             }
 
@@ -1353,14 +1327,8 @@ namespace termin::openxr {
                                     kLogTag,
                                     "unsupported Vulkan swapchain format: 0x%llx",
                                     static_cast<long long>(color_format));
-                runtime_scene.destroy();
-                if (app_space != XR_NULL_HANDLE) {
-                    xr.destroy_space(app_space);
-                }
-                xr.destroy_session(session);
-                release_render_device();
-                xr.destroy_instance(instance);
-                g_smoke.running.store(false);
+                setup.discard();
+                startup.set_value({false, "xrEnumerateSwapchainFormats", "unsupported Vulkan swapchain format"});
                 return;
             }
             __android_log_print(
@@ -1406,14 +1374,8 @@ namespace termin::openxr {
                 result = xr.create_swapchain(session, &swapchain_create_info, &color_swapchain);
                 if (XR_FAILED(result) || color_swapchain == XR_NULL_HANDLE) {
                     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrCreateSwapchain failed: %d", result);
-                    runtime_scene.destroy();
-                    if (app_space != XR_NULL_HANDLE) {
-                        xr.destroy_space(app_space);
-                    }
-                    xr.destroy_session(session);
-                    release_render_device();
-                    xr.destroy_instance(instance);
-                    g_smoke.running.store(false);
+                    setup.discard();
+                    startup.set_value({false, "xrCreateSwapchain", "swapchain creation failed"});
                     return;
                 }
 
@@ -1446,10 +1408,6 @@ namespace termin::openxr {
                 tc_log_error("[OpenXR input] XR controller actions are disabled");
             }
 
-            std::vector<XrView> views(view_count);
-            for (XrView& view : views) {
-                view.type = XR_TYPE_VIEW;
-            }
             std::vector<XrCompositionLayerProjectionView> layer_views(view_count);
             for (XrCompositionLayerProjectionView& layer_view : layer_views) {
                 layer_view.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -1489,12 +1447,12 @@ namespace termin::openxr {
             }
 
             log_info("OpenXR color smoke loop ready");
+            startup.set_value({true, "started", "OpenXR runtime loop ready"});
             while (g_smoke.running.load()) {
                 const auto frame_cpu_start = FrameClock::now();
                 double frame_wait_frame_ms = 0.0;
                 double frame_swapchain_wait_ms = 0.0;
                 double frame_render_ms = 0.0;
-                bool frame_rendered = false;
 
                 XrEventDataBuffer event{};
                 event.type = XR_TYPE_EVENT_DATA_BUFFER;
@@ -1526,7 +1484,7 @@ namespace termin::openxr {
                     event.type = XR_TYPE_EVENT_DATA_BUFFER;
                 }
 
-                if (!session_running || app_space == XR_NULL_HANDLE) {
+                if (!session_running) {
                     profiler_cadence_tracker.reset();
                     remote_profiler.pump(frame_index);
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1589,8 +1547,7 @@ namespace termin::openxr {
                     continue;
                 }
 
-                XrCompositionLayerBaseHeader* layers[1] = {};
-                uint32_t layer_count = 0;
+                FrameSubmission submission;
                 XrCompositionLayerProjection projection_layer{};
                 projection_layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
                 projection_layer.space = app_space;
@@ -1603,35 +1560,25 @@ namespace termin::openxr {
                     locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                     locate_info.displayTime = frame_state.predictedDisplayTime;
                     locate_info.space = app_space;
-                    XrViewState view_state{};
-                    view_state.type = XR_TYPE_VIEW_STATE;
-                    uint32_t located_view_count = 0;
+                    std::optional<StereoViews> tracked;
                     {
                         ProfilerSectionScope section("OpenXR Locate Views");
-                        result = xr.locate_views(
-                            session, &locate_info, &view_state, view_count, &located_view_count, views.data());
+                        tracked = locate_stereo_views(xr.locate_views, session, locate_info);
                     }
-                    if (XR_SUCCEEDED(result) && located_view_count == view_count) {
+                    if (!tracked) {
+                        controller_actions.rig_state.head_axes_active = false;
+                    } else {
+                        const StereoViews& views = *tracked;
                         {
                             ProfilerSectionScope section("OpenXR Input");
-                            const bool head_orientation_valid =
-                                (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
-                            if (located_view_count > 0) {
-                                if (runtime_scene_ready) {
-                                    runtime_scene.update_reference_alignment(views[0], view_state.viewStateFlags);
-                                }
-                                controller_actions.update_head_axes(views[0],
-                                                                    runtime_scene_ready
-                                                                        ? runtime_scene.origin_from_xr_reference
-                                                                        : termin::Mat44::identity(),
-                                                                    head_orientation_valid);
-                            }
-                            controller_actions.sync(session,
-                                                    app_space,
-                                                    frame_state.predictedDisplayTime,
-                                                    runtime_scene_ready ? runtime_scene.origin_from_xr_reference
-                                                                        : termin::Mat44::identity(),
-                                                    frame_index);
+                            const auto& head = views[0].in_reference;
+                            if (runtime_scene_ready)
+                                runtime_scene.update_reference_alignment(head);
+                            const auto alignment = runtime_scene_ready ? runtime_scene.origin_from_xr_reference
+                                                                        : termin::Pose3::identity();
+                            update_head_axes(alignment * head, controller_actions.rig_state);
+                            controller_actions.sync(
+                                session, app_space, frame_state.predictedDisplayTime, alignment, frame_index);
                         }
                         if (runtime_scene_ready) {
                             ProfilerSectionScope section("Scene Update");
@@ -1729,8 +1676,8 @@ namespace termin::openxr {
                         frame_render_ms += millis_between(render_begin, FrameClock::now());
 
                         for (uint32_t eye = 0; eye < view_count; ++eye) {
-                            layer_views[eye].pose = views[eye].pose;
-                            layer_views[eye].fov = views[eye].fov;
+                            layer_views[eye].pose = views[eye].xr.pose;
+                            layer_views[eye].fov = views[eye].xr.fov;
                             layer_views[eye].subImage.swapchain = color_swapchain;
                             layer_views[eye].subImage.imageRect.offset = {0, 0};
                             layer_views[eye].subImage.imageRect.extent = {
@@ -1756,48 +1703,25 @@ namespace termin::openxr {
                                     image_ready = false;
                                 }
                             }
-                            XrSwapchainImageReleaseInfo release_info{};
-                            release_info.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
-                            {
-                                ProfilerSectionScope section("OpenXR Release Swapchain");
-                                result = xr.release_swapchain_image(color_swapchain, &release_info);
-                            }
-                            if (XR_FAILED(result)) {
-                                __android_log_print(
-                                    ANDROID_LOG_ERROR, kLogTag, "xrReleaseSwapchainImage failed: %d", result);
-                            }
-                        }
-
-                        if (image_ready) {
-                            layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&projection_layer);
-                            layer_count = 1;
+                            submission.acquired = color_swapchain;
+                            if (image_ready)
+                                submission.projection = &projection_layer;
                         }
                         ++frame_index;
-                        frame_rendered = image_ready;
                     }
                 } else {
                     ++fps_window_should_skip_frames;
                 }
 
-                XrFrameEndInfo end_info{};
-                end_info.type = XR_TYPE_FRAME_END_INFO;
-                end_info.displayTime = frame_state.predictedDisplayTime;
-                end_info.environmentBlendMode = blend_mode;
-                end_info.layerCount = layer_count;
-                end_info.layers = layer_count ? layers : nullptr;
-                {
-                    ProfilerSectionScope section("OpenXR End Frame");
-                    result = xr.end_frame(session, &end_info);
-                }
-                if (XR_FAILED(result)) {
-                    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "xrEndFrame failed: %d", result);
+                if (!submission.finish(xr, session, frame_state.predictedDisplayTime, blend_mode,
+                                       fps_window_rendered_frames)) {
+                    // This is a forced teardown, not an XR_SESSION_STATE_STOPPING event.
+                    session_running = false;
+                    break;
                 }
 
                 const auto frame_cpu_end = FrameClock::now();
                 ++fps_window_frames;
-                if (frame_rendered) {
-                    ++fps_window_rendered_frames;
-                }
                 if (fps_window_first_display_time == 0) {
                     fps_window_first_display_time = frame_state.predictedDisplayTime;
                 }
@@ -1923,15 +1847,6 @@ namespace termin::openxr {
                 log_error(result.stage, result.detail);
                 return result;
             }
-            if (g_smoke.running.exchange(true)) {
-                result.started = true;
-                result.stage = "already-running";
-                result.detail = "OpenXR runtime thread is already running";
-                return result;
-            }
-            if (g_smoke.thread.joinable()) {
-                g_smoke.thread.join();
-            }
             try {
                 OpenXRSmokeStartConfig owned_config;
                 owned_config.asset_root = config.asset_root ? config.asset_root : "";
@@ -1941,17 +1856,16 @@ namespace termin::openxr {
                     config.remote_profiler.authentication_token ? config.remote_profiler.authentication_token : "";
                 owned_config.remote_profiler.build_id =
                     config.remote_profiler.build_id ? config.remote_profiler.build_id : "";
-                g_smoke.thread = std::thread(smoke_thread_main, java_vm, activity_or_context, std::move(owned_config));
-            } catch (...) {
-                g_smoke.running.store(false);
+                return g_smoke.start([java_vm, activity_or_context, config = std::move(owned_config)](
+                                         StartupPromise& startup) {
+                    smoke_thread_main(java_vm, activity_or_context, config, startup);
+                });
+            } catch (const std::exception& error) {
                 result.stage = "thread";
-                result.detail = "failed to create OpenXR runtime thread";
-                log_error(result.stage, result.detail);
+                result.detail = "OpenXR runtime thread failed to start";
+                log_error(result.stage, error.what());
                 return result;
             }
-            result.started = true;
-            result.stage = "started";
-            result.detail = "OpenXR runtime thread started";
 #else
             (void)java_vm;
             (void)activity_or_context;
@@ -1963,10 +1877,7 @@ namespace termin::openxr {
 
         void stop_android_color_smoke_internal() {
 #if defined(TERMIN_OPENXR_HAS_HEADERS) && defined(__ANDROID__)
-            g_smoke.running.store(false);
-            if (g_smoke.thread.joinable()) {
-                g_smoke.thread.join();
-            }
+            g_smoke.stop();
 #endif
         }
 

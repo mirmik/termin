@@ -54,6 +54,19 @@ namespace termin {
             return plan_render_item_task(request, tasks).accepted();
         }
 
+        // A depth/normal draw uses an explicit phase when present. Otherwise
+        // it consumes the first representative, including its published UV layout.
+        size_t select_geometry_item(std::span<const tc_render_item> items, size_t& next, tc_phase_mask phase) {
+            const size_t first = next++;
+            const auto& representative = items[first];
+            while (next < items.size() && items[next].source.adapter_data == representative.source.adapter_data &&
+                   items[next].kind == representative.kind && items[next].geometry_id == representative.geometry_id)
+                ++next;
+            for (size_t i = first; i < next; ++i)
+                if (render_item_matches_phase(items[i], phase)) return i;
+            return first;
+        }
+
     } // anonymous namespace
 
     GeometryPassBase::GeometryPassBase(const std::string& name, const std::string& input, const std::string& output)
@@ -100,6 +113,11 @@ namespace termin {
 
     void GeometryPassBase::collect_scene_shader_usages(tc_scene_handle scene,
                                                        const std::function<void(TcShader)>& emit) const {
+        collect_geometry_usages(scene, emit, nullptr, ScenePipelineUsage::Input::Exact);
+    }
+
+    void GeometryPassBase::collect_geometry_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                                  ScenePipelineSelection* selection, ScenePipelineUsage::Input input) const {
         if (!emit) {
             return;
         }
@@ -131,14 +149,18 @@ namespace termin {
             return;
         }
 
+        // The pass binds its own program before submitting item variants.
+        emit(TcShader(base_shader));
         struct UsageContext {
         public:
             const GeometryPassBase* pass = nullptr;
             const std::function<void(TcShader)>* emit = nullptr;
             tc_shader_handle base_shader = tc_shader_handle_invalid();
-            MaterialPipelinePassContract pass_contract;
+            MaterialShaderVariantBatch variants;
             tc_phase_mask phase = TC_PHASE_NONE;
             std::string pass_name;
+            ScenePipelineSelection* selection;
+            ScenePipelineUsage::Input input;
         };
 
         auto callback = [](tc_component* c, void* user_data) -> bool {
@@ -156,26 +178,29 @@ namespace termin {
             if (!tc_phase_mask_contains(tc_component_phase_mask(c), ctx->phase)) {
                 return true;
             }
-            item_context.phase = ctx->phase;
+            item_context.phase = ctx->selection ? TC_PHASE_NONE : ctx->phase;
             item_context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
             item_context.layer_mask = UINT64_MAX;
             item_context.render_category_mask = UINT64_MAX;
             item_context.debug_pass_name = ctx->pass_name.c_str();
-            item_context.pass_contract = &ctx->pass_contract;
+            item_context.pass_contract = &ctx->variants.contract();
 
             RenderItemCollection items;
             if (!collect_drawable_render_items(c, item_context, items)) {
                 return true;
             }
 
-            for (const tc_render_item& item : items.items) {
+            for (size_t next = 0; next < items.items.size();) {
+                const auto index = ctx->selection ? select_geometry_item(items.items, next, ctx->phase) : next++;
+                const tc_render_item& item = items.items[index];
                 if (!render_item_encoder_supports_phase(item.kind, ctx->phase)) {
                     continue;
                 }
 
                 tc_shader_handle original_shader = ctx->base_shader;
-                if (ctx->pass->uses_material_phase_shader_override()) {
-                    const tc_material_phase* phase = item.material_phase;
+                const tc_material_phase* phase = nullptr;
+                if (ctx->pass->uses_material_phase_shader_override() && render_item_matches_phase(item, ctx->phase)) {
+                    phase = item.material_phase;
                     if (phase && !tc_shader_handle_is_invalid(phase->shader)) {
                         original_shader = phase->shader;
                     }
@@ -183,17 +208,18 @@ namespace termin {
 
                 RenderTaskList tasks;
                 if (!plan_geometry_item_shader(item,
-                                               ctx->pass->uses_material_phase_shader_override()
-                                                   ? item.material_phase
-                                                   : nullptr,
+                                               phase,
                                                original_shader,
                                                ctx->phase,
-                                               ctx->pass_contract,
+                                               ctx->variants.contract(),
                                                ctx->pass_name.c_str(),
-                                               tasks)) {
+                                               tasks, &ctx->variants)) {
                     continue;
                 }
                 const RenderTask& task = tasks.at(0);
+                if (ctx->selection && ent.layer() < 64 &&
+                    (ctx->selection->inputs.layer_mask & (uint64_t{1} << ent.layer())))
+                    ctx->selection->add_mesh(task.final_shader_owner(), item, ctx->input);
                 for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
                     (*ctx->emit)(task.owned_shader_usages[i]);
                 }
@@ -201,7 +227,8 @@ namespace termin {
             return true;
         };
 
-        UsageContext context{this, &emit, base_shader, shader_pass_contract(), collect_phase, get_pass_name()};
+        UsageContext context{this, &emit, base_shader, MaterialShaderVariantBatch(shader_pass_contract()),
+                             collect_phase, get_pass_name(), selection, input};
 
         tc_scene_foreach_drawable(scene, callback, &context, TC_SCENE_FILTER_NONE, 0);
         if (const auto batch_shader = batched_geometry_shader()) {
@@ -258,14 +285,8 @@ namespace termin {
 
         for (size_t group_begin = 0; group_begin < items.size();) {
             const tc_render_item& representative = items[group_begin];
-            size_t group_end = group_begin + 1;
-            while (group_end < items.size() &&
-                   items[group_end].source.adapter_data == representative.source.adapter_data &&
-                   items[group_end].kind == representative.kind &&
-                   items[group_end].geometry_id == representative.geometry_id) {
-                ++group_end;
-            }
-
+            size_t group_end = group_begin;
+            const size_t selected_index = select_geometry_item(items, group_end, collect_phase);
             tc_component* component = render_scene_item_component(representative);
             Entity ent(component ? component->owner : TC_ENTITY_HANDLE_INVALID);
             if (!component || !ent.valid() || !entity_filter(ent) ||
@@ -275,13 +296,6 @@ namespace termin {
                 continue;
             }
 
-            size_t selected_index = group_begin;
-            for (size_t i = group_begin; i < group_end; ++i) {
-                if (render_item_matches_phase(items[i], collect_phase)) {
-                    selected_index = i;
-                    break;
-                }
-            }
             const tc_render_item& item = items[selected_index];
             if (culling && !culling->visible(item, culling_counters)) {
                 group_begin = group_end;

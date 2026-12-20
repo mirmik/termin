@@ -54,6 +54,21 @@ def session(tmp_path, monkeypatch):
     controller.close()
 
 
+def test_lighting_report_shows_local_density_and_shared_texture_budget():
+    saved = {
+        "volumes": [{"name": "Depot", "grid": {"spacing": 0.25, "size": [12, 10, 4], "probes": 480},
+                     "blend_distance": 0.5}],
+        "probe_atlas": {"size": [200, 80], "probes": 2480},
+        "lightmap": {"overrides": [{"density": 0}, {"density": 16}]},
+        "storage": {"cpu_array_bytes": 4 * 2**20, "gpu_texture_bytes": 3 * 2**20},
+    }
+    report = ui._report("Saved", None, saved)
+    assert "Depot   480 probes" in report and "0.25 m, 0.5 m fade" in report
+    assert "2,480 probes total" in report and "200 × 80" in report
+    assert "4.0 MiB CPU, 3.0 MiB GPU" in report
+    assert "2 meshes (1 using probes only)" in report
+
+
 @pytest.mark.parametrize(("extra_settings", "expected_bounces"), [
     ({}, 0), ({"bounces": 2}, 2), ({"bounces": 3, "lightmap_density": 8.5}, 3),
 ])

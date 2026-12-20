@@ -121,6 +121,41 @@ auto bytes = contents.view();
 работать до закрытия всего пакета. Один сохранённый `RuntimePackageBytes`
 размером в 127 байт способен удерживать в памяти все 368 556.
 
+## Данные игровых компонентов
+
+Компонент получает читающий объект своей сцены через
+`termin::runtime::scene_package_reader(scene_handle)`. Он доступен
+до десериализации компонентов и возвращает пустой указатель для
+сцены исходного проекта. Нельзя определять каталог пакета по
+`source_path`. У сцены в контейнере это диагностическое имя.
+
+Для настольной сборки в `content.resources.include` укажите пути
+к файлам `*.resources.json` от корня проекта. Пример описания ресурсов
+для игры с портретом и индивидуальными настройками персонажей
+
+```json
+{
+  "textures": {"portrait": "8af2c7e8-1203-5018-96b5-331c055ec792"},
+  "json_fields": ["Actor.profile"],
+  "json_files": ["Assets/Dialogue/intro.json"]
+}
+```
+
+Все три поля необязательны. Текстуры добавляются в общую таблицу
+по UUID. Для каждого компонента `Actor` в собранных сценах сборщик
+берёт непустой путь из `data.profile`. Эти файлы и явные пути из
+`json_files` должны указывать на JSON в UTF-8 внутри проекта.
+Сборщик проверяет JSON, сохраняет исходные байты и записывает пути
+в `manifest.json` в список `data_files`. Один файл копируется один раз.
+
+```cpp
+auto reader = termin::runtime::scene_package_reader(scene.handle());
+if (reader) {
+    auto script = reader->read("data/Assets/Dialogue/intro.json");
+    // Parse script.view() while script is alive.
+}
+```
+
 ## Что проверяется при открытии
 
 Вариант в памяти принимает `std::shared_ptr<const std::vector<std::uint8_t>>`.

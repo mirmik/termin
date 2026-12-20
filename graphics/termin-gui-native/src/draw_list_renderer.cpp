@@ -1,6 +1,7 @@
 #include <termin/gui_native/color_picker.hpp>
 #include <termin/gui_native/draw_list_renderer.hpp>
 #include <termin/gui_native/ui_icon_registry.hpp>
+#include <termin/gui_native/widget_paint.hpp>
 
 #include <algorithm>
 #include <tcbase/profiler_scope.hpp>
@@ -78,6 +79,26 @@ namespace termin::gui_native {
             }
             return termin::Rect2f{
                 top_left->x, top_left->y, bottom_right->x - top_left->x, bottom_right->y - top_left->y};
+        }
+
+        tc_ui_rect widget_pixels(const tgfx::CompositionEvaluator2D& evaluator, tc_ui_rect bounds, bool snap) {
+            if (bounds.width <= 0 || bounds.height <= 0)
+                return {};
+            termin::Bounds2f pixels;
+            if (!evaluator.map_bounds_to_world(
+                    {bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height}, pixels))
+                return {};
+            if (snap) {
+                pixels = {std::round(pixels.x0), std::round(pixels.y0),
+                          std::round(pixels.x1), std::round(pixels.y1)};
+            }
+            if (const auto clip = evaluator.conservative_clip_bounds()) {
+                pixels.x0 = std::max(pixels.x0, clip->x0);
+                pixels.y0 = std::max(pixels.y0, clip->y0);
+                pixels.x1 = std::min(pixels.x1, clip->x1);
+                pixels.y1 = std::min(pixels.y1, clip->y1);
+            }
+            return {pixels.x0, pixels.y0, std::max(0.f, pixels.x1 - pixels.x0), std::max(0.f, pixels.y1 - pixels.y0)};
         }
 
         float snapped_local_length(float logical, float scale) {
@@ -273,7 +294,7 @@ namespace termin::gui_native {
             next_role_fonts[role] = font ? font : default_font;
         }
         canvas_.set_default_font(default_font);
-        role_fonts_ = next_role_fonts;
+        role_fonts_.swap(next_role_fonts);
         fonts_ = std::move(next_fonts);
         font_preload_size_ = default_size_px;
         missing_font_logged_ = false;
@@ -414,7 +435,19 @@ namespace termin::gui_native {
                 density_layer.transform = termin::Affine2f::scaling(batch.presentation_metrics.density_scale);
                 batch_ok = evaluator.push(density_layer);
 
-                for (size_t index = batch.first_command; batch_ok && index < batch_end; ++index) {
+                // Multiple widgets can start at the same command, including an
+                // empty panel at the very end. Observe the actual paint stack.
+                auto markers = batch.placements ? std::span(batch.placements->widgets) : std::span<UiWidgetPaint>{};
+                for (size_t index = batch.first_command; batch_ok && index <= batch_end; ++index) {
+                    while (!markers.empty() && markers.front().command == index) {
+                        auto& marker = markers.front();
+                        marker.hidden = !evaluator.drawable();
+                        marker.bounds = empty_clip_depth ? tc_ui_rect{}
+                                                        : widget_pixels(evaluator, marker.bounds, snap_to_pixels);
+                        markers = markers.subspan(1);
+                    }
+                    if (index == batch_end)
+                        break;
                     failed_index = index;
                     const tc_ui_draw_command* command = tc_ui_draw_list_command_at(draw_list, index);
                     if (!command) {
@@ -790,6 +823,8 @@ namespace termin::gui_native {
                     tc_log_error("[termin-gui-native] failed to execute lowered UI DrawList2D batch");
                     continue;
                 }
+                if (batch.placements)
+                    batch.placements->rendered = true;
                 ++executed;
             }
         }

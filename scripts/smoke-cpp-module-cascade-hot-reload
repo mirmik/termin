@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,27 +45,10 @@ def _shared_library_name(stem: str) -> str:
     return f"lib{stem}.so"
 
 
-def _locate_core_artifact(root: Path, sdk_root: Path) -> Path:
-    name = _shared_library_name("termin_engine_cpp_hot_reload_test_module")
-    build_dir = os.environ.get("BUILD_DIR")
-    build_dirs = (Path(build_dir),) if build_dir else (root / "build" / "Release", root / "build" / "Release-tests")
-    candidates = [directory / "bin" / name for directory in (*build_dirs, sdk_root)]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-
-    raise SmokeError(
-        "C++ hot-reload test module artifact was not found. "
-        f"Checked: {candidates}. Build the C++ tests first with 'task test:cpp'."
-    )
-
-
-def _compile_leaf_artifact(project_root: Path, sdk_root: Path) -> Path:
-    if sys.platform == "win32":
-        raise SmokeError("This smoke script currently builds the no-op leaf module only on Unix-like hosts.")
-
+def _compile_modules(project_root: Path, sdk_root: Path) -> tuple[Path, Path]:
+    # Both modules must carry the selected installation's SDK header ID.
+    # An in-tree CTest binary is built before that identity exists.
     source = project_root / "native_leaf.cpp"
-    artifact = project_root / _shared_library_name("native_leaf")
     source.write_text(
         "\n".join(
             [
@@ -94,32 +76,34 @@ def _compile_leaf_artifact(project_root: Path, sdk_root: Path) -> Path:
         encoding="utf-8",
     )
 
-    cxx = os.environ.get("CXX", "c++")
-    command = [
-        cxx,
-        "-std=c++17",
-        "-shared",
-        "-fPIC",
-        "-I",
-        str(sdk_root / "include"),
-        str(source),
-        "-o",
-        str(artifact),
-    ]
-    result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if result.returncode != 0:
-        raise SmokeError(
-            "Failed to build no-op native_leaf module: "
-            + " ".join(command)
-            + f"\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    return artifact
-
-
-def _copy_core_artifact(project_root: Path, source: Path) -> Path:
-    artifact = project_root / _shared_library_name("native_core")
-    shutil.copy2(source, artifact)
-    return artifact
+    (project_root / "CMakeLists.txt").write_text(
+        textwrap.dedent(
+            """
+            cmake_minimum_required(VERSION 3.19)
+            project(termin_cascade_smoke LANGUAGES CXX)
+            find_package(termin_modules CONFIG REQUIRED)
+            find_package(termin_render CONFIG REQUIRED)
+            find_package(termin_inspect CONFIG REQUIRED)
+            find_package(termin_scene CONFIG REQUIRED)
+            add_library(native_core SHARED "${PROBE_SOURCE}")
+            target_link_libraries(native_core PRIVATE termin_modules::reloadable
+                termin_scene::termin_scene termin_inspect::termin_inspect termin_render::termin_render)
+            add_library(native_leaf SHARED native_leaf.cpp)
+            target_link_libraries(native_leaf PRIVATE termin_modules::reloadable)
+            """
+        ),
+        encoding="utf-8",
+    )
+    build = project_root / "build"
+    probe = REPO_ROOT / "engine/termin-engine/tests/cpp_hot_reload_module.cpp"
+    for command in (
+        ["cmake", "-S", ".", "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+         f"-DCMAKE_PREFIX_PATH={sdk_root}", f"-DPROBE_SOURCE={probe}",
+         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF"],
+        ["cmake", "--build", str(build), "--config", "Release"],
+    ):
+        _run(command, env=os.environ.copy(), timeout=120, cwd=project_root)
+    return build / _shared_library_name("native_core"), build / _shared_library_name("native_leaf")
 
 
 def _yaml_quote(value: str) -> str:
@@ -143,7 +127,7 @@ def _write_descriptor(path: Path, *, module_id: str, artifact: Path, dependencie
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _write_project(project_root: Path, core_artifact_source: Path, sdk_root: Path) -> Path:
+def _write_project(project_root: Path, sdk_root: Path) -> Path:
     project_root.mkdir(parents=True, exist_ok=True)
     project_file = project_root / "NativeCascadeSmoke.terminproj"
     project_file.write_text(
@@ -151,8 +135,7 @@ def _write_project(project_root: Path, core_artifact_source: Path, sdk_root: Pat
         encoding="utf-8",
     )
 
-    core_artifact = _copy_core_artifact(project_root, core_artifact_source)
-    leaf_artifact = _compile_leaf_artifact(project_root, sdk_root)
+    core_artifact, leaf_artifact = _compile_modules(project_root, sdk_root)
     _write_descriptor(
         project_root / "native_core.module",
         module_id=CORE_MODULE,
@@ -531,8 +514,6 @@ def main() -> int:
     if not helper.exists():
         raise SmokeError(f"Editor MCP helper not found: {helper}")
 
-    core_artifact_source = _locate_core_artifact(root, sdk_root)
-
     tmp_handle = None if args.keep_temp else tempfile.TemporaryDirectory(prefix="termin-cpp-cascade-smoke-")
     tmp_dir = (
         Path(tempfile.mkdtemp(prefix="termin-cpp-cascade-smoke-"))
@@ -542,7 +523,7 @@ def main() -> int:
     project_root = tmp_dir / "project"
     session_file = tmp_dir / "editor-mcp.json"
     editor_log = tmp_dir / "editor.log"
-    project_file = _write_project(project_root, core_artifact_source, sdk_root)
+    project_file = _write_project(project_root, sdk_root)
     status_probe = _write_probe(tmp_dir, "probe_cpp_cascade_status.py", _status_script())
     reload_probe = _write_probe(tmp_dir, "probe_cpp_cascade_reload.py", _reload_script())
 
@@ -564,7 +545,6 @@ def main() -> int:
         )
         print("[smoke] project:", project_root, flush=True)
         print("[smoke] editor log:", editor_log, flush=True)
-        print("[smoke] core artifact:", core_artifact_source, flush=True)
         print("[smoke] command:", " ".join(command), flush=True)
 
         with editor_log.open("w", encoding="utf-8") as log_file:

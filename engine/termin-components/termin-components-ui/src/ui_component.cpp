@@ -10,6 +10,7 @@ extern "C" {
 #include <core/tc_input_platform_services.h>
 #include <core/tc_input_source.h>
 #include <core/tc_scene.h>
+#include <render/tc_viewport.h>
 #include <tc_input_event.h>
 #include <tc_value.h>
 }
@@ -300,8 +301,24 @@ namespace termin {
         sync_platform_state();
     }
 
-    void UIComponent::update_platform_services(const tc_input_platform_services* services) {
+    void UIComponent::update_platform_services(const tc_input_platform_services* services,
+                                               tc_viewport_handle viewport) {
         platform_services_ = services ? *services : tc_input_platform_services{};
+        // A key handler can create a pause menu halfway through the window
+        // event queue. Publish the desktop contract at delivery, before the
+        // first hit test, even if the render pass has never seen this document.
+        if (!platform_services_.identity_viewport_metrics)
+            return;
+        const auto current = current_document();
+        if (!current.valid() || current.has_presentation_metrics() || !tc_viewport_alive(viewport))
+            return;
+        int width = 0, height = 0;
+        tc_viewport_get_pixel_rect(viewport, nullptr, nullptr, &width, &height);
+        if (width > 0 && height > 0 &&
+            !current.set_presentation_metrics(tc_ui_presentation_metrics_identity(
+                tc_ui_size{static_cast<float>(width), static_cast<float>(height)}))) {
+            tc::Log::error("[UIComponent] failed to publish desktop viewport metrics");
+        }
     }
 
     void UIComponent::sync_platform_state() {
@@ -439,7 +456,7 @@ namespace termin {
     void UIComponent::on_pointer(tc_pointer_event* event) {
         if (!event || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         synchronize_presentation_revision();
 
         const bool is_touch = event->device == TC_POINTER_DEVICE_TOUCH;
@@ -475,7 +492,7 @@ namespace termin {
     void UIComponent::on_mouse_button(tc_mouse_button_event* event) {
         if (!event || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         tc_ui_pointer_event ui_event{};
         ui_event.type = event->action == TC_ACTION_RELEASE ? TC_UI_POINTER_UP : TC_UI_POINTER_DOWN;
         tc_ui_point logical{};
@@ -493,7 +510,7 @@ namespace termin {
     void UIComponent::on_mouse_move(tc_mouse_move_event* event) {
         if (!event || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         tc_ui_pointer_event ui_event{};
         ui_event.type = TC_UI_POINTER_MOVE;
         tc_ui_point logical{};
@@ -508,7 +525,7 @@ namespace termin {
     void UIComponent::on_scroll(tc_scroll_event* event) {
         if (!event || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         tc_ui_pointer_event ui_event{};
         ui_event.type = TC_UI_POINTER_WHEEL;
         tc_ui_point logical{};
@@ -526,7 +543,7 @@ namespace termin {
     void UIComponent::on_key(tc_key_event* event) {
         if (!event || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         tc_ui_key_event ui_event{};
         ui_event.type = event->action == TC_ACTION_RELEASE ? TC_UI_KEY_UP : TC_UI_KEY_DOWN;
         ui_event.key = event->key;
@@ -540,7 +557,7 @@ namespace termin {
     void UIComponent::on_text(tc_text_event* event) {
         if (!event || !event->text_utf8 || !has_document())
             return;
-        update_platform_services(event->platform_services);
+        update_platform_services(event->platform_services, event->viewport);
         const tc_ui_text_event ui_event{event->text_utf8};
         event->handled = event->handled || current_document().dispatch_text_event(ui_event) == TC_UI_EVENT_HANDLED;
         sync_platform_state();
@@ -548,7 +565,7 @@ namespace termin {
 
     void UIComponent::on_focus_lost(tc_input_focus_event* event) {
         if (event)
-            update_platform_services(event->platform_services);
+            update_platform_services(event->platform_services, event->viewport);
         cancel_interaction(TC_UI_POINTER_CANCEL_WINDOW_FOCUS_LOST, true);
     }
 

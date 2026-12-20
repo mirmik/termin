@@ -57,6 +57,14 @@ namespace {
     public:
         NeedsBaseComponent()
             : termin::CxxComponent("NeedsBaseComponent") {}
+
+        void on_added_to_entity() override {
+            auto* required = entity().get_component_by_type_name("RequiredBaseComponent");
+            if (required)
+                requirement_at_attach = tc_component_get_source_id(required);
+        }
+
+        std::string requirement_at_attach;
     };
 
     class CycleAComponent : public termin::CxxComponent {
@@ -303,7 +311,7 @@ namespace {
         std::cout << "Testing InspectRegistry roundtrip for test components...\n";
 
         auto& reg = tc::InspectRegistry::instance();
-        TEST_ASSERT(reg.all_fields_count("ReloadableComponent") == 6,
+        TEST_ASSERT(reg.all_fields_count("ReloadableComponent") == 5,
                     "ReloadableComponent own and inherited fields registered");
         TEST_ASSERT(reg.find_field("ReloadableComponent", "value") != nullptr,
                     "ReloadableComponent.value field registered");
@@ -346,7 +354,6 @@ namespace {
         TEST_ASSERT(component->type_name() != nullptr, "manual component has declared type entry");
         size_t before_count = tc_component_registry_instance_count("ReloadableComponent");
         component->value = 123;
-        component->set_display_name("Reloadable Label");
         entity.add_component(component);
         const std::string source_id = component->source_id();
         TEST_ASSERT(!source_id.empty(), "attached component receives source identity");
@@ -374,8 +381,6 @@ namespace {
         TEST_ASSERT(stored_value != nullptr, "stored value exists");
         TEST_ASSERT(stored_value->type == TC_VALUE_INT, "stored value is int");
         TEST_ASSERT(stored_value->data.i == 123, "stored value matches");
-        TEST_ASSERT(std::string(tc_component_get_display_name(unknown_tc)) == "Reloadable Label",
-                    "display_name preserved on degrade");
 
         const auto branch = entity.serialize_hierarchy();
         const auto snapshot = scene.serialize();
@@ -393,14 +398,10 @@ namespace {
         auto* restored = dynamic_cast<ReloadableComponent*>(entity.get_component<ReloadableComponent>());
         TEST_ASSERT(restored != nullptr, "reloadable component restored");
         TEST_ASSERT(restored->value == 123, "restored value matches");
-        TEST_ASSERT(restored->display_name() == "Reloadable Label", "display_name preserved on upgrade");
         TEST_ASSERT(restored->source_id() == source_id, "source identity preserved on upgrade");
 
         tc_value restored_data = restored->serialize_data();
-        tc_value* display_name = tc_value_dict_get(&restored_data, "display_name");
-        TEST_ASSERT(display_name != nullptr, "display_name serialized when non-empty");
-        TEST_ASSERT(display_name->type == TC_VALUE_STRING, "serialized display_name is string");
-        TEST_ASSERT(std::string(display_name->data.s) == "Reloadable Label", "serialized display_name matches");
+        TEST_ASSERT(!tc_value_dict_has(&restored_data, "display_name"), "serialized data contains no instance name");
         tc_value_free(&restored_data);
 
         scene.destroy();
@@ -545,7 +546,7 @@ namespace {
             "name": "entity",
             "components": [
                 { "type": "NeedsBaseComponent", "data": {} },
-                { "type": "RequiredBaseComponent", "data": {} }
+                { "type": "RequiredBaseComponent", "source_id": "serialized-base", "data": {} }
             ]
         }]
     })";
@@ -556,10 +557,11 @@ namespace {
 
         termin::Entity entity = entities.front();
         TEST_ASSERT(entity.component_count() == 2, "serialized required component is not duplicated");
-        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(0))) == "RequiredBaseComponent",
-                    "serialized requirement loads before dependent");
-        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(1))) == "NeedsBaseComponent",
-                    "dependent loads after serialized requirement");
+        auto* dependent = dynamic_cast<NeedsBaseComponent*>(termin::CxxComponent::from_tc(entity.component_at(0)));
+        TEST_ASSERT(dependent, "dependent keeps its first serialized slot");
+        TEST_ASSERT(dependent->requirement_at_attach == "serialized-base", "serialized requirement was ready at attach");
+        TEST_ASSERT(std::string(tc_component_type_name(entity.component_at(1))) == "RequiredBaseComponent",
+                    "requirement keeps its second serialized slot");
 
         scene.destroy();
         std::cout << "  Serialized requirement ordering: PASS\n";
@@ -818,7 +820,8 @@ namespace {
             auto* last_component = create_registered_component<ReloadableComponent>("ReloadableComponent");
             TEST_ASSERT(first_component && middle_component && last_component, "prepare test components created");
             first_entity.add_component(first_component);
-            first_entity.add_component(middle_component);
+            auto middle_entity = first.create_entity("middle");
+            middle_entity.add_component(middle_component);
             second_entity.add_component(last_component);
 
             size_t serialize_call = 0;
@@ -839,7 +842,7 @@ namespace {
             TEST_ASSERT(second_entity.get_component_by_type_name("UnknownComponent") == nullptr,
                         "serialization failure leaves second scene unchanged");
             TEST_ASSERT(first_entity.component_at(0) == first_component->c_component() &&
-                            first_entity.component_at(1) == middle_component->c_component() &&
+                            middle_entity.component_at(0) == middle_component->c_component() &&
                             second_entity.component_at(0) == last_component->c_component(),
                         "serialization failure preserves every source identity");
 
@@ -849,12 +852,13 @@ namespace {
 
         for (size_t failure_index = 0; failure_index < 3; ++failure_index) {
             termin::TcSceneRef scene = termin::TcSceneRef::create("prepare_allocation");
-            termin::Entity entity = scene.create_entity("entity");
+            std::vector<termin::Entity> entities;
             for (int value = 0; value < 3; ++value) {
                 auto* component = create_registered_component<ReloadableComponent>("ReloadableComponent");
                 TEST_ASSERT(component != nullptr, "allocation test component created");
                 component->value = value;
-                entity.add_component(component);
+                entities.push_back(scene.create_entity("entity"));
+                entities.back().add_component(component);
             }
 
             size_t factory_call = 0;
@@ -869,9 +873,11 @@ namespace {
             std::string error;
             TEST_ASSERT(!termin::prepare_components_to_unknown({scene}, {"ReloadableComponent"}, plan, &error, hooks),
                         "replacement allocation failure rejects complete batch");
-            TEST_ASSERT(entity.get_component_by_type_name("UnknownComponent") == nullptr,
-                        "allocation failure leaves entity unchanged");
-            TEST_ASSERT(entity.component_count() == 3, "allocation failure preserves component count");
+            for (auto& entity : entities) {
+                TEST_ASSERT(entity.get_component_by_type_name("ReloadableComponent") != nullptr,
+                            "allocation failure leaves entity unchanged");
+                TEST_ASSERT(entity.component_count() == 1, "allocation failure preserves component count");
+            }
             scene.destroy();
         }
 
@@ -888,7 +894,8 @@ namespace {
         auto* second = create_registered_component<ReloadableComponent>("ReloadableComponent");
         TEST_ASSERT(first && second, "stale plan components created");
         entity.add_component(first);
-        entity.add_component(second);
+        auto second_entity = scene.create_entity("second");
+        second_entity.add_component(second);
 
         termin::UnknownComponentDegradationPlan plan;
         std::string error;
@@ -896,7 +903,7 @@ namespace {
                     "component batch prepared");
         TEST_ASSERT(plan.size() == 2, "prepared plan contains both sources");
 
-        entity.remove_component_ptr(second->c_component());
+        second_entity.remove_component_ptr(second->c_component());
         TEST_ASSERT(!plan.commit(&error), "stale source prevents commit");
         TEST_ASSERT(entity.component_at(0) == first->c_component(), "stale commit performs zero prepared replacements");
         TEST_ASSERT(entity.get_component_by_type_name("UnknownComponent") == nullptr,

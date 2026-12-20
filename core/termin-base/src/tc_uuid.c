@@ -4,6 +4,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#elif defined(__EMSCRIPTEN__)
+#include <unistd.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <errno.h>
 #include <sys/random.h>
@@ -16,6 +18,8 @@
 static bool uuid_bytes(uint8_t bytes[16]) {
 #ifdef _WIN32
     return BCryptGenRandom(NULL, bytes, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__EMSCRIPTEN__)
+    return getentropy(bytes, 16) == 0;
 #elif defined(__linux__) && !defined(__ANDROID__)
     size_t filled = 0;
     while (filled < 16) {

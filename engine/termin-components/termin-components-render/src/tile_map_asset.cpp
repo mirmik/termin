@@ -1,8 +1,8 @@
 #include <termin/render/tile_map_asset.hpp>
+#include "asset_2d_registry.hpp"
 
 #include <cmath>
 #include <limits>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -13,39 +13,8 @@ namespace termin {
     namespace {
         using Json = nos::trent;
 
-        template <class Asset>
-        struct AssetRegistry {
-            std::mutex mutex;
-            std::map<std::string, std::shared_ptr<Asset>> assets;
-
-            std::shared_ptr<Asset> declare(const std::string& uuid,
-                                           const std::string& name,
-                                           const std::string& source_path) {
-                if (uuid.empty()) {
-                    tc_log_error("[Tile assets] cannot declare an asset with an empty UUID");
-                    return {};
-                }
-                std::lock_guard lock(mutex);
-                auto& asset = assets[uuid];
-                if (!asset) {
-                    asset = std::make_shared<Asset>();
-                    asset->uuid = uuid;
-                    asset->name = uuid;
-                }
-                if (!name.empty()) asset->name = name;
-                if (!source_path.empty()) asset->source_path = source_path;
-                return asset;
-            }
-
-            std::shared_ptr<Asset> find(const std::string& uuid) {
-                std::lock_guard lock(mutex);
-                const auto it = assets.find(uuid);
-                return it == assets.end() ? nullptr : it->second;
-            }
-        };
-
-        AssetRegistry<TileSetAsset> tilesets;
-        AssetRegistry<TileMapAsset> tilemaps;
+        detail::Asset2dRegistry<TileSetAsset, TcTileSetAsset> tilesets;
+        detail::Asset2dRegistry<TileMapAsset, TcTileMapAsset> tilemaps;
 
         void require(bool condition, const char* message) {
             if (!condition) throw std::invalid_argument(message);
@@ -236,21 +205,29 @@ namespace termin {
         return map;
     }
 
-    TcTileSetAsset TcTileSetAsset::declare(const std::string& uuid, const std::string& name,
-                                          const std::string& source_path) {
+    TcTileSetAsset
+    TcTileSetAsset::declare(const std::string& uuid, const std::string& name, const std::string& source_path) {
         return TcTileSetAsset(tilesets.declare(uuid, name, source_path));
     }
 
     TcTileSetAsset TcTileSetAsset::from_uuid(const std::string& uuid) {
-        return TcTileSetAsset(tilesets.find(uuid));
+        return tilesets.find(uuid);
+    }
+
+    std::shared_ptr<Asset2dSource<TcTileSetAsset>> TcTileSetAsset::provide(
+        const std::string& uuid, const std::string& name, std::function<void(TcTileSetAsset&)> initialize) {
+        return tilesets.provide(uuid, name, std::move(initialize));
+    }
+
+    void TcTileSetAsset::update(TileSetAsset parsed) {
+        require(is_valid(), "invalid asset handle");
+        parsed.version = asset_->version + 1;
+        replace_descriptor(*asset_, std::move(parsed));
     }
 
     bool TcTileSetAsset::load_json(const std::string& text) {
         try {
-            require(is_valid(), "invalid asset handle");
-            auto parsed = parse_tile_set(nos::json::parse(text));
-            parsed.version = asset_->version + 1;
-            replace_descriptor(*asset_, std::move(parsed));
+            update(parse_tile_set(nos::json::parse(text)));
             return true;
         } catch (const std::exception& e) {
             tc_log_error("[TileSetAsset] '%s': %s", asset_ ? asset_->uuid.c_str() : "", e.what());
@@ -283,21 +260,29 @@ namespace termin {
         }
     }
 
-    TcTileMapAsset TcTileMapAsset::declare(const std::string& uuid, const std::string& name,
-                                          const std::string& source_path) {
+    TcTileMapAsset
+    TcTileMapAsset::declare(const std::string& uuid, const std::string& name, const std::string& source_path) {
         return TcTileMapAsset(tilemaps.declare(uuid, name, source_path));
     }
 
     TcTileMapAsset TcTileMapAsset::from_uuid(const std::string& uuid) {
-        return TcTileMapAsset(tilemaps.find(uuid));
+        return tilemaps.find(uuid);
+    }
+
+    std::shared_ptr<Asset2dSource<TcTileMapAsset>> TcTileMapAsset::provide(
+        const std::string& uuid, const std::string& name, std::function<void(TcTileMapAsset&)> initialize) {
+        return tilemaps.provide(uuid, name, std::move(initialize));
+    }
+
+    void TcTileMapAsset::update(TileMapAsset parsed) {
+        require(is_valid(), "invalid asset handle");
+        parsed.generation = asset_->generation + 1;
+        replace_descriptor(*asset_, std::move(parsed));
     }
 
     bool TcTileMapAsset::load_json(const std::string& text) {
         try {
-            require(is_valid(), "invalid asset handle");
-            auto parsed = parse_tile_map(nos::json::parse(text));
-            parsed.generation = asset_->generation + 1;
-            replace_descriptor(*asset_, std::move(parsed));
+            update(parse_tile_map(nos::json::parse(text)));
             return true;
         } catch (const std::exception& e) {
             tc_log_error("[TileMapAsset] '%s': %s", asset_ ? asset_->uuid.c_str() : "", e.what());

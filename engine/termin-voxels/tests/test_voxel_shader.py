@@ -11,6 +11,11 @@ def test_voxel_display_shader_does_not_duplicate_reflected_material_layout():
 
     assert shader.is_valid
     assert shader.uuid == "termin-engine-voxel-display"
+    assert shader.has_contract
+    inputs = shader.contract["vertex_inputs"]
+    assert [item["semantic"] for item in inputs] == ["position", "normal", "uv", "color"]
+    assert all(item["required"] for item in inputs)
+    assert shader.contract["resources"] == []
     assert shader.material_ubo_block_size == 0
     assert shader.material_ubo_entry_count == 0
     assert "ConstantBuffer<VoxelDisplayParams> material" in shader.fragment_source

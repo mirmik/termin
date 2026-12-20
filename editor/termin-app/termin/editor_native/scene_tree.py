@@ -102,15 +102,19 @@ class NativeSceneTree:
 
     def activate_node(self, node: int) -> None:
         stable_id = self.node_ids.get(node)
-        if stable_id is not None:
+        if stable_id is not None and self.controller.entity_for_id(stable_id) is not None:
             self.context_stable_id = stable_id
             self.execute_context_action("rename")
 
     def delete_node(self, node: int) -> None:
         stable_id = self.node_ids.get(node)
         if stable_id is not None:
+            actions = {action.stable_id for action in self.controller.context_actions(stable_id)}
             self.context_stable_id = stable_id
-            self.execute_context_action("delete")
+            if "delete" in actions:
+                self.execute_context_action("delete")
+            elif "suppress" in actions:
+                self.execute_context_action("suppress")
 
     def drop_node(
         self,
@@ -145,6 +149,9 @@ class NativeSceneTree:
         target_id, position = self._drop_target(y)
         try:
             self.controller.drop_project_file(path, extension, target_id, position)
+        except ValueError as error:
+            _logger.warning("Native scene tree rejected external drop: %s", error)
+            return False
         except Exception:
             _logger.exception("Native scene tree external drop failed: %s", path)
             raise
@@ -199,9 +206,13 @@ class NativeSceneTree:
             self.node_ids.clear()
             self.id_nodes.clear()
             for hierarchy_node in snapshot.nodes:
+                state = hierarchy_node.suppression
+                title = hierarchy_node.name
+                if state and state.hidden:
+                    title = ("[Suppressed] " if state.own else "[Hidden] ") + title
                 item = CollectionItem(
                     hierarchy_node.stable_id,
-                    hierarchy_node.name,
+                    title,
                     hierarchy_node.subtitle,
                 )
                 parent_node = self.id_nodes.get(hierarchy_node.parent_id or "")

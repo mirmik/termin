@@ -1,11 +1,16 @@
 // sdl_backend_window.cpp - SDL presentation windows on a host-owned device.
 #include "termin/platform/sdl_backend_window.hpp"
+#include "software_cursor.hpp"
 #ifdef TERMIN_WINDOW_WAYLAND_READER
 #include "wayland_event_reader.hpp"
+#endif
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+#include "wayland_frame_callback.hpp"
 #endif
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -436,11 +441,16 @@ namespace termin {
         tgfx::PresentationMode presentation_mode = tgfx::PresentationMode::VSync;
         tgfx::IRenderDevice* device_ref = nullptr;
         tgfx::OutputTransformRenderer output_transform;
+        SoftwareCursor cursor;
         tgfx::TextureHandle presentation_texture{};
         tgfx::PixelFormat presentation_texture_format = tgfx::PixelFormat::Undefined;
         uint32_t presentation_texture_width = 0;
         uint32_t presentation_texture_height = 0;
         SDLWindowEventQueue pending_events;
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        WaylandFrameCallback wayland_frame;
+        bool refresh_query_failed = false;
+#endif
 
 #ifdef TGFX2_HAS_VULKAN
         VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -518,15 +528,19 @@ namespace termin {
     // Host graphics runtime
     // ---------------------------------------------------------------------------
 
-    std::vector<MonitorInfo> list_monitors() {
-        configure_sdl_window_hints();
-        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-            throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
-        }
+    namespace {
         struct VideoReference {
+            VideoReference() {
+                configure_sdl_window_hints();
+                if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+                    throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
+                }
+            }
             ~VideoReference() { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
-        } video_reference;
+        };
+    }
 
+    static std::vector<MonitorInfo> video_monitors() {
         const int count = SDL_GetNumVideoDisplays();
         if (count < 0) {
             throw std::runtime_error(std::string("SDL_GetNumVideoDisplays failed: ") + SDL_GetError());
@@ -541,6 +555,68 @@ namespace termin {
             monitors.push_back({name, bounds.x, bounds.y, bounds.w, bounds.h});
         }
         return monitors;
+    }
+
+    std::vector<MonitorInfo> list_monitors() {
+        VideoReference video;
+        return video_monitors();
+    }
+
+    std::optional<int> resolve_monitor(const std::string& selector, const std::vector<MonitorInfo>& monitors,
+                                       std::optional<std::pair<int, int>> cursor) {
+        if (selector == "auto") return std::nullopt;
+        if (selector == "cursor") {
+            if (cursor) {
+                const auto [x, y] = *cursor;
+                for (std::size_t i = 0; i < monitors.size(); ++i) {
+                    const auto& m = monitors[i];
+                    if (x >= m.x && y >= m.y && int64_t(x) - m.x < m.width && int64_t(y) - m.y < m.height) {
+                        return static_cast<int>(i);
+                    }
+                }
+            }
+            tc_log_warn("Cannot determine the monitor under the cursor. Using automatic monitor selection.");
+            return std::nullopt;
+        }
+        if (selector == "primary") {
+            if (monitors.empty()) throw std::invalid_argument("No primary monitor available");
+            return 0; // SDL2 lists the primary display first.
+        }
+        if (!selector.empty() && selector.find_first_not_of("0123456789") == std::string::npos) {
+            int index = 0;
+            const auto result = std::from_chars(selector.data(), selector.data() + selector.size(), index);
+            if (result.ec == std::errc{} && static_cast<std::size_t>(index) < monitors.size()) return index;
+        } else {
+            const std::string name = selector.starts_with("name:") ? selector.substr(5) : selector;
+            std::optional<int> match;
+            for (std::size_t i = 0; i < monitors.size(); ++i) {
+                if (monitors[i].name != name) continue;
+                if (match) {
+                    throw std::invalid_argument("Ambiguous monitor '" + name + "'; use an index from --list-monitors");
+                }
+                match = static_cast<int>(i);
+            }
+            if (match) return match;
+        }
+        throw std::invalid_argument("Unknown monitor '" + selector + "'; see --list-monitors");
+    }
+
+    std::optional<int> resolve_monitor(const std::string& selector) {
+        if (selector == "auto") return std::nullopt;
+        VideoReference video;
+        std::optional<std::pair<int, int>> cursor;
+        if (selector == "cursor") {
+            // SDL2 can return (0, 0) when global coordinates are unsupported.
+            // On native Wayland this would silently target an unrelated output.
+            const std::string driver = SDL_GetCurrentVideoDriver();
+            if (driver == "windows" || driver == "x11" || driver == "cocoa") {
+                int x = 0, y = 0;
+                SDL_ClearError();
+                SDL_GetGlobalMouseState(&x, &y);
+                if (!*SDL_GetError()) cursor = std::pair{x, y};
+            }
+        }
+        return resolve_monitor(selector, video_monitors(), cursor);
     }
 
     SDLWindowSystem::SDLWindowSystem()
@@ -636,6 +712,7 @@ namespace termin {
             }
 
             tgfx::VulkanDeviceCreateInfo info;
+            info.pipeline_storage = tgfx::vulkan_pipeline_storage_from_environment();
             const char* validation_env = std::getenv("TGFX2_VULKAN_VALIDATION");
             info.enable_validation = (validation_env && validation_env[0] == '1');
             info.instance_extensions = extensions;
@@ -850,6 +927,10 @@ namespace termin {
                 SDL_Vulkan_GetDrawableSize(window_, &fb_w, &fb_h);
                 impl_->swapchain = std::make_unique<tgfx::VulkanSwapchain>(
                     *vk_dev, surf, static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h), impl_->presentation_mode);
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                if (impl_->presentation_mode == tgfx::PresentationMode::VSync)
+                    impl_->wayland_frame.attach(window_, window_system.wake_handle());
+#endif
             }
 #endif
 #ifdef TGFX2_HAS_D3D11
@@ -970,6 +1051,28 @@ namespace termin {
             SDL_StopTextInput();
     }
 
+    bool SDLBackendWindow::software_cursor() const {
+        return impl_->cursor.enabled;
+    }
+
+    void SDLBackendWindow::set_software_cursor(bool enabled) {
+        if (!window_ || enabled == impl_->cursor.enabled)
+            return;
+        impl_->cursor.enabled = enabled;
+        impl_->cursor.sync_visibility(window_);
+        if (!enabled && SDL_GetMouseFocus() == window_)
+            set_cursor(impl_->cursor.shape);
+    }
+
+    void SDLBackendWindow::register_cursor_image(const std::string& name, int width, int height,
+                                                 std::span<const uint8_t> rgba, int hot_x, int hot_y) {
+        impl_->cursor.register_image(name, width, height, rgba, hot_x, hot_y);
+    }
+
+    void SDLBackendWindow::set_cursor_image(const std::string& name) {
+        impl_->cursor.select_image(name);
+    }
+
     void SDLBackendWindow::set_cursor(WindowCursor cursor) {
         static constexpr std::array<SDL_SystemCursor, 9> sdl_cursors{
             SDL_SYSTEM_CURSOR_ARROW,
@@ -987,6 +1090,9 @@ namespace termin {
             tc_log_error("[SDLBackendWindow] invalid cursor value: %zu", index);
             return;
         }
+        impl_->cursor.shape = cursor;
+        if (impl_->cursor.enabled)
+            return;
         SDL_Cursor*& handle = system_cursor_store().cursors[index];
         if (!handle) {
             handle = SDL_CreateSystemCursor(sdl_cursors[index]);
@@ -1037,9 +1143,13 @@ namespace termin {
         }
         set_text_input_enabled(false);
         unregister_window_event_queue(window_);
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        impl_->wayland_frame.cancel();
+#endif
         impl_->pending_events.clear();
         if (impl_->device_ref) {
             impl_->device_ref->wait_idle();
+            impl_->cursor.close(window_, *impl_->device_ref);
         }
         impl_->release_presentation_texture();
 
@@ -1181,6 +1291,17 @@ namespace termin {
             out_event = {};
             switch (ev.type) {
             case SDL_WINDOWEVENT:
+                if (ev.window.event == SDL_WINDOWEVENT_ENTER || ev.window.event == SDL_WINDOWEVENT_LEAVE) {
+                    impl_->cursor.sync_visibility(window_);
+                    out_event.type = WindowEventType::PresentationChanged;
+                    return true;
+                }
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                // Unmapping a surface may discard its last commit. Do not
+                // wait for that callback before the first frame after remap.
+                if (ev.window.event == SDL_WINDOWEVENT_HIDDEN || ev.window.event == SDL_WINDOWEVENT_MINIMIZED)
+                    impl_->wayland_frame.cancel();
+#endif
                 if (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
                     ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                     ev.window.event == SDL_WINDOWEVENT_RESTORED ||
@@ -1303,13 +1424,44 @@ namespace termin {
     // ---------------------------------------------------------------------------
 
     bool SDLBackendWindow::presentable() const {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        if (impl_->wayland_frame.pending())
+            return false;
+#endif
         return window_ && !(SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
                BackendWindow::presentable();
+    }
+
+    void SDLBackendWindow::wait_for_events(double timeout) {
+        impl_->window_system->wait_events(timeout);
+    }
+
+    std::optional<PresentationTiming> SDLBackendWindow::take_presentation_timing() {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        const auto interval = impl_->wayland_frame.take_ready_interval();
+        if (window_ && interval) {
+            SDL_DisplayMode mode{};
+            const int index = SDL_GetWindowDisplayIndex(window_);
+            if (index >= 0 && SDL_GetCurrentDisplayMode(index, &mode) == 0) {
+                impl_->refresh_query_failed = false;
+                if (mode.refresh_rate > 0)
+                    return PresentationTiming{1.0 / mode.refresh_rate, *interval};
+            } else if (!impl_->refresh_query_failed) {
+                impl_->refresh_query_failed = true;
+                tc_log_error("[SDLBackendWindow] Cannot query display mode: %s", SDL_GetError());
+            }
+        }
+#endif
+        return std::nullopt;
     }
 
     void SDLBackendWindow::present(tgfx::TextureHandle color_tex) {
         if (!impl_->device_ref || !window_)
             return;
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        if (impl_->wayland_frame.pending())
+            return;
+#endif
 
         auto [w, h] = framebuffer_size();
         if (w <= 0 || h <= 0)
@@ -1336,6 +1488,7 @@ namespace termin {
         const tgfx::TextureDesc presentation_desc =
             impl_->device_ref->texture_desc(impl_->presentation_texture);
         const bool low_precision_target = tgfx::is_rgba8_family(presentation_desc.format);
+        const auto overlay = impl_->cursor.overlay(window_, *impl_->device_ref, w, h);
         bool transformed;
         {
             const tc::ProfilerScope scope("Presentation output transform (wall)");
@@ -1350,6 +1503,7 @@ namespace termin {
                     .dither = low_precision_target ? tgfx::OutputDitherMode::StableSpatial
                                                    : tgfx::OutputDitherMode::Disabled,
                     .target_rgb_bits = static_cast<uint8_t>(low_precision_target ? 8 : 0),
+                    .overlay = overlay,
                 });
             output_context.end_frame();
         }
@@ -1383,7 +1537,14 @@ namespace termin {
                 return;
             }
 
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+            impl_->wayland_frame.request();
+#endif
             if (sc->compose_and_present(presentation_texture)) {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                // Acquire/present can fail before the surface is committed.
+                impl_->wayland_frame.cancel();
+#endif
                 // OUT_OF_DATE / SUBOPTIMAL after present — schedule
                 // recreate for next frame by resampling current size.
                 int nw = 0, nh = 0;

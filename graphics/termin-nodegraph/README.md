@@ -36,6 +36,13 @@ optional native style overrides. The default policy infers kinds from
 schema; applications can override `PresentationPolicy::parameter_editors`
 without placing domain knowledge in nodegraph.
 
+For a `vec3` parameter, store a list of three numbers and set its
+`param_specs` entry to `{"kind": "vec3"}`. This creates three floating-point
+controls labeled X, Y and Z. Add `"components": "RGB"` for color channels.
+For example, `parameter_widget(node_id, "lift[0]")` addresses the first
+control. Each edit updates the whole `lift` list and reports that list to
+the parameter callback.
+
 Installed CMake consumers opt into the projection explicitly:
 
 ```cmake

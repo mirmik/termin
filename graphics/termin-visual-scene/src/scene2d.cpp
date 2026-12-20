@@ -112,7 +112,7 @@ namespace termin::visual {
         }
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch();
-        if (!detail::push_ancestry(composition, item, false)) {
+        if (!detail::push_ancestry(composition, item, nullptr)) {
             composition.abort_batch();
             return termin::Affine2f::identity();
         }
@@ -168,7 +168,7 @@ namespace termin::visual {
         for (std::size_t index = 0; index < item.child_count; ++index) {
             const auto* child = item.children[index];
             tgfx::CompositionLayer2D layer;
-            if (!detail::composition_layer(*child, layer, false) || !composition.push(layer)) {
+            if (!detail::composition_layer(*child, layer, nullptr) || !composition.push(layer)) {
                 return false;
             }
             std::optional<termin::Bounds2f> child_bounds;
@@ -206,7 +206,7 @@ namespace termin::visual {
         }
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch();
-        if (!detail::push_ancestry(composition, item, false)) {
+        if (!detail::push_ancestry(composition, item, nullptr)) {
             composition.abort_batch();
             return std::nullopt;
         }
@@ -224,7 +224,7 @@ namespace termin::visual {
         }
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch();
-        if (!detail::push_ancestry(composition, item, false)) {
+        if (!detail::push_ancestry(composition, item, nullptr)) {
             composition.abort_batch();
             return GraphicItemDiagnostic2D::SingularWorldTransform;
         }
@@ -235,25 +235,30 @@ namespace termin::visual {
     }
 
     std::vector<tc_graphic_item*> TcVisualScene::sorted_children_(const tc_graphic_item* parent) const {
+        if (!parent->child_count)
+            return {};
         std::vector<tc_graphic_item*> result(parent->children, parent->children + parent->child_count);
-        std::stable_sort(result.begin(), result.end(), visual_less);
+        if (!std::is_sorted(result.begin(), result.end(), visual_less))
+            std::sort(result.begin(), result.end(), visual_less);
         return result;
     }
 
     std::vector<tc_graphic_item*> TcVisualScene::sorted_roots_() const {
         auto result = const_cast<TcVisualScene*>(this)->items();
         std::erase_if(result, [](const auto* item) { return item->parent != nullptr; });
-        std::stable_sort(result.begin(), result.end(), visual_less);
+        if (!std::is_sorted(result.begin(), result.end(), visual_less))
+            std::sort(result.begin(), result.end(), visual_less);
         return result;
     }
 
     bool TcVisualScene::paint_item_(const OrderedItem& ordered,
+                                    const detail::Traversal2D& traversal,
                                     tgfx::CompositionEvaluator2D& composition,
                                     tgfx::DrawList2DBuilder& builder,
                                     SceneRenderResourceResolver2D& resolver) const {
         const tc_graphic_item& item = *ordered.item;
         tgfx::CompositionLayer2D layer;
-        if (!detail::composition_layer(item, layer) || !composition.push(layer)) {
+        if (!detail::composition_layer(item, layer, &traversal) || !composition.push(layer)) {
             return false;
         }
 
@@ -269,11 +274,13 @@ namespace termin::visual {
                     .composition = &composition,
                 };
                 painted = item.vtable->paint(&item, &sink);
+                if (!traversal.unchanged())
+                    return false;
             }
         }
         if (painted && composition.drawable()) {
             for (const OrderedItem& child : ordered.children) {
-                if (!paint_item_(child, composition, builder, resolver)) {
+                if (!paint_item_(child, traversal, composition, builder, resolver)) {
                     painted = false;
                     break;
                 }
@@ -293,29 +300,45 @@ namespace termin::visual {
         return result;
     }
 
-    void TcVisualScene::rebuild_order_cache_() const {
+    bool TcVisualScene::prepare_order_(const detail::Traversal2D& traversal) const {
+        if (!traversal.revision) {
+            tc::Log::error("TcVisualScene traversal rejected stale scene");
+            return false;
+        }
+        // Native clients can also write the public z_order field directly.
+        // Look at borrowed pointers only after validating the topology revision.
+        const auto sorted = [](const auto& self, const std::vector<OrderedItem>& siblings) -> bool {
+            const tc_graphic_item* previous = nullptr;
+            for (const auto& entry : siblings) {
+                if (previous && visual_less(entry.item, previous))
+                    return false;
+                if (!entry.children.empty() && !self(self, entry.children))
+                    return false;
+                previous = entry.item;
+            }
+            return true;
+        };
+        if (cached_order_revision_ == traversal.revision && sorted(sorted, ordered_roots_))
+            return true;
+
         ordered_roots_.clear();
         auto roots = sorted_roots_();
         ordered_roots_.reserve(roots.size());
         for (tc_graphic_item* root : roots) {
             ordered_roots_.push_back(build_ordered_item_(root));
         }
+        cached_order_revision_ = traversal.revision;
+        return true;
     }
 
     bool TcVisualScene::paint(tgfx::DrawList2DBuilder& builder, SceneRenderResourceResolver2D& resolver) const {
-        const std::uint64_t revision = tc_visual_scene_order_revision(handle_);
-        if (revision == 0) {
-            tc::Log::error("TcVisualScene::paint rejected stale scene");
+        const detail::Traversal2D traversal(handle_);
+        if (!prepare_order_(traversal))
             return false;
-        }
-        if (revision != cached_order_revision_) {
-            rebuild_order_cache_();
-            cached_order_revision_ = revision;
-        }
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch(&builder);
         for (const OrderedItem& root : ordered_roots_) {
-            if (!paint_item_(root, composition, builder, resolver)) {
+            if (!paint_item_(root, traversal, composition, builder, resolver)) {
                 composition.abort_batch();
                 return false;
             }
@@ -324,12 +347,13 @@ namespace termin::visual {
     }
 
     bool TcVisualScene::paint_layer_item_(const tc_graphic_item& item,
+                                          const detail::Traversal2D& traversal,
                                           ScenePaintLayerSink2D& sink,
                                           SceneRenderResourceResolver2D& resolver) const {
         tgfx::DrawList2DBuilder builder;
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch(&builder);
-        if (!detail::push_ancestry(composition, item)) {
+        if (!detail::push_ancestry(composition, item, &traversal)) {
             composition.abort_batch();
             return false;
         }
@@ -348,7 +372,7 @@ namespace termin::visual {
                 painted = item.vtable->paint(&item, &draw_sink);
             }
         }
-        if (!painted) {
+        if (!traversal.unchanged() || !painted) {
             if (composition.active()) {
                 composition.abort_batch();
             }
@@ -370,19 +394,13 @@ namespace termin::visual {
             return false;
         }
         auto draw_list = builder.freeze();
-        return draw_list.has_value() && sink.append_item_layer(item, std::move(*draw_list));
+        return draw_list.has_value() && sink.append_item_layer(item, std::move(*draw_list)) && traversal.unchanged();
     }
 
     bool TcVisualScene::paint_layers(ScenePaintLayerSink2D& sink, SceneRenderResourceResolver2D& resolver) const {
-        const std::uint64_t revision = tc_visual_scene_order_revision(handle_);
-        if (revision == 0) {
-            tc::Log::error("TcVisualScene::paint_layers rejected stale scene");
+        const detail::Traversal2D traversal(handle_);
+        if (!prepare_order_(traversal))
             return false;
-        }
-        if (revision != cached_order_revision_) {
-            rebuild_order_cache_();
-            cached_order_revision_ = revision;
-        }
 
         std::function<bool(const OrderedItem&, bool)> visit;
         visit = [&](const OrderedItem& ordered, bool ancestors_drawable) {
@@ -391,7 +409,7 @@ namespace termin::visual {
             if (!drawable) {
                 return true;
             }
-            if (!paint_layer_item_(item, sink, resolver)) {
+            if (!paint_layer_item_(item, traversal, sink, resolver)) {
                 return false;
             }
             for (const OrderedItem& child : ordered.children) {

@@ -274,9 +274,23 @@ sync_staged_dir() {
     fi
 }
 
+# CMake has already removed its marker from the staging tree. Guard the
+# live prefix separately until all native files have reached it. A failed
+# sync must leave this marker in place for the next install to clear.
+if [[ "$SDK_PROFILE" == "full" ]]; then
+    : > "$SDK_PREFIX/.termin-module-sdk-installing"
+fi
 sync_staged_dir bin
 sync_staged_dir include
-sync_staged_dir share
+# The shader installer owns only manifest entries. A mirror of share/ would
+# delete unrelated shaders and bypass stamp cleanup in an existing SDK.
+if [[ -f "$INSTALL_STAGING_DIR/share/termin/builtin-shader-artifacts.json" ]]; then
+    sync_staged_dir share --exclude '/termin/shaders/' --exclude '/termin/builtin-shader-artifacts.json' \
+        --exclude '/termin/.build/shaders/'
+    cmake --install "$BUILD_DIR" --prefix "$SDK_PREFIX" --component termin_builtin_shader_artifacts
+else
+    sync_staged_dir share
+fi
 sync_staged_dir lib --exclude '/python*/'
 
 # The staged lib/ tree intentionally does not own the bundled CPython shared
@@ -304,6 +318,10 @@ PYTHONPATH="$SCRIPT_DIR/core/termin-build-tools${PYTHONPATH:+:$PYTHONPATH}" \
     --build-dir "$BUILD_DIR" \
     --sdk-prefix "$SDK_PREFIX" \
     --install-dir "$SDK_PREFIX"
+
+if [[ "$SDK_PROFILE" == "full" ]]; then
+    rm -- "$SDK_PREFIX/.termin-module-sdk-installing"
+fi
 
 echo ""
 echo "========================================"

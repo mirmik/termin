@@ -689,6 +689,51 @@ TEST_CASE("material packing reuses bytes and observes same-frame public uniform 
     CHECK_EQ(packed_float(fixture.pack(), 0), 0.0f);
 }
 
+TEST_CASE("two views sample a shared material at packing but retain separate inline draw values") {
+    tc_material_init();
+    {
+        MaterialPackingFixture fixture;
+        auto owner = termin::TcMaterial::create("two-views");
+        auto edit = owner.edit();
+        REQUIRE(edit.add_phase(tc_shader_handle_invalid(), "opaque", 0));
+        REQUIRE(edit.commit());
+        const auto version = owner.version();
+        const auto first = owner.read();
+        const auto second = owner.read();
+        tc_render_item items[2]{};
+        items[0].material_phase = first.default_phase();
+        items[1].material_phase = second.default_phase();
+        REQUIRE(items[0].material_phase);
+        REQUIRE(items[0].material_phase == items[1].material_phase);
+
+        auto pack = [&](const tc_render_item& item) {
+            return termin::pack_material_phase_uniforms(item.material_phase, &fixture.shader, fixture.cache);
+        };
+        float value = 0.25f;
+        REQUIRE(owner.set_uniform_float("u_value", value));
+        REQUIRE(termin::set_render_item_inline_uniform(items[0], "view", &value, sizeof(value)));
+        const auto bytes = pack(items[0]);
+        REQUIRE_EQ(bytes.size(), 16u);
+        // The frame cache can reuse this storage on the next pack. Model the
+        // synchronous copy into the first view's constant buffer.
+        std::array<uint8_t, 16> submitted{};
+        std::memcpy(submitted.data(), bytes.data(), bytes.size());
+        value = 0.75f;
+        REQUIRE(owner.set_uniform_float("u_value", value));
+        REQUIRE(termin::set_render_item_inline_uniform(items[1], "view", &value, sizeof(value)));
+        CHECK_EQ(owner.version(), version);
+        CHECK_EQ(read_float_at(submitted, 0), 0.25f);
+        for (const auto& item : items) {
+            const auto current = pack(item);
+            REQUIRE_EQ(current.size(), 16u);
+            CHECK_EQ(packed_float(current, 0), 0.75f);
+        }
+        CHECK_EQ(packed_float(items[0].inline_uniform.data, 0), 0.25f);
+        CHECK_EQ(packed_float(items[1].inline_uniform.data, 0), 0.75f);
+    }
+    tc_material_shutdown();
+}
+
 TEST_CASE("material packing detects authored layout edits without shader version changes") {
     MaterialPackingFixture fixture;
     REQUIRE_EQ(fixture.pack().size(), 16u);

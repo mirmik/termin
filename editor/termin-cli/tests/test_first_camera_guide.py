@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GUIDE = ROOT / "docs" / "first-camera"
 
 
+@pytest.mark.full(reason="run the complete camera guide at three viewpoints")
 def test_harbor_camera_in_play(tmp_path):
     def run(tool, *args):
         executable = ROOT / "sdk" / "bin" / (tool + ".exe" if os.name == "nt" else tool)

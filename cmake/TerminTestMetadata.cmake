@@ -1,5 +1,22 @@
 include_guard(GLOBAL)
 
+# Embedded tests run from the build tree. Resolve their stdlib from the SDK
+# selected by the test profile, independently of the build frontend's Python.
+function(termin_configure_embedded_python_test target)
+    set(python_home "${CMAKE_INSTALL_PREFIX}")
+    if(WIN32)
+        string(APPEND python_home "/python")
+    endif()
+    target_link_libraries("${target}" PRIVATE Python::Python termin_python_host::termin_python_host)
+    target_include_directories("${target}" PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tests/support")
+    target_compile_definitions("${target}" PRIVATE TERMIN_TEST_PYTHON_HOME="${python_home}")
+    # Exercise isolation even on hosts where CPython can discover a usable stdlib.
+    set_property(TEST "${target}" APPEND PROPERTY ENVIRONMENT
+        "PYTHONHOME=${CMAKE_CURRENT_BINARY_DIR}/__invalid_python_home__"
+        "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/__invalid_python_path__")
+    termin_add_test_labels("${target}" "termin:capability:python-bindings")
+endfunction()
+
 # C and C++ assertions are part of the native test contract.  CMake defines
 # NDEBUG for optimized configurations, so undo that definition on test-only
 # build targets after their ordinary configuration has been applied.  Keep the
@@ -160,6 +177,18 @@ endfunction()
 
 function(termin_add_test_labels test)
     set_property(TEST "${test}" APPEND PROPERTY LABELS ${ARGN})
+endfunction()
+
+# These four scenes exercise overlapping sets of large lighting pipelines.
+# On a cold Lavapipe cache concurrent LLVM compilation can exhaust the
+# runner's CPU budget. Keep other CTest cases free to run in parallel.
+function(termin_configure_vulkan_lighting_test test)
+    set_tests_properties("${test}" PROPERTIES
+        RESOURCE_LOCK termin_vulkan_lighting
+        TIMEOUT 180
+        SKIP_REGULAR_EXPRESSION
+            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
+    termin_add_test_labels("${test}" "termin:capability:vulkan")
 endfunction()
 
 function(termin_set_test_build_target test target)

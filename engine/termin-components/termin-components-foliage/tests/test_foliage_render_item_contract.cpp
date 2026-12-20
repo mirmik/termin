@@ -10,6 +10,7 @@ GUARD_TEST_MAIN();
 #include <system_error>
 #include <vector>
 
+#include <termin/entity/unknown_component.hpp>
 #include <termin/foliage/foliage_data_registry.hpp>
 #include <termin/foliage/foliage_file.hpp>
 #include <termin/foliage/foliage_layer_component.hpp>
@@ -206,7 +207,9 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     tc_material_init();
     tc_mesh_init();
     termin::TcFoliageData::clear_registry_for_tests();
+    termin::register_builtin_scene_component_types();
     termin::FoliageLayerComponent::register_type();
+    REQUIRE(tc_component_registry_has("FoliageLayerComponent"));
 
     termin::TcFoliageData foliage =
         termin::TcFoliageData::declare("foliage-render-item-test-asset", "foliage-render-item-test-asset");

@@ -1,6 +1,7 @@
 #ifdef TGFX2_HAS_VULKAN
 
 #include "tgfx2/vulkan/vulkan_command_list.hpp"
+#include "tgfx2/vulkan/internal/gpu_timestamp_math.hpp"
 #include "tgfx2/vulkan/internal/image_transition_sync.hpp"
 #include "tgfx2/vulkan/internal/buffer_transfer_sync.hpp"
 #include "tgfx2/vulkan/vulkan_type_conversions.hpp"
@@ -37,7 +38,9 @@ namespace tgfx {
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ai.commandBufferCount = 1;
 
-        vkAllocateCommandBuffers(device_.device(), &ai, &cmd_);
+        const auto result = device_.device_ops_.allocate_command_buffers(device_.device(), &ai, &cmd_);
+        if (result != VK_SUCCESS)
+            device_.fail_terminal("frame vkAllocateCommandBuffers", result);
     }
 
     VulkanCommandList::~VulkanCommandList() {
@@ -52,13 +55,18 @@ namespace tgfx {
     }
 
     void VulkanCommandList::begin() {
-        vkResetCommandBuffer(cmd_, 0);
+        device_.require_operational("frame command recording");
+        const auto reset_result = device_.device_ops_.reset_command_buffer(cmd_, 0);
+        if (reset_result != VK_SUCCESS)
+            device_.fail_terminal("frame vkResetCommandBuffer", reset_result);
 
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-        vkBeginCommandBuffer(cmd_, &bi);
+        const auto begin_result = device_.device_ops_.begin_command_buffer(cmd_, &bi);
+        if (begin_result != VK_SUCCESS)
+            device_.fail_terminal("frame vkBeginCommandBuffer", begin_result);
         gpu_timing_frame_number_ = -1;
         gpu_timing_open_ = false;
         if (vulkan_stats_enabled()) {
@@ -67,11 +75,14 @@ namespace tgfx {
     }
 
     void VulkanCommandList::end() {
+        device_.require_operational("frame command completion");
         if (gpu_timing_open_) {
             tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] GPU frame timing was not closed before command-list end");
             end_gpu_frame_timing();
         }
-        vkEndCommandBuffer(cmd_);
+        const auto result = device_.device_ops_.end_command_buffer(cmd_);
+        if (result != VK_SUCCESS)
+            device_.fail_terminal("frame vkEndCommandBuffer", result);
         if (vulkan_stats_enabled()) {
             auto dt = std::chrono::steady_clock::now() - record_start_;
             vulkan_stats_increment(g_record_us, std::chrono::duration_cast<std::chrono::microseconds>(dt).count());
@@ -99,6 +110,94 @@ namespace tgfx {
             return;
         }
         gpu_timing_open_ = false;
+    }
+
+    namespace {
+        class VulkanPassCapture final : public IGpuPassCapture {
+            static constexpr uint32_t capacity = 256;
+            VkDevice device_;
+            VkCommandBuffer cmd_;
+            VkQueryPool pool_ = VK_NULL_HANDLE;
+            uint32_t valid_bits_;
+            double period_ns_;
+            std::vector<GpuPassTiming> passes_;
+            bool completed_ = false;
+
+            void boundary() {
+                // This benchmark explicitly serializes the measured intervals.
+                // A timestamp alone does not stop work from the next draw.
+                vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                     0, 0, nullptr, 0, nullptr, 0, nullptr);
+            }
+
+        public:
+            VulkanPassCapture(VkDevice device, VkCommandBuffer cmd, uint32_t bits, double period)
+                : device_(device), cmd_(cmd), valid_bits_(bits), period_ns_(period) {
+                VkQueryPoolCreateInfo info{};
+                info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                info.queryCount = capacity * 2;
+                const VkResult result = vkCreateQueryPool(device_, &info, nullptr, &pool_);
+                if (result != VK_SUCCESS) {
+                    tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] Pass timestamp pool creation failed (%d)", result);
+                    throw std::runtime_error("cannot create GPU pass query pool");
+                }
+                vkCmdResetQueryPool(cmd_, pool_, 0, info.queryCount);
+            }
+
+            ~VulkanPassCapture() override {
+                // Context destruction or a failed submission can abandon a capture.
+                if (!completed_ && vkDeviceWaitIdle(device_) != VK_SUCCESS)
+                    tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] Device wait failed while discarding GPU pass capture");
+                vkDestroyQueryPool(device_, pool_, nullptr);
+            }
+
+            uint32_t begin(const char* name) override {
+                const auto index = static_cast<uint32_t>(passes_.size());
+                if (index == capacity) {
+                    tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] GPU pass capture exceeds %u intervals", capacity);
+                    throw std::length_error("too many GPU pass intervals");
+                }
+                passes_.push_back({name});
+                boundary();
+                vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool_, index * 2);
+                return index;
+            }
+
+            void end(uint32_t index) override {
+                vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool_, index * 2 + 1);
+                boundary();
+            }
+
+            std::vector<GpuPassTiming> read() override {
+                completed_ = true; // RenderContext2 has already waited for submission.
+                if (passes_.empty())
+                    return {};
+                std::vector<uint64_t> ticks(passes_.size() * 2);
+                const VkResult result = vkGetQueryPoolResults(
+                    device_, pool_, 0, static_cast<uint32_t>(ticks.size()), ticks.size() * sizeof(uint64_t),
+                    ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+                if (result != VK_SUCCESS) {
+                    tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] Reading GPU pass timestamps failed (%d)", result);
+                    throw std::runtime_error("GPU pass timestamps unavailable");
+                }
+                for (size_t i = 0; i < passes_.size(); ++i) {
+                    if (!vulkan_detail::gpu_timestamp_duration_ms(
+                            ticks[2 * i], ticks[2 * i + 1], valid_bits_, period_ns_, passes_[i].duration_ms)) {
+                        tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] Invalid GPU pass timestamp range");
+                        throw std::runtime_error("invalid GPU pass timestamp range");
+                    }
+                }
+                return std::move(passes_);
+            }
+        };
+    } // namespace
+
+    std::unique_ptr<IGpuPassCapture> VulkanCommandList::create_gpu_pass_capture() {
+        if (!device_.capabilities().supports_timestamp_queries)
+            return {};
+        return std::make_unique<VulkanPassCapture>(
+            device_.device(), cmd_, device_.gpu_timestamp_valid_bits_, device_.gpu_timestamp_period_ns_);
     }
 
     // --- Render pass ---

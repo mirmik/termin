@@ -509,13 +509,14 @@ def _smoke_frame_limit() -> int:
 def run_native_launcher(controller: LauncherController) -> None:
     """Own the native launcher window until an editor starts or it closes."""
     from termin.display.window import WindowManager, WindowedGraphicsSession, quit_sdl
-    from termin.editor_core.application_icon import apply_editor_window_icon
+    from termin.editor_core.application_icon import editor_window_identity
     from termin.editor_core.shader_runtime import configure_sdk_shader_runtime
     from termin.editor_native.ui_host import NativeWidgetContent
     from termin.graphics import Tgfx2Context
 
     configure_sdk_shader_runtime("launcher-native")
-    graphics_session = WindowedGraphicsSession.create_native()
+    with editor_window_identity():
+        graphics_session = WindowedGraphicsSession.create_native()
     window_manager = None
     window = None
     host = None
@@ -535,7 +536,6 @@ def run_native_launcher(controller: LauncherController) -> None:
             graphics=graphics,
         )
         window = host.window
-        apply_editor_window_icon(window)
         release_background = _install_background(host)
 
         def launcher_viewport() -> Rect:

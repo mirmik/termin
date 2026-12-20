@@ -56,9 +56,14 @@ namespace termin {
         void execute(ExecuteContext& ctx) override;
         void destroy() override;
 
+        const std::vector<gui_native::UiDocumentPaint>& painted_documents() const {
+            return painted_documents_;
+        }
+
     private:
         void configure_font();
 
+        std::vector<gui_native::UiDocumentPaint> painted_documents_;
         std::unique_ptr<gui_native::NativeDocumentPainter> painter_;
         std::string configured_font_path_;
         std::array<std::string, TC_UI_FONT_ROLE_COUNT> configured_role_font_paths_;

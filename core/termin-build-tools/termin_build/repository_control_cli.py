@@ -60,6 +60,10 @@ def build_parser(
         default=host_platform(),
     )
     ctest_plan_parser.add_argument("--capability", action="append", default=[])
+    ctest_plan_parser.add_argument(
+        "--prepare-run", type=Path, metavar="SELECTION",
+        help="Validate inventories, write the selection JSON and emit aggregate and regex on two lines.",
+    )
     ctest_plan_parser.add_argument("--json", action="store_true", dest="json_output")
     ctest_plan_parser.add_argument("--regex", action="store_true", dest="regex_output")
     ctest_plan_parser.add_argument(
@@ -135,6 +139,7 @@ def build_parser(
     )
     selected_parser.add_argument("--python-arg", action="append", default=[])
     selected_parser.add_argument("--mark-expression")
+    selected_parser.add_argument("--pytest-jobs", type=int, default=1)
     selected_parser.add_argument("targets", nargs="+")
     for command_parser in (plan_parser, run_parser, selected_parser):
         command_parser.add_argument(

@@ -1,3 +1,4 @@
+#include "embedded_python.hpp"
 #include "inspect/tc_inspect_python.hpp"
 #include "inspect/tc_kind.h"
 
@@ -55,12 +56,13 @@ int main() {
             PyImport_AppendInittab("_termin_inspect_test_runtime", PyInit__termin_inspect_test_runtime) == 0,
             "registered embedded nanobind runtime module"))
         return 1;
-    Py_Initialize();
+    if (!termin::test::initialize_python("termin_inspect_python_test"))
+        return 1;
     PyObject* runtime_module = PyImport_ImportModule("_termin_inspect_test_runtime");
     if (!runtime_module) {
         std::fprintf(stderr, "test_python_inspect failed: could not initialize embedded nanobind runtime\n");
         PyErr_Print();
-        Py_Finalize();
+        termin::python_host::finalize();
         return 1;
     }
     Py_DECREF(runtime_module);
@@ -313,6 +315,5 @@ action_fields = {
     }
 
     tc::KindRegistry::instance().clear_python();
-    Py_Finalize();
-    return 0;
+    return require_check(termin::python_host::finalize() == 0, "finalize embedded Python") ? 0 : 1;
 }

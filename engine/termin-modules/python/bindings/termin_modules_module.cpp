@@ -112,6 +112,10 @@ NB_MODULE(_termin_modules_native, m) {
                          auto config = std::dynamic_pointer_cast<CppModuleConfig>(self.spec.config);
                          return config ? config->artifact_path.string() : "";
                      })
+        .def_prop_ro("native_additional_outputs", [](const ModuleRecord& self) -> std::vector<std::filesystem::path> {
+            auto config = std::dynamic_pointer_cast<CppModuleConfig>(self.spec.config);
+            return config ? config->additional_outputs : std::vector<std::filesystem::path>{};
+        })
         .def_prop_ro("native_runtime_files", [](const ModuleRecord& self) -> std::vector<std::string> {
             auto config = std::dynamic_pointer_cast<CppModuleConfig>(self.spec.config);
             return config ? config->runtime_files : std::vector<std::string>{};
@@ -135,7 +139,10 @@ NB_MODULE(_termin_modules_native, m) {
             return config ? config->clean_command : "";
         });
 
-    nb::class_<CppModuleBackend>(m, "CppModuleBackend").def(nb::init<>());
+    nb::class_<CppModuleBackend>(m, "CppModuleBackend")
+        .def(nb::init<>())
+        .def_static("validate_artifact_sdk", &CppModuleBackend::validate_artifact_sdk,
+                    nb::arg("sdk_prefix"), nb::arg("artifact"), nb::call_guard<nb::gil_scoped_release>());
     nb::class_<PythonModuleBackend>(m, "PythonModuleBackend").def(nb::init<>());
 
     nb::class_<NativeModuleCall>(m, "NativeModuleCall")
@@ -143,6 +150,14 @@ NB_MODULE(_termin_modules_native, m) {
         .def("release", &NativeModuleCall::release);
 
     nb::class_<NativeModuleSymbols>(m, "NativeModuleSymbols")
+        .def_static("_from_capsule", [](nb::capsule capsule) {
+            auto* symbols = static_cast<NativeModuleSymbols*>(
+                PyCapsule_GetPointer(capsule.ptr(), "termin.NativeModuleSymbols"));
+            if (!symbols) {
+                throw nb::python_error();
+            }
+            return *symbols;
+        })
         .def_prop_ro("valid", &NativeModuleSymbols::valid)
         .def("resolve", &NativeModuleSymbols::resolve, nb::arg("name"))
         .def("acquire", &NativeModuleSymbols::acquire, nb::arg("name"));

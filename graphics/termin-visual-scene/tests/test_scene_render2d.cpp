@@ -69,9 +69,76 @@ namespace {
         }
     };
 
+    void test_order_cache() {
+        TcVisualScene scene{tc_visual_scene_create()};
+        Resolver resolver;
+        const auto first = scene.adopt(std::make_unique<GroupItem2D>()).value();
+        const auto second = scene.adopt(std::make_unique<GroupItem2D>()).value();
+        const auto check_order = [&](GraphicItemHandle back, GraphicItemHandle front) {
+            LayerSink sink;
+            assert(scene.paint_layers(sink, resolver));
+            assert(sink.items.size() == 2);
+            assert(sink.items[0].index == back.index && sink.items[1].index == front.index);
+            size_t visits = 0;
+            assert(!scene.visit_hit_layers({}, [&](const tc_graphic_item& item, termin::Vec2f, bool) {
+                assert(item.handle.index == (visits == 0 ? front.index : back.index));
+                ++visits;
+                return false;
+            }));
+            assert(visits == 2);
+        };
+        check_order(first, second);
+        scene.resolve(first)->z_order = 1;
+        check_order(second, first);
+        assert(scene.replace(first, std::make_unique<GroupItem2D>()));
+        check_order(second, first);
+        scene.resolve(second)->z_order = 1;
+        check_order(first, second);
+
+        // A visitor can invalidate cached sibling pointers, even on the last visit.
+        int calls = 0;
+        assert(!scene.visit_hit_layers({}, [&](const tc_graphic_item&, termin::Vec2f, bool) {
+            if (++calls == 2) {
+                scene.clear();
+                return true;
+            }
+            return false;
+        }));
+        assert(calls == 2);
+        LayerSink empty;
+        assert(scene.paint_layers(empty, resolver) && empty.items.empty());
+
+        struct ClearingSink final : ScenePaintLayerSink2D {
+            TcVisualScene owner;
+            bool append_item_layer(const tc_graphic_item&, tgfx::DrawList2D) override {
+                owner.clear();
+                return true;
+            }
+        } clearing;
+        clearing.owner = scene;
+        assert(scene.adopt(std::make_unique<GroupItem2D>()));
+        assert(!scene.paint_layers(clearing, resolver));
+
+        const tc_graphic_item_vtable callbacks{
+            .type_name = "termin.visual.test.ClearDuringPaint",
+            .paint = [](const tc_graphic_item* item, tc_graphic_item_draw_sink*) {
+                static_cast<TcVisualScene*>(item->body)->clear();
+                return true;
+            },
+        };
+        auto* item = new tc_graphic_item{};
+        tc_graphic_item_init_unowned(item, &callbacks, TC_LANGUAGE_CXX, &scene);
+        assert(scene.adopt(item, [](tc_graphic_item* value) { delete value; }));
+        tgfx::DrawList2DBuilder builder;
+        assert(!scene.paint(builder, resolver));
+        assert(scene.size() == 0);
+        tc_visual_scene_destroy(scene.handle());
+    }
+
 } // namespace
 
 int main() {
+    test_order_cache();
     const auto scene_handle = tc_visual_scene_create();
     TcVisualScene scene{scene_handle};
     auto root_object = std::make_unique<GroupItem2D>();

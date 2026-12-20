@@ -96,6 +96,170 @@ def test_entity_clone_preserves_python_component_data_and_parent():
     )
 
 
+def test_nullable_entity_references_roundtrip_and_clone():
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.inspect import InspectField
+        from termin.inspect.kind import KindRegistry
+        from termin.scene import PythonComponent, TcScene, publish_python_component
+
+        termin.bootstrap.bootstrap_player()
+
+        class NullableLinks(PythonComponent):
+            inspect_fields = {
+                "target": InspectField(path="target", kind="entity"),
+                "targets": InspectField(path="targets", kind="list[entity]"),
+            }
+
+            def __init__(self):
+                super().__init__()
+                self.target = None
+                self.targets = []
+
+        publish_python_component(NullableLinks, owner="termin-scene-test")
+        scene = TcScene.create("nullable-links")
+        root = scene.create_entity("root")
+        links = NullableLinks()
+        root.add_component(links)
+        assert root.serialize()["components"][0]["data"]["target"] == {}
+
+        links.target = root
+        links.targets = [None, root]
+        ref = {"uuid": root.uuid, "name": root.name}
+        data = scene.serialize()["entities"][0]["components"][0]["data"]
+        assert data["target"] == ref
+        assert data["targets"] == [{}, ref]
+
+        links.deserialize_data({"target": {}})
+        assert links.target is None
+        saved = scene.serialize()
+        fields = saved["entities"][0]["components"][0]["data"]
+        assert fields["target"] == {}
+        clone = root.clone("_copy")
+        copied = clone.get_python_component("NullableLinks")
+        assert copied.target is None
+        assert copied.targets == [None, clone]
+
+        # Also accept bare UUIDs and null list entries in older data.
+        fields["target"] = root.uuid
+        fields["targets"] = [None, {"uuid": root.uuid}]
+        restored = TcScene.create("restored")
+        restored.load_from_data(saved)
+        owner = restored.get_entity(root.uuid)
+        loaded = owner.get_python_component("NullableLinks")
+        assert loaded.target == owner
+        assert loaded.targets == [None, owner]
+
+        assert KindRegistry.serialize("entity", None) == {}
+        assert KindRegistry.deserialize("entity", {}) is None
+        assert KindRegistry.deserialize("entity", None) is None
+        try:
+            KindRegistry.serialize("entity", 42)
+        except TypeError as error:
+            assert "Entity" in str(error)
+        else:
+            raise AssertionError("Invalid entity reference accepted")
+        restored.destroy()
+        scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
+def test_deserialize_with_children_resolves_forward_references_and_rolls_back():
+    _run_python(
+        """
+        import copy
+        import termin.bootstrap
+        from termin.inspect import InspectField
+        from termin.scene import Entity, PythonComponent, TcScene, publish_python_component
+
+        termin.bootstrap.bootstrap_player()
+
+        class TreeLinks(PythonComponent):
+            inspect_fields = {
+                "target": InspectField(path="target", kind="entity"),
+                "targets": InspectField(path="targets", kind="list[entity]"),
+                "weight": InspectField(path="weight", kind="double"),
+            }
+
+            def __init__(self):
+                super().__init__()
+                self.target = None
+                self.targets = []
+                self.weight = 0.0
+
+        publish_python_component(TreeLinks, owner="termin-scene-test")
+        source = TcScene.create("tree-links-source")
+        destination = TcScene.create("tree-links-destination")
+        root = source.create_entity("root")
+        first = root.create_child("first")
+        last = root.create_child("last")
+        leaf = last.create_child("leaf")
+        links = TreeLinks()
+        links.target = leaf
+        links.targets = [last, root, None]
+        links.weight = 1.0000000000000002
+        first.add_component(links)
+        payload = root.serialize_hierarchy()
+        saved = copy.deepcopy(payload)
+        restored = Entity.deserialize_with_children(payload, context=None, scene=destination)
+        assert restored is not None
+        copied = restored.find_child("first").get_python_component("TreeLinks")
+        sibling = restored.find_child("last")
+        assert copied.target == sibling.find_child("leaf"), copied.target
+        assert copied.targets == [sibling, restored, None], copied.targets
+        assert copied.weight == links.weight and copied.source_id == links.source_id
+        assert payload == saved
+
+        # A bad descendant must leave neither a partial subtree nor detached children.
+        bad = {"name": "new", "children": [{"name": "ok"}, {"name": "bad", "layer": 64}]}
+        assert Entity.deserialize_with_children(bad, scene=destination) is None
+        assert destination.entity_count() == 4
+        assert "uuid" not in bad and "uuid" not in bad["children"][0]
+        assert destination.get_entity(root.uuid) == restored
+        destination.destroy()
+        source.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
+def test_deserialize_single_entity_and_base_keep_their_scope_and_generate_missing_ids():
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.scene import Entity, TcScene
+
+        termin.bootstrap.bootstrap_player()
+        scene = TcScene.create("single-entity")
+        data = {
+            "layer": 63, "flags": (1 << 64) - 1,
+            "children": [{"name": "child", "flags": 1 << 63}],
+            "components": [{"type": "MissingTestComponent", "data": {"text": "preserve"}}],
+        }
+        single = Entity.deserialize(data, None, scene)
+        base = Entity.deserialize_base(data, None, scene)
+        tree = Entity.deserialize_with_children(data, None, scene)
+        assert single.children() == [] and base.children() == []
+        assert single.serialize_hierarchy()["components"][0]["data"]["text"] == "preserve"
+        assert base.serialize_hierarchy()["components"] == []
+        child = tree.find_child("child")
+        assert child.flags == 1 << 63
+        assert scene.entity_count() == 4
+        assert len({node.uuid for node in (base, single, tree, child)}) == 4
+        for node in (base, single, tree):
+            assert node.uuid and node.name == "entity"
+            assert node.layer == 63 and node.flags == (1 << 64) - 1
+        assert "uuid" not in data and "uuid" not in data["children"][0]
+        assert data["flags"] == (1 << 64) - 1
+        scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
 def test_migration_checks_the_whole_branch_before_transferring_ownership():
     _run_python(
         """

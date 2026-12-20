@@ -190,6 +190,108 @@ TEST_CASE("sampler shares one image lifetime, image edits share bytes, stale can
     CHECK(winner.calls == 1);
 }
 
+TEST_CASE("CPU image drafts own mip pixels before commit and share them only with sampler revisions") {
+    Registry registry;
+    auto owner = TcTexture::adopt(tc_texture_declare("mip-pixels", "image"));
+    const auto h = owner.handle;
+    uint8_t bytes[] = {0, 0, 0, 0, 255, 255, 255, 255};
+    tc_texture_desc desc{};
+    desc.pixels = {bytes, sizeof(bytes), 2, 1, 4};
+    desc.encoding = TC_TEXTURE_ENCODING_SRGB;
+    desc.sampler = tc_sampler_desc_default();
+    desc.mipmap = true;
+    auto* prepared = tc_texture_prepare(h, 0, &desc);
+    REQUIRE(prepared);
+    CHECK_FALSE(tc_texture_is_loaded(h));
+    std::memset(bytes, 1, sizeof(bytes));
+    REQUIRE(tc_texture_commit(prepared));
+    auto first = owner.read();
+    REQUIRE(first);
+    const auto* upload = tc_texture_get_upload(first.get());
+    REQUIRE(upload && upload->count == 2);
+    CHECK(upload->levels[0].data == first->data);
+    CHECK_EQ(upload->extra_bytes, 4u);
+    CHECK_EQ(upload->levels[1].data[0], 188u);
+    CHECK_EQ(upload->levels[1].data[3], 128u);
+    tc_texture_info info{};
+    REQUIRE(tc_texture_get_info(h, &info));
+    CHECK_EQ(info.memory_bytes, 12u);
+
+    auto* stale = tc_texture_prepare(h, first->revision, &desc);
+    REQUIRE(stale);
+    auto sampler = first->sampler;
+    sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
+    REQUIRE(owner.set_sampler(sampler));
+    auto resampled = owner.read();
+    CHECK(tc_texture_get_upload(resampled.get()) == upload);
+    CHECK_FALSE(tc_texture_commit(stale));
+    CHECK_EQ(owner.revision(), resampled->revision);
+    auto* cancelled = tc_texture_prepare(h, owner.revision(), &desc);
+    REQUIRE(cancelled);
+    tc_texture_discard(cancelled);
+    CHECK_EQ(owner.revision(), resampled->revision);
+
+    Watch watch(h, first->version);
+    REQUIRE(tc_texture_set_encoding(h, TC_TEXTURE_ENCODING_LINEAR));
+    auto linear = owner.read();
+    const auto* next = tc_texture_get_upload(linear.get());
+    REQUIRE(next && next->count == 2);
+    CHECK(linear->data == first->data);
+    CHECK_EQ(next->levels[1].data[0], 128u);
+    CHECK_EQ(upload->levels[1].data[0], 188u);
+    first = {};
+    CHECK_EQ(watch.calls.load(), 0);
+    resampled = {};
+    CHECK_EQ(watch.calls.load(), 1);
+    REQUIRE(owner.set_mipmap(false));
+    auto flat = owner.read();
+    REQUIRE(tc_texture_get_upload(flat.get())->count == 1);
+    CHECK_EQ(tc_texture_get_upload(flat.get())->extra_bytes, 0u);
+    REQUIRE(tc_texture_get_info(h, &info));
+    CHECK_EQ(info.memory_bytes, 8u);
+}
+
+TEST_CASE("RGB half floats expand before filtering while the original CPU layout is retained") {
+    Registry registry;
+    auto owner = TcTexture::adopt(tc_texture_create(nullptr));
+    // (0, 1, 2), (2, 1, 0) in little-endian binary16.
+    const uint16_t rgb[] = {0, 0x3c00, 0x4000, 0x4000, 0x3c00, 0};
+    REQUIRE(tc_texture_set_formatted_data(owner.handle, rgb, sizeof(rgb), 2, 1, TC_TEXTURE_RGB16F));
+    REQUIRE(owner.set_mipmap(true));
+    auto read = owner.read();
+    REQUIRE(read && read->format == TC_TEXTURE_RGB16F);
+    CHECK_EQ(std::memcmp(read->data, rgb, sizeof(rgb)), 0);
+    const auto* upload = tc_texture_get_upload(read.get());
+    REQUIRE(upload && upload->format == TC_TEXTURE_RGBA16F && upload->count == 2);
+    CHECK_EQ(upload->extra_bytes, 24u);
+    const uint16_t white[] = {0x3c00, 0x3c00, 0x3c00, 0x3c00};
+    REQUIRE_EQ(upload->levels[1].size, sizeof(white));
+    CHECK_EQ(std::memcmp(upload->levels[1].data, white, sizeof(white)), 0);
+}
+
+TEST_CASE("unsupported CPU mip filtering rejects a replacement and preserves the previous image") {
+    Registry registry;
+    auto owner = TcTexture::adopt(tc_texture_create(nullptr));
+    const auto h = owner.handle;
+    const float pixels[] = {1.f, 3.f, 5.f};
+    REQUIRE(tc_texture_set_formatted_data(h, pixels, sizeof(pixels), 3, 1, TC_TEXTURE_R32F));
+    REQUIRE(owner.set_mipmap(true));
+    auto held = owner.read();
+    const auto* upload = tc_texture_get_upload(held.get());
+    REQUIRE(upload && upload->count == 2 && upload->levels[1].size == sizeof(float));
+    float result;
+    std::memcpy(&result, upload->levels[1].data, sizeof(result));
+    CHECK_EQ(result, 3.f);
+    CHECK_FALSE(tc_texture_set_formatted_data(h, pixels, sizeof(pixels), 3, 1, TC_TEXTURE_DEPTH32F));
+    auto after = owner.read();
+    CHECK_EQ(after->revision, held->revision);
+    CHECK(tc_texture_get_upload(after.get()) == upload);
+    REQUIRE(owner.set_mipmap(false));
+    REQUIRE(tc_texture_set_formatted_data(h, pixels, sizeof(pixels), 3, 1, TC_TEXTURE_DEPTH32F));
+    CHECK_FALSE(owner.set_mipmap(true));
+    CHECK_FALSE(owner.mipmap());
+}
+
 TEST_CASE("two texture readers retain coherent publications while another executor replaces pixels") {
     Registry registry;
     auto h = tc_texture_declare("hot", nullptr);

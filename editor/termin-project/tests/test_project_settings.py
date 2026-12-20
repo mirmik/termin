@@ -11,6 +11,7 @@ from termin.project.settings import (
     ProjectSettings,
     ProjectSettingsManager,
     RenderSyncMode,
+    load_project_settings,
 )
 from termin.project.world_controller_selection import (
     ProjectWorldControllerSelection,
@@ -18,7 +19,6 @@ from termin.project.world_controller_selection import (
     create_selected_world_controller,
 )
 from termin.player.project_settings import ProjectRuntimeSettings
-from termin.project_build.desktop_build import _load_project_settings
 from termin.render import (
     PROJECT_RENDER_PHASE_CAPACITY,
     RenderSyncMode as CRenderSyncMode,
@@ -180,7 +180,7 @@ def test_ignored_resource_path_contract_is_shared_by_editor_build_and_player(tmp
     settings_path = project / "project_settings" / "project.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(json.dumps(data), encoding="utf-8")
-    build_settings = _load_project_settings(project)
+    build_settings = load_project_settings(project)
 
     assert editor_settings.ignored_resource_paths == expected
     assert list(player_settings.ignored_resource_paths) == expected
@@ -203,6 +203,26 @@ def test_background_scene_loading_requires_explicit_opt_in(value, expected):
     assert editor.background_scene_loading is expected
     assert ProjectRuntimeSettings.from_dict(data).background_scene_loading is expected
     assert ProjectRuntimeSettings.from_dict(editor.to_dict()).background_scene_loading is expected
+
+
+@pytest.mark.parametrize("value,expected", [
+    (0, 0), (120, 120), (-1, 0), (True, 0), ("60", 0), (1.5, 0), (2**31, 0), (None, 0),
+])
+def test_player_fps_has_one_project_and_runtime_contract(value, expected):
+    data = {"player_window": {"target_fps": value}} if value is not None else {}
+    settings = ProjectSettings.from_dict(data)
+    assert settings.player_window.target_fps == expected
+    assert settings.to_dict()["player_window"]["target_fps"] == expected
+    assert ProjectRuntimeSettings.from_dict(data).player_window == settings.player_window
+
+
+@pytest.mark.parametrize("value, expected", [(True, True), (False, False), (1, False), ("true", False), (None, False)])
+def test_software_cursor_round_trip(value, expected):
+    data = {"player_window": {"software_cursor": value}} if value is not None else {}
+    settings = ProjectSettings.from_dict(data)
+    assert settings.player_window.software_cursor is expected
+    assert settings.to_dict()["player_window"]["software_cursor"] is expected
+    assert ProjectRuntimeSettings.from_dict(data).player_window == settings.player_window
 
 
 def test_project_settings_normalizes_player_window() -> None:

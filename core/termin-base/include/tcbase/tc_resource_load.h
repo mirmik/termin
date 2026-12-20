@@ -63,6 +63,10 @@ TCBASE_API bool tc_resource_load_defer(const tc_resource_load_context* context,
                                        tc_resource_load_resume_fn resume,
                                        void (*release_state)(void*), void* state);
 
+// Propagate cancellation of a synchronous dependency. Only valid inside
+// prepare/resume. Return NULL afterwards, just as for a deferred dependency.
+TCBASE_API void tc_resource_load_cancel_preparation(const tc_resource_load_context* context);
+
 // One registration per typed store. A nonzero token transfers ownership
 // of user to the coordinator. Old tokens cannot remove later registrations.
 TCBASE_API uint64_t tc_resource_load_register(tc_resource_store* store, tc_resource_load_provider provider);
@@ -80,11 +84,21 @@ TCBASE_API tc_resource_load_result tc_resource_load_request(tc_resource_store* s
                                                             const tc_resource_load_context* parent,
                                                             tc_resource_load_ticket** pending);
 TCBASE_API tc_resource_load_result tc_resource_load_poll(const tc_resource_load_ticket* ticket);
+// On success, invokes callback exactly once outside coordinator locks, inline
+// if already terminal or on the completing/cancelling thread. The observer
+// may release its ticket immediately. Keep user alive until callback and
+// only signal work there: never wait for the executor or touch a scene.
+typedef void (*tc_resource_load_completion_fn)(tc_resource_load_result result, void* user);
+TCBASE_API bool tc_resource_load_on_complete(tc_resource_load_ticket* ticket,
+                                            tc_resource_load_completion_fn callback, void* user);
 // Independent cold root. Reserves the operation before submitting it once.
 // The ticket contract is the same as request, including for the first caller.
 TCBASE_API tc_resource_load_result tc_resource_load_enqueue(tc_resource_store* store,
                                                            tc_handle handle,
                                                            tc_resource_load_ticket** pending);
+// Independent demand read. Report pending tickets to the calling thread's
+// innermost ResourceLoadScope, if any. Explicit preloads use enqueue instead.
+TCBASE_API tc_resource_load_result tc_resource_load_enqueue_observed(tc_resource_store* store, tc_handle handle);
 TCBASE_API void tc_resource_load_run(tc_resource_load_job* job);
 TCBASE_API void tc_resource_load_cancel(tc_resource_load_job* job);
 // Only for independent consumers. Never block a provider or the frame on a dependency.

@@ -33,7 +33,7 @@ def _write_sidecar(path, version):
     """Use the authoring writer and convert its output to the two retired encodings."""
     from termin.player._lighting_artifact import Lighting, settings_for
     from termin.player._lighting_maps import Layout, Lightmap
-    from termin.player._lighting_scene import probe_grid
+    from termin.player._lighting_probes import probe_grid
 
     bounds = {"min": [0, 0, 0], "max": [2, 2, 0]}
     objects = {"receiver": {

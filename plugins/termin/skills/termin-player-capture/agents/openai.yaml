@@ -1,0 +1,4 @@
+interface:
+  display_name: "Termin Player Capture"
+  short_description: "Capture gameplay, HUD widgets and render stages in Termin"
+  default_prompt: "Use $termin-player-capture to take a reproducible screenshot of a saved Termin scene with the game camera and HUD."

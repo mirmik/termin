@@ -97,6 +97,9 @@ set(TGFX_C_SOURCES
 set(TGFX_CXX_SOURCES
     src/resources/tc_phase.cpp
     src/tgfx_texture_handle.cpp
+    # CPU-only format conversion and mip filtering belong to image publication.
+    src/tgfx2/pixel_format_utils.cpp
+    src/tgfx2/tc_texture_upload.cpp
 )
 if(TGFX2_ENABLE_OPENGL)
     list(APPEND TGFX_CXX_SOURCES src/tgfx_opengl_c_api.cpp)
@@ -153,6 +156,9 @@ if(NOT EMSCRIPTEN)
     target_include_directories(termin_graphics_process_runner PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
+    if(WIN32)
+        target_link_libraries(termin_graphics_process_runner PRIVATE tcbase::termin_base)
+    endif()
 endif()
 
 # --- termin_graphics2 (new backend-neutral API) ---
@@ -177,7 +183,6 @@ set(TGFX2_SOURCES
     src/tgfx2/text2d_renderer.cpp
     src/tgfx2/text3d_renderer.cpp
     src/tgfx2/webgpu/webgpu_binding_layout.cpp
-    src/tgfx2/pixel_format_utils.cpp
     src/tgfx2/pipeline_cache.cpp
     src/tgfx2/render_context.cpp
     src/tgfx2/shader_artifact_resolver.cpp
@@ -190,7 +195,6 @@ set(TGFX2_SOURCES
     src/tgfx2/tc_shader_bridge.cpp
     src/tgfx2/tc_shader_cache.cpp
     src/tgfx2/tc_texture_cache.cpp
-    src/tgfx2/tc_texture_upload.cpp
     src/tgfx2/texture_pool.cpp
     src/tgfx2/vertex_layout.cpp
 )
@@ -299,6 +303,8 @@ if(TGFX2_ENABLE_VULKAN)
         src/tgfx2/vulkan/vulkan_spirv_reflection.cpp
         src/tgfx2/vulkan/vulkan_type_conversions.cpp
         src/tgfx2/vulkan/vulkan_transfer.cpp
+        src/tgfx2/vulkan/vulkan_uploads.cpp
+        src/tgfx2/vulkan/vulkan_pipeline_storage.cpp
         src/tgfx2/vulkan/vulkan_readback.cpp
         src/tgfx2/vulkan/vulkan_shader_compiler.cpp
         src/tgfx2/vulkan/vulkan_stats.cpp
@@ -370,6 +376,20 @@ if(_TGFX2_ENABLE_GL_IMPLEMENTATION)
 endif()
 if(TGFX2_ENABLE_WEBGL2)
     target_compile_definitions(termin_graphics2 PUBLIC TGFX2_HAS_WEBGL2)
+endif()
+
+if(ANDROID)
+    # NDK r27 ships stop_token and jthread behind libc++'s experimental
+    # switch. Consumers of the public shader cache header need it too.
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <stop_token>
+        #include <thread>
+        int main() { std::stop_token token; std::jthread worker; }
+    " TGFX2_ANDROID_HAS_STOP_TOKEN)
+    if(NOT TGFX2_ANDROID_HAS_STOP_TOKEN)
+        target_compile_options(termin_graphics2 PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-fexperimental-library>")
+    endif()
 endif()
 
 if(TGFX2_ENABLE_VULKAN)
@@ -682,6 +702,14 @@ if(TERMIN_BUILD_TESTS)
     termin_set_rpath_test(tgfx_tests)
 
     add_test(NAME tgfx_tests COMMAND tgfx_tests)
+
+    if(TARGET termin_graphics_process_runner)
+        add_executable(tgfx2_process_runner_test tests/test_process_runner.cpp)
+        target_include_directories(tgfx2_process_runner_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(tgfx2_process_runner_test PRIVATE termin_graphics_process_runner)
+        add_test(NAME tgfx2_process_runner_test COMMAND tgfx2_process_runner_test)
+        set_tests_properties(tgfx2_process_runner_test PROPERTIES TIMEOUT 20)
+    endif()
 
     add_executable(termin_shader_versions_test tests/test_shader_versions.cpp)
     target_include_directories(termin_shader_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
@@ -1024,6 +1052,7 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         termin_set_rpath_test(tgfx2_vulkan_validation_test)
         add_test(NAME tgfx2_vulkan_validation_test COMMAND "${CMAKE_COMMAND}"
             "-DPROBE=$<TARGET_FILE:tgfx2_vulkan_validation_test>"
+            "-DTEST_CONFIG=$<CONFIG>"
             "-DCTEST=${CMAKE_CTEST_COMMAND}"
             "-DMETADATA=${CMAKE_SOURCE_DIR}/cmake/TerminTestMetadata.cmake"
             "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/validation-gate"
@@ -1055,6 +1084,14 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         set_tests_properties(tgfx2_vulkan_texture_views_test PROPERTIES TIMEOUT 60)
         termin_add_test_labels(tgfx2_vulkan_texture_views_test "termin:capability:vulkan")
 
+        add_executable(tgfx2_vulkan_texture_uploads_test tests/test_tgfx2_vulkan_texture_uploads.cpp)
+        target_compile_definitions(tgfx2_vulkan_texture_uploads_test PRIVATE TGFX2_HAS_VULKAN)
+        target_link_libraries(tgfx2_vulkan_texture_uploads_test PRIVATE termin_graphics2 Vulkan::Vulkan)
+        termin_set_rpath_test(tgfx2_vulkan_texture_uploads_test)
+        add_test(NAME tgfx2_vulkan_texture_uploads_test COMMAND tgfx2_vulkan_texture_uploads_test)
+        set_tests_properties(tgfx2_vulkan_texture_uploads_test PROPERTIES TIMEOUT 60)
+        termin_add_test_labels(tgfx2_vulkan_texture_uploads_test "termin:capability:vulkan")
+
         add_executable(tgfx2_vulkan_clear_rect_test tests/test_tgfx2_vulkan_clear_rect.cpp)
         target_compile_definitions(tgfx2_vulkan_clear_rect_test PRIVATE TGFX2_HAS_VULKAN)
         target_link_libraries(tgfx2_vulkan_clear_rect_test PRIVATE termin_graphics2 Vulkan::Vulkan)
@@ -1070,6 +1107,14 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         add_test(NAME tgfx2_vulkan_pipeline_contracts_test COMMAND tgfx2_vulkan_pipeline_contracts_test)
         set_tests_properties(tgfx2_vulkan_pipeline_contracts_test PROPERTIES TIMEOUT 60)
         termin_add_test_labels(tgfx2_vulkan_pipeline_contracts_test "termin:capability:vulkan")
+
+        add_executable(tgfx2_vulkan_pipeline_preparation_test tests/test_tgfx2_vulkan_pipeline_preparation.cpp)
+        target_compile_definitions(tgfx2_vulkan_pipeline_preparation_test PRIVATE TGFX2_HAS_VULKAN)
+        target_link_libraries(tgfx2_vulkan_pipeline_preparation_test PRIVATE termin_graphics2 Vulkan::Vulkan)
+        termin_set_rpath_test(tgfx2_vulkan_pipeline_preparation_test)
+        add_test(NAME tgfx2_vulkan_pipeline_preparation_test COMMAND tgfx2_vulkan_pipeline_preparation_test)
+        set_tests_properties(tgfx2_vulkan_pipeline_preparation_test PROPERTIES TIMEOUT 60)
+        termin_add_test_labels(tgfx2_vulkan_pipeline_preparation_test "termin:capability:vulkan")
 
         add_executable(tgfx2_vulkan_readback_memory_test tests/test_tgfx2_vulkan_readback_memory.cpp)
         target_include_directories(tgfx2_vulkan_readback_memory_test SYSTEM PRIVATE "${TERMIN_VMA_DIR}/include")
@@ -1088,6 +1133,8 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         target_link_libraries(tgfx2_vulkan_device_failure_test PRIVATE termin_graphics2 Vulkan::Vulkan)
         termin_set_rpath_test(tgfx2_vulkan_device_failure_test)
         add_test(NAME tgfx2_vulkan_device_failure_test COMMAND tgfx2_vulkan_device_failure_test)
+        set_tests_properties(tgfx2_vulkan_device_failure_test PROPERTIES TIMEOUT 30)
+        termin_add_test_labels(tgfx2_vulkan_device_failure_test "termin:capability:vulkan")
 
         add_executable(tgfx2_vulkan_readback_test tests/test_tgfx2_vulkan_readback.cpp)
         target_compile_definitions(tgfx2_vulkan_readback_test PRIVATE TGFX2_HAS_VULKAN)
@@ -1301,7 +1348,7 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
 
     if(TGFX2_ENABLE_D3D11)
         add_executable(tgfx2_d3dimage_color_test tests/test_tgfx2_d3dimage_color.cpp)
-        target_link_libraries(tgfx2_d3dimage_color_test PRIVATE termin_graphics2)
+        target_link_libraries(tgfx2_d3dimage_color_test PRIVATE termin_graphics2 d3d9)
         termin_set_rpath_test(tgfx2_d3dimage_color_test)
         add_test(NAME tgfx2_d3dimage_color_test COMMAND tgfx2_d3dimage_color_test)
         set_tests_properties(tgfx2_d3dimage_color_test PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
@@ -1405,14 +1452,12 @@ install(DIRECTORY resources/builtin_shaders
     DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
 )
 
-install(DIRECTORY "${CMAKE_BINARY_DIR}/share/termin/shaders"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
-    OPTIONAL
-)
-install(FILES "${CMAKE_BINARY_DIR}/share/termin/builtin-shader-artifacts.json"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
-    OPTIONAL
-)
+if(TERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS)
+    configure_file(cmake/install_builtin_shader_artifacts.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/install_builtin_shader_artifacts.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/install_builtin_shader_artifacts.cmake"
+        COMPONENT termin_builtin_shader_artifacts)
+endif()
 
 # --- CMake config for find_package ---
 install(EXPORT termin_graphicsTargets

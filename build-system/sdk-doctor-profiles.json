@@ -206,6 +206,7 @@
     {
       "id": "cpp-tests",
       "submodules": [
+        "termin-thirdparty/openxr-sdk",
         "termin-thirdparty/cgltf",
         "termin-thirdparty/clipper2",
         "termin-thirdparty/eigen",

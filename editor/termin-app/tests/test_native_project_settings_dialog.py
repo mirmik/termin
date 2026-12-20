@@ -48,6 +48,10 @@ def test_native_project_settings_dialog_saves_reopens_and_releases(tmp_path):
     dialog.player_width.value = 1600
     dialog.player_height.value = 900
     dialog.player_fullscreen.checked = False
+    assert dialog.player_target_fps.value == 0
+    assert not dialog.player_software_cursor.checked
+    dialog.player_software_cursor.checked = True
+    dialog.player_target_fps.value = 120
     dialog.player_vsync.checked = False
     assert dialog.dialog.activate("close")
 
@@ -64,8 +68,12 @@ def test_native_project_settings_dialog_saves_reopens_and_releases(tmp_path):
     assert saved.player_width == 1600
     assert saved.player_height == 900
     assert not saved.player_vsync
+    assert saved.player_target_fps == 120
+    assert saved.player_software_cursor
     assert resources == [True]
     assert dialog.show()
+    assert dialog.player_target_fps.value == 120
+    assert dialog.player_software_cursor.checked
 
     dialog.world_controller_module.text = ""
     dialog.world_controller_type.text = ""

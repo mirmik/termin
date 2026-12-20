@@ -4,14 +4,13 @@ import re
 import subprocess
 from pathlib import Path
 
-from shaderc_test_helpers import _resolve_slangc, _run_shaderc, _shader_tool
+from shaderc_test_helpers import _FAKE_SLANGC_HEADER, _resolve_slangc, _run_shaderc, _shader_tool
 
 
 def _write_fake_webgpu_slangc(path: Path) -> Path:
     path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -53,9 +52,8 @@ def _write_fake_naga(path: Path, *, exit_code: int = 0) -> Path:
 
 def _write_fake_webgpu_binding_types_slangc(path: Path) -> Path:
     path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.write_text(\n"
         "    '@binding(0) @group(0) var shadow_map_texture_0: texture_depth_2d;\\n'\n"
@@ -253,17 +251,24 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
     )
     slangc, naga = _pinned_webgpu_tools()
     shaderc = Path(os.environ["TERMIN_SHADERC"])
-    placements: dict[str, tuple[int, int | None]] = {}
+    shaders = [
+        shader for shader in catalog["shaders"]
+        if "targets" not in shader or "webgpu" in shader["targets"]
+    ]
     compiled = 0
     expected = sum(
         len(shader["stages"])
-        for shader in catalog["shaders"]
+        for shader in shaders
         if shader["language"] == "slang"
     )
 
-    for shader in catalog["shaders"]:
+    for shader in shaders:
         if shader["language"] != "slang":
             continue
+        # A binding belongs to a program. Different passes can resolve a
+        # hash collision differently (e.g. fog, sunlight and shadow_block).
+        placements: dict[str, tuple[int, int, int | None]] = {}
+        owners: dict[tuple[int, int], tuple[str, str]] = {}
         for stage, stage_spec in shader["stages"].items():
             output = tmp_path / f"{shader['uuid']}.{stage}.wgsl"
             result = subprocess.run(
@@ -300,8 +305,24 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
                 Path(f"{output}.layout.json").read_text(encoding="utf-8")
             )
             assert layout["version"] == 3
+            wgsl = output.read_text(encoding="utf-8")
+            emitted = [(int(group), int(slot)) for slot, group in
+                       re.findall(r"@binding\((\d+)\)\s+@group\((\d+)\)", wgsl)]
+            reflected = []
+            resources = {resource["name"]: resource for resource in layout["resources"]}
+            if shader["uuid"] in {
+                "termin-engine-homogeneous-fog", "termin-engine-homogeneous-fog-scene",
+                "termin-engine-atmosphere", "termin-engine-sunlit-atmosphere",
+            }:
+                # Integer fetches use textureLoad without a combined sampler.
+                for name in ("scene_hdr", "scene_depth" if "scene_depth" in resources else "linear_depth"):
+                    access = resources[name]["webgpu"]
+                    assert access["sampler_kind"] == "none"
+                    assert "sampler_binding" not in access
             if shader["uuid"] == "termin-engine-standard-deferred-lighting":
-                resources = {resource["name"]: resource for resource in layout["resources"]}
+                assert resources["lighting"]["size"] == 16320
+                assert resources["sky_visibility"]["webgpu"]["sampler_kind"] == "filtering"
+                assert {"ibl_brdf_lut", "ibl_prefiltered_specular"} <= resources.keys()
                 shadow = resources["single_shadow_map"]
                 assert "shadow_maps" not in resources
                 assert shadow["kind"] == "texture"
@@ -317,7 +338,6 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
                     "view_dimension": "2d",
                     "multisampled": False,
                 }
-                wgsl = output.read_text(encoding="utf-8")
                 for slot, role, wgsl_type in [
                     (binding["binding"], "texture", "texture_depth_2d"),
                     (binding["sampler_binding"], "sampler", "sampler_comparison"),
@@ -328,12 +348,18 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
                         wgsl,
                     )
             for resource in layout["resources"]:
-                placement = (
-                    resource["binding"],
-                    resource["webgpu"].get("sampler_binding"),
-                )
+                binding = resource["webgpu"]
+                assert (binding["group"], binding["binding"]) == (resource["set"], resource["binding"])
+                placement = (binding["group"], binding["binding"], binding.get("sampler_binding"))
                 previous = placements.setdefault(resource["name"], placement)
                 assert previous == placement, resource["name"]
+                for role in ("binding", "sampler_binding"):
+                    if role in binding:
+                        address = (binding["group"], binding[role])
+                        owner = (resource["name"], role)
+                        assert owners.setdefault(address, owner) == owner
+                        reflected.append(address)
+            assert sorted(reflected) == sorted(emitted)
             compiled += 1
 
     assert compiled == expected

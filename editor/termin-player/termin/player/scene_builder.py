@@ -115,9 +115,11 @@ class SceneBuilder:
     def mesh(
         self, key: str, mesh: str = "Cube", *, material: str = "CookTorrancePBR",
         color: tuple[float, float, float] | None = None, bake_static: bool = False,
-        visible_in_camera: bool = True, **transform,
+        visible_in_camera: bool = True, lightmap_scale: float = 1.0, **transform,
     ) -> Entity:
         """Add a mesh and renderer. Optional sRGB color affects only this renderer."""
+        if not math.isfinite(lightmap_scale) or lightmap_scale < 0:
+            raise ValueError("lightmap_scale must be finite and non-negative")
         geometry = self.asset("mesh", mesh)
         surface = self.asset("material", material)
         if color is not None:
@@ -129,7 +131,7 @@ class SceneBuilder:
         self.component(entity, "MeshComponent", mesh=geometry.declare_runtime_mesh())
         ref = self.component(
             entity, "MeshRenderer", material=surface.declare_runtime_material(),
-            bake_static=bake_static, visible_in_camera=visible_in_camera,
+            bake_static=bake_static, visible_in_camera=visible_in_camera, lightmap_scale=lightmap_scale,
         )
         if color is not None:
             renderer = ref.to_python()
@@ -165,6 +167,19 @@ class SceneBuilder:
         viewport.render_target_name = config.name
         mount.add_viewport_config(viewport)
         return camera
+
+    def light_probe_volume(
+        self, key: str, *, size, spacing: float = 0.25, blend_distance: float = 0.5, **transform,
+    ) -> Entity:
+        """Refine the world probe grid inside a box. Its transform scale is the full box size."""
+        dimensions = _vector(size, "size")
+        if dimensions.min_component() <= 0 or "scale" in transform:
+            raise ValueError("use positive size for the probe volume dimensions and omit scale")
+        if not all(math.isfinite(x) and x > 0 for x in (spacing, blend_distance)):
+            raise ValueError("probe spacing and blend_distance must be positive finite distances")
+        entity = self.entity(key, scale=size, **transform)
+        self.component(entity, "LightProbeVolume", spacing=spacing, blend_distance=blend_distance)
+        return entity
 
     def light(
         self, key: str, *, light_type: str = "point", bake_mode: str = "dynamic", color=(1, 1, 1),

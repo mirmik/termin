@@ -80,16 +80,6 @@ namespace tgfx {
             complete_pixel_readbacks(pending, result);
     }
 
-    void VulkanRenderDevice::invalidate_descriptor_cache() {
-        for (auto& cache : ring_descriptor_cache_) cache.clear();
-        for (auto& cache : descriptor_cache_) {
-            for (const auto& [_, handle] : cache) {
-                resource_sets_.remove(handle.id);
-            }
-            cache.clear();
-        }
-    }
-
     void VulkanRenderDevice::invalidate_render_target_cache() {
         for (auto& [_, fb] : framebuffer_cache_) {
             if (fb != VK_NULL_HANDLE) {
@@ -97,53 +87,40 @@ namespace tgfx {
             }
         }
         framebuffer_cache_.clear();
-        invalidate_descriptor_cache();
     }
 
     // --- Buffer ---
 
-    BufferHandle VulkanRenderDevice::create_buffer(const BufferDesc& desc) {
-        VkBufferResource res;
-        res.desc = desc;
-
+    VkResult VulkanRenderDevice::allocate_buffer(VmaAllocator allocator, VkBufferResource& res, VmaAllocationInfo& info) {
+        const auto& desc = res.desc;
         VkBufferCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         ci.size = desc.size;
         ci.usage = vk::to_vk_buffer_usage(desc.usage);
         ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-        // Uniform buffers are effectively always per-frame data (camera
-        // matrices, material params, bones, ...) — uploaded every frame
-        // and read once. Placing them in HOST_VISIBLE|DEVICE_LOCAL memory
-        // (CPU_TO_GPU) lets upload_buffer go through a plain map+memcpy,
-        // skipping the staging buffer + execute_immediate + vkQueueWaitIdle
-        // path entirely. Without this, a frame with ~30 UBO uploads would
-        // do ~30 full GPU stalls — the dominant Vulkan perf regression vs
-        // OpenGL on shadow/color passes.
-        //
-        // The caller-set `cpu_visible` still forces HOST_VISIBLE for other
-        // use cases (e.g. readback staging mirrors). Vertex/index buffers
-        // and large static textures stay GPU_ONLY as intended.
+        // Preserve host access for uniform buffers and explicit readback
+        // mirrors. Repeated uploads are ordered on the graphics queue even
+        // when this allocation is persistently mapped.
         const bool want_host_visible =
             desc.cpu_visible || (static_cast<uint32_t>(desc.usage & BufferUsage::Uniform) != 0);
         res.desc.cpu_visible = want_host_visible;
 
         VmaAllocationCreateInfo alloc_ci{};
         alloc_ci.usage = want_host_visible ? VMA_MEMORY_USAGE_CPU_TO_GPU : VMA_MEMORY_USAGE_GPU_ONLY;
-        // Persistently-mapped host-visible buffers: VMA keeps a pointer on
-        // `VmaAllocationInfo::pMappedData`, so upload_buffer skips
-        // vmaMapMemory/vmaUnmapMemory and does a plain memcpy.
         if (want_host_visible) {
             alloc_ci.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
-            // Vulkan guarantees a HOST_VISIBLE|HOST_COHERENT memory type. Small,
-            // frequently-updated UBOs benefit much more from direct visibility
-            // than from a cached non-coherent type whose flush may enter a costly
-            // driver cache-maintenance ioctl on older mobile GPUs.
             alloc_ci.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         }
 
+        return vmaCreateBuffer(allocator, &ci, &alloc_ci, &res.buffer, &res.allocation, &info);
+    }
+
+    BufferHandle VulkanRenderDevice::create_buffer(const BufferDesc& desc) {
+        VkBufferResource res;
+        res.desc = desc;
         VmaAllocationInfo alloc_info{};
-        if (vmaCreateBuffer(allocator_, &ci, &alloc_ci, &res.buffer, &res.allocation, &alloc_info) != VK_SUCCESS) {
+        if (allocate_buffer(allocator_, res, alloc_info) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create Vulkan buffer");
         }
         res.mapped_ptr = alloc_info.pMappedData; // NULL for GPU-only buffers
@@ -190,6 +167,10 @@ namespace tgfx {
     }
 
     TextureHandle VulkanRenderDevice::create_texture(const TextureDesc& desc) {
+        return create_texture_impl(desc, true);
+    }
+
+    TextureHandle VulkanRenderDevice::create_texture_impl(const TextureDesc& desc, bool initialize_layout) {
         if (!supports_texture(desc)) {
             tc::Log::error("VulkanRenderDevice::create_texture: unsupported descriptor "
                            "(format=%u, usage=0x%x, extent=%ux%u, layers=%u, mips=%u, samples=%u)",
@@ -239,7 +220,7 @@ namespace tgfx {
         // COLOR/DEPTH attachment if the texture is used as an attachment
         // first. Cheap (one immediate barrier, no allocation).
         bool is_sampled = (static_cast<uint32_t>(desc.usage) & static_cast<uint32_t>(TextureUsage::Sampled)) != 0;
-        if (is_sampled) {
+        if (initialize_layout && is_sampled) {
             VkImage image = res.image;
             VkImageAspectFlags aspect = vk::format_image_aspect_flags(desc.format);
             execute_immediate([&](VkCommandBuffer cb) {
@@ -430,21 +411,23 @@ namespace tgfx {
             return;
         if (transient_vb_handle_.id != 0 && h.id == transient_vb_handle_.id)
             return;
-        invalidate_descriptor_cache();
-        pending_destroy_current_.buffers.push_back(h);
+        if (auto* buffer = get_buffer(h); buffer && !buffer->pending_destroy) {
+            pending_destroy_current_.buffers.push_back(h);
+            buffer->pending_destroy = true;
+        }
     }
 
     void VulkanRenderDevice::destroy(TextureHandle h) {
-        if (h.id != 0) {
-            invalidate_descriptor_cache();
+        if (auto* texture = get_texture(h); texture && !texture->pending_destroy) {
             pending_destroy_current_.textures.push_back(h);
+            texture->pending_destroy = true;
         }
     }
 
     void VulkanRenderDevice::destroy(SamplerHandle h) {
-        if (h.id != 0) {
-            invalidate_descriptor_cache();
+        if (auto* sampler = get_sampler(h); sampler && !sampler->pending_destroy) {
             pending_destroy_current_.samplers.push_back(h);
+            sampler->pending_destroy = true;
         }
     }
 
@@ -463,25 +446,32 @@ namespace tgfx {
             pending_destroy_current_.resource_sets.push_back(h);
     }
 
+    void VulkanRenderDevice::destroy_buffer_now(BufferHandle h) {
+        if (auto* r = buffers_.get(h.id)) {
+            if (r->buffer)
+                vmaDestroyBuffer(allocator_, r->buffer, r->allocation);
+            buffers_.remove(h.id);
+        }
+    }
+
+    void VulkanRenderDevice::destroy_texture_now(TextureHandle h) {
+        if (auto* r = textures_.get(h.id)) {
+            if (r->attachment_view)
+                vkDestroyImageView(device_, r->attachment_view, nullptr);
+            if (r->view)
+                vkDestroyImageView(device_, r->view, nullptr);
+            if (r->image && !r->external)
+                vmaDestroyImage(allocator_, r->image, r->allocation);
+            textures_.remove(h.id);
+        }
+    }
+
     void VulkanRenderDevice::drain_pending_destroy(PendingDestroyQueue& q) {
-        for (auto h : q.buffers) {
-            if (auto* r = buffers_.get(h.id)) {
-                if (r->buffer)
-                    vmaDestroyBuffer(allocator_, r->buffer, r->allocation);
-                buffers_.remove(h.id);
-            }
-        }
-        for (auto h : q.textures) {
-            if (auto* r = textures_.get(h.id)) {
-                if (r->attachment_view)
-                    vkDestroyImageView(device_, r->attachment_view, nullptr);
-                if (r->view)
-                    vkDestroyImageView(device_, r->view, nullptr);
-                if (r->image && !r->external)
-                    vmaDestroyImage(allocator_, r->image, r->allocation);
-                textures_.remove(h.id);
-            }
-        }
+        discard_pipeline_work(false);
+        for (auto h : q.buffers)
+            destroy_buffer_now(h);
+        for (auto h : q.textures)
+            destroy_texture_now(h);
         for (auto h : q.samplers) {
             if (auto* r = samplers_.get(h.id)) {
                 if (r->sampler)
@@ -492,7 +482,7 @@ namespace tgfx {
         for (auto h : q.shaders) {
             if (auto* r = shaders_.get(h.id)) {
                 if (r->module)
-                    vkDestroyShaderModule(device_, r->module, nullptr);
+                    retire_shader_module(r->module);
                 shaders_.remove(h.id);
             }
         }
@@ -524,9 +514,36 @@ namespace tgfx {
             vkFreeCommandBuffers(device_, command_pool_, 1, &cb);
         }
         for (auto& [buf, alloc] : q.vma_buffers) {
-            vmaDestroyBuffer(allocator_, buf, alloc);
+            VmaAllocationInfo info{};
+            vmaGetAllocationInfo(allocator_, alloc, &info);
+            completed_staging_.push_back({buf, alloc, info.size});
+            completed_staging_bytes_ += info.size;
         }
         q = {};
+        release_completed_staging(false);
+    }
+
+    void VulkanRenderDevice::release_completed_staging(bool all) {
+        if (completed_staging_.empty()) return;
+        // Releasing the last suballocation can trigger a slow vkFreeMemory.
+        // Bound each submit, but allow one large allocation to make progress.
+        // Sustained uploads above the retention limit take priority over time.
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(1);
+        constexpr VkDeviceSize mib = 1024 * 1024;
+        VkDeviceSize bytes = 0;
+        size_t count = 0;
+        while (!completed_staging_.empty()) {
+            const auto& item = completed_staging_.front();
+            if (!all && count && completed_staging_.size() <= 1024 && completed_staging_bytes_ <= 512 * mib &&
+                (count >= 16 || bytes + item.bytes > 32 * mib || Clock::now() >= deadline))
+                break;
+            vmaDestroyBuffer(allocator_, item.buffer, item.allocation);
+            completed_staging_bytes_ -= item.bytes;
+            bytes += item.bytes;
+            ++count;
+            completed_staging_.pop_front();
+        }
     }
 
 } // namespace tgfx

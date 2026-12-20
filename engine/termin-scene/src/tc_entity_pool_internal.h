@@ -17,6 +17,15 @@ bool tc_entity_pool_registry_destroying_pool(void);
 // the scene's current activity after both hooks have completed.
 bool tc_scene_attach_entity_component(tc_scene_handle scene, tc_component* component);
 
+typedef struct {
+    size_t members, pending, update, fixed, late;
+} tc_migration_members;
+
+bool tc_scene_prepare_migration(tc_scene_handle scene, tc_component* component,
+                                tc_migration_members* extra, tc_calloc_fn allocate);
+bool tc_archetype_reserve_rows(tc_archetype* arch, size_t required, const tc_soa_type_registry* reg,
+                               tc_calloc_fn allocate);
+
 // Move a live row between distinct archetypes. Return the entity swapped into its old slot.
 tc_entity_id tc_archetype_move_row(tc_archetype* src,
                                    uint32_t src_row,
@@ -65,6 +74,8 @@ typedef struct {
     X(uint32_t, generations)                                                                                           \
     X(bool, alive)                                                                                                     \
     X(bool, visible)                                                                                                   \
+    X(uint32_t, presentation_hides)                                                                                    \
+    X(bool, presentation_hidden)                                                                                       \
     X(bool, enabled)                                                                                                   \
     X(bool, pickable)                                                                                                  \
     X(bool, selectable)                                                                                                \

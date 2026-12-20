@@ -129,11 +129,20 @@ nav:
       - Указатель шейдеров и точек входа: render/stages.md
       - Компиляция для устройства: render/artifacts.md
       - Как данные попадают в шейдер: gpu-pipeline-layout.md
-      - Что лежит по смещению 2064: render/layout.md
+      - Что лежит по смещению 10256: render/layout.md
       - Свет в сцене и в точке: render/lighting.md
       - Запекание освещения: render/bake-lighting.md
       - Карты статических поверхностей: render/lightmaps.md
       - Карты теней и каскады: render/shadows.md
+      - Однородный туман: render/atmosphere.md
+      - Слои облаков и местный туман: render/clouds.md
+      - Свет и тени в облаках: render/sunlit-atmosphere.md
+      - Общая тень облаков: render/cloud-shadows.md
+      - Местные объёмы на фоне дальних облаков: render/local-volumes.md
+      - Стоимость света в облаках: render/atmosphere-performance.md
+      - Текстуры и вычисления для атмосферы: render/atmosphere-gpu.md
+      - Края MSAA и прозрачность в тумане: render/atmosphere-composition.md
+      - Освещённая среда перед стеклом и на краях MSAA: render/sunlit-composition.md
       - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md
       - Карта из отдельных плиток: render/tiles.md
@@ -252,7 +261,9 @@ nav:
       - Семь кадров и одна длинная пауза: diagnostics/report.md
       - Что видит отладчик графа: diagnostics/graph.md
       - Два разных синих по 255: diagnostics/pixels.md
-      - От текстуры до PNG: diagnostics/screenshot.md
+      - Снимки в PNG и OpenEXR: diagnostics/screenshot.md
+      - Игровые скриншоты и серии кадров в Player: diagnostics/player-series.md
+      - Сравнение снимков с эталоном: diagnostics/image-diff.md
       - После 255 снова ноль: diagnostics/order.md
       - Удалённый граф и цена снимка: diagnostics/graph-remote.md
   - Самостоятельная графика:

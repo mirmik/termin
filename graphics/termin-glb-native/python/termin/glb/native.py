@@ -16,6 +16,8 @@ preload_sdk_libs("termin_glb")
 
 from termin.glb import _glb_native  # noqa: E402
 
+PreparedMesh = _glb_native.PreparedMesh
+
 
 def _mesh_resource_keys(names: tuple[str, ...]) -> tuple[str, ...]:
     counts = Counter(names)
@@ -225,9 +227,21 @@ class NativeGLBDocument:
         retained by TcAnimationClip but are deliberately rejected by the
         player until their runtime lowering exists.
         """
-        import numpy as np
-
         from termin.animation import TcAnimationClip
+
+        tracks = self.prepare_animation_tracks(
+            animation_index, convert_to_z_up=convert_to_z_up,
+            blender_z_up_fix=blender_z_up_fix, normalize_scale=normalize_scale,
+        )
+        clip_name = name or self.rig_data()["animations"][animation_index]["name"]
+        return TcAnimationClip.publish_tracks(clip_name, animation_uuid, 1.0, True, tracks)
+
+    def prepare_animation_tracks(
+        self, animation_index: int, *, convert_to_z_up: bool = False,
+        blender_z_up_fix: bool = False, normalize_scale: bool = False,
+    ) -> list[dict]:
+        """Build independent track descriptors without accessing the animation registry."""
+        import numpy as np
 
         rig = self.rig_data()
         animations = rig["animations"]
@@ -365,7 +379,7 @@ class NativeGLBDocument:
                 }
             )
 
-        return TcAnimationClip.publish_tracks(name or animation["name"], animation_uuid, 1.0, True, tracks)
+        return tracks
 
     def prepared_rig_data(
         self,
@@ -506,8 +520,24 @@ class NativeGLBDocument:
         normalize_scale: bool = False,
     ):
         """Publish one prepared skin through the transactional bulk API."""
-        from termin.geombase import Mat44, Quat, Vec3
         from termin.skeleton import TcSkeleton
+
+        bones = self.prepare_skeleton_bones(
+            skin_index, convert_to_z_up=convert_to_z_up,
+            blender_z_up_fix=blender_z_up_fix, normalize_scale=normalize_scale,
+        )
+        skeleton = TcSkeleton.from_uuid(skeleton_uuid)
+        if not skeleton.is_valid:
+            skeleton = TcSkeleton.create(name or self.rig_data()["skins"][skin_index]["name"], skeleton_uuid)
+        skeleton.set_bones(bones)
+        return skeleton
+
+    def prepare_skeleton_bones(
+        self, skin_index: int, *, convert_to_z_up: bool = True,
+        blender_z_up_fix: bool = False, normalize_scale: bool = False,
+    ) -> list[dict]:
+        """Build bone descriptors without looking up or publishing a skeleton."""
+        from termin.geombase import Mat44, Quat, Vec3
 
         prepared = self.prepared_rig_data(
             convert_to_z_up=convert_to_z_up,
@@ -539,11 +569,7 @@ class NativeGLBDocument:
                 }
             )
 
-        skeleton = TcSkeleton.from_uuid(skeleton_uuid)
-        if not skeleton.is_valid:
-            skeleton = TcSkeleton.create(name or skin["name"], skeleton_uuid)
-        skeleton.set_bones(bones)
-        return skeleton
+        return bones
 
     @staticmethod
     def _quaternion_left_multiply(left, right):
@@ -574,15 +600,15 @@ class NativeGLBDocument:
             parent_index = nodes[parent_index]["parent_index"]
         return False
 
-    def build_material_texture_data(self):
-        """Bridge native metadata to the existing Python resource-layer records."""
-        import numpy as np
-
-        from termin.glb.loader import GLBMaterialData, GLBTcTexture
+    def build_texture_data(self, indices: set[int] | None = None):
+        """Read only the requested glTF textures, sharing payloads by image."""
+        from termin.glb.loader import GLBTcTexture
 
         payloads: dict[int, bytes] = {}
         textures = []
         for texture in self._textures:
+            if indices is not None and texture.index not in indices:
+                continue
             image = self._images[texture.image_index]
             payload = payloads.get(image.index)
             if payload is None:
@@ -618,6 +644,15 @@ class NativeGLBDocument:
                 )
             )
 
+        return tuple(textures)
+
+    def build_material_texture_data(self):
+        """Bridge native metadata to the existing Python resource-layer records."""
+        import numpy as np
+
+        from termin.glb.loader import GLBMaterialData
+
+        textures = self.build_texture_data()
         materials = []
         for material in self._materials:
             views = (
@@ -666,7 +701,7 @@ class NativeGLBDocument:
                     ),
                 )
             )
-        return tuple(materials), tuple(textures)
+        return tuple(materials), textures
 
     def prepare_geometry(self, mesh_index: int, *, convert_to_z_up: bool = True):
         """Return private geometry for a coordinator-owned publication."""

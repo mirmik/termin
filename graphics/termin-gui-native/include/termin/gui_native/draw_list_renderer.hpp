@@ -16,11 +16,13 @@ namespace termin::gui_native {
 
     class ColorPicker;
     struct ColorPickerSurface;
+    struct UiDocumentPaint;
 
     struct UiDrawListBatch {
         std::size_t first_command = 0;
         std::size_t command_count = 0;
         tc_ui_presentation_metrics presentation_metrics{};
+        UiDocumentPaint* placements = nullptr;
     };
 
     class UiDrawListRenderer {

@@ -4,11 +4,23 @@ Minimal game runtime for standalone player.
 
 from __future__ import annotations
 
-import time
+import math
 import os
 import sys
+import signal
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from termin.gui_native import TcDocument, WidgetRef
+    from termin.viewport import Viewport
+
+    from .stages import CaptureTarget, StageCapture, StageSource
 
 from termin.player.project_runtime_support import (
     close_project_modules,
@@ -17,16 +29,11 @@ from termin.player.project_runtime_support import (
     register_project_runtime_resources,
     scan_project_assets,
 )
-from termin.player.project_settings import (
-    ProjectPlayerWindowSettings,
-    load_project_runtime_settings,
-)
-
-if TYPE_CHECKING:
-    from termin.scene import TcScene as Scene
-
+from termin.player.project_settings import load_project_runtime_settings
+from termin.project.player_window import ProjectPlayerWindowSettings
 
 _active_runtime: "PlayerRuntime | None" = None
+_driver_lock = threading.Lock()
 
 
 def active_runtime() -> "PlayerRuntime | None":
@@ -52,23 +59,18 @@ def request_quit(exit_code: int = 0) -> bool:
 
 
 def _resolve_player_window_settings(
-    project_path: Path,
+    base: ProjectPlayerWindowSettings,
     *,
     width: int | None,
     height: int | None,
     fullscreen: bool | None,
-):
-    base = _load_project_player_window_settings(project_path)
-    return ProjectPlayerWindowSettings(
+) -> ProjectPlayerWindowSettings:
+    return replace(
+        base,
         width=_resolve_positive_window_int(width, base.width, "width"),
         height=_resolve_positive_window_int(height, base.height, "height"),
         fullscreen=_resolve_window_bool(fullscreen, base.fullscreen, "fullscreen"),
-        vsync=base.vsync,
     )
-
-
-def _load_project_player_window_settings(project_path: Path):
-    return load_project_runtime_settings(project_path).player_window
 
 
 def _create_player_backend_window(
@@ -122,7 +124,59 @@ def _resolve_window_bool(value: object, default: bool, field_name: str) -> bool:
         return default
     return value
 
-class PlayerRuntime:
+
+class PlayerView:
+    """Live properties shared by the SDK player and the embedded player."""
+
+    _bridge = None
+    _entry_scene_name = ""
+    application_id: str
+
+    @property
+    def preferred_monitor(self) -> str | None:
+        """Return this game's saved selector, independent of temporary overrides."""
+        from .monitor_preference import game_monitor_path, read_monitor_preference
+
+        return read_monitor_preference(game_monitor_path(self.application_id))
+
+    def set_preferred_monitor(self, selector: str | int | None) -> None:
+        """Choose the monitor for future launches. None clears this game's choice."""
+        from .monitor_preference import game_monitor_path, save_monitor
+
+        save_monitor(game_monitor_path(self.application_id), selector)
+
+    @property
+    def scene(self):
+        from termin.scene import TcScene
+
+        handle = self._bridge.scene_handle() if self._bridge is not None else None
+        return TcScene.from_handle(*handle) if handle is not None else None
+
+    @property
+    def scene_name(self) -> str:
+        if self._bridge is None:
+            return self._entry_scene_name
+        return self._bridge.scene_name() or self._entry_scene_name
+
+    @property
+    def viewport(self):
+        from termin.viewport import Viewport
+
+        handle = self._bridge.viewport_handle() if self._bridge is not None else None
+        return Viewport._from_handle(handle) if handle is not None else None
+
+    @property
+    def camera(self):
+        viewport = self.viewport
+        target = viewport.render_target if viewport is not None else None
+        return target.camera if target is not None else None
+
+    @property
+    def delta_time(self) -> float:
+        return self._bridge.delta_time() if self._bridge is not None else 0.0
+
+
+class PlayerRuntime(PlayerView):
     """
     Standalone game runtime.
 
@@ -144,9 +198,10 @@ class PlayerRuntime:
         monitor_index: int | None = None,
     ):
         self.project_path = Path(project_path)
-        self.scene_name = scene_name
+        self._entry_scene_name = scene_name
+        runtime_settings = load_project_runtime_settings(self.project_path)
         window_settings = _resolve_player_window_settings(
-            self.project_path,
+            runtime_settings.player_window,
             width=width,
             height=height,
             fullscreen=fullscreen,
@@ -159,7 +214,8 @@ class PlayerRuntime:
         self.fullscreen_override = fullscreen
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
-        runtime_settings = load_project_runtime_settings(self.project_path)
+        self._software_cursor = window_settings.software_cursor
+        self._target_fps = float(window_settings.target_fps)
         self._background_scene_loading = runtime_settings.background_scene_loading
         self.render_phase_names = runtime_settings.render_phase_names
         self.layer_names = runtime_settings.layer_names
@@ -168,52 +224,42 @@ class PlayerRuntime:
         self.mcp_options = mcp_options if mcp_options is not None else {}
 
         self.running = False
-        self.scene: Scene | None = None
         self.window = None
         self._graphics_session = None
         self.graphics = None
         self._engine = engine
         self._owns_engine = engine is None
         self._project_modules_runtime = None
-        self._session_started = False
         self._bootstrap_started = False
-        self._surface_size: tuple[int, int] = (0, 0)
-
-        # Timing
-        self.target_fps = 60
-        self.delta_time = 1.0 / self.target_fps
-        self.last_time = 0.0
-
-        # Display/Input (managed via RenderingManager)
         self._display = None
-        self._viewport = None
-        self._viewports = []
-        self._input_manager = None
-        self._mcp_executor = None
-        self._mcp_server = None
+        self._automation = None
         self._resource_manager = None
         self._pipeline_reload_binding = None
         self._prefab_reloads = None
+        self._owner_thread: int | None = None
+        self._controlled = False
+        self._in_operation = False
         self.exit_code = 0
+
+    @cached_property
+    def application_id(self) -> str:
+        from termin.project.settings import load_project_settings
+
+        return load_project_settings(self.project_path).application.application_id
+
+    @property
+    def target_fps(self) -> float:
+        return self._target_fps
+
+    @target_fps.setter
+    def target_fps(self, value: float) -> None:
+        if self.running:
+            self._engine.target_fps = value
+        self._target_fps = value
 
     @property
     def display(self):
         return self._display
-
-    @property
-    def viewport(self):
-        return self._viewport
-
-    @property
-    def camera(self):
-        """Return the camera of the currently presented primary viewport."""
-        viewport = self._viewport
-        if viewport is None:
-            return None
-        render_target = viewport.render_target
-        if render_target is None:
-            return None
-        return render_target.camera
 
     @property
     def resource_manager(self):
@@ -229,8 +275,13 @@ class PlayerRuntime:
         """Initialize transactionally and release every acquired runtime layer on failure."""
         from termin.base import log
 
+        if self._bridge is not None or self._bootstrap_started:
+            raise RuntimeError("Player is already initialized")
         try:
-            return self._initialize()
+            if not self._initialize():
+                return False
+            self._owner_thread = threading.get_ident()
+            return True
         except Exception as error:
             log.error(f"[PlayerRuntime] Unexpected initialization failure: {error}")
             self.shutdown()
@@ -313,6 +364,7 @@ class PlayerRuntime:
                 monitor_index=self.monitor_index,
                 fullscreen=self.fullscreen and self.monitor_index is not None,
             )
+            self.window.software_cursor = self._software_cursor
             manager.render_engine.set_graphics_host(self._graphics_session.graphics)
             from termin.graphics import Tgfx2Context
 
@@ -327,43 +379,25 @@ class PlayerRuntime:
         # Create display
         from termin.display import Display
 
-        self._surface_size = self.window.framebuffer_size()
-        surface_width, surface_height = self._surface_size
+        surface_width, surface_height = self.window.framebuffer_size()
         self._display = Display.offscreen(
             self.graphics.device, surface_width, surface_height, name="Main"
         )
         manager.set_display_factory(self._runtime_display_factory)
 
-        self.scene = self._engine.load_initial_scene(self.scene_name)
-        if self.scene is None:
-            log.error(f"[PlayerRuntime] Failed to load initial scene: {self.scene_name}")
-            self.shutdown()
-            return False
+        scene = self._engine.load_initial_scene(self._entry_scene_name)
+        if scene is None:
+            raise RuntimeError(f"Failed to load initial scene: {self._entry_scene_name}")
+        self._bridge.activate(self._entry_scene_name, scene, self.window, self._display)
 
-        if not self._activate_primary_scene(manager):
-            self.shutdown()
-            return False
+        from termin.player.mcp_server import PlayerAutomation
 
-        # Set up input handling
-        self._setup_input()
-        self._start_mcp_server()
-
+        self._automation = PlayerAutomation(
+            self, explicit=self.mcp_enabled, manifest_options=self.mcp_options,
+            wakeup=self._bridge.notify_automation,
+        )
         log.info("[PlayerRuntime] Initialization complete")
         return True
-
-    def _start_mcp_server(self) -> None:
-        from termin.base import log
-        from termin.player.mcp_server import start_player_mcp_server
-
-        executor, server = start_player_mcp_server(
-            self,
-            explicit=self.mcp_enabled,
-            manifest_options=self.mcp_options,
-        )
-        self._mcp_executor = executor
-        self._mcp_server = server
-        if executor is not None and server is None:
-            log.error("[PlayerRuntime] Player MCP executor was created but server did not start")
 
     def _runtime_display_factory(self, name: str):
         """Return the player's native display for scene-declared displays."""
@@ -397,66 +431,6 @@ class PlayerRuntime:
         from termin.base import log
         log.error(f"[PlayerRuntime] Pipeline not found: {name}")
         return None
-
-    def _activate_primary_scene(self, manager) -> bool:
-        """Commit the initial renderable scene through EngineCore RuntimeSession."""
-        from termin.base import log
-        from termin.engine import require_world_context
-
-        if self.scene is None:
-            log.error("[PlayerRuntime] Cannot activate a missing scene")
-            return False
-        context = require_world_context(self.scene, "PlayerRuntime initial scene")
-        if not context.transition_to(self.scene_name):
-            log.error("[PlayerRuntime] RuntimeSession rejected the initial primary scene request")
-            return False
-        self._engine.tick_and_render(0.0)
-
-        primary = context.primary_scene
-        primary_handle = primary.scene_handle() if primary is not None else None
-        scene_handle = self.scene.scene_handle()
-        if (
-            primary_handle is None
-            or primary_handle.index != scene_handle.index
-            or primary_handle.generation != scene_handle.generation
-        ):
-            log.error(
-                "[PlayerRuntime] Initial scene has no attachable render topology; "
-                "source player requires a saved runtime viewport configuration"
-            )
-            return False
-        viewports = list(manager.topology.viewports(self.scene))
-        if not viewports:
-            log.error("[PlayerRuntime] Primary scene committed without a viewport")
-            return False
-        self._viewports = viewports
-        self._viewport = viewports[0]
-        self._disable_unrenderable_unused_render_targets(manager, viewports)
-        log.info(f"[PlayerRuntime] Activated primary scene with {len(viewports)} viewport(s)")
-        return True
-
-    def _disable_unrenderable_unused_render_targets(self, manager, viewports) -> None:
-        """Keep saved helper render targets from being rendered as standalone outputs."""
-        from termin.base import log
-
-        viewport_render_targets = set()
-        for viewport in viewports:
-            render_target = viewport.render_target
-            if render_target is not None:
-                viewport_render_targets.add((render_target.index, render_target.generation))
-
-        for render_target in manager.managed_render_targets:
-            key = (render_target.index, render_target.generation)
-            if key in viewport_render_targets:
-                continue
-            if render_target.camera is not None and render_target.pipeline is not None:
-                continue
-
-            render_target.enabled = False
-            log.warning(
-                "[PlayerRuntime] Disabled unused render target "
-                f"'{render_target.name}' because it has no camera or pipeline"
-            )
 
     def _configure_backend_default(self) -> None:
         """Use the source-player platform default unless explicitly overridden."""
@@ -530,16 +504,17 @@ class PlayerRuntime:
 
     def _start_project_session(self) -> None:
         """Publish project modules, create the selected controller and transfer it."""
+        from termin.player._player_native import PlayerSession
         from termin.project_modules.runtime_scene import install_project_scene_provider
 
-        self._project_modules_runtime = self._load_modules()
-        controller = create_project_world_controller(
-            self.project_path,
-            log_prefix="[PlayerRuntime]",
-        )
-        if not self._engine.begin_session(controller):
-            raise RuntimeError("EngineCore refused to start RuntimeSession")
-        self._session_started = True
+        def load():
+            self._project_modules_runtime = self._load_modules()
+
+        def create_controller():
+            return create_project_world_controller(self.project_path, log_prefix="[PlayerRuntime]")
+
+        self._bridge = PlayerSession(self._engine)
+        self._bridge.start(load, create_controller)
         install_project_scene_provider(
             self._engine, self.project_path, background=self._background_scene_loading,
         )
@@ -548,192 +523,185 @@ class PlayerRuntime:
         """Scan project directory for assets and register them."""
         scan_project_assets(self.project_path, log_prefix="[PlayerRuntime]")
 
-    def _setup_input(self):
-        """Set up input handling."""
+    @contextmanager
+    def _drive(self, *, controlled: bool) -> Iterator[bool]:
+        """One process-wide driver owns startup, time, publication and teardown."""
         from termin.base import log
-        from termin.display import BasicDisplayInputManager
-        from termin.display.window import attach_window_input_display
+        global _active_runtime
 
-        if self._display is None:
-            log.error("[PlayerRuntime] Cannot set up input without display")
-            return
+        if _active_runtime is not None or not _driver_lock.acquire(blocking=False):
+            raise RuntimeError("A Player driver is already active")
+        try:
+            if not self.initialize():
+                log.error("[PlayerRuntime] Initialization failed")
+                self.exit_code = 1
+                self.shutdown()
+                yield False
+                return
 
-        input_manager = BasicDisplayInputManager(self._display.handle)
-        active_viewports = 0
-        for viewport in self._viewports:
-            mode = viewport.input_mode or "simple"
-            if mode == "none" or mode == "editor":
-                continue
-            if mode not in ("simple", "basic"):
-                log.warning(
-                    f"[PlayerRuntime] Unknown viewport input mode '{mode}' for viewport '{viewport.name}'"
-                )
-                continue
+            previous_fps = self._engine.target_fps
+            _active_runtime = self
+            self.running = True
+            self._controlled = controlled
+            try:
+                self._engine.target_fps = self.target_fps
+                yield True
+            finally:
+                self._controlled = False
+                _active_runtime = None
+                if not self._owns_engine:
+                    self._engine.target_fps = previous_fps
+                self.shutdown()
+        finally:
+            _driver_lock.release()
 
-            vp_index, vp_generation = viewport._viewport_handle()
-            if input_manager.add_viewport(vp_index, vp_generation):
-                active_viewports += 1
-            else:
-                log.error(f"[PlayerRuntime] Failed to create input manager for viewport '{viewport.name}'")
+    @classmethod
+    @contextmanager
+    def controlled(
+        cls, project_path: str | Path, scene_name: str, *, size: tuple[int, int] | None = None,
+    ) -> Iterator[PlayerRuntime]:
+        """Open a windowed source Player driven only by explicit steps on this thread."""
+        if size is not None and (len(size) != 2 or any(type(v) is not int or v <= 0 for v in size)):
+            raise ValueError("size must contain two positive integers")
+        width, height = size if size is not None else (None, None)
+        player = cls(project_path, scene_name, width=width, height=height, fullscreen=False)
+        with player._drive(controlled=True) as ready:
+            if not ready:
+                raise RuntimeError(f"Cannot initialize Player for {scene_name}")
+            yield player
 
-        if self.window is not None:
-            attach_window_input_display(self.window, *self._display.handle)
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        from termin.base import log
 
-        self._input_manager = input_manager
-        log.info(f"[PlayerRuntime] Input configured for {active_viewports} viewport(s)")
+        if self._bridge is None or self._owner_thread != threading.get_ident():
+            raise RuntimeError("Manual operations require an initialized Player on its owner thread")
+        if self._in_operation or (_active_runtime is not None and not self._controlled):
+            raise RuntimeError("Cannot enter a manual Player operation during another frame")
+        if self.window.should_close():
+            raise RuntimeError("Player window is closing")
+        self._in_operation = True
+        try:
+            yield
+        except Exception as error:
+            log.error(f"[PlayerRuntime] Manual operation failed in {self.scene_name}: {error}")
+            raise
+        finally:
+            self._in_operation = False
+
+    def step(self, dt: float = 1 / 60, *, count: int = 1, render: bool = True) -> int:
+        """Run up to count engine updates, returning the number completed before quit."""
+        if not self._controlled:
+            raise RuntimeError("step() requires PlayerRuntime.controlled()")
+        if not math.isfinite(dt) or dt < 0:
+            raise ValueError("dt must be finite and non-negative")
+        if type(count) is not int or count < 0:
+            raise ValueError("count must be a non-negative integer")
+        with self._operation():
+            completed = 0
+            while completed < count and self.running:
+                if not self._bridge.step(dt, render, self._automation.process_pending):
+                    self.running = False
+                    break
+                completed += 1
+            return completed
+
+    def wait_for_resources(self, timeout: float = 30.0) -> None:
+        """Wait for the current scene's declared resources without advancing simulation."""
+        from termin.base import ResourceLoadStatus
+        from termin.engine import collect_scene_resources, preload_resources
+
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and non-negative")
+        with self._operation():
+            self._bridge.require_current_scene()
+            ready = threading.Event()
+            preload = preload_resources(collect_scene_resources(self.scene))
+            preload.on_complete(lambda status: ready.set())
+            if not ready.wait(timeout):
+                preload.cancel()
+                raise TimeoutError(f"Timed out after {timeout:g}s loading resources for {self.scene_name}")
+            if preload.status != ResourceLoadStatus.LOADED:
+                raise RuntimeError(f"Resource preload failed ({preload.status}): {preload.error}")
+            self._bridge.require_current_scene()
+
+    def render(self) -> None:
+        """Redraw the active display without running any scene updates."""
+        with self._operation():
+            self._bridge.render()
+
+    def capture(self, path: str | Path) -> Path:
+        """Force a fresh render without simulation, then save the display as a PNG."""
+        from termin.player.screenshot import capture_player_screenshot
+
+        with self._operation():
+            self._bridge.render()
+            shot = capture_player_screenshot(self, output_path=str(path))
+            return Path(shot["path"])
+
+    def capture_widget(
+        self, widget: str | WidgetRef, path: str | Path, *,
+        document: TcDocument | None = None, viewport: Viewport | None = None,
+    ) -> Path:
+        """Crop a named widget or WidgetRef from the last rendered display, without drawing."""
+        from .screenshot import capture_player_screenshot
+        from .widget_capture import widget_region
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            region = widget_region(self.display, widget, document=document, viewport=viewport)
+            shot = capture_player_screenshot(self, output_path=str(path), region=region)
+            return Path(shot["path"])
+
+    def capture_targets(self) -> tuple[CaptureTarget, ...]:
+        """List graph targets, passes and outputs without drawing or advancing the game."""
+        from .stages import _capture_targets
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            return _capture_targets(self.rendering_manager)
+
+    def capture_stages(
+        self, sources: Mapping[str, StageSource], *,
+        target: str | CaptureTarget | None = None, include_display: bool = True,
+    ) -> StageCapture:
+        """Capture named resources or (pass, output) pairs and the display in one redraw."""
+        from .stages import _capture_stages
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            return _capture_stages(self.rendering_manager, self._bridge.render,
+                                   self.display if include_display else None, sources, target)
 
     def run(self) -> int:
         """Run the game loop and return its process exit code."""
         from termin.base import log
-        global _active_runtime
 
-        if not self.initialize():
-            log.error("[PlayerRuntime] Initialization failed")
-            self.exit_code = 1
-            self.shutdown()
-            return self.exit_code
-
-        log.info("[PlayerRuntime] Starting game loop")
-        self.running = True
-        self.last_time = time.perf_counter()
-
-        previous_runtime = _active_runtime
-        _active_runtime = self
-        try:
-            while self.running and not self.window.should_close():
-                self._tick()
-        except KeyboardInterrupt:
-            log.info("[PlayerRuntime] Interrupted by user")
-        finally:
-            _active_runtime = previous_runtime
-            self.shutdown()
+        with self._drive(controlled=False) as ready:
+            if ready:
+                log.info("[PlayerRuntime] Starting game loop")
+                handle_interrupt = (
+                    threading.current_thread() is threading.main_thread()
+                    and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+                )
+                try:
+                    self._bridge.run(self._automation.process_pending, handle_interrupt)
+                except KeyboardInterrupt:
+                    log.info("[PlayerRuntime] Interrupted by user")
         return self.exit_code
-
-    def _tick(self):
-        """Single frame update."""
-        from termin.base import Key, Mods, log
-
-        current_time = time.perf_counter()
-        self.delta_time = current_time - self.last_time
-        self.last_time = current_time
-
-        if self.window is not None:
-            if self.window.poll_events_until_shortcut(Key.F12, Mods.CTRL.value | Mods.SHIFT.value):
-                log.info("[PlayerRuntime] Exit requested by Ctrl+Shift+F12")
-                self.request_quit()
-                return
-            self._sync_surface_size()
-
-        if self._mcp_executor is not None:
-            # Diagnostic scripts can reload modules or inspect every component.
-            # Keep those calls out of the interval owned by the scene worker.
-            if not self._background_scene_loading or not self._scene_worker_busy():
-                self._mcp_executor.process_pending()
-
-        if self._engine is not None:
-            self._engine.tick_and_render(self.delta_time)
-            self._reconcile_primary_scene()
-        self._present()
-
-        # Frame rate limiting
-        frame_time = time.perf_counter() - current_time
-        target_time = 1.0 / self.target_fps
-        if frame_time < target_time:
-            time.sleep(target_time - frame_time)
-
-    def _scene_worker_busy(self) -> bool:
-        from termin.engine import SceneLoadState, require_world_context
-
-        world = require_world_context(self.scene, "PlayerRuntime diagnostics")
-        return world.scene_load_status.state == SceneLoadState.LOADING
-
-    def _present(self):
-        """Present the display rendered by EngineCore."""
-        if self.window is not None and self._display is not None:
-            self.window.present(self._display.color_tex)
-
-    def _reconcile_primary_scene(self) -> None:
-        """Publish the RuntimeSession primary scene through the player facade."""
-        from termin.base import log
-        from termin.engine import SceneRole, require_world_context
-
-        if self._engine is None or self.scene is None:
-            return
-
-        context = require_world_context(self.scene, "PlayerRuntime primary reconciliation")
-        primary = context.primary_scene
-        if primary is None:
-            log.error("[PlayerRuntime] RuntimeSession has no primary scene after tick")
-            return
-
-        current_handle = self.scene.scene_handle()
-        primary_handle = primary.scene_handle()
-        if (
-            current_handle.index == primary_handle.index
-            and current_handle.generation == primary_handle.generation
-        ):
-            return
-
-        manager = self._engine.scene_manager
-        key = manager.key_of(primary)
-        if key is None or key.role != SceneRole.RUNTIME:
-            log.error("[PlayerRuntime] RuntimeSession published an unmanaged runtime scene")
-            return
-
-        viewports = list(self._engine.rendering_manager.topology.viewports(primary))
-        if not viewports:
-            log.error(
-                f"[PlayerRuntime] Primary scene '{key.identity}' has no runtime viewport"
-            )
-            return
-
-        if self._input_manager is not None:
-            self._input_manager.close()
-            self._input_manager = None
-
-        self.scene = primary
-        self.scene_name = key.identity
-        self._viewports = viewports
-        self._viewport = viewports[0]
-        self._disable_unrenderable_unused_render_targets(
-            self._engine.rendering_manager,
-            viewports,
-        )
-        self._setup_input()
-        log.info(f"[PlayerRuntime] Presented primary scene: {key.identity}")
-
-    def _sync_surface_size(self) -> None:
-        """Resize the offscreen display surface to match the window."""
-        from termin.base import log
-
-        if self.window is None or self._display is None:
-            return
-
-        width, height = self.window.framebuffer_size()
-        if width <= 0 or height <= 0:
-            return
-        if (width, height) == self._surface_size:
-            return
-
-        try:
-            self._display.resize(width, height)
-            self._display.update_all_pixel_rects()
-            self._surface_size = (width, height)
-        except Exception as e:
-            log.error(f"[PlayerRuntime] Failed to resize render surface: {e}")
 
     def shutdown(self):
         """Clean up resources."""
         from termin.base import log
 
+        if self._in_operation or _active_runtime is self:
+            raise RuntimeError("Cannot shut down an active Player driver, use request_quit()")
+        self._owner_thread = None
         log.info("[PlayerRuntime] Shutting down")
 
-        if self._mcp_executor is not None:
-            self._mcp_executor.close()
-        if self._mcp_server is not None:
-            self._mcp_server.stop()
-            self._mcp_server = None
-        self._mcp_executor = None
+        if self._automation is not None:
+            self._automation.close()
+            self._automation = None
 
         manager = None
         if self._engine is not None:
@@ -742,18 +710,11 @@ class PlayerRuntime:
             except Exception as e:
                 log.error(f"[PlayerRuntime] Failed to access RenderingManager during shutdown: {e}")
 
-        if self.window is not None:
-            from termin.display.window import attach_window_input_display
-
-            attach_window_input_display(self.window, 0xFFFFFFFF, 0)
-        if self._input_manager is not None:
-            self._input_manager.close()
-            self._input_manager = None
-
-        if self._session_started and self._engine is not None:
-            if not self._engine.end_session():
+        if self._bridge is not None:
+            if not self._bridge.end():
                 log.error("[PlayerRuntime] RuntimeSession shutdown reported lifecycle failures")
-            self._session_started = False
+                self.exit_code = self.exit_code or 1
+            self._bridge = None
 
         if self._prefab_reloads is not None:
             self._prefab_reloads.close()
@@ -766,12 +727,9 @@ class PlayerRuntime:
                 log.error(f"[PlayerRuntime] Failed to close pipeline reload binding: {e}")
             self._pipeline_reload_binding = None
 
-        self.scene = None
-        self._viewport = None
-        self._viewports = []
-
         if manager is not None:
-            manager.set_display_factory(lambda name: None)
+            manager.set_display_factory(None)
+            manager.set_pipeline_factory(None)
             if self._display is not None:
                 manager.remove_display(self._display)
 
@@ -790,6 +748,7 @@ class PlayerRuntime:
         if self._owns_engine and self._engine is not None:
             if not self._engine.shutdown():
                 log.error("[PlayerRuntime] EngineCore shutdown reported lifecycle failures")
+                self.exit_code = self.exit_code or 1
 
         if self.window is not None:
             self.window.close()
@@ -808,10 +767,8 @@ class PlayerRuntime:
             except Exception as e:
                 log.error(f"[PlayerRuntime] Failed to quit SDL: {e}")
 
-        close_project_modules(
-            self._project_modules_runtime,
-            log_prefix="[PlayerRuntime]",
-        )
+        if not close_project_modules(self._project_modules_runtime, log_prefix="[PlayerRuntime]"):
+            self.exit_code = self.exit_code or 1
         self._project_modules_runtime = None
 
         if self._bootstrap_started:
@@ -831,7 +788,9 @@ class PlayerRuntime:
 
     def request_quit(self, exit_code: int = 0) -> None:
         """Request graceful shutdown at the next game loop boundary."""
-        self.exit_code = int(exit_code)
+        self.exit_code = self.exit_code or int(exit_code)
+        if self.running:
+            self._engine.stop()
         self.running = False
         if self.window is not None:
             self.window.set_should_close(True)

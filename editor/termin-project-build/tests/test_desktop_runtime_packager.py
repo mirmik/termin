@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import venv
 from pathlib import Path
 
 import pytest
@@ -11,11 +14,18 @@ import termin.project_build.desktop_build as desktop_build
 
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
-    write_fake_shader_compiler as _write_fake_shader_compiler,
     write_fake_distribution as _write_fake_distribution,
     write_fake_player_runtime_distributions as _write_fake_player_runtime_distributions,
     write_json as _write_json,
 )
+
+
+def _create_module_project(project: Path) -> None:
+    project.mkdir()
+    # Module discovery needs an isolated environment. The test SDK supplies
+    # every requirement, so these projects need no pip bootstrap.
+    venv.create(project / ".venv", with_pip=False, symlinks=os.name != "nt")
+
 
 def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
     sdk = tmp_path / "fake-sdk"
@@ -145,18 +155,22 @@ def _write_fake_windows_desktop_sdk(tmp_path: Path) -> Path:
 def test_build_desktop_project_writes_bundle_contract(
     tmp_path: Path,
     vsync: bool,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "DesktopGame"
-    project.mkdir()
+    _create_module_project(project)
     project_render_phase_names = ["gameplay_overlay", *([""] * 47)]
     _write_json(
         project / "project_settings" / "project.json",
         {
+            "application": {"id": "org.example.desktop"},
             "player_window": {
                 "width": 1366,
                 "height": 768,
                 "fullscreen": False,
                 "vsync": vsync,
+                "target_fps": 120,
+                "software_cursor": True,
             },
             "render_phase_names": project_render_phase_names,
         },
@@ -201,7 +215,7 @@ def test_build_desktop_project_writes_bundle_contract(
         entry_scene="Main.scene",
         scenes=("Main.scene", "Menu.scene"),
         output_dir=legacy_output,
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=sdk_root,
         target_os="linux",
         target_arch="x86_64",
@@ -236,6 +250,8 @@ def test_build_desktop_project_writes_bundle_contract(
         "height": 768,
         "fullscreen": False,
         "vsync": vsync,
+        "target_fps": 120,
+        "software_cursor": True,
     }
     assert result.package_result.manifest_path.exists()
     assert result.module_result.manifest_path.exists()
@@ -296,6 +312,7 @@ def test_build_desktop_project_writes_bundle_contract(
                 "arch": "x86_64",
             },
         "project_name": "DesktopGame",
+        "application_id": "org.example.desktop",
         "package": {
             "root": "package",
             "manifest": "package/manifest.json",
@@ -336,7 +353,10 @@ def test_build_desktop_project_writes_bundle_contract(
                 "height": 768,
                 "fullscreen": False,
                 "vsync": vsync,
+                "target_fps": 120,
+                "software_cursor": True,
             },
+            "background_scene_loading": False,
             "render_phase_names": project_render_phase_names,
             "world_controller": None,
             "mcp": {
@@ -417,13 +437,14 @@ def test_build_desktop_project_writes_bundle_contract(
 @full_runtime_package_exporter
 def test_desktop_build_auto_packages_and_validates_selected_world_controller(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "ControllerGame"
-    project.mkdir()
+    _create_module_project(project)
     selection = {"module": "game", "type": "ProjectDirector"}
     _write_json(
         project / "project_settings" / "project.json",
-        {"world_controller": selection},
+        {"world_controller": selection, "background_scene_loading": True},
     )
     _write_json(
         project / "ControllerGame.terminproj",
@@ -450,7 +471,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=tmp_path / "bundle",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
@@ -462,6 +483,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
     app_manifest = json.loads(result.app_manifest_path.read_text(encoding="utf-8"))
     assert package_manifest["world_controller"] == selection
     assert app_manifest["runtime"]["world_controller"] == selection
+    assert app_manifest["runtime"]["background_scene_loading"] is True
     assert result.module_result.roots == ("game",)
     assert [module.name for module in result.module_result.modules] == ["game"]
 
@@ -479,7 +501,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
             project_root=project,
             entry_scene="Main.scene",
             output_dir=tmp_path / "broken-bundle",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path / "broken-sdk"),
             target_os="linux",
             target_arch="x86_64",
@@ -487,14 +509,16 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
 
 
 @full_runtime_package_exporter
-def test_build_desktop_project_accepts_selected_python_component_factory(tmp_path: Path) -> None:
+def test_build_desktop_project_accepts_selected_python_component_factory(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = _write_python_component_project(tmp_path)
 
     result = build_desktop_project(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "linux-dev",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
@@ -509,8 +533,21 @@ def test_build_desktop_project_accepts_selected_python_component_factory(tmp_pat
 
 
 @full_runtime_package_exporter
-def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_path: Path) -> None:
+def test_desktop_export_publishes_dependencies_before_the_selected_module(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = _write_python_component_project(tmp_path)
+    from termin.scene import ComponentRegistry
+    from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
+    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
+
+    base = read_scene_document(project / "Main.scene")
+    layer = new_derived_document(project, "Fast.scene", base)
+    edits = SceneOverrides("Fast").set(
+        FieldAddress("controller", "PackagedPythonController", "speed"), 8.5,
+        kind="float", source_id="controller-script",
+    )
+    write_scene_document(layer.with_overrides(edits.local))
     descriptor = project / "gameplay.pymodule"
     data = json.loads(descriptor.read_text(encoding="utf-8"))
     data["dependencies"] = ["signals"]
@@ -528,15 +565,19 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_pa
 
     result = build_desktop_project(
         project_root=project,
-        entry_scene="Main.scene",
+        entry_scene="Fast.scene",
         output_dir=project / "dist" / "linux-dev",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
         modules=("gameplay",),
     )
 
+    scene = json.loads(result.package_result.scene_path.read_text(encoding="utf-8"))
+    assert scene["uuid"] == layer.uuid
+    assert scene["entities"][0]["components"][0]["data"]["speed"] == 8.5
+    assert not ComponentRegistry.instance().has("PackagedPythonController")
     assert result.module_result.roots == ("gameplay",)
     assert [module.name for module in result.module_result.modules] == ["signals", "gameplay"]
 
@@ -544,6 +585,7 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_pa
 @full_runtime_package_exporter
 def test_build_desktop_project_rejects_unselected_python_component_factory(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     project = _write_python_component_project(tmp_path)
 
@@ -555,7 +597,7 @@ def test_build_desktop_project_rejects_unselected_python_component_factory(
             project_root=project,
             entry_scene="Main.scene",
             output_dir=project / "dist" / "linux-dev",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path),
             target_os="linux",
             target_arch="x86_64",
@@ -565,7 +607,7 @@ def test_build_desktop_project_rejects_unselected_python_component_factory(
 
 def _write_python_component_project(tmp_path: Path) -> Path:
     project = tmp_path / "PythonComponentGame"
-    project.mkdir()
+    _create_module_project(project)
     _write_json(
         project / "PythonComponentGame.terminproj",
         {"version": 1, "name": "PythonComponentGame"},
@@ -578,7 +620,7 @@ def _write_python_component_project(tmp_path: Path) -> Path:
                 {
                     "uuid": "controller",
                     "components": [
-                        {"type": "PackagedPythonController", "data": {}},
+                        {"type": "PackagedPythonController", "source_id": "controller-script", "data": {"speed": 1.0}},
                     ],
                     "children": [],
                 }
@@ -598,8 +640,9 @@ def _write_python_component_project(tmp_path: Path) -> Path:
     gameplay.mkdir()
     (gameplay / "__init__.py").write_text(
         "from termin.scene import PythonComponent\n"
+        "from termin.inspect import InspectField\n"
         "class PackagedPythonController(PythonComponent):\n"
-        "    pass\n",
+        "    inspect_fields = {'speed': InspectField(path='speed', label='Speed', kind='float')}\n",
         encoding="utf-8",
     )
     return project
@@ -609,11 +652,14 @@ def _write_python_component_project(tmp_path: Path) -> Path:
 def test_build_desktop_project_rejects_target_package_error_diagnostics(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "BrokenDesktopGame"
     project.mkdir()
     _write_json(project / "BrokenDesktopGame.terminproj", {"version": 1, "name": "BrokenDesktopGame"})
     _write_json(project / "Main.scene", {"uuid": "broken-desktop-scene", "entities": []})
+    output = project / "dist" / "BrokenDesktopGame"
+    _write_json(output / "app.json", {"previous": True})
 
     package_runtime = desktop_build.package_desktop_runtime
 
@@ -632,10 +678,11 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
         build_desktop_project(
             project_root=project,
             entry_scene="Main.scene",
-            output_dir=project / "dist" / "BrokenDesktopGame",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            output_dir=output,
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path),
         )
+    assert not (output / "app.json").exists()
 
 
 @pytest.mark.parametrize("windows", [False, True])
@@ -652,6 +699,125 @@ def test_packages_validator_for_native_modules(tmp_path: Path, windows: bool) ->
     assert result.diagnostics == []
     target = (dist_dir if windows else dist_dir / "bin") / name
     assert target.read_bytes() == b"native-validator"
+
+
+@full_runtime_package_exporter
+def test_desktop_requires_native_modules_built_with_the_packaged_sdk(
+    tmp_path: Path, fake_shader_compiler: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime
+    from termin_nanobind.runtime import find_sdk
+
+    installed = find_sdk()
+    assert installed is not None
+    sdk = _write_fake_desktop_sdk(tmp_path)
+    (sdk / "bin" / "termin_module_native_validator").write_bytes(b"validator")
+    include = sdk / "include"
+    include.mkdir()
+    install_id = Path(__file__).resolve().parents[3] / "cmake" / "InstallModuleSdkId.cmake"
+
+    def install_headers(fields: str) -> None:
+        (include / "layout.hpp").write_text(f"struct Base {{ {fields} }};\n")
+        subprocess.run(["cmake", f"-DCMAKE_INSTALL_PREFIX={sdk}", "-P", str(install_id)], check=True)
+
+    project = tmp_path / "Game"
+    _write_json(project / "Game.terminproj", {"name": "Game", "version": 1})
+    _write_json(project / "Main.scene", {"uuid": "main-scene", "entities": []})
+    _write_json(project / "game.pymodule", {
+        "root": ".", "packages": ["game"], "dependencies": ["probe"],
+    })
+    (project / "game.py").write_text("")
+    _write_json(project / "probe.module", {"build": {
+        "command": "cmake -S . -B build && cmake --build build --config Release",
+        "clean_command": "cmake --build build --config Release --target clean",
+        "output": "build/probe.bin",
+    }})
+    (project / "CMakeLists.txt").write_text(
+        'cmake_minimum_required(VERSION 3.16)\nproject(probe LANGUAGES CXX)\n'
+        'add_library(probe SHARED probe.cpp)\n'
+        f'target_include_directories(probe PRIVATE "{include.as_posix()}" "{installed.as_posix()}/include")\n'
+        'set_target_properties(probe PROPERTIES PREFIX "" SUFFIX ".bin" '
+        'LIBRARY_OUTPUT_DIRECTORY_RELEASE "." RUNTIME_OUTPUT_DIRECTORY_RELEASE ".")\n'
+    )
+    (project / "probe.cpp").write_text(
+        '#include <termin_modules/native_module_abi.h>\n#include <layout.hpp>\n'
+        'static int32_t init(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
+        'TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("probe", "1", "test", 0, init, init);\n'
+    )
+    environment = ModuleEnvironment()
+    environment.sdk_prefix = str(sdk)
+    runtime = ModuleRuntime()
+    runtime.set_environment(environment)
+    runtime.register_cpp_backend(CppModuleBackend())
+    assert runtime.discover(str(project)), runtime.last_error
+
+    # The editor can have a previously loaded generation. Packaging must
+    # check the selected closure on disk even when no module is reloaded.
+    bundle = project / "dist" / "desktop"
+
+    def package():
+        return build_desktop_project(
+            project, "Main.scene", output_dir=bundle, shader_compiler=fake_shader_compiler,
+            sdk_root=sdk, modules=("game",), use_editor_resources=True,
+        )
+
+    app = bundle / "app.json"
+    try:
+        install_headers("int a;")
+        assert runtime.build_module("probe"), runtime.last_error
+        install_headers("int a, b;")
+        with pytest.raises(ProjectBuildPipelineError, match="SDK header mismatch") as exc:
+            package()
+        assert "modules[probe]" in str(exc.value)
+        assert "termin modules warmup" in str(exc.value)
+        assert not app.exists()
+        assert runtime.build_module("probe"), runtime.last_error
+        assert package().app_manifest_path.is_file()
+        assert (bundle / "package" / "modules" / "native" / "probe.bin").is_file()
+
+        def copy_during_update(**kwargs):
+            result = package_desktop_runtime(**kwargs)
+            install_headers("int a, b, c;")
+            return result
+
+        monkeypatch.setattr(desktop_build, "package_desktop_runtime", copy_during_update)
+        with pytest.raises(ProjectBuildPipelineError, match="SDK header mismatch"):
+            package()
+        assert not app.exists()
+    finally:
+        runtime.shutdown()
+
+
+def test_packaging_rejects_an_incomplete_sdk_install(tmp_path: Path) -> None:
+    from termin_modules import CppModuleBackend
+
+    artifact = tmp_path / "probe.bin"
+    sdk = tmp_path / "sdk"
+    identity = sdk / "include" / "termin_modules" / "sdk_header_id.h"
+    installing = sdk / ".termin-module-sdk-installing"
+    install = Path(__file__).resolve().parents[3] / "cmake" / "InstallModuleSdkId.cmake"
+
+    def finish_install():
+        subprocess.run(["cmake", "-DCMAKE_INSTALL_PREFIX=/sdk", "-P", str(install)],
+                       env=dict(os.environ, DESTDIR=tmp_path.as_posix()), check=True)
+        assert not installing.exists()
+
+    with pytest.raises(RuntimeError, match="Missing SDK header identity"):
+        CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+    sdk.mkdir()
+    installing.touch()
+    finish_install()
+    sdk_id = identity.read_bytes().split(b'"')[1]
+    artifact.write_bytes(b"termin_module_descriptor_v1\0termin-module-sdk-v1:" + sdk_id + b"\0")
+    CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+
+    installing.touch()
+    with pytest.raises(RuntimeError, match="SDK installation in progress or incomplete"):
+        CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+    os.utime(identity, (1000000000, 1000000000))
+    finish_install()
+    assert identity.stat().st_mtime == 1000000000
+    CppModuleBackend.validate_artifact_sdk(sdk, artifact)
 
 
 def test_desktop_runtime_packager_accepts_windows_sdk_layout(tmp_path: Path) -> None:
@@ -834,6 +1000,57 @@ def test_desktop_runtime_packager_copies_requirements_from_project_venv(
     assert (target_site_packages / "chess" / "__init__.py").read_text(encoding="utf-8") == (
         "VALUE = 'copied from project venv'\n"
     )
+
+
+@pytest.mark.parametrize("missing", [
+    "lamphelper/__init__.py", "lamphelper/native.so", "lamphelper/map.dat", "lamphelper/bin/transform",
+])
+@pytest.mark.parametrize("transitive", [False, True])
+def test_strict_runtime_requires_each_distribution_payload(tmp_path, missing, transitive):
+    packages = tmp_path / "source"
+    sdk = _write_fake_desktop_sdk(tmp_path)
+    _write_fake_distribution(packages, "lamphelper", {
+        "lamphelper/__init__.py": "",
+        "lamphelper/native.so": "library",
+        "lamphelper/map.dat": "data",
+        "lamphelper/bin/transform": "runtime tool",
+        "lamphelper/__pycache__/__init__.cpython-314.pyc": "cache",
+    })
+    (packages / "lamphelper/__pycache__/__init__.cpython-314.pyc").unlink()
+    with (packages / "lamphelper-1.0.dist-info/RECORD").open("a", encoding="utf-8") as record:
+        record.write("../../bin/lamp-config,,\n../../../Scripts/lamp-config.exe,,\n")
+    _write_fake_distribution(packages, "lighting", {}, requires=["lamphelper"])
+    _write_fake_distribution(packages, "fixtures", {}, requires=["lamphelper"])
+    dist = tmp_path / "out"
+
+    def package():
+        return package_desktop_runtime(
+            dist_dir=dist, sdk_root=sdk, python_package_policy="minimal_strict",
+            requirements=["lighting", "fixtures"] if transitive else ["lamphelper"],
+            requirement_search_paths=[packages],
+        )
+
+    assert package().diagnostics == []
+    assert (dist / "python-runtime.json").is_file()
+    (packages / missing).unlink()
+    failed = package()
+    errors = [d for d in failed.diagnostics if d.level == "error"]
+    assert len(errors) == 1, failed.diagnostics
+    assert "lamphelper" in errors[0].message and missing in errors[0].message
+    assert "lamphelper" not in {d.name for d in failed.bundled_distributions}
+    assert not (failed.python_site_packages / "lamphelper").exists()
+    assert failed.python_runtime_manifest_path is None
+    assert not (dist / "python-runtime.json").exists()
+
+
+def test_strict_runtime_copies_installed_packaging(tmp_path):
+    result = package_desktop_runtime(
+        dist_dir=tmp_path / "out", sdk_root=_write_fake_desktop_sdk(tmp_path),
+        python_package_policy="minimal_strict", requirements=["packaging"],
+    )
+    assert result.diagnostics == []
+    assert (result.python_site_packages / "packaging" / "__init__.py").is_file()
+    assert "packaging" in {d.name for d in result.bundled_distributions}
 
 
 def test_desktop_runtime_packager_rejects_requirement_version_mismatch(

@@ -160,6 +160,85 @@ def test_entity_inspector_clears_fields_for_non_component_or_missing_target(scen
     assert snapshot.components == ()
 
 
+def test_scene_override_snapshot_tracks_immediate_base_pin_reset_and_refresh(scene):
+    entity = scene.create_entity("lamp")
+    component = entity.add_component(PythonComponent())
+    inherited = {
+        (None, "transform.position"): [2, 0, 0],
+        (None, "transform.rotation"): [0, 0, 0, 1],
+        (None, "transform.scale"): [1, 1, 1],
+        ("PythonComponent", "enabled"): True,
+    }
+    local = {(None, "transform.position")}
+    commands = []
+
+    def query(uuid, component_type, field):
+        key = component_type, field
+        if uuid != entity.uuid or key not in inherited:
+            return None
+        return key in local, inherited[key], "Scenes/City.scene"
+
+    def action(uuid, component_type, field, reset):
+        commands.append((uuid, component_type, field, reset))
+        key = component_type, field
+        if reset:
+            local.remove(key)
+            if component_type:
+                component.enabled = inherited[key]
+        else:
+            local.add(key)
+
+    def edit(command, merge):
+        command.do()
+        local.add(("PythonComponent", "enabled"))
+
+    controller = EntityInspectorController(
+        undo_handler=edit,
+        field_collector=lambda _: {
+            "enabled": InspectField(
+                path="enabled", label="Enabled", kind="bool",
+                getter=lambda target: target.enabled,
+                setter=lambda target, value: target.set_field("enabled", value),
+            )
+        },
+        metadata_collector=lambda _: {},
+    )
+    assert not controller.set_target(entity).overrides
+    controller.set_scene_override_handlers(query, action)
+    position, rotation, scale = controller.snapshot.overrides
+    assert position.local and position.base_value == [2, 0, 0]
+    assert position.base_source == "Scenes/City.scene"
+    assert not rotation.local and not scale.local
+    assert commands == []
+    controller.toggle_scene_override(scale)
+    assert commands == [(entity.uuid, None, "transform.scale", False)]
+    assert controller.snapshot.overrides[2].local
+    controller.toggle_scene_override(controller.snapshot.overrides[2])
+    assert commands[-1] == (entity.uuid, None, "transform.scale", True)
+    assert not controller.snapshot.overrides[2].local
+    controller.select_component(0)
+    assert not controller.snapshot.overrides[-1].local
+    controller.fields.apply_value("enabled", False, merge=True)
+    changed = controller.snapshot.overrides[-1]
+    assert changed.local and changed.field == "enabled"
+    assert not controller.snapshot.fields.field_row("enabled").value
+    controller.toggle_scene_override(changed)
+    assert commands[-1] == (entity.uuid, "PythonComponent", "enabled", True)
+    assert controller.snapshot.fields.field_row("enabled").value
+    assert not controller.snapshot.overrides[-1].local
+
+    # Undo by the document owner changes both the live component and its local marker.
+    component.enabled = False
+    local.add(("PythonComponent", "enabled"))
+    refreshed = controller.refresh()
+    assert not refreshed.fields.field_row("enabled").value
+    assert refreshed.overrides[-1].local
+    assert not controller.set_target(scene.create_entity("local")).overrides
+    with pytest.raises(ValueError, match="stale"):
+        controller.toggle_scene_override(changed)
+    assert len(commands) == 3
+
+
 def test_entity_inspector_edits_flags_with_project_names_and_undo(scene):
     entity = scene.create_entity("flagged")
     stack = UndoStack()
@@ -213,15 +292,54 @@ def test_entity_inspector_component_catalog_add_remove_and_undo(scene):
         assert [component.type_name for component in snapshot.components] == [type_name]
         assert snapshot.selected_component == 0
         assert entity.has_tc_component(type_name)
+        source_id = entity.get_tc_component(type_name).source_id
+        assert controller.available_component_types() == ()
+        with pytest.raises(ValueError, match="already has component"):
+            controller.add_component(type_name)
+        assert len(stack) == 1
+        assert entity.get_tc_component(type_name).source_id == source_id
 
         snapshot = controller.remove_selected_component()
         assert snapshot.components == ()
         assert snapshot.selected_component == -1
         assert not entity.has_tc_component(type_name)
+        assert controller.available_component_types() == component_types
 
         stack.undo()
-        assert entity.has_tc_component(type_name)
+        assert entity.get_tc_component(type_name).source_id == source_id
         stack.undo()
+        assert not entity.has_tc_component(type_name)
+        stack.redo()
+        assert entity.get_tc_component(type_name).source_id == source_id
+        stack.redo()
         assert not entity.has_tc_component(type_name)
     finally:
         ComponentRegistry.instance().unregister_python(type_name)
+
+
+def test_missing_components_can_be_removed_and_restored_by_original_type(scene):
+    scene.load_from_data({
+        "entities": [{
+            "name": "missing",
+            "uuid": "missing-entity",
+            "components": [
+                {"type": "MissingA", "source_id": "a", "data": {}},
+                {"type": "MissingB", "source_id": "b", "data": {"weight": 42}},
+            ],
+        }],
+    })
+    stack = UndoStack()
+    controller = EntityInspectorController(undo_handler=stack.push)
+    snapshot = controller.set_target(scene.get_entity("missing-entity"))
+    assert [item.label for item in snapshot.components] == ["[Missing] MissingA", "[Missing] MissingB"]
+    assert "UnknownComponent" not in {item.type_name for item in controller.available_component_types()}
+    controller.select_component(1)
+    assert not controller.fields.targets
+    before = snapshot.entity.serialize_hierarchy()
+    controller.remove_selected_component()
+    assert snapshot.entity.serialize_hierarchy()["components"] == before["components"][:1]
+    stack.undo()
+    assert snapshot.entity.serialize_hierarchy() == before
+    with pytest.raises(ValueError, match="read-only"):
+        controller.add_component("UnknownComponent")
+    assert len(snapshot.entity.tc_components) == 2

@@ -501,7 +501,23 @@ namespace tgfx_bindings {
                 nb::arg("texture"),
                 nb::arg("out").noconvert(),
                 "Read the whole texture into a writable, C-contiguous float32 CPU array "
-                "with exactly width * height * 4 elements. The first row is the top row.");
+                "with exactly width * height * 4 elements. The first row is the top row.")
+            .def(
+                "read_texture_depth_float",
+                [](tgfx::IRenderDevice& self,
+                   tgfx::TextureHandle tex,
+                   nb::ndarray<float, nb::c_contig, nb::device::cpu> buf) {
+                    const auto desc = self.texture_desc(tex);
+                    if (buf.size() != uint64_t(desc.width) * desc.height) {
+                        tc_log_error("read_texture_depth_float: %ux%u texture, received %zu floats",
+                                     desc.width, desc.height, buf.size());
+                        throw nb::value_error("read_texture_depth_float: out must contain width * height floats");
+                    }
+                    return self.read_texture_depth_float(tex, buf.data());
+                },
+                nb::arg("texture"),
+                nb::arg("out").noconvert(),
+                "Read raw depth into a writable, C-contiguous float32 CPU array in top-down row order.");
 
         nb::enum_<tgfx::ShaderStage>(m, "Tgfx2ShaderStage", nb::is_arithmetic())
             .value("Vertex", tgfx::ShaderStage::Vertex)
@@ -592,6 +608,13 @@ namespace tgfx_bindings {
             // render loop the C++ frame graph handles this already.
             .def("begin_frame", &tgfx::RenderContext2::begin_frame)
             .def("end_frame", &tgfx::RenderContext2::end_frame)
+            .def("begin_gpu_pass_capture", &tgfx::RenderContext2::begin_gpu_pass_capture)
+            .def("read_gpu_pass_timings", [](tgfx::RenderContext2& ctx) {
+                nb::list result;
+                for (const auto& timing : ctx.read_gpu_pass_timings())
+                    result.append(nb::make_tuple(timing.name, timing.duration_ms));
+                return result;
+            })
             .def_prop_ro("in_frame", &tgfx::RenderContext2::in_frame)
 
             // State
@@ -605,6 +628,8 @@ namespace tgfx_bindings {
                  nb::arg("clamp") = 0.0f)
             .def("set_blend", &tgfx::RenderContext2::set_blend)
             .def("set_blend_func", &tgfx::RenderContext2::set_blend_func, nb::arg("src"), nb::arg("dst"))
+            .def("set_blend_func_separate", &tgfx::RenderContext2::set_blend_func_separate,
+                 nb::arg("src_color"), nb::arg("dst_color"), nb::arg("src_alpha"), nb::arg("dst_alpha"))
             .def("set_cull",
                  [](tgfx::RenderContext2& self, int mode) { self.set_cull(static_cast<tgfx::CullMode>(mode)); })
             .def("set_color_mask", &tgfx::RenderContext2::set_color_mask)
@@ -1304,6 +1329,10 @@ namespace tgfx_bindings {
             .value("Linear", tgfx::CanvasTextureSampling::Linear)
             .value("Nearest", tgfx::CanvasTextureSampling::Nearest);
 
+        nb::enum_<tgfx::DrawTextureAlpha2D>(m, "DrawTextureAlpha2D")
+            .value("Straight", tgfx::DrawTextureAlpha2D::Straight)
+            .value("Premultiplied", tgfx::DrawTextureAlpha2D::Premultiplied);
+
         m.attr("CanvasSrgbColor") = nb::module_::import_("termin.base._geom_native").attr("SrgbColor");
 
         m.attr("CanvasVec2") = nb::module_::import_("termin.base._geom_native").attr("Vec2f");
@@ -1382,9 +1411,10 @@ namespace tgfx_bindings {
                    float h,
                    std::optional<tgfx::CanvasSrgbColor> tint,
                    bool flip_v,
-                   tgfx::CanvasTextureSampling sampling) {
+                   tgfx::CanvasTextureSampling sampling,
+                   tgfx::DrawTextureAlpha2D alpha) {
                     self.draw_texture(
-                        texture, x, y, w, h, tint.value_or(tgfx::CanvasSrgbColor{1, 1, 1, 1}), flip_v, sampling);
+                        texture, x, y, w, h, tint.value_or(tgfx::CanvasSrgbColor{1, 1, 1, 1}), flip_v, sampling, alpha);
                 },
                 nb::arg("texture"),
                 nb::arg("x"),
@@ -1393,7 +1423,8 @@ namespace tgfx_bindings {
                 nb::arg("h"),
                 nb::arg("tint").none() = nb::none(),
                 nb::arg("flip_v") = false,
-                nb::arg("sampling") = tgfx::CanvasTextureSampling::Linear)
+                nb::arg("sampling") = tgfx::CanvasTextureSampling::Linear,
+                nb::arg("alpha") = tgfx::DrawTextureAlpha2D::Straight)
             .def(
                 "draw_text",
                 [resolve_text2d_anchor](tgfx::Canvas2DRenderer& self,

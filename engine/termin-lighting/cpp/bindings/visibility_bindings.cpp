@@ -301,6 +301,31 @@ void bind_static_visibility(nb::module_& module) {
              nb::arg("geometric_normals").noconvert() = nb::none(),
              "Per texel [sky visibility, RGB irradiance / pi] including sky, reflections and direct baked lights. "
              "Supply world-space geometric normals for bias and hemisphere clipping with normal maps.")
+        .def(
+            "probe_bsp",
+            [](const StaticVisibility& self,
+               std::array<int, 3> shape,
+               std::array<double, 3> origin,
+               float spacing,
+               float bias) {
+                try {
+                    std::vector<uint8_t> data;
+                    {
+                        nb::gil_scoped_release release;
+                        data = self.probe_bsp(
+                            {shape[0], shape[1], shape[2]}, {origin[0], origin[1], origin[2]}, spacing, bias);
+                    }
+                    return nb::bytes(data.data(), data.size());
+                } catch (const std::exception& error) {
+                    tc::Log::error(error, "[StaticVisibility] Cannot build probe visibility");
+                    throw;
+                }
+            },
+            nb::arg("size"),
+            nb::arg("origin"),
+            nb::arg("spacing"),
+            nb::arg("bias") = 0.001,
+            "Build per-cell visibility trees for a probe grid. Size and origin are XYZ.")
         .def("filter_indirect",
              &filter_indirect,
              nb::arg("rgb").noconvert(),

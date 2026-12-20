@@ -11,7 +11,8 @@ import numpy as np
 from termin.mesh import TcDrawMode
 from termin.mesh.components import MeshComponent
 from termin.player._lighting_lights import LightInputs
-from termin.player._lighting_maps import Layout, Lightmap, SAMPLING_REVISION
+from termin.player._lighting_maps import Layout, Lightmap, SAMPLING_REVISION, section_counts
+from termin.player._lighting_probes import LocalProbes, ProbeField, bsp_node_count, probe_atlas
 from termin.render_components import MeshRenderer
 from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, sky_radiance, surface_batches
 
@@ -97,8 +98,9 @@ class Geometry:
         inputs = SurfaceInputs()
         meshes = _static_meshes(scene)
         if include_lightmaps:
-            # File offsets, BVH triangle IDs and surface patches share the same order.
-            meshes = sorted(meshes, key=lambda row: row[0].uuid)
+            # UVs cover only the UUID-sorted receiver prefix. Rays and surface
+            # patches also include the remaining, occluder-only triangles.
+            meshes = sorted(meshes, key=lambda row: (row[3].lightmap_scale == 0, row[0].uuid))
         for entity, component, model, renderer in meshes:
             uid = entity.uuid
             if not uid or uid in objects:
@@ -107,7 +109,9 @@ class Geometry:
                 mesh = component.mesh.mesh
                 if mesh is None:
                     raise ValueError("cannot load mesh geometry")
-                if include_lightmaps and mesh.layout.find("lightmap_uv") is not None:
+                if include_lightmaps and (not math.isfinite(renderer.lightmap_scale) or renderer.lightmap_scale < 0):
+                    raise ValueError("Lightmap Scale must be finite and non-negative")
+                if include_lightmaps and renderer.lightmap_scale > 0 and mesh.layout.find("lightmap_uv") is not None:
                     raise ValueError("lightmap_uv is reserved for generated lightmap coordinates")
                 triangles, indices, sections = _triangles(mesh, model)
                 if include_materials:
@@ -128,6 +132,8 @@ class Geometry:
             if include_materials:
                 objects[uid]["surface_digest"] = digest.hexdigest()
             if include_lightmaps:
+                if renderer.lightmap_scale != 1:
+                    objects[uid]["lightmap_scale"] = renderer.lightmap_scale
                 # Slot numbers may repeat. The section index is the draw identity.
                 section_ids = [i for i, part in enumerate(mesh.submeshes) if part.index_count] or [0]
                 objects[uid]["sections"] = [[i, slot, count] for i, (slot, count) in
@@ -150,7 +156,9 @@ class Geometry:
             surface_only = bool(old and new and old["digest"] == new["digest"])
             sections_changed = (surface_only and "sections" in old and "sections" in new
                                 and old["sections"] != new["sections"])
-            if surface_only and not sections_changed and (self.sky is None or not old.get("surface_digest")
+            scale_changed = (surface_only and "sections" in old and "sections" in new
+                             and old.get("lightmap_scale", 1) != new.get("lightmap_scale", 1))
+            if surface_only and not sections_changed and not scale_changed and (self.sky is None or not old.get("surface_digest")
                                  or old["surface_digest"] == new["surface_digest"]):
                 continue
             changed.append({
@@ -158,38 +166,15 @@ class Geometry:
                 "change": "modified" if old and new else "added" if new else "removed",
             })
             if surface_only:
-                changed[-1]["reason"] = "sections" if sections_changed else "surface"
+                changed[-1]["reason"] = "lightmap_scale" if scale_changed else "sections" if sections_changed else "surface"
             boxes.extend(obj["bounds"] for obj in (old, new) if obj)
         return {"changed_entities": changed, "affected_bounds": union_bounds(boxes)}
 
 
-def probe_grid(bounds: dict, spacing: float, *, directional: bool = False) -> dict:
-    """Snap to a world lattice. Keep a one-cell margin around static geometry."""
-    lower = [math.floor(x / spacing) - 1 for x in bounds["min"]]
-    upper = [math.ceil(x / spacing) + 1 for x in bounds["max"]]
-    size = [hi - lo + 1 for lo, hi in zip(lower, upper, strict=True)]
-    nx, ny, nz = size
-    layers = 4 if directional else 1
-    if nz * layers > (4096 // nx) * (4096 // ny):
-        raise ValueError(f"probe grid {nx} x {ny} x {nz} with {layers} layer(s) per slice exceeds the 4096² atlas. "
-                         "Increase --spacing")
-    origin = [i * spacing for i in lower]
-    for x, n in zip(origin, size, strict=True):
-        axis = np.asarray([x + i * spacing for i in range(n)], dtype=np.float32)
-        if not np.isfinite(axis).all() or np.any(axis[1:] <= axis[:-1]):
-            raise ValueError("probe spacing is outside float32 precision at these world coordinates")
-    return {"size": size, "origin": origin, "spacing": spacing, "probes": nx * ny * nz}
-
-
-def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.ndarray | None,
-                   triangles: np.ndarray, layout: Layout | None):
-    from termin.lighting import StaticVisibility, trace_lightmap
-
-    visibility = StaticVisibility(triangles)
+def _trace_grid(geometry, visibility, surfaces, settings, grid, radius):
     origin = np.asarray(grid["origin"], dtype=np.float32)
     spacing = grid["spacing"]
     nx, ny, nz = grid["size"]
-    radius = math.hypot(nx, ny, nz) * spacing
     bias = min(0.001, spacing * 0.01)
     samples = settings["samples"]
     values = np.empty(grid["probes"], dtype=np.uint8)
@@ -211,16 +196,44 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
                 points, surfaces, geometry.sky, samples=samples, radius=radius, bias=bias, bounces=settings["bounces"],
                 mixed=geometry.lights.mixed, baked=geometry.lights.baked,
             )
+    bsp = None
     if sh is not None:
         sh = visibility.filter_indirect(sh.reshape(nz, ny, nx, 4, 3), grid["origin"], spacing, bias=bias)
+        bsp = visibility.probe_bsp(grid["size"], grid["origin"], spacing, bias=bias)
+    return values.reshape(nz, ny, nx), sh, bsp
+
+
+def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.ndarray | None,
+                   triangles: np.ndarray, layout: Layout | None, volumes=()):
+    from termin.lighting import StaticVisibility, trace_lightmap
+
+    # A local grid refines only the receiver locations. All rays use the
+    # complete BVH, full surface table, lights and at least the world radius.
+    visibility = StaticVisibility(triangles)
+    radius = math.hypot(*grid["size"]) * grid["spacing"]
+    values, sh, bsp = _trace_grid(geometry, visibility, surfaces, settings, grid, radius)
+    local = []
+    for volume in volumes:
+        g = volume.grid
+        lo = np.minimum(g["origin"], geometry.bounds["min"])
+        hi = np.maximum(np.asarray(g["origin"]) + np.asarray(g["size"]) * g["spacing"], geometry.bounds["max"])
+        sky, coefficients, tree = _trace_grid(geometry, visibility, surfaces, settings, g,
+                                              max(radius, math.hypot(*(hi - lo))))
+        local.append(LocalProbes(volume, ProbeField(g, sky, sh=coefficients, bsp=tree)))
+    if local:
+        # Include the actual visibility tree sizes before tracing the lightmap.
+        grids = [(grid, bsp_node_count(bsp, grid))] + [(p.field.grid, p.field.node_count) for p in local]
+        probe_atlas(grids, "sh1")
     lightmap = None
     if layout is not None:
+        max_scale = max(obj.get("lightmap_scale", 1) for obj in geometry.objects.values())
         pixels, texels, sampling = trace_lightmap(
             visibility, triangles, layout.uv, (layout.width, layout.height), surfaces, geometry.sky,
-            samples=samples, bounces=settings["bounces"], radius=radius,
-            bias=min(0.001, 0.01 / settings["lightmap_density"]),
+            samples=settings["samples"], bounces=settings["bounces"], radius=radius,
+            bias=min(0.001, 0.01 / (settings["lightmap_density"] * max_scale)),
             mixed=geometry.lights.mixed, baked=geometry.lights.baked,
-            return_diagnostics=True,
+            return_diagnostics=True, section_counts=section_counts(geometry.objects),
+            occluder_triangles=len(triangles) - len(layout.uv),
         )
         lightmap = Lightmap(layout, pixels, texels, sampling=dict(sampling, revision=SAMPLING_REVISION))
-    return values.reshape(nz, ny, nx), sh, lightmap
+    return values, sh, lightmap, bsp, local

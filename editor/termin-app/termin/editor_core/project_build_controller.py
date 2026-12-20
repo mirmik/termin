@@ -152,6 +152,7 @@ class ProjectBuildController:
             profile,
             user_settings=self._toolchain_settings(),
             log_callback=self._emit,
+            use_editor_resources=True,
         )
         self._report_build(profile, result)
         return result

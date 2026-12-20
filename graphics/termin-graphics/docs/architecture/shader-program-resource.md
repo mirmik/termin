@@ -45,9 +45,11 @@ Ownership follows the canonical resource contract.
 The authored `.shader` importer parses `ShaderMultyPhaseProgramm` only as a
 temporary source-domain IR. `ShaderAsset` declares and strongly retains the
 program handle with the catalog UUID and captures the expected version before
-parsing. The native `configure_shader_from_parsed` binding consumes the draft
-and publishes the complete program with its sources, contracts and layouts.
-The asset releases the parsed IR after import.
+reading the file. The native `configure_shader_from_parsed` binding takes the
+target, expected version, parsed program, name and source path. It prepares
+the property schema, phase options, sources, contracts and layouts in one
+call. The private edit is discarded on any error or committed with all its
+phases as a single transaction. The asset releases the parsed IR after import.
 
 `TcMaterial` resolves its shader reference to a canonical program UUID. Its
 phases, render state, defaults, property schema and phase shader handles are

@@ -9,6 +9,7 @@
 #include "termin/render/tgfx2_bridge.hpp"
 #include "tgfx2/render_context.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
+#include "tgfx2/tc_mesh_bridge.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -297,6 +298,28 @@ namespace termin {
                    shader->variant_op == TC_SHADER_VARIANT_FOLIAGE_SHADOW;
         }
 
+        bool surface_uses_only_world_geometry(const TcShader& shader,
+                                              const MaterialSurfaceConsumerContract& consumer) {
+            const auto version = shader.read();
+            tc_shader_surface_producer_view surface{};
+            if (!version || !tc_shader_get_surface_producer_view(version.get(), &surface) ||
+                !surface.fragment_input_count)
+                return false;
+            auto geometry = [](const char* name) {
+                return std::strcmp(name, "world_pos") == 0 || std::strcmp(name, "normal_world") == 0;
+            };
+            for (uint32_t i = 0; i < surface.resource_count; ++i)
+                if (surface.resources[i].kind == TC_SHADER_RESOURCE_TEXTURE)
+                    return false;
+            for (uint32_t i = 0; i < surface.fragment_input_count; ++i)
+                if (!geometry(surface.fragment_inputs[i].semantic))
+                    return false;
+            for (const auto& input : consumer.required_fragment_input.semantics)
+                if (!geometry(input.name.c_str()) && input.name != "lightmap_uv" && input.name != "color")
+                    return false;
+            return true;
+        }
+
         const std::optional<VertexTransformContract>&
         vertex_transform_for_request(const MaterialPipelinePassContract& pass_contract, VertexTransformKind kind) {
             switch (kind) {
@@ -425,6 +448,24 @@ namespace termin {
             return TcShader();
         }
         VertexTransformContract vertex_transform_contract = std::move(*vertex_transform_contract_opt);
+        if (!vertex_transform_contract.untextured_input_expression.empty() &&
+            pass_contract.fragment_composition == MaterialFragmentComposition::SurfaceConsumer &&
+            pass_contract.surface_consumer &&
+            surface_uses_only_world_geometry(original_shader, *pass_contract.surface_consumer)) {
+            material_pipeline_use_untextured_inputs(vertex_transform_contract);
+        }
+        if (request.vertex_color &&
+            (request.vertex_transform_kind == VertexTransformKind::StaticMesh ||
+             request.vertex_transform_kind == VertexTransformKind::SkinnedMesh) &&
+            pass_contract.fragment_composition == MaterialFragmentComposition::SurfaceConsumer &&
+            pass_contract.surface_consumer && pass_contract.surface_consumer->supports_vertex_color &&
+            pass_contract.vertex_output_adapter) {
+            material_pipeline_add_vertex_color(vertex_transform_contract, *pass_contract.vertex_output_adapter);
+            auto& consumer = *pass_contract.surface_consumer;
+            consumer.required_fragment_input.semantics.push_back({"color", MaterialPipelineValueType::Float4});
+            consumer.consumer_source.insert(0, "#define TERMIN_VERTEX_COLOR 1\n");
+            consumer.source_identity += ":color-v1";
+        }
 
         const std::string variant_uuid = material_pipeline_shader_intent_fingerprint(
             original_shader, shader_variant_op, vertex_transform_contract, pass_contract);
@@ -487,12 +528,13 @@ namespace termin {
 
     TcShader MaterialShaderVariantBatch::resolve(TcShader original,
                                                  VertexTransformKind kind,
-                                                 const char* debug_context) {
+                                                 const char* debug_context,
+                                                 bool vertex_color) {
         original = original.pinned();
         const uint32_t source_version = original.version();
         for (const Entry& entry : entries_) {
             if (tc_shader_handle_eq(entry.original, original.handle) && entry.source_version == source_version &&
-                entry.kind == kind) {
+                entry.kind == kind && entry.vertex_color == vertex_color) {
                 return entry.shader;
             }
         }
@@ -501,9 +543,10 @@ namespace termin {
         request.vertex_transform_kind = kind;
         request.pass_contract = contract_;
         request.debug_context = debug_context;
+        request.vertex_color = vertex_color;
         TcShader shader = assemble_material_shader_override(request);
         if (shader.is_valid()) {
-            entries_.push_back({original.handle, source_version, kind, shader});
+            entries_.push_back({original.handle, source_version, kind, vertex_color, shader});
         }
         return shader;
     }
@@ -541,6 +584,9 @@ namespace termin {
         }
 
         if (has_joints && has_weights) {
+            if (contract_has_vertex_input(contract, "color")) {
+                return MaterialMeshVertexInput::SkinnedColoredMaterial;
+            }
             if (has_uv || has_tangent) {
                 return MaterialMeshVertexInput::SkinnedFullMaterial;
             }
@@ -550,9 +596,25 @@ namespace termin {
             return MaterialMeshVertexInput::SkinnedPositionJointsWeights;
         }
 
-        if (contract.vertex_input_count == 5 && has_normal && has_uv && has_tangent &&
-            contract_has_vertex_input(contract, "lightmap_uv")) {
-            return MaterialMeshVertexInput::LightmappedMaterial;
+        // Standard surface assembly always appends lightmap coordinates
+        // before colour. Slang compacts locations, regardless of how the
+        // source mesh interleaves those attributes. Authored stages retain
+        // their own layout, including any extra semantics.
+        if (has_normal && has_uv == has_tangent) {
+            const bool lightmap = contract_has_vertex_input(contract, "lightmap_uv");
+            const bool color = contract_has_vertex_input(contract, "color");
+            const uint32_t count = (has_uv ? 4u : 2u) + uint32_t(lightmap) + uint32_t(color);
+            if (contract.vertex_input_count == count && (shader->is_variant || (has_uv && lightmap && !color))) {
+                if (lightmap && color)
+                    return has_uv ? MaterialMeshVertexInput::LightmappedColoredMaterial
+                                  : MaterialMeshVertexInput::PositionNormalLightmapColor;
+                if (lightmap)
+                    return has_uv ? MaterialMeshVertexInput::LightmappedMaterial
+                                  : MaterialMeshVertexInput::PositionNormalLightmap;
+                if (color)
+                    return has_uv ? MaterialMeshVertexInput::ColoredMaterial
+                                  : MaterialMeshVertexInput::PositionNormalColor;
+            }
         }
 
         // Picking batches append the original uint ID after the source mesh
@@ -585,59 +647,68 @@ namespace termin {
         return MaterialMeshVertexInput::Position;
     }
 
-    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input) {
+    template<class Emit>
+    static bool with_material_input(MaterialMeshVertexInput input, Emit emit) {
         switch (input) {
         case MaterialMeshVertexInput::FullMaterial:
-            return ::termin::draw_tc_mesh(ctx, mesh);
+            return emit({});
         case MaterialMeshVertexInput::LightmappedMaterial:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
+            return emit({"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
+        case MaterialMeshVertexInput::ColoredMaterial:
+            return emit({"position", "normal", "uv", "tangent", "color"}, true);
+        case MaterialMeshVertexInput::LightmappedColoredMaterial:
+            return emit({"position", "normal", "uv", "tangent", "lightmap_uv", "color"}, true);
+        case MaterialMeshVertexInput::PositionNormalColor:
+            return emit({"position", "normal", "color"}, true);
+        case MaterialMeshVertexInput::PositionNormalLightmap:
+            return emit({"position", "normal", "lightmap_uv"}, true);
+        case MaterialMeshVertexInput::PositionNormalLightmapColor:
+            return emit({"position", "normal", "lightmap_uv", "color"}, true);
         case MaterialMeshVertexInput::Position:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position"});
+            return emit({"position"});
         case MaterialMeshVertexInput::PositionPickId:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "pick_id"}, true);
+            return emit({"position", "pick_id"}, true);
         case MaterialMeshVertexInput::PositionUv:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "uv"}, true);
+            return emit({"position", "uv"}, true);
         case MaterialMeshVertexInput::PositionNormal:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal"});
+            return emit({"position", "normal"});
+        case MaterialMeshVertexInput::SkinnedColoredMaterial:
+            return emit({"position", "normal", "uv", "tangent", "joints", "weights", "color"}, true);
         case MaterialMeshVertexInput::SkinnedFullMaterial:
-            return ::termin::draw_tc_mesh(
-                ctx, mesh, {"position", "normal", "uv", "tangent", "joints", "weights"}, true);
+            return emit({"position", "normal", "uv", "tangent", "joints", "weights"}, true);
         case MaterialMeshVertexInput::SkinnedPositionJointsWeights:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "joints", "weights"}, true);
+            return emit({"position", "joints", "weights"}, true);
         case MaterialMeshVertexInput::SkinnedPositionNormalJointsWeights:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal", "joints", "weights"}, true);
+            return emit({"position", "normal", "joints", "weights"}, true);
         }
         return false;
+    }
+
+    bool material_mesh_vertex_layout(const tgfx::VertexLayoutDesc& layout, MaterialMeshVertexInput input,
+                                     tgfx::VertexLayoutDesc& out) {
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            if (semantics.size())
+                return tgfx::try_filter_vertex_layout_to_semantics(layout, semantics, out, reflect);
+            out = layout;
+            return true;
+        });
+    }
+
+    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input) {
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            return semantics.size() ? ::termin::draw_tc_mesh(ctx, mesh, semantics, reflect)
+                                    : ::termin::draw_tc_mesh(ctx, mesh);
+        });
     }
 
     bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
                                         const tc_mesh* mesh,
                                         size_t submesh_index,
                                         MaterialMeshVertexInput input) {
-        switch (input) {
-        case MaterialMeshVertexInput::FullMaterial:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index);
-        case MaterialMeshVertexInput::LightmappedMaterial:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
-        case MaterialMeshVertexInput::Position:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position"});
-        case MaterialMeshVertexInput::PositionPickId:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "pick_id"}, true);
-        case MaterialMeshVertexInput::PositionUv:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "uv"}, true);
-        case MaterialMeshVertexInput::PositionNormal:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "normal"});
-        case MaterialMeshVertexInput::SkinnedFullMaterial:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "joints", "weights"}, true);
-        case MaterialMeshVertexInput::SkinnedPositionJointsWeights:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "joints", "weights"}, true);
-        case MaterialMeshVertexInput::SkinnedPositionNormalJointsWeights:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "joints", "weights"}, true);
-        }
-        return false;
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            return semantics.size() ? ::termin::draw_tc_submesh(ctx, mesh, submesh_index, semantics, reflect)
+                                    : ::termin::draw_tc_submesh(ctx, mesh, submesh_index);
+        });
     }
 
     bool ensure_material_pipeline_shader(tgfx::RenderContext2& ctx,

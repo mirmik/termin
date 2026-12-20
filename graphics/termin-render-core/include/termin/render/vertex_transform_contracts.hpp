@@ -79,6 +79,9 @@ namespace termin {
         ShaderSourceModuleIdentity source_module;
         std::string entry_input_declaration;
         std::string adapter_input_expression;
+        // Only standard static material providers offer this reduced input.
+        // Depth, authored stages and arbitrary providers keep their exact ABI.
+        std::string untextured_input_expression;
     };
 
     // Name the architectural role explicitly at new call sites without forcing a
@@ -138,6 +141,8 @@ namespace termin {
     // Pass through a second UV set alongside the standard material interface.
     // The consumer receives TEXCOORD6 separately from the authored FragmentInput.
     RENDER_CORE_API void material_pipeline_add_lightmap_uv(VertexTransformProvider& provider, VertexOutputAdapter& adapter);
+    RENDER_CORE_API void material_pipeline_add_vertex_color(VertexTransformProvider& provider, VertexOutputAdapter& adapter);
+    RENDER_CORE_API void material_pipeline_use_untextured_inputs(VertexTransformProvider& provider);
 
     RENDER_CORE_API VertexTransformProvider
     material_pipeline_make_foliage_material_vertex_transform_provider(std::string debug_name);

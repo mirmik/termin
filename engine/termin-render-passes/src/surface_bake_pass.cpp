@@ -25,10 +25,12 @@ namespace termin {
         constexpr size_t TRIANGLE_FLOATS = 3 * VERTEX_FLOATS;
         constexpr size_t TEXEL_FLOATS = 12;
 
-        // Each tile has two triangles ABC and BAC. The second triangle maps
+        // Emit both halves front-facing: the tile winding is synthetic and
+        // must never reverse the authored normal in a two-sided evaluator.
+        // Each tile has two triangles ACB and BCA. The second triangle maps
         // (u,v) to (1-v,1-u), so either side of the rasterizer's top-left rule
         // gives identical attributes for texel centers exactly on edge BC.
-        constexpr std::array<size_t, 6> TILE_VERTICES = {0, 1, 2, 1, 0, 2};
+        constexpr std::array<size_t, 6> TILE_VERTICES = {0, 2, 1, 1, 2, 0};
         constexpr const char* BAKE_VERTEX_SOURCE = R"slang(
 import termin_prelude;
 import termin_vertex_transform;
@@ -56,8 +58,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
     uint tri = vertex_id / 6;
     uint k = vertex_id % 6;
     float2 tile = float2(tri % bake_draw.grid.x, tri / bake_draw.grid.x);
-    float2 corner = float2((k == 1 || k == 3 || k == 4) ? 1.0 : 0.0,
-                           (k == 2 || k == 4 || k == 5) ? 1.0 : 0.0);
+    float2 corner = float2((k == 2 || k == 3 || k == 5) ? 1.0 : 0.0,
+                           (k == 1 || k == 4 || k == 5) ? 1.0 : 0.0);
     output.position = termin_to_native_clip(
         termin_pixel_to_clip(tile + corner, 0.5, 1.0, float2(bake_draw.grid.xy)));
     return output;
@@ -96,7 +98,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             request.pass.debug_name = "surface_bake";
             request.pass.fragment_composition = MaterialFragmentComposition::SurfaceConsumer;
             request.pass.surface_consumer = standard_gbuffer_material_pass_contract().surface_consumer;
-            request.vertex_transform.debug_name = "surface_bake_tiles_v1";
+            request.vertex_transform.debug_name = "surface_bake_tiles_v2";
             request.vertex_transform.vertex_inputs = material_pipeline_full_material_mesh_input();
             request.vertex_transform.produced_fragment_input = material_pipeline_standard_material_fragment_interface();
             request.vertex_transform.resources.push_back(
@@ -201,7 +203,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             context.set_depth_test(false);
             context.set_depth_write(false);
             context.set_blend(false);
-            context.set_cull(tgfx::CullMode::None);
+            context.set_cull(tgfx::CullMode::Back);
             context.set_polygon_mode(tgfx::PolygonMode::Fill);
             context.clear_resource_bindings();
             MaterialPipelineShaderBinding binding;

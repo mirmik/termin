@@ -14,6 +14,7 @@
 
 #include "tgfx2/pixel_format_utils.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
+#include "tgfx2/tc_upload_queue.hpp"
 #include "tgfx2/vulkan/vulkan_shader_compiler.hpp"
 #include "vulkan_spirv_reflection.hpp"
 #include "vulkan_stats.hpp"
@@ -176,6 +177,9 @@ namespace tgfx {
             vkDestroySurfaceKHR(instance_, surface_, nullptr);
             surface_ = VK_NULL_HANDLE;
         }
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physical_device_, &props);
+        adapter_info_.hardware_class = classify_vulkan_adapter(props.deviceType);
         create_allocator();
         create_command_pool();
         create_ring_ubo();
@@ -203,10 +207,6 @@ namespace tgfx {
                 *this, surface_, info.swapchain_width, info.swapchain_height, info.presentation_mode);
         }
 
-        // Query capabilities
-        VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(physical_device_, &props);
-
         char driver_label[96]{};
         std::snprintf(driver_label,
                       sizeof(driver_label),
@@ -215,7 +215,6 @@ namespace tgfx {
                       props.deviceID,
                       props.driverVersion);
         adapter_info_.backend = BackendType::Vulkan;
-        adapter_info_.hardware_class = classify_vulkan_adapter(props.deviceType);
         adapter_info_.adapter_name = props.deviceName;
         adapter_info_.driver_name = driver_label;
 
@@ -249,6 +248,7 @@ namespace tgfx {
         caps_.supports_timestamp_queries = props.limits.timestampComputeAndGraphics != 0 &&
                                            gpu_timestamp_period_ns_ > 0.0 && gpu_timestamp_valid_bits_ > 0;
         caps_.supports_multisample_resolve = true;
+        caps_.supports_sample_shading = enabled_features_.sampleRateShading != VK_FALSE;
         caps_.supports_dynamic_uniform_offsets = true;
         caps_.supports_storage_textures = false;
         caps_.supports_texture_arrays = props.limits.maxImageArrayLayers > 1;
@@ -256,9 +256,13 @@ namespace tgfx {
         caps_.max_multiview_views = max_multiview_views_;
         gpu_timestamp_frames_.fill(-1);
         create_gpu_timestamp_pools();
+        pipeline_storage_ = info.pipeline_storage;
+        init_pipeline_cache(props);
     }
 
     VulkanRenderDevice::~VulkanRenderDevice() {
+        discard_pipeline_work(true);
+        finish_pipeline_cache();
         // Shutdown is the one place where a full device-wide wait is actually
         // correct: everything queued must finish before we tear down VkImages,
         // VkBuffers, VkShaderModules etc. (freeing while in-flight is UB).
@@ -275,8 +279,15 @@ namespace tgfx {
             // proven. Keep the swapchain object too: its destructor releases
             // semaphores, fences and views belonging to this device.
             (void)swapchain_.release();
+            // Detach the native device. Drop CPU reads held by upload batches,
+            // but never recycle their native allocations or claim completion.
+            device_ = VK_NULL_HANDLE;
+            uploads_.reset();
             return;
         }
+
+        // Release upload batches while the device and its resource pools are alive.
+        uploads_.reset();
 
         // Tear down the swapchain first — its sync objects and image
         // views are bound to device_ which is still alive at this point.
@@ -298,6 +309,7 @@ namespace tgfx {
         }
         destroy_pixel_readbacks(pixel_readbacks_current_);
         drain_pending_destroy(pending_destroy_current_);
+        release_completed_staging(true);
 
         // Destroy cached framebuffers
         for (auto& [k, fb] : framebuffer_cache_)
@@ -594,6 +606,7 @@ namespace tgfx {
 
         auto& features = enabled_features_;
         features.geometryShader = supported_features.geometryShader;
+        features.sampleRateShading = supported_features.sampleRateShading;
         features.samplerAnisotropy = supported_features.samplerAnisotropy;
         features.depthBiasClamp = supported_features.depthBiasClamp;
         if (supported_features.fillModeNonSolid) {
@@ -707,7 +720,7 @@ namespace tgfx {
         ci.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
         ci.ppEnabledExtensionNames = extensions.data();
 
-        VkResult result = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
+        VkResult result = device_ops_.create_device(physical_device_, &ci, nullptr, &device_);
         if (result != VK_SUCCESS) {
             throw std::runtime_error("Failed to create Vulkan logical device: vkCreateDevice result=" +
                                      std::to_string(static_cast<int>(result)));
@@ -728,8 +741,16 @@ namespace tgfx {
         VmaVulkanFunctions functions{};
         functions.vkGetInstanceProcAddr = &vkGetInstanceProcAddr;
         functions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
+        functions.vkCreateBuffer = device_ops_.create_buffer;
 
         VmaAllocatorCreateInfo ci{};
+#if defined(__linux__) && !defined(__ANDROID__)
+        // On integrated GPUs a fresh 256 MiB block can stall the window
+        // thread for most of a frame. Keep VMA's size heuristics for small
+        // heaps and dedicated allocations. See ColdRelay measurements #4419.
+        if (adapter_info_.hardware_class == AdapterClass::IntegratedGpu)
+            ci.preferredLargeHeapBlockSize = 128ull * 1024 * 1024;
+#endif
         ci.physicalDevice = physical_device_;
         ci.device = device_;
         ci.instance = instance_;
@@ -902,9 +923,9 @@ namespace tgfx {
             // Do not publish an offset for a slice that was not written. The
             // caller can preserve correctness with a standalone transient UBO.
             if (!ring_ubo_overflow_warned_.exchange(true, std::memory_order_relaxed)) {
-                tc_log(TC_LOG_ERROR,
-                       "[RingUBO] slot %u overflow: head=%llu size=%u slot_cap=%llu; "
-                       "using standalone transient UBO fallback",
+                tc_log(TC_LOG_WARN,
+                       "[RingUBO] slot %u overflow (head=%llu size=%u slot_cap=%llu). "
+                       "A standalone transient UBO is required",
                        slot,
                        (unsigned long long)offset_in_slot,
                        size,
@@ -1021,12 +1042,11 @@ namespace tgfx {
     }
 
     void VulkanRenderDevice::flush_pending_host_writes(uint32_t slot) {
-        std::vector<VmaAllocation> allocations;
-        std::vector<VkDeviceSize> offsets;
-        std::vector<VkDeviceSize> sizes;
-        allocations.reserve(2 + pending_mapped_buffer_writes_.size());
-        offsets.reserve(allocations.capacity());
-        sizes.reserve(allocations.capacity());
+        // Only the two fence-protected frame rings receive direct host writes.
+        std::array<VmaAllocation, 2> allocations{};
+        std::array<VkDeviceSize, 2> offsets{};
+        std::array<VkDeviceSize, 2> sizes{};
+        uint32_t count = 0;
 
         const auto append_range =
             [&](VmaAllocation allocation, uint64_t allocation_size, const vulkan_detail::NonCoherentDirtyRange& dirty) {
@@ -1034,9 +1054,9 @@ namespace tgfx {
                     return;
                 }
                 const auto aligned = dirty.aligned(non_coherent_atom_size_, allocation_size);
-                allocations.push_back(allocation);
-                offsets.push_back(static_cast<VkDeviceSize>(aligned.begin));
-                sizes.push_back(static_cast<VkDeviceSize>(aligned.end - aligned.begin));
+                allocations[count] = allocation;
+                offsets[count] = aligned.begin;
+                sizes[count++] = aligned.end - aligned.begin;
             };
 
         if (!ring_ubo_coherent_) {
@@ -1045,40 +1065,16 @@ namespace tgfx {
         if (!transient_vb_coherent_) {
             append_range(transient_vb_allocation_, transient_vb_size_, transient_vb_dirty_ranges_[slot]);
         }
-        for (BufferHandle handle : pending_mapped_buffer_writes_) {
-            VkBufferResource* resource = buffers_.get(handle.id);
-            if (!resource || resource->host_coherent || resource->host_dirty_range.empty()) {
-                continue;
-            }
-            append_range(resource->allocation, resource->desc.size, resource->host_dirty_range);
-        }
-
-        if (allocations.empty()) {
-            for (BufferHandle handle : pending_mapped_buffer_writes_) {
-                if (VkBufferResource* resource = buffers_.get(handle.id)) {
-                    resource->host_dirty_range.clear();
-                    resource->host_write_pending = false;
-                }
-            }
-            pending_mapped_buffer_writes_.clear();
+        if (count == 0)
             return;
-        }
 
-        const VkResult result = vmaFlushAllocations(
-            allocator_, static_cast<uint32_t>(allocations.size()), allocations.data(), offsets.data(), sizes.data());
+        const VkResult result = vmaFlushAllocations(allocator_, count, allocations.data(), offsets.data(), sizes.data());
         if (result != VK_SUCCESS) {
             device_failure_.fail("mapped host-write flush before submit", result);
         }
 
         ring_ubo_dirty_ranges_[slot].clear();
         transient_vb_dirty_ranges_[slot].clear();
-        for (BufferHandle handle : pending_mapped_buffer_writes_) {
-            if (VkBufferResource* resource = buffers_.get(handle.id)) {
-                resource->host_dirty_range.clear();
-                resource->host_write_pending = false;
-            }
-        }
-        pending_mapped_buffer_writes_.clear();
     }
 
 

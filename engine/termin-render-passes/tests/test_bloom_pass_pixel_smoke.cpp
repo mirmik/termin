@@ -110,6 +110,96 @@ namespace {
         return pixels[(static_cast<size_t>(y) * kWidth + static_cast<size_t>(x)) * 4];
     }
 
+    // A stripe is constant along one axis, so the complete mip chain reduces
+    // to a 1D filter. Work in each level's pixel coordinates, independently
+    // of the normalized offsets and uniform bindings used by the GPU.
+    using Profile = std::vector<float>;
+
+    float sample(const Profile& line, float x) {
+        x = std::clamp(x, 0.0f, static_cast<float>(line.size() - 1));
+        const auto i = static_cast<size_t>(x);
+        return std::lerp(line[i], line[std::min(i + 1, line.size() - 1)], x - static_cast<float>(i));
+    }
+
+    float binomial(const Profile& line, float x) {
+        return (5 * sample(line, x - 1.2f) + 6 * sample(line, x) + 5 * sample(line, x + 1.2f)) / 16;
+    }
+
+    float gaussian(const Profile& line, float x, float step) {
+        const auto pair = [&](float d) { return sample(line, x - d * step) + sample(line, x + d * step); };
+        return 0.22702703f * sample(line, x) + 0.31621622f * pair(1.38461538f) + 0.07027027f * pair(3.23076923f);
+    }
+
+    Profile reconstruct(const Profile& high, int levels, bool horizontal) {
+        if (levels == 1)
+            return high;
+        // The horizontal pass halves both dimensions. The vertical pass
+        // then filters the already downsampled texture at its own resolution.
+        Profile low(high.size() / 2);
+        for (size_t i = 0; i < low.size(); ++i) {
+            const float x = 2.0f * i + 0.5f;
+            low[i] = horizontal ? gaussian(high, x, 2) : sample(high, x);
+        }
+        if (!horizontal) {
+            const Profile unfiltered = low;
+            for (size_t i = 0; i < low.size(); ++i)
+                low[i] = gaussian(unfiltered, i, 1);
+        }
+        low = reconstruct(low, levels - 1, horizontal);
+        Profile result(high.size());
+        constexpr float scatter = 0.05f + 0.90f * 0.7f;
+        for (size_t i = 0; i < high.size(); ++i)
+            result[i] = std::lerp(high[i], binomial(low, 0.5f * i - 0.25f), scatter);
+        return result;
+    }
+
+    bool mip_profiles_match(tgfx::IRenderDevice& device, tgfx::RenderContext2& render_ctx, tgfx::TextureHandle source) {
+        // One frame contains a vertical red stripe and a horizontal green stripe.
+        static_assert(kWidth == kHeight);
+        Profile stripe(kWidth);
+        stripe[kWidth / 2] = 1;
+        std::vector<float> input(kWidth * kHeight * 4);
+        for (unsigned y = 0; y < kHeight; ++y) {
+            for (unsigned x = 0; x < kWidth; ++x) {
+                const auto p = (y * kWidth + x) * 4;
+                input[p] = stripe[x];
+                input[p + 1] = stripe[y];
+                input[p + 3] = 1;
+            }
+        }
+        device.upload_texture(source, {reinterpret_cast<const uint8_t*>(input.data()), input.size() * sizeof(float)});
+        Profile bright(kWidth / 2);
+        for (size_t i = 0; i < bright.size(); ++i)
+            bright[i] = binomial(stripe, 2.0f * i + 0.5f);
+        float max_error = 0.0f;
+        for (int levels : {1, 2, 3, 4, 6}) {
+            const auto pixels = render_bloom(device, render_ctx, source, levels);
+            if (pixels.empty())
+                return false;
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const auto pyramid = reconstruct(bright, levels, axis == 0);
+                Profile resolved(bright.size());
+                for (size_t i = 0; i < resolved.size(); ++i)
+                    resolved[i] = gaussian(pyramid, i, 1);
+                for (unsigned i = 0; i < kWidth; ++i) {
+                    const float expected = stripe[i] + sample(resolved, 0.5f * i - 0.25f);
+                    // The diagonal samples every column of red and every row of green.
+                    const float actual = pixels[(i * kWidth + i) * 4 + axis];
+                    const float error = std::abs(actual - expected);
+                    max_error = std::max(max_error, error);
+                    // Allow for linear sampling precision and RGBA16F rounding at every stage.
+                    if (!std::isfinite(actual) || error > 0.0004f + 0.01f * expected) {
+                        std::fprintf(stderr, "Bloom %d levels, axis %c, pixel %u: got %.6f, expected %.6f\n",
+                                     levels, axis == 0 ? 'X' : 'Y', i, actual, expected);
+                        return false;
+                    }
+                }
+            }
+        }
+        std::printf("Bloom stripe profiles: maximum absolute error %.6f\n", max_error);
+        return true;
+    }
+
     bool mip_count_preserves_energy(tgfx::IRenderDevice& device,
                                     tgfx::RenderContext2& render_ctx,
                                     tgfx::TextureHandle source) {
@@ -231,13 +321,15 @@ namespace {
         tgfx::RenderContext2 render_ctx(*device, cache);
         const bool energy_ok = mip_count_preserves_energy(*device, render_ctx, source);
         const bool impulse_ok = impulse_has_smooth_falloff(*device, render_ctx, source);
+        const bool profiles_ok = mip_profiles_match(*device, render_ctx, source);
         device->destroy(source);
 
-        if (!energy_ok || !impulse_ok) {
+        if (!energy_ok || !impulse_ok || !profiles_ok) {
             std::fprintf(stderr,
-                         "Bloom pixel smoke failed: energy=%s impulse=%s\n",
+                         "Bloom pixel smoke failed: energy=%s impulse=%s profiles=%s\n",
                          energy_ok ? "ok" : "failed",
-                         impulse_ok ? "ok" : "failed");
+                         impulse_ok ? "ok" : "failed",
+                         profiles_ok ? "ok" : "failed");
             return 1;
         }
         return 0;

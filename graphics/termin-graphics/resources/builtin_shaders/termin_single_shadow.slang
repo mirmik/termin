@@ -8,7 +8,7 @@ import termin_shadow_data;
 public Sampler2DShadow single_shadow_map;
 
 public float sample_shadow_map(int sm, float2 uv, float depth) {
-    return single_shadow_map.SampleCmpLevelZero(uv, depth);
+    return single_shadow_map.SampleCmpLevelZero(shadow_texture_uv(sm, uv), depth);
 }
 
 #include "termin_shadow_filter.slang"

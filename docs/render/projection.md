@@ -108,6 +108,49 @@ ray = camera.screen_point_to_ray(Vec2(580, 210), rect)
 Если измерять пройденное вдоль луча расстояние от `origin`, путь
 от самой камеры до ближней плоскости туда не войдёт.
 
+## Длина пути в объёмной среде {#medium}
+
+Для тумана важно учесть и воздух между глазом и ближней плоскостью.
+В модуле Slang [termin_view_ray](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_view_ray.slang)
+начало луча лежит на плоскости камеры `view.y = 0`. Отсюда же
+отсчитывается путь в [однородном тумане](atmosphere.md). У перспективной
+камеры это положение глаза. У ортографической каждый пиксель получает
+своё начало. В примере выше путь до точки `(2, 5, 1)` составит
+примерно 5,477 м в перспективе и ровно 5 м в ортографии.
+
+```slang
+import termin_view_ray;
+
+// uv is the fullscreen quad UV. The top left corner is (0, 0).
+TerminViewRay ray = make_termin_view_ray(uv, inverse_projection, inverse_view);
+float t = termin_ray_distance_linear_inverse(ray, depth, float2(near_clip, far_clip), max_distance);
+float3 end_point = ray.origin + ray.direction * t;
+```
+
+`origin` и единичный вектор `direction` заданы в мировых координатах.
+Одна единица сцены соответствует метру. Умножение глубины вдоль +Y
+на `meters_per_view_y` даёт длину наклонного отрезка. Обе функции
+ограничивают её диапазоном от нуля до `max_distance` в метрах.
+
+| Вход | Функция | Пустой пиксель |
+| --- | --- | --- |
+| Цветовой канал `DepthPass` с `depth_encoding="linear_inverse"` | `termin_ray_distance_linear_inverse` восстанавливает `y = near + (1 − depth) · (far − near)` | 0 |
+| `scene_depth` из [G-buffer](deferred.md) | `termin_ray_distance_clip(ray, uv, depth, inverse_projection, max_distance)` использует обратную проекцию | 1 |
+
+У пустого пикселя длина равна `max_distance` даже за дальней плоскостью
+камеры. Значение ровно на дальней плоскости неотличимо от фона.
+Глубину нужно читать без интерполяции между соседними пикселями.
+Для точных измерений `linear_inverse` подходит R32F. При диапазоне
+0,1–1000 м округление до R16F превращает осевую глубину 10 м в 9,865 м.
+
+В `task test` проверка `termin_render_passes_atmosphere_pixel_smoke`
+рисует на Vulkan две плоскости с просветом. Для обеих проекций она
+сравнивает координаты конца и длину луча с пересечением на CPU
+в двойной точности. Допуск на каждое число составляет 0,5 мм плюс
+миллионная доля длины луча. Постоянная часть учитывает округление
+при растеризации и восстановлении глубины, относительная — погрешность
+направления на большой дальности.
+
 ## Ошибки и соглашения интерфейса
 
 У `CameraComponent.try_screen_point_to_ray(Vec2, Rect2)` и

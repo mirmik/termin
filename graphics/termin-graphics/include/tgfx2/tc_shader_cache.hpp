@@ -1,17 +1,39 @@
 #pragma once
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/shader_artifact_target.hpp"
 #include "tgfx2/tgfx2_api.h"
 
 #include <compare>
 #include <cstdint>
 #include <memory>
+#include <stop_token>
 
 struct tc_shader;
+namespace termin {
+    class ShaderArtifactResolver;
+}
 
 namespace tgfx {
     class IRenderDevice;
     class TcDependencyRetirements;
+
+    // Capture on the device owner. Worker threads only use the value fields
+    // and a private resolver. The token never prolongs the device's lifetime.
+    struct ShaderPreparationTarget {
+        BackendType backend;
+        ShaderArtifactTarget target;
+        uint64_t revision = 0;
+        std::weak_ptr<const void> device;
+        static TGFX2_API ShaderPreparationTarget capture(const IRenderDevice& device);
+    };
+
+    // Detached stages and reflection. Dropping this result leaves the file
+    // cache populated. Only ensure() may create and publish native handles.
+    struct PreparedShader;
+    TGFX2_API std::shared_ptr<const PreparedShader> prepare_shader_artifacts(
+        const termin::ShaderArtifactResolver& resolver, const ShaderPreparationTarget& target,
+        const tc_shader* source, std::stop_token stop = {});
 
     struct TcShaderKey {
         uint32_t index = 0;
@@ -34,7 +56,8 @@ namespace tgfx {
                     const tc_shader* source,
                     ShaderHandle* out_vs,
                     ShaderHandle* out_fs,
-                    std::shared_ptr<const tc_shader>* resolved);
+                    std::shared_ptr<const tc_shader>* resolved,
+                    const PreparedShader* prepared = nullptr);
         void invalidate(IRenderDevice& device, TcShaderKey key);
         void clear(IRenderDevice& device);
 

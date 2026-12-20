@@ -1,4 +1,5 @@
 #include <termin/camera/camera_component.hpp>
+#include <termin/entity/unknown_component.hpp>
 #include <termin/materials/surface_contract_registry.h>
 #include <termin/render/color_pass.hpp>
 #include <termin/render/execute_context.hpp>
@@ -6,9 +7,12 @@
 #include <termin/render/render_engine.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
+#include <termin/render/view_lighting.hpp>
 #include <termin/tc_scene.hpp>
 
 #include <components/mesh_component.hpp>
+
+#include "thin_wall_probes.hpp"
 
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -24,6 +28,7 @@
 #include <tgfx2/pipeline_cache.hpp>
 #include <tgfx2/render_context.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
+#include <tgfx2/builtin_shader_sources.hpp>
 
 extern "C" {
 #include <core/tc_entity_pool.h>
@@ -426,7 +431,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         light.color = {1, 1, 1};
         light.intensity = 2.0;
         light.shadows.enabled = true;
-        const std::array lights{light};
+        std::array lights{light};
         termin::SceneRenderServices services(scene);
         services.lights = lights;
         termin::RenderExecutionCapabilities capabilities;
@@ -446,11 +451,24 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         context.capabilities = &capabilities;
 
         const termin::LinearColor clear_color{0, 0, 0, 1};
+        tgfx::ShaderHandle atlas_fragment{};
         const auto render_scene = [&](const char* label, bool shadowed, float map_clear_depth,
-                                      float indirect_red = 0.0f, float indirect_green = 0.0f) {
+                                      float expected_red = 0.0f, float expected_green = 0.0f) {
             render.begin_frame();
             render.begin_pass(target, depth, &clear_color, map_clear_depth, true);
             render.end_pass();
+            if (atlas_fragment) {
+                render.begin_pass({}, depth, nullptr, map_clear_depth, true);
+                render.set_viewport(0, 0, kWidth, kHeight);
+                render.set_scissor(0, 0, kWidth / 2, kHeight);
+                render.set_depth_test(true);
+                render.set_depth_write(true);
+                render.set_depth_func(tgfx::CompareOp::Less);
+                render.set_cull(tgfx::CullMode::None);
+                render.bind_shader(render.fsq_vertex_shader(), atlas_fragment);
+                render.draw_fullscreen_quad();
+                render.end_pass();
+            }
             pass.execute(context);
             render.end_frame();
             device.wait_idle();
@@ -464,10 +482,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                 return false;
             }
             if (services.lights.empty()) {
-                // The sky is closed at x <= 0 and opens linearly towards x = 1.
-                // Both receivers still emit exactly the same blue light.
-                return std::abs(left[0] - indirect_red) < 0.01f &&
-                       std::abs(right[1] - 0.258f - indirect_green) < 0.01f &&
+                return std::abs(left[0] - expected_red) < 0.01f &&
+                       std::abs(right[1] - expected_green) < 0.01f &&
                        std::abs(left[2] - 0.08f) < 0.01f && std::abs(right[2] - 0.08f) < 0.01f;
             }
             if (shadowed) {
@@ -481,13 +497,110 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.0f, 1.0f});
         const bool one_map_lit = render_scene("forward one map lit", false, 0.75f);
         const bool one_map_shadowed = render_scene("forward one map shadowed", true, 0.25f);
+        // Receiver depth 0.5, map depth 0.25, split length 1. Each small
+        // bias is insufficient alone, but their sum must lift the shadow.
+        const auto check_bias = [&](float scene_bias, float light_bias, bool shadowed) {
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, scene_bias);
+            lights[0].shadows.bias = light_bias;
+            return render_scene("forward receiver bias", shadowed, 0.25f);
+        };
+        const bool bias_ok = check_bias(0, 0.3f, false) && check_bias(0.3f, 0, false) &&
+                             check_bias(0, 0.15f, true) && check_bias(0.15f, 0, true) &&
+                             check_bias(0.15f, 0.15f, false);
+        tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
+        lights[0].position = {0, 0, 10};
+        lights[0].attenuation = {1, 0, 0};
+        lights[0].shadows.bias = 0;
+        lights[0].type = termin::LightType::Spot;
+        maps.clear();
+        maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.1f, 20.0f});
+        const bool spot_ok = render_scene("forward spot blocked", true, 0.25f) &&
+                             render_scene("forward spot lit", false, 0.75f);
+        lights[0].type = termin::LightType::Point;
+        const bool incomplete_dark = render_scene("forward incomplete point", true, 0.25f);
+        for (int face = 1; face < 6; ++face)
+            maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, face, 0.1f, 20.0f});
+        const bool point_ok = render_scene("forward point blocked", true, 0.25f) &&
+                              render_scene("forward point lit", false, 0.75f);
+        bool clustered_ok = true;
+        if (device.backend_type() == tgfx::BackendType::Vulkan) {
+            // Light 39 is the only contributor. Verify both the high mask
+            // word and the link to its six maps after the list is reordered.
+            std::vector<termin::Light> many(40, lights[0]);
+            for (size_t i = 0; i < many.size(); ++i) {
+                many[i].stable_id = 40 - i;
+                if (i) {
+                    many[i].shadows.enabled = false;
+                    many[i].intensity = 0;
+                }
+            }
+            termin::ViewLightHistory history;
+            auto plan = termin::plan_view_lighting(many, context.view, true, 16, history);
+            services.lights = plan.lights;
+            services.view_lighting = &plan;
+            for (int face = 0; face < 6; ++face) maps[face].light_index = 39;
+            clustered_ok = render_scene("forward high index shadow", true, 0.25f) &&
+                           render_scene("forward high index visible", false, 0.75f);
+            const auto shader = termin::TcShaderRead::read(tgfx::register_builtin_shader_from_catalog("termin-engine-shadow"));
+            if (!shader || !termin::tc_shader_ensure_tgfx2(shader.get(), &device, nullptr, &atlas_fragment) ||
+                !atlas_fragment) return false;
+            maps.clear();
+            for (int i = 0; i < 66; ++i)
+                maps.add_entry({depth, 2, 2, termin::Mat44f::identity(), i / 6, i % 6, 0.1f, 20.f,
+                                2 * (i % 32), 2 * (i / 32), 64, 64});
+            for (int face = 0; face < 6; ++face)
+                maps.add_entry({depth, 8, 8, termin::Mat44f::identity(), 39, face, 0.1f, 20.f, 24, 8 + face * 8, 64, 64});
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_PCF, 4.0f, 0.0f);
+            clustered_ok &= render_scene("forward atlas edge blocked", true, 0.75f);
+            for (int i = 66; i < 72; ++i) maps[i].atlas_x = 32;
+            clustered_ok &= render_scene("forward atlas edge visible", false, 0.75f);
+            atlas_fragment = {};
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
+            plan.clusters.words.fill(0);
+            clustered_ok &= render_scene("forward masked out", true, 0.75f);
+            services.view_lighting = nullptr;
+        }
+        lights[0] = light;
         maps.clear();
         services.lights = {};
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
+        ThinWallProbes wall;
+        const auto check_wall = [&](const char* label, float wall_z, float red, float green) {
+            const auto probes = wall.field(0.5f, wall_z);
+            return tc_scene_set_sky_visibility(scene.handle(), &probes) && source.publish(snapshot, {}) &&
+                   render_scene(label, false, 1.0f, red, green);
+        };
+        // The red receiver has AO = 0.5, the green receiver has AO = 1.
+        constexpr float left_x = (kWidth / 4 + 0.5f) / kWidth;
+        const bool wall_ok = check_wall("forward dark side", 0.48f, 0, 0) &&
+                             check_wall("forward lit side", 0.52f, 0.5f * (0.5f + 0.5f * left_x), 0.75f);
+        LocalWallProbes local_wall;
+        bool volume_ok = true;
+        for (bool lit : {false, true}) {
+            for (float t : {0.0f, 0.25f, 0.5f, 1.0f}) {
+                const auto probes = local_wall.field(0.5f, t, lit);
+                const float base = t * t * (3 - 2 * t);
+                const float local = lit ? 1 - base : 0;
+                const float red = 0.5f * (base * 0.125f + local * (0.5f + 0.5f * left_x));
+                const float green = base * 0.5f + local * 0.75f;
+                volume_ok &= tc_scene_set_sky_visibility(scene.handle(), &probes) && source.publish(snapshot, {}) &&
+                             render_scene("forward local volume", false, 1.0f, red, green);
+            }
+        }
+        BiasRampProbes ramp;
+        bool ramp_ok = true;
+        for (float z : {0.498f, 0.502f}) {
+            const auto probes = ramp.field(0.5f, z);
+            ramp_ok = ramp_ok && tc_scene_set_sky_visibility(scene.handle(), &probes) &&
+                      source.publish(snapshot, {}) && render_scene("forward bias ramp", false, 1.0f, 0.30f, 0.60f);
+        }
+
+        // The sky is closed at x <= 0 and opens linearly towards x = 1.
+        constexpr float green_sky = (kWidth * 3 / 4 + 0.5f) / kWidth - 0.5f;
         std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
         tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr, nullptr};
         const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
-                            render_scene("forward sky and emission", false, 1.0f);
+                            render_scene("forward sky and emission", false, 1.0f, 0, green_sky);
         std::array<float, 36> indirect{};
         for (size_t i = 0; i < visibility.size(); ++i) {
             indirect[i * 3] = 0.25f;
@@ -495,8 +608,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             indirect[i * 3 + 2] = 2.0f;
         }
         field.indirect = indirect.data();
-        const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
-                                 render_scene("forward sky, indirect and emission", false, 1.0f, 0.125f, 0.375f);
+        const bool indirect_ok =
+            tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
+            render_scene("forward sky, indirect and emission", false, 1.0f, 0.125f, green_sky + 0.375f);
         std::array<float, 12 * 12> sh{};
         for (size_t i = 0; i < visibility.size(); ++i) {
             sh[i * 12] = 0.375f;
@@ -508,8 +622,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         }
         field.indirect = nullptr;
         field.sh = sh.data();
+        constexpr float green_sh = green_sky + 0.125f;
         const bool directional_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
-                                    render_scene("forward sky, SH and emission", false, 1.0f, 0.25f, 0.125f);
+                                    render_scene("forward sky, SH and emission", false, 1.0f, 0.25f, green_sh);
 
         // The red and green receivers share one source mesh and evaluator.
         // Only red has atlas UVs. Red samples the last texel (R = 0, G = 1.25)
@@ -524,7 +639,26 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         field.lightmap_width = field.lightmap_height = 2;
         const bool lightmap_ok = tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1) &&
                                  source.publish(snapshot, {}) &&
-                                 render_scene("forward lightmap and dynamic SH", false, 1.0f, 0.625f, 0.125f);
+                                 render_scene("forward lightmap and dynamic SH", false, 1.0f, 0.625f, green_sh);
+        // The red receiver uses a lightmap. Green samples the probes.
+        // Overlapping contacts must not multiply. Moving one foot to the
+        // next step restores the old pixel and leaves emission unchanged.
+        termin::ViewLighting contact_plan;
+        services.view_lighting = &contact_plan;
+        auto at_feet = [&](double left_height, double right_height, float red, float green) {
+            termin::ContactShadowCollector contacts(context.view);
+            const double x = 1.0 / kWidth;
+            contacts.add({-0.5 + x, -0.1, left_height}, {-0.5 + x, 0.1, left_height}, 0.18);
+            contacts.add({-0.5 + x, -0.05, left_height}, {-0.5 + x, 0.05, left_height}, 0.16);
+            contacts.add({0.5 + x, -0.1, right_height}, {0.5 + x, 0.1, right_height}, 0.18);
+            contacts.finish(contact_plan.contacts);
+            return render_scene("forward foot contact", false, 1.0f, red, green);
+        };
+        const bool contact_ok = at_feet(0.5, 0.68, 0.625f * 0.38f, green_sh) &&
+                                at_feet(0.575, 0.5, 0.625f * 0.69f, green_sh * 0.38f) &&
+                                at_feet(0.68, 0.4, 0.625f, green_sh) &&
+                                at_feet(0.5, 0.68, 0.625f * 0.38f, green_sh);
+        services.view_lighting = nullptr;
         bool packaged_lightmap = false;
         bool packaged_probes = false;
         pass.collect_scene_shader_usages(scene.handle(), [&](termin::TcShader shader) {
@@ -538,9 +672,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         field.lightmap = nullptr;
         field.lightmap_width = field.lightmap_height = 0;
         const bool removed = tc_scene_set_sky_visibility(scene.handle(), &field) &&
-                             render_scene("retained forward lightmap", false, 1.0f, 0.625f, 0.125f) &&
+                             render_scene("retained forward lightmap", false, 1.0f, 0.625f, green_sh) &&
                              source.publish(snapshot, {}) &&
-                             render_scene("forward after lightmap removal", false, 1.0f, 0.25f, 0.125f);
+                             render_scene("forward after lightmap removal", false, 1.0f, 0.25f, green_sh);
         // The current resource now contains a degenerate triangle with no
         // normal or UV data. The already collected frame must still plan and
         // draw the two original receivers, including their original layout.
@@ -548,19 +682,24 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         const uint32_t indices[] = {0, 1, 2};
         const bool captured_frame_ok =
             tc_mesh_set_data(mesh.handle, nullptr, 3, &layout, indices, 3, nullptr) &&
-            render_scene("forward after mesh replacement", false, 1.0f, 0.25f, 0.125f) &&
+            render_scene("forward after mesh replacement", false, 1.0f, 0.25f, green_sh) &&
             source.publish(snapshot, {}) && snapshot.item_count() == 2 &&
             snapshot.item(0)->payload.mesh.geometry && snapshot.item(0)->payload.mesh.geometry->vertex_count == 3;
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok &&
-               lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
+        return no_maps && one_map_lit && one_map_shadowed && bias_ok && spot_ok && incomplete_dark && point_ok && clustered_ok &&
+               wall_ok && volume_ok && ramp_ok && sky_ok && indirect_ok &&
+               directional_ok && lightmap_ok && contact_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {
         termin::MeshComponent::register_type();
         termin::MeshRenderer::register_type();
+        if (!tc_component_registry_has("MeshComponent") || !tc_component_registry_has("MeshRenderer")) {
+            std::fprintf(stderr, "Failed to register ColorPass test components\n");
+            return {};
+        }
 
         termin::TcSceneRef scene = termin::TcSceneRef::create("color-pass-pixel-smoke");
         termin::Entity entity = scene.create_entity("ColorPassSmokeCube");
@@ -871,6 +1010,7 @@ int main(int argc, char** argv) {
     tc_scene_ext_registry_init();
     tc_scene_render_state_extension_init();
     tc_scene_pool_init();
+    termin::register_builtin_scene_component_types();
 
     const int result = run_smoke(argc > 0 ? argv[0] : nullptr);
 

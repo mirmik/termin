@@ -170,6 +170,27 @@ void main() { color=texture(sampler2D(source_texture,source_sampler),vec2(0.5));
         commands.reset();
     }
 
+    // Prime the current frame cache with each dependency in isolation.
+    // The native resources are still alive until their fence completes.
+    const auto sampled_set = [&](TextureHandle image, SamplerHandle filter) {
+        bindings[0].value.texture = image;
+        bindings[1].value.sampler = filter;
+        BoundResourceSetStorage sampled;
+        sampled.set_resource_layout_token(device.pipeline_resource_layout_token(pipeline));
+        sampled.append_group(ShaderResourceScope::Material, true, bindings, geometry ? 3 : 2);
+        return device.create_bound_resource_set(sampled.view());
+    };
+    const auto textured = sampled_set(texture, {});
+    const auto filtered = sampled_set({}, sampler);
+    require(textured && filtered, "failed to prime texture/sampler descriptors");
+    device.destroy(texture);
+    require(!sampled_set(texture, {}), "reissued a destroyed texture binding");
+    require(filtered == sampled_set({}, sampler), "texture destruction evicted independent sampler");
+    device.destroy(sampler);
+    require(!sampled_set({}, sampler), "reissued a destroyed sampler binding");
+    device.destroy(textured);
+    device.destroy(filtered);
+
     const auto storage_fragment = shader(device, ShaderStage::Fragment, R"(
 #version 450
 layout(binding=0,rgba8) readonly uniform image2D source;
@@ -192,8 +213,6 @@ void main() { color=imageLoad(source,ivec2(0)); }
     if (geometry) device.destroy(geometry);
     device.destroy(storage_fragment);
     device.destroy(buffer);
-    device.destroy(sampler);
-    device.destroy(texture);
     device.destroy(target);
 }
 

@@ -84,22 +84,27 @@ def _require_sdk():
 
 
 def _caller_lib_dirs():
-    dirs = []
+    """Search only the caller's package hierarchy, including namespace packages."""
     try:
-        frame = sys._getframe(2)
+        caller = sys._getframe(2).f_globals
     except ValueError:
-        return dirs
-    module_file = frame.f_globals.get("__file__")
-    if not module_file:
-        return dirs
+        return []
+    spec = caller.get("__spec__")
+    module_file = caller.get("__file__")
+    if spec is None or not spec.parent or not module_file:
+        return []
 
-    start = Path(module_file).resolve().parent
-    for parent in (start, *start.parents):
+    # A checkout overlay can map a module into a different source tree.
+    # Never infer ownership of a directory above that package from depth alone.
+    dirs = []
+    parent = Path(module_file).absolute().parent
+    for part in reversed(spec.parent.split(".")):
+        if parent.name != part:
+            break
         lib_dir = parent / "lib"
         if lib_dir.is_dir():
             dirs.append(lib_dir)
-        if parent.name in {"site-packages", "dist-packages"}:
-            break
+        parent = parent.parent
     return dirs
 
 

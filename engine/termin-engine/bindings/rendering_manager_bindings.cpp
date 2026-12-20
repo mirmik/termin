@@ -796,6 +796,7 @@ namespace termin {
             .def("close", &FrameGraphDebugger::close)
             .def("refresh", &FrameGraphDebugger::refresh)
             .def("finish_frame", &FrameGraphDebugger::finish_frame)
+            .def("select_target", &FrameGraphDebugger::select_target, nb::arg("target"))
             .def("select_target_at", &FrameGraphDebugger::select_target_at, nb::arg("index"))
             .def("clear_selection", &FrameGraphDebugger::clear_selection)
             .def("request_resource", &FrameGraphDebugger::request_resource, nb::arg("resource"))

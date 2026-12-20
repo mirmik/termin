@@ -6,6 +6,8 @@
 
 #include "tc_inspect_cpp.hpp"
 #include "termin/render/frame_pass.hpp"
+#include <termin/render/raster_plan.hpp>
+#include <termin/render/scene_shader_usage_provider.hpp>
 #include "termin/render_passes/export.h"
 #include "tgfx2/handles.hpp"
 extern "C" {
@@ -25,7 +27,7 @@ namespace termin {
     // Draws through tgfx::RenderContext2 end-to-end (bright prefilter,
     // separable Gaussian downsample chain, normalized reconstruction and
     // composite). Legacy tgfx1 dual-path removed in Stage 8.1.
-    class TERMIN_RENDER_PASSES_API BloomPass : public CxxFramePass {
+    class TERMIN_RENDER_PASSES_API BloomPass : public CxxFramePass, public SceneShaderUsageProvider, public RasterScopeProvider {
     public:
         std::string input_res = "color";
         std::string output_res = "color";
@@ -51,10 +53,6 @@ namespace termin {
         tc_shader_handle blur_vertical_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle upsample_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle composite_shader_handle_ = tc_shader_handle_invalid();
-        tgfx::BufferHandle bright_ubo_;
-        tgfx::BufferHandle downsample_ubo_;
-        tgfx::BufferHandle upsample_ubo_;
-        tgfx::BufferHandle composite_ubo_;
 
         int last_tgfx2_width_ = 0;
         int last_tgfx2_height_ = 0;
@@ -89,6 +87,12 @@ namespace termin {
 
         std::vector<std::pair<std::string, std::string>> get_inplace_aliases() const override;
 
+        RasterScopePlan raster_scope_plan() const override {
+            return {output_res, 1, {}, {}, false, RasterScopePlan::Scope::Standalone};
+        }
+        void collect_scene_shader_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit) const override;
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override;
         void execute(ExecuteContext& ctx) override;
         void destroy() override;
 

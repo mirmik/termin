@@ -14,8 +14,18 @@ namespace tgfx::vulkan_detail {
         PFN_vkResetFences reset_fences = vkResetFences;
         PFN_vkQueueWaitIdle queue_wait_idle = vkQueueWaitIdle;
         PFN_vkDeviceWaitIdle device_wait_idle = vkDeviceWaitIdle;
+        PFN_vkGetFenceStatus get_fence_status = vkGetFenceStatus;
+        PFN_vkAllocateCommandBuffers allocate_command_buffers = vkAllocateCommandBuffers;
+        PFN_vkResetCommandBuffer reset_command_buffer = vkResetCommandBuffer;
+        PFN_vkBeginCommandBuffer begin_command_buffer = vkBeginCommandBuffer;
+        PFN_vkEndCommandBuffer end_command_buffer = vkEndCommandBuffer;
+        PFN_vkCreatePipelineCache create_pipeline_cache = vkCreatePipelineCache;
+        PFN_vkGetPipelineCacheData get_pipeline_cache_data = vkGetPipelineCacheData;
+        PFN_vkCreateBuffer create_buffer = nullptr; // Leave resolution to VMA unless overridden.
+        PFN_vkCreateDevice create_device = vkCreateDevice;
     };
 
+    // A failed recording can leave tracked image layouts ahead of GPU state.
     // A submit/fence lifecycle failure leaves frame-slot ownership ambiguous.
     // This is deliberately fail-stop: callers may tear the device down, but
     // must not issue another submit or wait on a fence that may never signal.

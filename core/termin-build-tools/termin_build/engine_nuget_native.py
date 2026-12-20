@@ -49,8 +49,8 @@ _WINDOWS_SYSTEM = frozenset(
     rpcrt4.dll setupapi.dll shcore.dll shell32.dll shlwapi.dll ucrtbase.dll
     user32.dll userenv.dll usp10.dll uxtheme.dll version.dll winhttp.dll
     winmm.dll windowscodecs.dll ws2_32.dll
-    msvcp140.dll msvcp140_1.dll msvcp140_2.dll vcruntime140.dll
-    vcruntime140_1.dll
+    msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
+    vcruntime140.dll vcruntime140_1.dll
     """.split()
 )
 _LINUX_SYSTEM = frozenset(

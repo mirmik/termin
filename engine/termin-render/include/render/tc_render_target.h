@@ -33,6 +33,13 @@ TC_API bool tc_render_target_alive(tc_render_target_handle h);
 TC_API void tc_render_target_request_render(tc_render_target_handle h);
 TC_API uint64_t tc_render_target_render_revision(tc_render_target_handle h);
 
+// Schedule a managed target as a root of the next render plan, even when
+// no viewport displays it. Multiple requests before that plan coalesce.
+TC_API bool tc_render_target_request_snapshot(tc_render_target_handle h);
+TC_API bool tc_render_target_snapshot_pending(tc_render_target_handle h);
+// Planner only. Consuming a request signals scheduling, not GPU completion.
+TC_API bool tc_render_target_take_snapshot_request(tc_render_target_handle h);
+
 TC_API bool tc_render_target_kind_from_string(const char* name, tc_render_target_kind* out_kind);
 TC_API const char* tc_render_target_kind_to_string(tc_render_target_kind kind);
 TC_API void tc_render_target_set_kind(tc_render_target_handle h, tc_render_target_kind kind);
@@ -54,6 +61,7 @@ TC_API bool tc_render_target_format_from_string(const char* name, tc_texture_for
 TC_API const char* tc_render_target_format_to_string(tc_texture_format format);
 
 TC_API void tc_render_target_set_color_format(tc_render_target_handle h, tc_texture_format format);
+TC_API tc_texture_format tc_render_target_default_color_format(void);
 TC_API tc_texture_format tc_render_target_get_color_format(tc_render_target_handle h);
 
 // Transfer encoding of the owned color texture. sRGB is currently valid only

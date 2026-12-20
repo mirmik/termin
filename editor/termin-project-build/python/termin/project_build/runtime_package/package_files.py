@@ -62,9 +62,13 @@ def index_descriptor_sources(
     diagnostics: list[RuntimePackageExportDiagnostic],
     pattern: str,
     asset_type: str,
+    *,
+    suffixes: set[str] | None = None,
 ) -> dict[str, Path]:
     result: dict[str, Path] = {}
     for source in sorted(iter_project_resource_files(project_root, pattern)):
+        if suffixes is not None and source.suffix.lower() not in suffixes:
+            continue
         meta_path = Path(f"{source}.meta")
         if not meta_path.is_file():
             continue

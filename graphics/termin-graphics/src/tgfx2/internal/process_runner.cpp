@@ -11,7 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <cwchar>
-#include <windows.h>
+#include <tcbase/detail/win32_process.hpp>
 #else
 #include <sys/wait.h>
 #endif
@@ -163,7 +163,6 @@ namespace tgfx::internal {
         }
 
 #ifdef _WIN32
-        (void)capture_output;
         std::vector<std::wstring> wide_args;
         wide_args.reserve(args.size());
         for (const std::string& arg : args)
@@ -188,31 +187,15 @@ namespace tgfx::internal {
             application_name.clear();
         }
 
-        STARTUPINFOW startup_info{};
-        startup_info.cb = sizeof(startup_info);
-        PROCESS_INFORMATION process_info{};
-        BOOL ok = CreateProcessW(application_name.empty() ? nullptr : application_name.c_str(),
-                                 command_line.data(),
-                                 nullptr,
-                                 nullptr,
-                                 TRUE,
-                                 0,
-                                 nullptr,
-                                 nullptr,
-                                 &startup_info,
-                                 &process_info);
-        if (!ok) {
-            result.start_error = windows_error_message(GetLastError());
-            return result;
-        }
-        WaitForSingleObject(process_info.hProcess, INFINITE);
-        DWORD exit_code = 127;
-        if (!GetExitCodeProcess(process_info.hProcess, &exit_code)) {
-            result.start_error = windows_error_message(GetLastError());
-        }
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        result.exit_code = static_cast<int>(exit_code);
+        std::function<void(std::string_view)> consume;
+        if (capture_output)
+            consume = [&](std::string_view bytes) { result.output.append(bytes); };
+        const auto child = tc::detail::run_win32_process(application_name.empty() ? nullptr : application_name.c_str(),
+                                                         std::move(command_line), nullptr, consume);
+        if (child.error)
+            result.start_error = windows_error_message(child.error);
+        else
+            result.exit_code = static_cast<int>(child.exit_code);
         return result;
 #else
         std::string command;

@@ -1,0 +1,649 @@
+run,entry,index,generation,buffer_version,version,vertex_bytes,index_bytes,sections,source_index,source_generation,kind,sections_used,skinned,vbo,ibo,draws,passes,upload,name
+geoRepeat,1,31,1,1,1,1728,144,1,31,1,source,1,0,195,196,23,Color=5 DepthPass=13 NormalPass=5,DepthPass,Cube
+geoRepeat,1,128,1,1,1,392064,52800,1,128,1,source,1,0,151,152,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrostMetal_FrostMetal Dock - 03 Shell
+geoRepeat,1,129,1,1,1,57984,7248,1,129,1,source,1,0,187,188,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrost_Frost Apron - footprints Margin
+geoRepeat,1,130,1,1,1,564192,47016,1,130,1,source,1,0,185,186,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrost_Frost Apron - drifts Margin
+geoRepeat,1,132,1,1,1,12655056,6237516,1,132,1,source,1,0,183,184,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrost_Frost Fault - ice Glacier
+geoRepeat,1,133,1,1,1,4157232,2064384,1,133,1,source,1,0,181,182,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrost_Frost Yard - snow Snow
+geoRepeat,1,186,1,1,1,56064,7200,1,186,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Bridge - first span Light
+geoRepeat,1,187,1,1,1,333312,43680,1,187,1,source,1,0,269,270,3,DepthPass=1 NormalPass=1 ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Bridge - first span Shell
+geoRepeat,1,188,1,1,1,17280,2592,1,188,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Road - thawed lane Light
+geoRepeat,1,189,1,1,1,388128,49776,1,189,1,source,1,0,61,62,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayCheckpoint_CR03 Road - thawed lane Shell
+geoRepeat,1,192,1,1,1,38592,4992,1,192,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - radio Light
+geoRepeat,1,193,1,1,1,100224,13392,1,193,1,source,1,0,267,268,1,ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Rooms - radio Shell
+geoRepeat,1,194,1,1,1,1152,144,1,194,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - common room Light
+geoRepeat,1,195,1,1,1,389952,53040,1,195,1,source,1,0,57,58,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - common room Shell
+geoRepeat,1,196,1,1,1,86400,11232,1,196,1,source,1,0,55,56,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - post-spare-cabinet Shell
+geoRepeat,1,197,1,1,1,86400,11232,1,197,1,source,1,0,265,266,1,ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Rooms - post-lockers Shell
+geoRepeat,1,198,1,1,1,77184,9984,1,198,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - control-desk Light
+geoRepeat,1,199,1,1,1,157248,21216,1,199,1,source,1,0,51,52,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - control-desk Shell
+geoRepeat,1,200,1,1,1,33792,4464,1,200,1,source,1,0,49,50,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - inspection-table Shell
+geoRepeat,1,201,1,1,1,6912,864,1,201,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - distribution Light
+geoRepeat,1,202,1,1,1,88128,12096,1,202,1,source,1,0,45,46,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - distribution Shell
+geoRepeat,1,203,1,1,1,1152,144,1,203,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Road - service island Light
+geoRepeat,1,204,1,1,1,156288,21456,1,204,1,source,1,0,41,42,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayCheckpoint_CR03 Road - service island Shell
+geoRepeat,1,206,1,1,1,18432,2448,1,206,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Dock - bridge end Light
+geoRepeat,1,207,1,1,1,260352,35424,1,207,1,source,1,0,263,264,3,DepthPass=1 NormalPass=1 ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Dock - bridge end Shell
+geoRepeat,1,210,1,1,1,2496,312,1,210,1,source,1,0,39,40,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,ColdRelayCheckpoint_CR03 Glazing Glass
+geoRepeat,1,211,1,1,1,5760,720,1,211,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - inspection gallery Light
+geoRepeat,1,212,1,1,1,253440,33120,1,212,1,source,1,0,35,36,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - inspection gallery Shell
+geoRepeat,1,213,1,1,1,32256,4320,1,213,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - personnel entrance Light
+geoRepeat,1,214,1,1,1,73728,9792,1,214,1,source,1,0,31,32,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - personnel entrance Shell
+geoRepeat,1,215,1,1,1,65664,8208,1,215,1,source,1,0,29,30,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Rooms - partitions Shell
+geoRepeat,1,216,1,1,1,1152,144,1,216,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 9 Light
+geoRepeat,1,217,1,1,1,63360,8352,1,217,1,source,1,0,25,26,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Shell - 9 Shell
+geoRepeat,1,218,1,1,1,2304,288,1,218,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 8 Light
+geoRepeat,1,219,1,1,1,91776,12096,1,219,1,source,1,0,21,22,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Shell - 8 Shell
+geoRepeat,1,220,1,1,1,149376,19728,1,220,1,source,1,0,19,20,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayCheckpoint_CR03 Shell - 7 Shell
+geoRepeat,1,221,1,1,1,58752,7776,1,221,1,source,1,0,261,262,3,DepthPass=1 NormalPass=1 ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Shell - 6 Shell
+geoRepeat,1,222,1,1,1,1321344,178752,1,222,1,source,1,0,209,210,2,ShadowPass=2,ShadowPass,ColdRelayCheckpoint_CR03 Roof and upper south wall Shell
+geoRepeat,1,223,1,1,1,44544,5904,1,223,1,source,1,0,259,260,3,DepthPass=1 NormalPass=1 ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Shell - 5 Shell
+geoRepeat,1,224,1,1,1,1152,144,1,224,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 4 Light
+geoRepeat,1,225,1,1,1,74112,9792,1,225,1,source,1,0,257,258,1,ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Shell - 4 Shell
+geoRepeat,1,226,1,1,1,2304,288,1,226,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 3 Light
+geoRepeat,1,227,1,1,1,119040,15696,1,227,1,source,1,0,255,256,1,ShadowPass=1,ShadowPass,ColdRelayCheckpoint_CR03 Shell - 3 Shell
+geoRepeat,1,228,1,1,1,3456,432,1,228,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 2 Light
+geoRepeat,1,229,1,1,1,163968,21600,1,229,1,source,1,0,15,16,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Shell - 2 Shell
+geoRepeat,1,230,1,1,1,2304,288,1,230,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 1 Light
+geoRepeat,1,231,1,1,1,119040,15696,1,231,1,source,1,0,11,12,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayCheckpoint_CR03 Shell - 1 Shell
+geoRepeat,1,357,1,1,1,2304,336,1,357,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Radio - tower Light
+geoRepeat,1,358,1,1,1,127104,17904,1,358,1,source,1,0,123,124,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Radio - tower Shell
+geoRepeat,1,359,1,1,1,233472,33120,1,359,1,source,1,0,121,122,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Air plant - utility run Shell
+geoRepeat,1,360,1,1,1,88224,12768,1,360,1,source,1,0,273,274,1,ShadowPass=1,ShadowPass,ColdRelayLeftBankNorth_BankNorth Air plant - condenser deck Shell
+geoRepeat,1,361,1,1,1,4608,576,1,361,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Air plant - compressors Light
+geoRepeat,1,362,1,1,1,434976,59376,1,362,1,source,1,0,117,118,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Air plant - compressors Shell
+geoRepeat,1,363,1,1,1,68160,8880,1,363,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - off shift Light
+geoRepeat,1,364,1,1,1,825600,111024,1,364,1,source,1,0,113,114,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Habitat - off shift Shell
+geoRepeat,1,365,1,1,1,48384,6048,1,365,1,source,1,0,111,112,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Habitat - partitions Shell
+geoRepeat,1,366,1,1,1,8064,1008,1,366,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - boot room Light
+geoRepeat,1,367,1,1,1,246144,32832,1,367,1,source,1,0,107,108,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Habitat - boot room Shell
+geoRepeat,1,368,1,1,1,10368,1296,1,368,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - south windows Glass
+geoRepeat,1,369,1,1,1,865536,115536,1,369,1,source,1,0,271,272,1,ShadowPass=1,ShadowPass,ColdRelayLeftBankNorth_BankNorth Habitat - pressure dome Shell
+geoRepeat,1,370,1,1,1,12672,1584,1,370,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - drum Light
+geoRepeat,1,371,1,1,1,6912,864,1,371,1,source,1,0,103,104,2,Color=1 DepthPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Habitat - drum Glass
+geoRepeat,1,372,1,1,1,1163520,154224,1,372,1,source,1,0,101,102,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankNorth_BankNorth Habitat - drum Shell
+geoRepeat,1,373,1,1,1,70656,10224,1,373,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Landing - ground service Shell
+geoRepeat,1,374,1,1,1,18432,2688,1,374,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Landing - perimeter lights Light
+geoRepeat,1,375,1,1,1,55296,8064,1,375,1,source,1,0,145,146,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayLeftBankLanding_BankLanding Landing - perimeter lights Shell
+geoRepeat,1,376,1,1,1,98304,13824,1,376,1,source,1,0,143,144,3,DepthPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankLanding_BankLanding Visitor - landing legs Shell
+geoRepeat,1,377,1,1,1,18432,2304,1,377,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle 1 Light
+geoRepeat,1,378,1,1,1,141504,19824,1,378,1,source,1,0,139,140,1,DepthPass=1,DepthPass,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle 1 Shell
+geoRepeat,1,379,1,1,1,18432,2304,1,379,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle -1 Light
+geoRepeat,1,380,1,1,1,141504,19824,1,380,1,source,1,0,135,136,1,DepthPass=1,DepthPass,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle -1 Shell
+geoRepeat,1,381,1,1,1,19584,2448,1,381,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - ramp Light
+geoRepeat,1,382,1,1,1,99456,13296,1,382,1,source,1,0,131,132,3,DepthPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankLanding_BankLanding Visitor - ramp Shell
+geoRepeat,1,383,1,1,1,20736,2640,1,383,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - hull Light
+geoRepeat,1,384,1,1,1,721680,97404,1,384,1,source,1,0,127,128,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayLeftBankLanding_BankLanding Visitor - hull Shell
+geoRepeat,1,389,1,1,1,1365888,113856,1,389,1,source,1,0,149,150,7,Color=1 DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayLeftBankIce_BankIce Apron - horizon Shell
+geoRepeat,1,395,1,1,1,13824,1728,1,395,1,source,1,0,99,100,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankDepot_BankDepot Yard - barrier Shell
+geoRepeat,1,396,1,1,1,10752,1440,1,396,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Yard - service tug Light
+geoRepeat,1,397,1,1,1,96000,13536,1,397,1,source,1,0,95,96,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankDepot_BankDepot Yard - service tug Shell
+geoRepeat,1,401,1,1,1,147840,19152,1,401,1,source,1,0,93,94,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Freight - cases Shell
+geoRepeat,1,402,1,1,1,180480,23856,1,402,1,source,1,0,91,92,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-3 Shell
+geoRepeat,1,403,1,1,1,180480,23856,1,403,1,source,1,0,89,90,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-2 Shell
+geoRepeat,1,404,1,1,1,180480,23856,1,404,1,source,1,0,87,88,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-1 Shell
+geoRepeat,1,405,1,1,1,180480,23856,1,405,1,source,1,0,85,86,3,DepthPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-0 Shell
+geoRepeat,1,406,1,1,1,38592,4992,1,406,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Depot - issue counter Light
+geoRepeat,1,407,1,1,1,317568,42096,1,407,1,source,1,0,81,82,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - issue counter Shell
+geoRepeat,1,408,1,1,1,49536,6192,1,408,1,source,1,0,79,80,2,DepthPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - rack-4 Shell
+geoRepeat,1,409,1,1,1,86400,10800,1,409,1,source,1,0,77,78,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - rack-3 Shell
+geoRepeat,1,410,1,1,1,77184,9648,1,410,1,source,1,0,75,76,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - rack-2 Shell
+geoRepeat,1,411,1,1,1,127872,15984,1,411,1,source,1,0,73,74,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - rack-1 Shell
+geoRepeat,1,412,1,1,1,77184,9648,1,412,1,source,1,0,71,72,4,DepthPass=2 NormalPass=1 ShadowPass=1,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - rack-0 Shell
+geoRepeat,1,413,1,1,1,36864,4608,1,413,1,source,1,0,69,70,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - partitions Shell
+geoRepeat,1,414,1,1,1,789888,105168,1,414,1,source,1,0,205,206,3,ShadowPass=3,ShadowPass,ColdRelayLeftBankDepot_BankDepot Depot - roof and south wall Shell
+geoRepeat,1,415,1,1,1,26496,3312,1,415,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Depot - insulated hall Light
+geoRepeat,1,416,1,1,1,876288,115968,1,416,1,source,1,0,65,66,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayLeftBankDepot_BankDepot Depot - insulated hall Shell
+geoRepeat,1,422,1,1,1,10752,1440,1,422,1,source,0,0,0,0,0,,,ColdRelayFrostMarkers_FrostMarkers Ice survey - bridge lights Light
+geoRepeat,1,423,1,1,1,26112,3456,1,423,1,source,1,0,275,276,3,DepthPass=1 NormalPass=1 ShadowPass=1,ShadowPass,ColdRelayFrostMarkers_FrostMarkers Ice survey - bridge lights Shell
+geoRepeat,1,424,1,1,1,25344,3696,1,424,1,source,0,0,0,0,0,,,ColdRelayFrostMarkers_FrostMarkers Ice survey - stations Light
+geoRepeat,1,425,1,1,1,193536,28224,1,425,1,source,1,0,211,212,4,DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ColdRelayFrostMarkers_FrostMarkers Ice survey - stations Shell
+geoRepeat,1,426,1,1,1,192,144,1,426,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 2
+geoRepeat,1,427,1,1,1,192,144,1,427,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 1
+geoRepeat,1,428,1,1,1,192,144,1,428,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 0
+geoRepeat,1,429,1,1,1,192,144,1,429,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 36
+geoRepeat,1,430,1,1,1,192,144,1,430,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 35
+geoRepeat,1,431,1,1,1,192,144,1,431,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 34
+geoRepeat,1,432,1,1,1,192,144,1,432,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 34
+geoRepeat,1,433,1,1,1,192,144,1,433,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 33
+geoRepeat,1,434,1,1,1,192,144,1,434,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 33
+geoRepeat,1,435,1,1,1,192,144,1,435,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 32
+geoRepeat,1,436,1,1,1,192,144,1,436,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 32
+geoRepeat,1,437,1,1,1,192,144,1,437,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 31
+geoRepeat,1,438,1,1,1,192,144,1,438,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 31
+geoRepeat,1,439,1,1,1,192,144,1,439,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 30
+geoRepeat,1,440,1,1,1,192,144,1,440,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 30
+geoRepeat,1,441,1,1,1,192,144,1,441,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 29
+geoRepeat,1,442,1,1,1,192,144,1,442,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 29
+geoRepeat,1,443,1,1,1,192,144,1,443,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 28
+geoRepeat,1,444,1,1,1,192,144,1,444,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 28
+geoRepeat,1,445,1,1,1,192,144,1,445,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 27
+geoRepeat,1,446,1,1,1,192,144,1,446,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 27
+geoRepeat,1,447,1,1,1,192,144,1,447,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 26
+geoRepeat,1,448,1,1,1,192,144,1,448,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 26
+geoRepeat,1,449,1,1,1,192,144,1,449,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 25
+geoRepeat,1,450,1,1,1,192,144,1,450,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 25
+geoRepeat,1,451,1,1,1,192,144,1,451,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 24
+geoRepeat,1,452,1,1,1,192,144,1,452,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 24
+geoRepeat,1,453,1,1,1,192,144,1,453,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 23
+geoRepeat,1,454,1,1,1,192,144,1,454,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 23
+geoRepeat,1,455,1,1,1,192,144,1,455,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 22
+geoRepeat,1,456,1,1,1,192,144,1,456,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 22
+geoRepeat,1,457,1,1,1,192,144,1,457,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 21
+geoRepeat,1,458,1,1,1,192,144,1,458,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 21
+geoRepeat,1,459,1,1,1,192,144,1,459,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 20
+geoRepeat,1,460,1,1,1,192,144,1,460,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 20
+geoRepeat,1,461,1,1,1,192,144,1,461,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 19
+geoRepeat,1,462,1,1,1,192,144,1,462,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 19
+geoRepeat,1,463,1,1,1,192,144,1,463,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 18
+geoRepeat,1,464,1,1,1,192,144,1,464,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 18
+geoRepeat,1,465,1,1,1,192,144,1,465,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 17
+geoRepeat,1,466,1,1,1,192,144,1,466,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 17
+geoRepeat,1,467,1,1,1,192,144,1,467,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 16
+geoRepeat,1,468,1,1,1,192,144,1,468,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 16
+geoRepeat,1,469,1,1,1,192,144,1,469,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 15
+geoRepeat,1,470,1,1,1,192,144,1,470,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 15
+geoRepeat,1,471,1,1,1,192,144,1,471,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 14
+geoRepeat,1,472,1,1,1,192,144,1,472,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 14
+geoRepeat,1,473,1,1,1,192,144,1,473,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 13
+geoRepeat,1,474,1,1,1,192,144,1,474,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 12
+geoRepeat,1,475,1,1,1,192,144,1,475,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 11
+geoRepeat,1,476,1,1,1,192,144,1,476,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 10
+geoRepeat,1,477,1,1,1,192,144,1,477,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 09
+geoRepeat,1,478,1,1,1,192,144,1,478,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 08
+geoRepeat,1,479,1,1,1,192,144,1,479,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 08
+geoRepeat,1,480,1,1,1,192,144,1,480,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 07
+geoRepeat,1,481,1,1,1,192,144,1,481,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 07
+geoRepeat,1,482,1,1,1,192,144,1,482,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 06
+geoRepeat,1,483,1,1,1,192,144,1,483,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 06
+geoRepeat,1,484,1,1,1,192,144,1,484,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 05
+geoRepeat,1,485,1,1,1,192,144,1,485,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 05
+geoRepeat,1,486,1,1,1,192,144,1,486,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 04
+geoRepeat,1,487,1,1,1,192,144,1,487,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 04
+geoRepeat,1,488,1,1,1,192,144,1,488,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 03
+geoRepeat,1,489,1,1,1,192,144,1,489,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 03
+geoRepeat,1,490,1,1,1,192,144,1,490,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 02
+geoRepeat,1,491,1,1,1,192,144,1,491,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 02
+geoRepeat,1,492,1,1,1,192,144,1,492,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 01
+geoRepeat,1,493,1,1,1,192,144,1,493,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 00
+geoRepeat,1,494,1,1,1,6781920,3323352,1,494,1,source,1,0,207,208,5,DepthPass=1 NormalPass=1 ShadowPass=3,ShadowPass,ColdRelayFrostTrail_FrostTrail Canyon trail
+geoRepeat,1,495,1,1,1,874704,72972,1,495,1,source,1,0,189,190,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrostTrail_FrostTrail Carved plateau
+geoRepeat,1,496,1,1,1,168000,69120,1,496,1,source,1,0,191,192,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Spindrift_Frost / spindrift
+geoRepeat,1,497,1,1,1,4608,576,1,497,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - field repairs Light
+geoRepeat,1,498,1,1,1,504096,69840,1,498,1,source,1,0,177,178,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrostMetal_FrostMetal Yard - field repairs Shell
+geoRepeat,1,499,1,1,1,12672,1584,1,499,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Link - portable transformer Light
+geoRepeat,1,500,1,1,1,750432,106848,1,500,1,source,1,0,175,176,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrostMetal_FrostMetal Link - portable transformer Shell
+geoRepeat,1,501,1,1,1,17664,2304,1,501,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Portal - service collars Light
+geoRepeat,1,502,1,1,1,755520,105312,1,502,1,source,1,0,171,172,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrostMetal_FrostMetal Portal - service collars Shell
+geoRepeat,1,503,1,1,1,32256,4320,1,503,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - floodlights Light
+geoRepeat,1,504,1,1,1,58752,7920,1,504,1,source,1,0,167,168,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrostMetal_FrostMetal Yard - floodlights Shell
+geoRepeat,1,505,1,1,1,1536,288,1,505,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - bollards Light
+geoRepeat,1,506,1,1,1,41472,5472,1,506,1,source,1,0,163,164,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrostMetal_FrostMetal Yard - bollards Shell
+geoRepeat,1,507,1,1,1,4608,576,1,507,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Apron - carrier Light
+geoRepeat,1,508,1,1,1,436224,60096,1,508,1,source,1,0,159,160,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrostMetal_FrostMetal Apron - carrier Shell
+geoRepeat,1,509,1,1,1,52224,6912,1,509,1,source,1,0,157,158,6,DepthPass=2 NormalPass=1 ShadowPass=3,DepthPass,ColdRelayFrostMetal_FrostMetal Yard - low kerbs Shell
+geoRepeat,1,510,1,1,1,209664,28512,1,510,1,source,1,0,155,156,5,DepthPass=2 NormalPass=1 ShadowPass=2,DepthPass,ColdRelayFrostMetal_FrostMetal Air plant - exterior Shell
+geoRepeat,1,511,1,1,1,18432,2448,1,511,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Dock - 03 Light
+geoRepeat,1,922,1,1,1,83520,11232,1,922,1,source,1,0,199,200,1,DepthPass=1,DepthPass,ColdRelayShift_Shift Curtain Shell
+geoRepeat,1,923,1,1,1,26880,3600,1,923,1,source,1,0,193,194,6,DepthPass=2 ShadowPass=4,DepthPass,ColdRelayShift_Shift Pack Shell
+geoRepeat,1,924,1,1,1,23040,2880,1,924,1,source,1,0,201,202,12,Color=3 DepthPass=6 NormalPass=3,DepthPass,ColdRelayShift_Shift Contact Shell
+geoRepeat,1,925,1,1,1,32640,4464,1,925,1,source,1,0,203,204,19,Color=3 DepthPass=6 NormalPass=3 ShadowPass=7,DepthPass,ColdRelayShift_Shift Terminal Shell
+geoRepeat,1,926,1,1,1,39168,6048,1,926,1,source,0,0,0,0,0,,,ColdRelayShift_Shift Cartridge Shell
+geoRepeat,1,927,1,1,1,21504,2880,1,927,1,source,1,0,197,198,3,DepthPass=1 ShadowPass=2,DepthPass,ColdRelayShift_Shift Thermobox Shell
+geoRepeat,1,928,1,1,1,193920,27216,1,928,1,source,1,0,277,278,1,ShadowPass=1,ShadowPass,ColdRelayShift_Shift Shuttle Shell
+geoRepeat,1,1301,1,1,1,22064,2448,1,511,1,uv,1,0,153,154,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1302,1,1,1,20160,2592,1,188,1,uv,1,0,63,64,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1303,1,1,1,21504,2304,1,377,1,uv,1,0,141,142,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1304,1,1,1,39984,4320,1,213,1,uv,1,0,33,34,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1305,1,1,1,22848,2448,1,381,1,uv,1,0,133,134,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1306,1,1,1,67648,7248,1,129,1,uv,1,0,369,370,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1307,1,1,1,102816,12096,1,202,1,uv,1,0,309,310,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1308,1,1,1,73920,8352,1,217,1,uv,1,0,297,298,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1309,1,1,1,2688,288,1,230,1,uv,1,0,13,14,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1310,1,1,1,1344,144,1,224,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1311,1,1,1,139104,15696,1,231,1,uv,1,0,287,288,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1312,1,1,1,891632,106848,1,500,1,uv,1,0,359,360,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1313,1,1,1,2688,288,1,226,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1314,1,1,1,288064,32832,1,367,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1315,1,1,1,1030736,115536,1,369,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1316,1,1,1,12544,1440,1,422,1,uv,1,0,284,285,3,Color=1 DepthPass=1 NormalPass=1,NormalPass,Lightmap instance
+geoRepeat,1,1317,1,1,1,182336,21456,1,204,1,uv,1,0,307,308,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1318,1,1,1,191296,21600,1,229,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1319,1,1,1,46816,4992,1,406,1,uv,1,0,83,84,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1320,1,1,1,21545888,2064384,1,133,1,uv,1,0,363,364,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1321,1,1,1,100800,10800,1,409,1,uv,1,0,329,330,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1322,1,1,1,4032,432,1,228,1,uv,1,0,17,18,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1323,1,1,1,43008,4608,1,413,1,uv,1,0,321,322,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1324,1,1,1,139104,15696,1,227,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1325,1,1,1,20608,2304,1,501,1,uv,1,0,173,174,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1326,1,1,1,5376,576,1,497,1,uv,1,0,179,180,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1327,1,1,1,1344,144,1,203,1,uv,1,0,43,44,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1328,1,1,1,1344,144,1,216,1,uv,1,0,27,28,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1329,1,1,1,2688,336,1,357,1,uv,1,0,125,126,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1330,1,1,1,120400,13392,1,193,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1331,1,1,1,87273928,6237516,1,132,1,uv,1,0,365,366,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1332,1,1,1,174272,19728,1,220,1,uv,1,0,293,294,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1333,1,1,1,68656,7920,1,504,1,uv,1,0,355,356,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1334,1,1,1,64512,8064,1,375,1,uv,1,0,343,344,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1335,1,1,1,38528,4320,1,503,1,uv,1,0,169,170,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1336,1,1,1,86016,9792,1,214,1,uv,1,0,301,302,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1337,1,1,1,100800,11232,1,197,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1338,1,1,1,48384,5472,1,506,1,uv,1,0,353,354,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1339,1,1,1,112000,13536,1,397,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1340,1,1,1,46368,4992,1,192,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1341,1,1,1,100800,11232,1,196,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1342,1,1,1,210560,23856,1,403,1,uv,1,0,335,336,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1343,1,1,1,16128,1728,1,395,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1344,1,1,1,12544,1440,1,396,1,uv,1,0,97,98,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1345,1,1,1,462672,52800,1,128,1,uv,1,0,345,346,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1346,1,1,1,658224,47016,1,130,1,uv,1,0,367,368,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1347,1,1,1,60928,6912,1,509,1,uv,1,0,349,350,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1348,1,1,1,24192,2640,1,383,1,uv,1,0,129,130,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1349,1,1,1,1792,288,1,505,1,uv,1,0,165,166,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1350,1,1,1,107072,12096,1,219,1,uv,1,0,295,296,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1351,1,1,1,30912,3312,1,415,1,uv,1,0,67,68,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1352,1,1,1,452816,49776,1,189,1,uv,1,0,315,316,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1353,1,1,1,14784,1584,1,499,1,uv,1,0,280,281,3,Color=1 DepthPass=1 NormalPass=1,NormalPass,Lightmap instance
+geoRepeat,1,1354,1,1,1,5376,576,1,507,1,uv,1,0,161,162,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1355,1,1,1,2688,288,1,218,1,uv,1,0,23,24,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1356,1,1,1,165088,19824,1,380,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1357,1,1,1,165088,19824,1,378,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1358,1,1,1,82432,10224,1,373,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1359,1,1,1,610064,69840,1,498,1,uv,1,0,361,362,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1360,1,1,1,43781808,3323352,1,494,1,uv,1,0,373,374,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1361,1,1,1,29568,3696,1,424,1,uv,1,0,282,283,3,Color=1 DepthPass=1 NormalPass=1,NormalPass,Lightmap instance
+geoRepeat,1,1362,1,1,1,68208,7200,1,186,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1363,1,1,1,210560,23856,1,404,1,uv,1,0,333,334,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1364,1,1,1,116032,13296,1,382,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1365,1,1,1,1541568,178752,1,222,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1366,1,1,1,5376,576,1,361,1,uv,1,0,119,120,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1367,1,1,1,460656,53040,1,195,1,uv,1,0,313,314,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1368,1,1,1,56448,6048,1,365,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1369,1,1,1,538048,60096,1,508,1,uv,1,0,351,352,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1370,1,1,1,76608,8208,1,215,1,uv,1,0,299,300,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1371,1,1,1,9408,1008,1,366,1,uv,1,0,109,110,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1372,1,1,1,373632,42096,1,407,1,uv,1,0,331,332,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1373,1,1,1,51968,5904,1,223,1,uv,1,0,289,290,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1374,1,1,1,923552,105168,1,414,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1375,1,1,1,907760,105312,1,502,1,uv,1,0,357,358,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1376,1,1,1,39424,4464,1,200,1,uv,1,0,311,312,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1377,1,1,1,8064,864,1,201,1,uv,1,0,47,48,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1378,1,1,1,980560,111024,1,364,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1379,1,1,1,210560,23856,1,405,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1380,1,1,1,14784,1584,1,370,1,uv,1,0,105,106,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1381,1,1,1,855624,97404,1,384,1,uv,1,0,341,342,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1382,1,1,1,83776,8880,1,363,1,uv,1,0,115,116,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1383,1,1,1,30464,3456,1,423,1,uv,1,0,377,378,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1384,1,1,1,90048,9984,1,198,1,uv,1,0,53,54,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1385,1,1,1,21504,2688,1,374,1,uv,1,0,147,148,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1386,1,1,1,183456,21216,1,199,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1387,1,1,1,1344,144,1,194,1,uv,1,0,59,60,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1388,1,1,1,114688,13824,1,376,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1389,1,1,1,315840,33120,1,212,1,uv,1,0,303,304,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1390,1,1,1,21504,2304,1,379,1,uv,1,0,137,138,1,DepthPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1391,1,1,1,210560,23856,1,402,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1392,1,1,1,225904,28224,1,425,1,uv,1,0,375,376,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1393,1,1,1,244608,28512,1,510,1,uv,1,0,347,348,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1394,1,1,1,303744,35424,1,207,1,uv,1,0,305,306,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1395,1,1,1,509712,59376,1,362,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1396,1,1,1,86464,9792,1,225,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1397,1,1,1,391552,43680,1,187,1,uv,1,0,317,318,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1398,1,1,1,6720,720,1,211,1,uv,1,0,37,38,4,Color=1 DepthPass=2 NormalPass=1,DepthPass,Lightmap instance
+geoRepeat,1,1399,1,1,1,90048,9648,1,412,1,uv,1,0,323,324,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1400,1,1,1,102928,12768,1,360,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1401,1,1,1,1020488,72972,1,495,1,uv,1,0,371,372,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1402,1,1,1,273056,33120,1,359,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1403,1,1,1,172480,19152,1,401,1,uv,1,0,337,338,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1404,1,1,1,90048,9648,1,410,1,uv,1,0,327,328,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1405,1,1,1,68544,7776,1,221,1,uv,1,0,291,292,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1406,1,1,1,21504,2448,1,206,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1407,1,1,1,1392272,154224,1,372,1,uv,1,0,339,340,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1408,1,1,1,149184,15984,1,411,1,uv,1,0,325,326,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1409,1,1,1,1025024,115968,1,416,1,uv,1,0,319,320,1,Color=1,Color,Lightmap instance
+geoRepeat,1,1410,1,1,1,57792,6192,1,408,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1411,1,1,1,148960,17904,1,358,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,1,1430,1,1,1,4532960,342384,1,1430,1,source,1,1,253,254,20,ActorAttributePass/override=3 Color=3 DepthPass=3 NormalPass=3 ShadowPass=8,ShadowPass,StvorGuard_StvorGuard
+geoRepeat,1,1449,1,1,1,1196160,346368,1,1449,1,source,1,1,251,252,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_Vietnam_Military_Jacket
+geoRepeat,1,1450,1,1,1,69200,8652,1,1450,1,source,1,1,249,250,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_spiky
+geoRepeat,1,1451,1,1,1,515680,108504,1,1451,1,source,1,1,247,248,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_sneakers
+geoRepeat,1,1452,1,1,1,377840,108096,1,1452,1,source,1,1,245,246,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_Monks_Hood
+geoRepeat,1,1453,1,1,1,38640,5256,1,1453,1,source,1,1,243,244,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_mma_gloves
+geoRepeat,1,1454,1,1,1,288960,74688,1,1454,1,source,1,1,241,242,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_mens_tanks_elv1f
+geoRepeat,1,1455,1,1,1,2761520,455412,1,1455,1,source,1,1,239,240,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_mens_cargo_short1j
+geoRepeat,1,1456,1,1,1,2294880,664224,1,1456,1,source,1,1,237,238,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_MC-BodySuit-2021
+geoRepeat,1,1457,1,1,1,340560,91224,1,1457,1,source,1,1,235,236,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_male_muscle_13290.006
+geoRepeat,1,1458,1,1,1,1152560,318912,1,1458,1,source,1,1,233,234,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_male_muscle_13290.003
+geoRepeat,1,1459,1,1,1,7680,2064,1,1459,1,source,1,1,231,232,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_low-poly
+geoRepeat,1,1460,1,1,1,41600,10704,1,1460,1,source,1,1,229,230,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_jammers3
+geoRepeat,1,1461,1,1,1,145840,39456,1,1461,1,source,1,1,227,228,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_jade_mask
+geoRepeat,1,1462,1,1,1,62640,16992,1,1462,1,source,1,1,225,226,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_harvey_vestv1
+geoRepeat,1,1463,1,1,1,68400,12216,1,1463,1,source,1,1,223,224,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_Glactic_Warrior_02
+geoRepeat,1,1464,1,1,1,20000,4416,1,1464,1,source,1,1,221,222,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_eyelashes01
+geoRepeat,1,1465,1,1,1,9920,2304,1,1465,1,source,1,1,219,220,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_eyebrow001
+geoRepeat,1,1466,1,1,1,73760,18444,1,1466,1,source,1,1,217,218,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_combatboots
+geoRepeat,1,1467,1,1,1,11040,3216,1,1467,1,source,1,1,215,216,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_collier_02
+geoRepeat,1,1468,1,1,1,18560,4704,1,1468,1,source,1,1,213,214,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,ShadowPass,ArthurDecimated_cargo_pants
+geoRepeat,2,31,1,1,1,1728,144,1,31,1,source,1,0,195,196,23,Color=5 DepthPass=13 NormalPass=5,,Cube
+geoRepeat,2,128,1,1,1,392064,52800,1,128,1,source,1,0,151,152,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrostMetal_FrostMetal Dock - 03 Shell
+geoRepeat,2,129,1,1,1,57984,7248,1,129,1,source,1,0,187,188,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrost_Frost Apron - footprints Margin
+geoRepeat,2,130,1,1,1,564192,47016,1,130,1,source,1,0,185,186,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrost_Frost Apron - drifts Margin
+geoRepeat,2,132,1,1,1,12655056,6237516,1,132,1,source,1,0,183,184,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrost_Frost Fault - ice Glacier
+geoRepeat,2,133,1,1,1,4157232,2064384,1,133,1,source,1,0,181,182,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrost_Frost Yard - snow Snow
+geoRepeat,2,186,1,1,1,56064,7200,1,186,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Bridge - first span Light
+geoRepeat,2,187,1,1,1,333312,43680,1,187,1,source,1,0,269,270,3,DepthPass=1 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Bridge - first span Shell
+geoRepeat,2,188,1,1,1,17280,2592,1,188,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Road - thawed lane Light
+geoRepeat,2,189,1,1,1,388128,49776,1,189,1,source,1,0,61,62,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayCheckpoint_CR03 Road - thawed lane Shell
+geoRepeat,2,192,1,1,1,38592,4992,1,192,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - radio Light
+geoRepeat,2,193,1,1,1,100224,13392,1,193,1,source,1,0,267,268,1,ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - radio Shell
+geoRepeat,2,194,1,1,1,1152,144,1,194,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - common room Light
+geoRepeat,2,195,1,1,1,389952,53040,1,195,1,source,1,0,57,58,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - common room Shell
+geoRepeat,2,196,1,1,1,86400,11232,1,196,1,source,1,0,55,56,2,DepthPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - post-spare-cabinet Shell
+geoRepeat,2,197,1,1,1,86400,11232,1,197,1,source,1,0,265,266,1,ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - post-lockers Shell
+geoRepeat,2,198,1,1,1,77184,9984,1,198,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - control-desk Light
+geoRepeat,2,199,1,1,1,157248,21216,1,199,1,source,1,0,51,52,2,DepthPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - control-desk Shell
+geoRepeat,2,200,1,1,1,33792,4464,1,200,1,source,1,0,49,50,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - inspection-table Shell
+geoRepeat,2,201,1,1,1,6912,864,1,201,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - distribution Light
+geoRepeat,2,202,1,1,1,88128,12096,1,202,1,source,1,0,45,46,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - distribution Shell
+geoRepeat,2,203,1,1,1,1152,144,1,203,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Road - service island Light
+geoRepeat,2,204,1,1,1,156288,21456,1,204,1,source,1,0,41,42,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayCheckpoint_CR03 Road - service island Shell
+geoRepeat,2,206,1,1,1,18432,2448,1,206,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Dock - bridge end Light
+geoRepeat,2,207,1,1,1,260352,35424,1,207,1,source,1,0,263,264,3,DepthPass=1 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Dock - bridge end Shell
+geoRepeat,2,210,1,1,1,2496,312,1,210,1,source,1,0,39,40,4,Color=1 DepthPass=2 NormalPass=1,,ColdRelayCheckpoint_CR03 Glazing Glass
+geoRepeat,2,211,1,1,1,5760,720,1,211,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - inspection gallery Light
+geoRepeat,2,212,1,1,1,253440,33120,1,212,1,source,1,0,35,36,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - inspection gallery Shell
+geoRepeat,2,213,1,1,1,32256,4320,1,213,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Rooms - personnel entrance Light
+geoRepeat,2,214,1,1,1,73728,9792,1,214,1,source,1,0,31,32,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - personnel entrance Shell
+geoRepeat,2,215,1,1,1,65664,8208,1,215,1,source,1,0,29,30,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Rooms - partitions Shell
+geoRepeat,2,216,1,1,1,1152,144,1,216,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 9 Light
+geoRepeat,2,217,1,1,1,63360,8352,1,217,1,source,1,0,25,26,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 9 Shell
+geoRepeat,2,218,1,1,1,2304,288,1,218,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 8 Light
+geoRepeat,2,219,1,1,1,91776,12096,1,219,1,source,1,0,21,22,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 8 Shell
+geoRepeat,2,220,1,1,1,149376,19728,1,220,1,source,1,0,19,20,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayCheckpoint_CR03 Shell - 7 Shell
+geoRepeat,2,221,1,1,1,58752,7776,1,221,1,source,1,0,261,262,3,DepthPass=1 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 6 Shell
+geoRepeat,2,222,1,1,1,1321344,178752,1,222,1,source,1,0,209,210,2,ShadowPass=2,,ColdRelayCheckpoint_CR03 Roof and upper south wall Shell
+geoRepeat,2,223,1,1,1,44544,5904,1,223,1,source,1,0,259,260,3,DepthPass=1 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 5 Shell
+geoRepeat,2,224,1,1,1,1152,144,1,224,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 4 Light
+geoRepeat,2,225,1,1,1,74112,9792,1,225,1,source,1,0,257,258,1,ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 4 Shell
+geoRepeat,2,226,1,1,1,2304,288,1,226,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 3 Light
+geoRepeat,2,227,1,1,1,119040,15696,1,227,1,source,1,0,255,256,1,ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 3 Shell
+geoRepeat,2,228,1,1,1,3456,432,1,228,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 2 Light
+geoRepeat,2,229,1,1,1,163968,21600,1,229,1,source,1,0,15,16,2,DepthPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 2 Shell
+geoRepeat,2,230,1,1,1,2304,288,1,230,1,source,0,0,0,0,0,,,ColdRelayCheckpoint_CR03 Shell - 1 Light
+geoRepeat,2,231,1,1,1,119040,15696,1,231,1,source,1,0,11,12,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayCheckpoint_CR03 Shell - 1 Shell
+geoRepeat,2,357,1,1,1,2304,336,1,357,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Radio - tower Light
+geoRepeat,2,358,1,1,1,127104,17904,1,358,1,source,1,0,123,124,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Radio - tower Shell
+geoRepeat,2,359,1,1,1,233472,33120,1,359,1,source,1,0,121,122,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Air plant - utility run Shell
+geoRepeat,2,360,1,1,1,88224,12768,1,360,1,source,1,0,273,274,1,ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Air plant - condenser deck Shell
+geoRepeat,2,361,1,1,1,4608,576,1,361,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Air plant - compressors Light
+geoRepeat,2,362,1,1,1,434976,59376,1,362,1,source,1,0,117,118,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Air plant - compressors Shell
+geoRepeat,2,363,1,1,1,68160,8880,1,363,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - off shift Light
+geoRepeat,2,364,1,1,1,825600,111024,1,364,1,source,1,0,113,114,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - off shift Shell
+geoRepeat,2,365,1,1,1,48384,6048,1,365,1,source,1,0,111,112,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - partitions Shell
+geoRepeat,2,366,1,1,1,8064,1008,1,366,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - boot room Light
+geoRepeat,2,367,1,1,1,246144,32832,1,367,1,source,1,0,107,108,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - boot room Shell
+geoRepeat,2,368,1,1,1,10368,1296,1,368,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - south windows Glass
+geoRepeat,2,369,1,1,1,865536,115536,1,369,1,source,1,0,271,272,1,ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - pressure dome Shell
+geoRepeat,2,370,1,1,1,12672,1584,1,370,1,source,0,0,0,0,0,,,ColdRelayLeftBankNorth_BankNorth Habitat - drum Light
+geoRepeat,2,371,1,1,1,6912,864,1,371,1,source,1,0,103,104,2,Color=1 DepthPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - drum Glass
+geoRepeat,2,372,1,1,1,1163520,154224,1,372,1,source,1,0,101,102,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayLeftBankNorth_BankNorth Habitat - drum Shell
+geoRepeat,2,373,1,1,1,70656,10224,1,373,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Landing - ground service Shell
+geoRepeat,2,374,1,1,1,18432,2688,1,374,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Landing - perimeter lights Light
+geoRepeat,2,375,1,1,1,55296,8064,1,375,1,source,1,0,145,146,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayLeftBankLanding_BankLanding Landing - perimeter lights Shell
+geoRepeat,2,376,1,1,1,98304,13824,1,376,1,source,1,0,143,144,3,DepthPass=1 ShadowPass=2,,ColdRelayLeftBankLanding_BankLanding Visitor - landing legs Shell
+geoRepeat,2,377,1,1,1,18432,2304,1,377,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle 1 Light
+geoRepeat,2,378,1,1,1,141504,19824,1,378,1,source,1,0,139,140,1,DepthPass=1,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle 1 Shell
+geoRepeat,2,379,1,1,1,18432,2304,1,379,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle -1 Light
+geoRepeat,2,380,1,1,1,141504,19824,1,380,1,source,1,0,135,136,1,DepthPass=1,,ColdRelayLeftBankLanding_BankLanding Visitor - nacelle -1 Shell
+geoRepeat,2,381,1,1,1,19584,2448,1,381,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - ramp Light
+geoRepeat,2,382,1,1,1,99456,13296,1,382,1,source,1,0,131,132,3,DepthPass=1 ShadowPass=2,,ColdRelayLeftBankLanding_BankLanding Visitor - ramp Shell
+geoRepeat,2,383,1,1,1,20736,2640,1,383,1,source,0,0,0,0,0,,,ColdRelayLeftBankLanding_BankLanding Visitor - hull Light
+geoRepeat,2,384,1,1,1,721680,97404,1,384,1,source,1,0,127,128,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayLeftBankLanding_BankLanding Visitor - hull Shell
+geoRepeat,2,389,1,1,1,1365888,113856,1,389,1,source,1,0,149,150,7,Color=1 DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayLeftBankIce_BankIce Apron - horizon Shell
+geoRepeat,2,395,1,1,1,13824,1728,1,395,1,source,1,0,99,100,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankDepot_BankDepot Yard - barrier Shell
+geoRepeat,2,396,1,1,1,10752,1440,1,396,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Yard - service tug Light
+geoRepeat,2,397,1,1,1,96000,13536,1,397,1,source,1,0,95,96,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankDepot_BankDepot Yard - service tug Shell
+geoRepeat,2,401,1,1,1,147840,19152,1,401,1,source,1,0,93,94,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Freight - cases Shell
+geoRepeat,2,402,1,1,1,180480,23856,1,402,1,source,1,0,91,92,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-3 Shell
+geoRepeat,2,403,1,1,1,180480,23856,1,403,1,source,1,0,89,90,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-2 Shell
+geoRepeat,2,404,1,1,1,180480,23856,1,404,1,source,1,0,87,88,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-1 Shell
+geoRepeat,2,405,1,1,1,180480,23856,1,405,1,source,1,0,85,86,3,DepthPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Freight - cargo-container-0 Shell
+geoRepeat,2,406,1,1,1,38592,4992,1,406,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Depot - issue counter Light
+geoRepeat,2,407,1,1,1,317568,42096,1,407,1,source,1,0,81,82,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Depot - issue counter Shell
+geoRepeat,2,408,1,1,1,49536,6192,1,408,1,source,1,0,79,80,2,DepthPass=1 ShadowPass=1,,ColdRelayLeftBankDepot_BankDepot Depot - rack-4 Shell
+geoRepeat,2,409,1,1,1,86400,10800,1,409,1,source,1,0,77,78,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Depot - rack-3 Shell
+geoRepeat,2,410,1,1,1,77184,9648,1,410,1,source,1,0,75,76,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Depot - rack-2 Shell
+geoRepeat,2,411,1,1,1,127872,15984,1,411,1,source,1,0,73,74,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Depot - rack-1 Shell
+geoRepeat,2,412,1,1,1,77184,9648,1,412,1,source,1,0,71,72,4,DepthPass=2 NormalPass=1 ShadowPass=1,,ColdRelayLeftBankDepot_BankDepot Depot - rack-0 Shell
+geoRepeat,2,413,1,1,1,36864,4608,1,413,1,source,1,0,69,70,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayLeftBankDepot_BankDepot Depot - partitions Shell
+geoRepeat,2,414,1,1,1,789888,105168,1,414,1,source,1,0,205,206,3,ShadowPass=3,,ColdRelayLeftBankDepot_BankDepot Depot - roof and south wall Shell
+geoRepeat,2,415,1,1,1,26496,3312,1,415,1,source,0,0,0,0,0,,,ColdRelayLeftBankDepot_BankDepot Depot - insulated hall Light
+geoRepeat,2,416,1,1,1,876288,115968,1,416,1,source,1,0,65,66,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayLeftBankDepot_BankDepot Depot - insulated hall Shell
+geoRepeat,2,422,1,1,1,10752,1440,1,422,1,source,0,0,0,0,0,,,ColdRelayFrostMarkers_FrostMarkers Ice survey - bridge lights Light
+geoRepeat,2,423,1,1,1,26112,3456,1,423,1,source,1,0,275,276,3,DepthPass=1 NormalPass=1 ShadowPass=1,,ColdRelayFrostMarkers_FrostMarkers Ice survey - bridge lights Shell
+geoRepeat,2,424,1,1,1,25344,3696,1,424,1,source,0,0,0,0,0,,,ColdRelayFrostMarkers_FrostMarkers Ice survey - stations Light
+geoRepeat,2,425,1,1,1,193536,28224,1,425,1,source,1,0,211,212,4,DepthPass=1 NormalPass=1 ShadowPass=2,,ColdRelayFrostMarkers_FrostMarkers Ice survey - stations Shell
+geoRepeat,2,426,1,1,1,192,144,1,426,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 2
+geoRepeat,2,427,1,1,1,192,144,1,427,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 1
+geoRepeat,2,428,1,1,1,192,144,1,428,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Shield 0
+geoRepeat,2,429,1,1,1,192,144,1,429,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 36
+geoRepeat,2,430,1,1,1,192,144,1,430,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 35
+geoRepeat,2,431,1,1,1,192,144,1,431,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 34
+geoRepeat,2,432,1,1,1,192,144,1,432,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 34
+geoRepeat,2,433,1,1,1,192,144,1,433,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 33
+geoRepeat,2,434,1,1,1,192,144,1,434,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 33
+geoRepeat,2,435,1,1,1,192,144,1,435,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 32
+geoRepeat,2,436,1,1,1,192,144,1,436,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 32
+geoRepeat,2,437,1,1,1,192,144,1,437,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 31
+geoRepeat,2,438,1,1,1,192,144,1,438,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 31
+geoRepeat,2,439,1,1,1,192,144,1,439,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 30
+geoRepeat,2,440,1,1,1,192,144,1,440,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 30
+geoRepeat,2,441,1,1,1,192,144,1,441,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 29
+geoRepeat,2,442,1,1,1,192,144,1,442,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 29
+geoRepeat,2,443,1,1,1,192,144,1,443,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 28
+geoRepeat,2,444,1,1,1,192,144,1,444,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 28
+geoRepeat,2,445,1,1,1,192,144,1,445,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 27
+geoRepeat,2,446,1,1,1,192,144,1,446,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 27
+geoRepeat,2,447,1,1,1,192,144,1,447,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 26
+geoRepeat,2,448,1,1,1,192,144,1,448,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 26
+geoRepeat,2,449,1,1,1,192,144,1,449,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 25
+geoRepeat,2,450,1,1,1,192,144,1,450,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 25
+geoRepeat,2,451,1,1,1,192,144,1,451,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 24
+geoRepeat,2,452,1,1,1,192,144,1,452,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 24
+geoRepeat,2,453,1,1,1,192,144,1,453,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 23
+geoRepeat,2,454,1,1,1,192,144,1,454,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 23
+geoRepeat,2,455,1,1,1,192,144,1,455,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 22
+geoRepeat,2,456,1,1,1,192,144,1,456,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 22
+geoRepeat,2,457,1,1,1,192,144,1,457,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 21
+geoRepeat,2,458,1,1,1,192,144,1,458,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 21
+geoRepeat,2,459,1,1,1,192,144,1,459,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 20
+geoRepeat,2,460,1,1,1,192,144,1,460,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 20
+geoRepeat,2,461,1,1,1,192,144,1,461,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 19
+geoRepeat,2,462,1,1,1,192,144,1,462,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 19
+geoRepeat,2,463,1,1,1,192,144,1,463,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 18
+geoRepeat,2,464,1,1,1,192,144,1,464,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 18
+geoRepeat,2,465,1,1,1,192,144,1,465,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 17
+geoRepeat,2,466,1,1,1,192,144,1,466,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 17
+geoRepeat,2,467,1,1,1,192,144,1,467,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 16
+geoRepeat,2,468,1,1,1,192,144,1,468,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 16
+geoRepeat,2,469,1,1,1,192,144,1,469,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 15
+geoRepeat,2,470,1,1,1,192,144,1,470,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 15
+geoRepeat,2,471,1,1,1,192,144,1,471,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 14
+geoRepeat,2,472,1,1,1,192,144,1,472,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 14
+geoRepeat,2,473,1,1,1,192,144,1,473,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 13
+geoRepeat,2,474,1,1,1,192,144,1,474,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 12
+geoRepeat,2,475,1,1,1,192,144,1,475,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 11
+geoRepeat,2,476,1,1,1,192,144,1,476,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 10
+geoRepeat,2,477,1,1,1,192,144,1,477,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 09
+geoRepeat,2,478,1,1,1,192,144,1,478,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 08
+geoRepeat,2,479,1,1,1,192,144,1,479,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 08
+geoRepeat,2,480,1,1,1,192,144,1,480,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 07
+geoRepeat,2,481,1,1,1,192,144,1,481,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 07
+geoRepeat,2,482,1,1,1,192,144,1,482,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 06
+geoRepeat,2,483,1,1,1,192,144,1,483,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 06
+geoRepeat,2,484,1,1,1,192,144,1,484,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 05
+geoRepeat,2,485,1,1,1,192,144,1,485,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 05
+geoRepeat,2,486,1,1,1,192,144,1,486,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 04
+geoRepeat,2,487,1,1,1,192,144,1,487,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 04
+geoRepeat,2,488,1,1,1,192,144,1,488,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 03
+geoRepeat,2,489,1,1,1,192,144,1,489,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 03
+geoRepeat,2,490,1,1,1,192,144,1,490,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Wall 02
+geoRepeat,2,491,1,1,1,192,144,1,491,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 02
+geoRepeat,2,492,1,1,1,192,144,1,492,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 01
+geoRepeat,2,493,1,1,1,192,144,1,493,1,source,0,0,0,0,0,,,ColdRelayFrostTrail_FrostTrail Tread 00
+geoRepeat,2,494,1,1,1,6781920,3323352,1,494,1,source,1,0,207,208,5,DepthPass=1 NormalPass=1 ShadowPass=3,,ColdRelayFrostTrail_FrostTrail Canyon trail
+geoRepeat,2,495,1,1,1,874704,72972,1,495,1,source,1,0,189,190,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrostTrail_FrostTrail Carved plateau
+geoRepeat,2,496,1,1,1,168000,69120,1,496,1,source,1,0,191,192,4,Color=1 DepthPass=2 NormalPass=1,,Spindrift_Frost / spindrift
+geoRepeat,2,497,1,1,1,4608,576,1,497,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - field repairs Light
+geoRepeat,2,498,1,1,1,504096,69840,1,498,1,source,1,0,177,178,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrostMetal_FrostMetal Yard - field repairs Shell
+geoRepeat,2,499,1,1,1,12672,1584,1,499,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Link - portable transformer Light
+geoRepeat,2,500,1,1,1,750432,106848,1,500,1,source,1,0,175,176,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrostMetal_FrostMetal Link - portable transformer Shell
+geoRepeat,2,501,1,1,1,17664,2304,1,501,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Portal - service collars Light
+geoRepeat,2,502,1,1,1,755520,105312,1,502,1,source,1,0,171,172,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrostMetal_FrostMetal Portal - service collars Shell
+geoRepeat,2,503,1,1,1,32256,4320,1,503,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - floodlights Light
+geoRepeat,2,504,1,1,1,58752,7920,1,504,1,source,1,0,167,168,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrostMetal_FrostMetal Yard - floodlights Shell
+geoRepeat,2,505,1,1,1,1536,288,1,505,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Yard - bollards Light
+geoRepeat,2,506,1,1,1,41472,5472,1,506,1,source,1,0,163,164,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrostMetal_FrostMetal Yard - bollards Shell
+geoRepeat,2,507,1,1,1,4608,576,1,507,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Apron - carrier Light
+geoRepeat,2,508,1,1,1,436224,60096,1,508,1,source,1,0,159,160,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrostMetal_FrostMetal Apron - carrier Shell
+geoRepeat,2,509,1,1,1,52224,6912,1,509,1,source,1,0,157,158,6,DepthPass=2 NormalPass=1 ShadowPass=3,,ColdRelayFrostMetal_FrostMetal Yard - low kerbs Shell
+geoRepeat,2,510,1,1,1,209664,28512,1,510,1,source,1,0,155,156,5,DepthPass=2 NormalPass=1 ShadowPass=2,,ColdRelayFrostMetal_FrostMetal Air plant - exterior Shell
+geoRepeat,2,511,1,1,1,18432,2448,1,511,1,source,0,0,0,0,0,,,ColdRelayFrostMetal_FrostMetal Dock - 03 Light
+geoRepeat,2,922,1,1,1,83520,11232,1,922,1,source,1,0,199,200,1,DepthPass=1,,ColdRelayShift_Shift Curtain Shell
+geoRepeat,2,923,1,1,1,26880,3600,1,923,1,source,1,0,193,194,6,DepthPass=2 ShadowPass=4,,ColdRelayShift_Shift Pack Shell
+geoRepeat,2,924,1,1,1,23040,2880,1,924,1,source,1,0,201,202,12,Color=3 DepthPass=6 NormalPass=3,,ColdRelayShift_Shift Contact Shell
+geoRepeat,2,925,1,1,1,32640,4464,1,925,1,source,1,0,203,204,19,Color=3 DepthPass=6 NormalPass=3 ShadowPass=7,,ColdRelayShift_Shift Terminal Shell
+geoRepeat,2,926,1,1,1,39168,6048,1,926,1,source,0,0,0,0,0,,,ColdRelayShift_Shift Cartridge Shell
+geoRepeat,2,927,1,1,1,21504,2880,1,927,1,source,1,0,197,198,3,DepthPass=1 ShadowPass=2,,ColdRelayShift_Shift Thermobox Shell
+geoRepeat,2,928,1,1,1,193920,27216,1,928,1,source,1,0,277,278,1,ShadowPass=1,,ColdRelayShift_Shift Shuttle Shell
+geoRepeat,2,1301,1,1,1,22064,2448,1,511,1,uv,1,0,153,154,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1302,1,1,1,20160,2592,1,188,1,uv,1,0,63,64,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1303,1,1,1,21504,2304,1,377,1,uv,1,0,141,142,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1304,1,1,1,39984,4320,1,213,1,uv,1,0,33,34,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1305,1,1,1,22848,2448,1,381,1,uv,1,0,133,134,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1306,1,1,1,67648,7248,1,129,1,uv,1,0,369,370,1,Color=1,,Lightmap instance
+geoRepeat,2,1307,1,1,1,102816,12096,1,202,1,uv,1,0,309,310,1,Color=1,,Lightmap instance
+geoRepeat,2,1308,1,1,1,73920,8352,1,217,1,uv,1,0,297,298,1,Color=1,,Lightmap instance
+geoRepeat,2,1309,1,1,1,2688,288,1,230,1,uv,1,0,13,14,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1310,1,1,1,1344,144,1,224,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1311,1,1,1,139104,15696,1,231,1,uv,1,0,287,288,1,Color=1,,Lightmap instance
+geoRepeat,2,1312,1,1,1,891632,106848,1,500,1,uv,1,0,359,360,1,Color=1,,Lightmap instance
+geoRepeat,2,1313,1,1,1,2688,288,1,226,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1314,1,1,1,288064,32832,1,367,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1315,1,1,1,1030736,115536,1,369,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1316,1,1,1,12544,1440,1,422,1,uv,1,0,284,285,3,Color=1 DepthPass=1 NormalPass=1,,Lightmap instance
+geoRepeat,2,1317,1,1,1,182336,21456,1,204,1,uv,1,0,307,308,1,Color=1,,Lightmap instance
+geoRepeat,2,1318,1,1,1,191296,21600,1,229,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1319,1,1,1,46816,4992,1,406,1,uv,1,0,83,84,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1320,1,1,1,21545888,2064384,1,133,1,uv,1,0,363,364,1,Color=1,,Lightmap instance
+geoRepeat,2,1321,1,1,1,100800,10800,1,409,1,uv,1,0,329,330,1,Color=1,,Lightmap instance
+geoRepeat,2,1322,1,1,1,4032,432,1,228,1,uv,1,0,17,18,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1323,1,1,1,43008,4608,1,413,1,uv,1,0,321,322,1,Color=1,,Lightmap instance
+geoRepeat,2,1324,1,1,1,139104,15696,1,227,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1325,1,1,1,20608,2304,1,501,1,uv,1,0,173,174,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1326,1,1,1,5376,576,1,497,1,uv,1,0,179,180,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1327,1,1,1,1344,144,1,203,1,uv,1,0,43,44,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1328,1,1,1,1344,144,1,216,1,uv,1,0,27,28,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1329,1,1,1,2688,336,1,357,1,uv,1,0,125,126,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1330,1,1,1,120400,13392,1,193,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1331,1,1,1,87273928,6237516,1,132,1,uv,1,0,365,366,1,Color=1,,Lightmap instance
+geoRepeat,2,1332,1,1,1,174272,19728,1,220,1,uv,1,0,293,294,1,Color=1,,Lightmap instance
+geoRepeat,2,1333,1,1,1,68656,7920,1,504,1,uv,1,0,355,356,1,Color=1,,Lightmap instance
+geoRepeat,2,1334,1,1,1,64512,8064,1,375,1,uv,1,0,343,344,1,Color=1,,Lightmap instance
+geoRepeat,2,1335,1,1,1,38528,4320,1,503,1,uv,1,0,169,170,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1336,1,1,1,86016,9792,1,214,1,uv,1,0,301,302,1,Color=1,,Lightmap instance
+geoRepeat,2,1337,1,1,1,100800,11232,1,197,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1338,1,1,1,48384,5472,1,506,1,uv,1,0,353,354,1,Color=1,,Lightmap instance
+geoRepeat,2,1339,1,1,1,112000,13536,1,397,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1340,1,1,1,46368,4992,1,192,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1341,1,1,1,100800,11232,1,196,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1342,1,1,1,210560,23856,1,403,1,uv,1,0,335,336,1,Color=1,,Lightmap instance
+geoRepeat,2,1343,1,1,1,16128,1728,1,395,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1344,1,1,1,12544,1440,1,396,1,uv,1,0,97,98,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1345,1,1,1,462672,52800,1,128,1,uv,1,0,345,346,1,Color=1,,Lightmap instance
+geoRepeat,2,1346,1,1,1,658224,47016,1,130,1,uv,1,0,367,368,1,Color=1,,Lightmap instance
+geoRepeat,2,1347,1,1,1,60928,6912,1,509,1,uv,1,0,349,350,1,Color=1,,Lightmap instance
+geoRepeat,2,1348,1,1,1,24192,2640,1,383,1,uv,1,0,129,130,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1349,1,1,1,1792,288,1,505,1,uv,1,0,165,166,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1350,1,1,1,107072,12096,1,219,1,uv,1,0,295,296,1,Color=1,,Lightmap instance
+geoRepeat,2,1351,1,1,1,30912,3312,1,415,1,uv,1,0,67,68,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1352,1,1,1,452816,49776,1,189,1,uv,1,0,315,316,1,Color=1,,Lightmap instance
+geoRepeat,2,1353,1,1,1,14784,1584,1,499,1,uv,1,0,280,281,3,Color=1 DepthPass=1 NormalPass=1,,Lightmap instance
+geoRepeat,2,1354,1,1,1,5376,576,1,507,1,uv,1,0,161,162,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1355,1,1,1,2688,288,1,218,1,uv,1,0,23,24,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1356,1,1,1,165088,19824,1,380,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1357,1,1,1,165088,19824,1,378,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1358,1,1,1,82432,10224,1,373,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1359,1,1,1,610064,69840,1,498,1,uv,1,0,361,362,1,Color=1,,Lightmap instance
+geoRepeat,2,1360,1,1,1,43781808,3323352,1,494,1,uv,1,0,373,374,1,Color=1,,Lightmap instance
+geoRepeat,2,1361,1,1,1,29568,3696,1,424,1,uv,1,0,282,283,3,Color=1 DepthPass=1 NormalPass=1,,Lightmap instance
+geoRepeat,2,1362,1,1,1,68208,7200,1,186,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1363,1,1,1,210560,23856,1,404,1,uv,1,0,333,334,1,Color=1,,Lightmap instance
+geoRepeat,2,1364,1,1,1,116032,13296,1,382,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1365,1,1,1,1541568,178752,1,222,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1366,1,1,1,5376,576,1,361,1,uv,1,0,119,120,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1367,1,1,1,460656,53040,1,195,1,uv,1,0,313,314,1,Color=1,,Lightmap instance
+geoRepeat,2,1368,1,1,1,56448,6048,1,365,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1369,1,1,1,538048,60096,1,508,1,uv,1,0,351,352,1,Color=1,,Lightmap instance
+geoRepeat,2,1370,1,1,1,76608,8208,1,215,1,uv,1,0,299,300,1,Color=1,,Lightmap instance
+geoRepeat,2,1371,1,1,1,9408,1008,1,366,1,uv,1,0,109,110,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1372,1,1,1,373632,42096,1,407,1,uv,1,0,331,332,1,Color=1,,Lightmap instance
+geoRepeat,2,1373,1,1,1,51968,5904,1,223,1,uv,1,0,289,290,1,Color=1,,Lightmap instance
+geoRepeat,2,1374,1,1,1,923552,105168,1,414,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1375,1,1,1,907760,105312,1,502,1,uv,1,0,357,358,1,Color=1,,Lightmap instance
+geoRepeat,2,1376,1,1,1,39424,4464,1,200,1,uv,1,0,311,312,1,Color=1,,Lightmap instance
+geoRepeat,2,1377,1,1,1,8064,864,1,201,1,uv,1,0,47,48,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1378,1,1,1,980560,111024,1,364,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1379,1,1,1,210560,23856,1,405,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1380,1,1,1,14784,1584,1,370,1,uv,1,0,105,106,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1381,1,1,1,855624,97404,1,384,1,uv,1,0,341,342,1,Color=1,,Lightmap instance
+geoRepeat,2,1382,1,1,1,83776,8880,1,363,1,uv,1,0,115,116,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1383,1,1,1,30464,3456,1,423,1,uv,1,0,377,378,1,Color=1,,Lightmap instance
+geoRepeat,2,1384,1,1,1,90048,9984,1,198,1,uv,1,0,53,54,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1385,1,1,1,21504,2688,1,374,1,uv,1,0,147,148,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1386,1,1,1,183456,21216,1,199,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1387,1,1,1,1344,144,1,194,1,uv,1,0,59,60,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1388,1,1,1,114688,13824,1,376,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1389,1,1,1,315840,33120,1,212,1,uv,1,0,303,304,1,Color=1,,Lightmap instance
+geoRepeat,2,1390,1,1,1,21504,2304,1,379,1,uv,1,0,137,138,1,DepthPass=1,,Lightmap instance
+geoRepeat,2,1391,1,1,1,210560,23856,1,402,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1392,1,1,1,225904,28224,1,425,1,uv,1,0,375,376,1,Color=1,,Lightmap instance
+geoRepeat,2,1393,1,1,1,244608,28512,1,510,1,uv,1,0,347,348,1,Color=1,,Lightmap instance
+geoRepeat,2,1394,1,1,1,303744,35424,1,207,1,uv,1,0,305,306,1,Color=1,,Lightmap instance
+geoRepeat,2,1395,1,1,1,509712,59376,1,362,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1396,1,1,1,86464,9792,1,225,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1397,1,1,1,391552,43680,1,187,1,uv,1,0,317,318,1,Color=1,,Lightmap instance
+geoRepeat,2,1398,1,1,1,6720,720,1,211,1,uv,1,0,37,38,4,Color=1 DepthPass=2 NormalPass=1,,Lightmap instance
+geoRepeat,2,1399,1,1,1,90048,9648,1,412,1,uv,1,0,323,324,1,Color=1,,Lightmap instance
+geoRepeat,2,1400,1,1,1,102928,12768,1,360,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1401,1,1,1,1020488,72972,1,495,1,uv,1,0,371,372,1,Color=1,,Lightmap instance
+geoRepeat,2,1402,1,1,1,273056,33120,1,359,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1403,1,1,1,172480,19152,1,401,1,uv,1,0,337,338,1,Color=1,,Lightmap instance
+geoRepeat,2,1404,1,1,1,90048,9648,1,410,1,uv,1,0,327,328,1,Color=1,,Lightmap instance
+geoRepeat,2,1405,1,1,1,68544,7776,1,221,1,uv,1,0,291,292,1,Color=1,,Lightmap instance
+geoRepeat,2,1406,1,1,1,21504,2448,1,206,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1407,1,1,1,1392272,154224,1,372,1,uv,1,0,339,340,1,Color=1,,Lightmap instance
+geoRepeat,2,1408,1,1,1,149184,15984,1,411,1,uv,1,0,325,326,1,Color=1,,Lightmap instance
+geoRepeat,2,1409,1,1,1,1025024,115968,1,416,1,uv,1,0,319,320,1,Color=1,,Lightmap instance
+geoRepeat,2,1410,1,1,1,57792,6192,1,408,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1411,1,1,1,148960,17904,1,358,1,uv,0,0,0,0,0,,,Lightmap instance
+geoRepeat,2,1430,1,1,1,4532960,342384,1,1430,1,source,1,1,253,254,20,ActorAttributePass/override=3 Color=3 DepthPass=3 NormalPass=3 ShadowPass=8,,StvorGuard_StvorGuard
+geoRepeat,2,1449,1,1,1,1196160,346368,1,1449,1,source,1,1,251,252,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_Vietnam_Military_Jacket
+geoRepeat,2,1450,1,1,1,69200,8652,1,1450,1,source,1,1,249,250,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_spiky
+geoRepeat,2,1451,1,1,1,515680,108504,1,1451,1,source,1,1,247,248,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_sneakers
+geoRepeat,2,1452,1,1,1,377840,108096,1,1452,1,source,1,1,245,246,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_Monks_Hood
+geoRepeat,2,1453,1,1,1,38640,5256,1,1453,1,source,1,1,243,244,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_mma_gloves
+geoRepeat,2,1454,1,1,1,288960,74688,1,1454,1,source,1,1,241,242,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_mens_tanks_elv1f
+geoRepeat,2,1455,1,1,1,2761520,455412,1,1455,1,source,1,1,239,240,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_mens_cargo_short1j
+geoRepeat,2,1456,1,1,1,2294880,664224,1,1456,1,source,1,1,237,238,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_MC-BodySuit-2021
+geoRepeat,2,1457,1,1,1,340560,91224,1,1457,1,source,1,1,235,236,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_male_muscle_13290.006
+geoRepeat,2,1458,1,1,1,1152560,318912,1,1458,1,source,1,1,233,234,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_male_muscle_13290.003
+geoRepeat,2,1459,1,1,1,7680,2064,1,1459,1,source,1,1,231,232,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_low-poly
+geoRepeat,2,1460,1,1,1,41600,10704,1,1460,1,source,1,1,229,230,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_jammers3
+geoRepeat,2,1461,1,1,1,145840,39456,1,1461,1,source,1,1,227,228,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_jade_mask
+geoRepeat,2,1462,1,1,1,62640,16992,1,1462,1,source,1,1,225,226,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_harvey_vestv1
+geoRepeat,2,1463,1,1,1,68400,12216,1,1463,1,source,1,1,223,224,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_Glactic_Warrior_02
+geoRepeat,2,1464,1,1,1,20000,4416,1,1464,1,source,1,1,221,222,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_eyelashes01
+geoRepeat,2,1465,1,1,1,9920,2304,1,1465,1,source,1,1,219,220,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_eyebrow001
+geoRepeat,2,1466,1,1,1,73760,18444,1,1466,1,source,1,1,217,218,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_combatboots
+geoRepeat,2,1467,1,1,1,11040,3216,1,1467,1,source,1,1,215,216,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_collier_02
+geoRepeat,2,1468,1,1,1,18560,4704,1,1468,1,source,1,1,213,214,6,ActorAttributePass/override=1 Color=1 DepthPass=1 NormalPass=1 ShadowPass=2,,ArthurDecimated_cargo_pants

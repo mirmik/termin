@@ -7,6 +7,7 @@
 // VMA: forward-declare opaque handle (full header only needed in .cpp)
 VK_DEFINE_HANDLE(VmaAllocator)
 VK_DEFINE_HANDLE(VmaAllocation)
+struct VmaAllocationInfo;
 
 #include <array>
 #include <atomic>
@@ -21,6 +22,7 @@ VK_DEFINE_HANDLE(VmaAllocation)
 #include <vector>
 
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/pipeline_compiler.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/tgfx2_api.h"
@@ -42,13 +44,11 @@ namespace tgfx {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
         BufferDesc desc;
-        // Non-null for host-visible buffers created with
-        // VMA_ALLOCATION_CREATE_MAPPED_BIT — upload_buffer just memcpy's
-        // into this pointer, no map/unmap churn per upload.
+        // A persistent mapping does not grant ownership of in-flight bytes.
+        // Only frame-ring allocators write directly to their reserved slices.
         void* mapped_ptr = nullptr;
         bool host_coherent = true;
-        bool host_write_pending = false;
-        vulkan_detail::NonCoherentDirtyRange host_dirty_range;
+        bool pending_destroy = false;
     };
 
     struct VkTextureResource {
@@ -60,10 +60,12 @@ namespace tgfx {
         VkImageLayout current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         bool external = false;
         ExternalTextureState required_before_release = ExternalTextureState::ColorAttachment;
+        bool pending_destroy = false;
     };
 
     struct VkSamplerResource {
         VkSampler sampler = VK_NULL_HANDLE;
+        bool pending_destroy = false;
     };
 
     struct VkShaderResource {
@@ -172,6 +174,14 @@ namespace tgfx {
         }
     };
 
+    // Empty path disables file access. Only the host chooses a cache location.
+    struct VulkanPipelineStorage {
+        std::string path;
+        bool writable = false;
+    };
+
+    TGFX2_API VulkanPipelineStorage vulkan_pipeline_storage_from_environment();
+
     // Initialization params
     struct VulkanDeviceCreateInfo {
         bool enable_validation = true;
@@ -226,11 +236,13 @@ namespace tgfx {
         // this to the surface's min/max caps.
         uint32_t swapchain_width = 0;
         uint32_t swapchain_height = 0;
+        VulkanPipelineStorage pipeline_storage;
 
     };
 
-    class TGFX2_TYPE_API VulkanRenderDevice : public IRenderDevice {
+    class TGFX2_TYPE_API VulkanRenderDevice : public IRenderDevice, public IPipelineCompiler {
     private:
+        friend class VulkanCommandList;
         friend class VulkanSwapchain;
         static constexpr uint32_t kFrameSlotCount = 6;
 
@@ -328,7 +340,9 @@ namespace tgfx {
         // samplers as an earlier draw in the same frame reuses the already-
         // allocated VkDescriptorSet instead of paying for another
         // vkAllocateDescriptorSets + vkUpdateDescriptorSets. Cleared when
-        // the corresponding pool is reset in `submit()`.
+        // the corresponding pool is reset in `submit()`. Resource handles
+        // remain reserved until fence retirement. Checking pending destruction
+        // before lookup keeps other draws' handles valid.
         std::array<std::unordered_map<uint64_t, ResourceSetHandle>, kFrameSlotCount> descriptor_cache_;
         std::array<std::unordered_map<uint64_t, std::vector<VkRingDescriptorCacheEntry>>, kFrameSlotCount>
             ring_descriptor_cache_;
@@ -346,8 +360,18 @@ namespace tgfx {
         VkHandlePool<VkSamplerResource> samplers_;
         VkHandlePool<VkShaderResource> shaders_;
         VkHandlePool<VkPipelineResource> pipelines_;
+        struct PreparedPipeline;
+        struct PipelineWork;
+        std::shared_ptr<PipelineWork> pipeline_work_;
+        VulkanPipelineStorage pipeline_storage_;
+        VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+        bool prepare_pipeline(const PipelineDesc& desc, PreparedPipeline& out);
+        static void compile_pipeline(VkDevice device, VkPipelineCache cache, PreparedPipeline& work);
+        void retire_shader_module(VkShaderModule module);
+        void discard_pipeline_work(bool shutdown);
+        void init_pipeline_cache(const VkPhysicalDeviceProperties& props);
+        void finish_pipeline_cache();
         VkHandlePool<VkResourceSetResource> resource_sets_;
-        std::vector<BufferHandle> pending_mapped_buffer_writes_;
 
         std::unique_ptr<VulkanSwapchain> swapchain_;
 
@@ -384,6 +408,15 @@ namespace tgfx {
         uint32_t gpu_timestamp_valid_bits_ = 0;
         PendingDestroyQueue pending_destroy_current_;
         std::array<PendingDestroyQueue, kFrameSlotCount> pending_destroy_slots_;
+        // Only raw buffers whose slot fence has already signalled. Never
+        // recycle in-flight storage or delay retirement of ordinary handles.
+        struct CompletedStaging {
+            VkBuffer buffer;
+            VmaAllocation allocation;
+            VkDeviceSize bytes;
+        };
+        std::deque<CompletedStaging> completed_staging_;
+        VkDeviceSize completed_staging_bytes_ = 0;
 
         VkCommandBuffer immediate_cb_ = VK_NULL_HANDLE;
         bool immediate_cb_open_ = false;
@@ -457,6 +490,19 @@ namespace tgfx {
                                   termin::Bounds2i src_rect, termin::Bounds2i dst_rect);
 
         TcTextureCache tc_texture_cache_;
+        class Uploads;
+        std::unique_ptr<ITcUploadQueue> uploads_;
+        uint64_t upload_image_bytes_ = 0;
+        uint64_t upload_buffer_bytes_ = 0;
+        static VkResult allocate_buffer(VmaAllocator allocator, VkBufferResource& resource, VmaAllocationInfo& info);
+        void create_upload_buffers(const BufferDesc& vertices, const BufferDesc& indices,
+                                   TcMeshBufferCache::Buffers& out) override;
+        void discard_upload_buffer(BufferHandle buffer) override;
+        void destroy_buffer_now(BufferHandle buffer);
+        TextureHandle create_texture_impl(const TextureDesc& desc, bool initialize_layout);
+        TextureHandle create_upload_image(const TextureDesc& desc) override;
+        void discard_upload_image(TextureHandle image) override;
+        void destroy_texture_now(TextureHandle image);
         TcMeshBufferCache tc_mesh_cache_;
         TcDependencyRetirements tc_retirements_;
         TcShaderCache tc_shader_cache_;
@@ -495,6 +541,8 @@ namespace tgfx {
         SamplerHandle create_sampler(const SamplerDesc& desc) override;
         ShaderHandle create_shader(const ShaderDesc& desc) override;
         PipelineHandle create_pipeline(const PipelineDesc& desc) override;
+        std::shared_ptr<PipelineTicket> start_pipelines(std::span<const PipelineDesc> batch) override;
+        bool take_pipelines(const PipelineTicket& ticket, std::vector<PipelineHandle>& results) override;
         ResourceSetHandle create_bound_resource_set(const BoundResourceSetDesc& desc) override;
 
         void destroy(BufferHandle handle) override;
@@ -718,6 +766,8 @@ namespace tgfx {
             }
         }
 
+        VkDeviceSize completed_staging_bytes() const { return completed_staging_bytes_; }
+
         // Get (and lazily open) the shared immediate command buffer. Every
         // copy / layout-transition / clear that used to be its own submit
         // now records into this single cb; it's ended and flushed inside
@@ -731,6 +781,7 @@ namespace tgfx {
         // The device owns all returned handles. The mesh cache retains a
         // distinct VBO/EBO pair for each live version. Submission schedules
         // retired buffers for destruction after the corresponding fence.
+        ITcUploadQueue* upload_queue() override;
         TextureHandle ensure_tc_texture(const tc_texture* texture) override {
             return tc_texture_cache_.ensure(*this, tc_retirements_, texture);
         }
@@ -744,15 +795,15 @@ namespace tgfx {
         bool ensure_tc_shader(const tc_shader* shader,
                               ShaderHandle* out_vs,
                               ShaderHandle* out_fs,
-                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
-            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved = nullptr,
+                              const PreparedShader* prepared = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(TcShaderKey key) override {
             tc_shader_cache_.invalidate(*this, key);
         }
 
     private:
-        void invalidate_descriptor_cache();
         void init_instance(const VulkanDeviceCreateInfo& info);
         void pick_physical_device();
         void create_logical_device();
@@ -785,6 +836,7 @@ namespace tgfx {
         // Drain `q` now — actually free the underlying Vk objects. Caller is
         // responsible for ensuring GPU has finished using these resources.
         void drain_pending_destroy(PendingDestroyQueue& q);
+        void release_completed_staging(bool all);
         uint64_t request_pixel_readback(TextureHandle tex, int x, int y, PixelReadbackKind kind);
         bool create_readback_buffer(size_t size, VkBuffer& buffer, VmaAllocation& allocation);
         VkCommandBuffer begin_readback_commands();

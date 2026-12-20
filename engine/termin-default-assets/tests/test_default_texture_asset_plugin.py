@@ -43,10 +43,12 @@ class _DecodedTextureRecorder(TextureAsset):
     def __init__(self, source_path: Path) -> None:
         super().__init__(source_path=source_path, name=source_path.stem)
 
-    def _texture_from_decoded(self, decoded, source_path, destination, expected_revision, settings):
+    def _prepare_decoded(self, decoded, source_path, destination, expected_revision, settings):
         assert destination._same_record(self.cached_data)
         assert expected_revision == destination.revision == 0
-        return decoded.format, source_path
+        self.decoded_format = decoded.format
+        self.source_hint = source_path
+        return super()._prepare_decoded(decoded, source_path, destination, expected_revision, settings)
 
 
 def test_texture_runtime_reload_stays_in_asset_layer() -> None:
@@ -91,11 +93,9 @@ def test_every_registered_texture_extension_decodes_through_asset_path(
     source = Path(__file__).resolve().parents[3] / fixture_path
     recorder = _DecodedTextureRecorder(source.with_suffix(extension))
 
-    decoded_format, source_hint = TextureAsset._parse_content(
-        recorder,
-        source.read_bytes(),
-    )
+    texture = recorder._parse_content(source.read_bytes())
 
     assert extension in TextureImportPlugin.extensions
-    assert decoded_format == expected_format
-    assert source_hint.endswith(extension)
+    assert recorder.decoded_format == expected_format
+    assert recorder.source_hint.endswith(extension)
+    assert texture is not None and texture.data_size > 0

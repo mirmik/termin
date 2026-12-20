@@ -1,6 +1,8 @@
 // tc_animation_registry.h - Global animation storage with pool + hash table
 #pragma once
 
+#include <tcbase/tc_resource.h>
+
 #include "resources/tc_animation.h"
 
 #ifdef __cplusplus
@@ -32,6 +34,12 @@ TC_API tc_animation_handle tc_animation_get_or_create(const char* uuid);
 
 // Declare an animation that will be loaded lazily
 TC_API tc_animation_handle tc_animation_declare(const char* uuid, const char* name);
+
+// Declare a new UUID with a dedicated loader, bypassing the process-wide bridge.
+// The caller owns user_data until the resource is unpublished or destroyed.
+// An existing UUID is never rebound.
+TC_API tc_animation_handle tc_animation_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data);
 
 // Get animation data by handle
 TC_API tc_animation* tc_animation_get(tc_animation_handle h);

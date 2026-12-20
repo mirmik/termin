@@ -1,4 +1,5 @@
 // texture_bindings.cpp - TcTexture Python bindings
+#include <atomic>
 #include <cstdlib>
 #include <memory>
 #include <nanobind/nanobind.h>
@@ -59,7 +60,44 @@ namespace tgfx_bindings {
         return nb::cast(nb::ndarray<nb::numpy, uint8_t, nb::shape<-1, -1, -1>>(data, 3, shape, owner));
     }
 
+    struct TextureDraft {
+        std::atomic<tc_texture_draft*> draft;
+        explicit TextureDraft(tc_texture_draft* value) : draft(value) {}
+        ~TextureDraft() { tc_texture_discard(draft.load()); }
+        bool commit() {
+            auto* value = draft.exchange(nullptr);
+            if (!value)
+                throw std::runtime_error("Texture draft was already consumed");
+            return tc_texture_commit(value);
+        }
+    };
+
+    template<bool deferred>
+    static auto publish_pixels(TcTexture& self, uint32_t expected_revision, PixelArray data,
+                               uint32_t width, uint32_t height, uint8_t channels, bool flip_x,
+                               bool flip_y, bool transpose, const std::string& name, const std::string& source_path,
+                               tgfx::TextureEncoding encoding, bool mipmap, Filters filters, Wraps wraps) {
+        if (self.is_pinned())
+            throw nb::value_error("Cannot publish through a pinned texture");
+        const tc_texture_desc desc{checked_pixels(data, width, height, channels),
+                                   name.empty() ? nullptr : name.c_str(),
+                                   source_path.empty() ? nullptr : source_path.c_str(),
+                                   tgfx::to_tc_texture_encoding(encoding),
+                                   flip_x, flip_y, transpose, mipmap, sampler(filters, wraps)};
+        nb::gil_scoped_release release;
+        if constexpr (deferred) {
+            auto draft = std::make_unique<TextureDraft>(nullptr);
+            draft->draft = tc_texture_prepare(self.handle, expected_revision, &desc);
+            if (!draft->draft.load())
+                throw std::runtime_error("Rejected stale or invalid texture preparation");
+            return draft.release();
+        } else {
+            return tc_texture_publish(self.handle, expected_revision, &desc);
+        }
+    }
+
     void bind_texture(nb::module_& m) {
+        nb::class_<TextureDraft>(m, "TextureDraft").def("commit", &TextureDraft::commit);
         nb::enum_<tgfx::TextureEncoding>(m, "TextureEncoding", nb::is_arithmetic())
             .value("LINEAR", tgfx::TextureEncoding::Linear)
             .value("SRGB", tgfx::TextureEncoding::SRGB)
@@ -195,20 +233,14 @@ namespace tgfx_bindings {
                      return nb::make_tuple(pixel_array(std::move(data), w, h, held->channels), nb::make_tuple(w, h));
                  })
 
-            .def("publish",
-                 [](TcTexture& self, uint32_t expected_revision, PixelArray data, uint32_t width, uint32_t height,
-                    uint8_t channels, bool flip_x, bool flip_y, bool transpose, const std::string& name,
-                    const std::string& source_path, tgfx::TextureEncoding encoding, bool mipmap, Filters filters,
-                    Wraps wraps) {
-                     if (self.is_pinned())
-                         throw nb::value_error("Cannot publish through a pinned texture");
-                     const tc_texture_desc desc{checked_pixels(data, width, height, channels),
-                                                name.empty() ? nullptr : name.c_str(),
-                                                source_path.empty() ? nullptr : source_path.c_str(),
-                                                tgfx::to_tc_texture_encoding(encoding),
-                                                flip_x, flip_y, transpose, mipmap, sampler(filters, wraps)};
-                     return tc_texture_publish(self.handle, expected_revision, &desc);
-                 },
+            .def("prepare", &publish_pixels<true>, nb::rv_policy::take_ownership,
+                 nb::arg("expected_revision"), nb::arg("data"), nb::arg("width"), nb::arg("height"),
+                 nb::arg("channels") = 4, nb::arg("flip_x") = false, nb::arg("flip_y") = true,
+                 nb::arg("transpose") = false, nb::arg("name") = "", nb::arg("source_path") = "",
+                 nb::arg("encoding") = tgfx::TextureEncoding::Linear, nb::arg("mipmap") = false,
+                 nb::arg("filters") = linear, nb::arg("wraps") = repeat,
+                 "Copy and filter a private CPU image. Call commit() once to publish it.")
+            .def("publish", &publish_pixels<false>,
                  nb::arg("expected_revision"), nb::arg("data"), nb::arg("width"), nb::arg("height"),
                  nb::arg("channels") = 4, nb::arg("flip_x") = false, nb::arg("flip_y") = true,
                  nb::arg("transpose") = false, nb::arg("name") = "", nb::arg("source_path") = "",

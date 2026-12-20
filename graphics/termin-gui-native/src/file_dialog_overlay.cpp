@@ -329,12 +329,16 @@ namespace termin::gui_native {
         root->add_flex_child(*body);
         if (model_.mode() == FileDialogMode::SaveFile)
             root->add_preferred_child(*name_row);
-        else
+        else {
             tc_ui_document_destroy_widget_recursive(document, name_row_handle);
+            name_input_handle_ = tc_widget_handle_invalid();
+        }
         if (model_.mode() != FileDialogMode::OpenDirectory)
             root->add_preferred_child(*filter_row);
-        else
+        else {
             tc_ui_document_destroy_widget_recursive(document, filter_row_handle);
+            filter_handle_ = tc_widget_handle_invalid();
+        }
         root->add_preferred_child(*error);
 
         back->clicked().connect([this](Button&) {

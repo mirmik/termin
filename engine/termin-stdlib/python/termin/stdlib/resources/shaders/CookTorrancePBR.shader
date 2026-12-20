@@ -79,6 +79,7 @@ VertexOutput main(VertexInput input) {
 @stage fragment
 struct FragmentInput {
     float4 screen_pos : SV_Position;
+    bool front_face : SV_IsFrontFace;
     float3 world_pos : TEXCOORD0;
     float3 normal_world : TEXCOORD1;
     float2 uv : TEXCOORD2;
@@ -112,6 +113,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     } else {
         surface.normal_world = normalize(input.normal_world);
     }
+    // Flip the final shading normal, including the normal-map perturbation.
+    if (!input.front_face) surface.normal_world = -surface.normal_world;
 
     float4 tex_color = u_albedo_texture.Sample(input.uv);
     float4 metallic_roughness_sample =

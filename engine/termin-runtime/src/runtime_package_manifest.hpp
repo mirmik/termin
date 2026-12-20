@@ -14,6 +14,8 @@
 
 namespace termin::runtime::detail {
 
+    void attach_package_reader(tc_scene_handle scene, const std::shared_ptr<RuntimePackageReader>& reader);
+
     inline const nos::trent* dict_get(const nos::trent& t, const char* key) {
         return t.is_dict() ? t._get(key) : nullptr;
     }

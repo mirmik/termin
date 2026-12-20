@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <future>
+#include <utility>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -263,7 +265,21 @@ namespace tgfx {
 
     // --- Pipeline ---
 
+    struct VulkanRenderDevice::PreparedPipeline {
+        VkPipelineResource resource;
+        std::array<VkShaderResource, 3> stages{};
+        size_t color_count = 0;
+    };
+
     PipelineHandle VulkanRenderDevice::create_pipeline(const PipelineDesc& desc) {
+        PreparedPipeline input;
+        if (!prepare_pipeline(desc, input))
+            return {};
+        compile_pipeline(device_, pipeline_cache_, input);
+        return {pipelines_.add(std::move(input.resource))};
+    }
+
+    bool VulkanRenderDevice::prepare_pipeline(const PipelineDesc& desc, PreparedPipeline& out) {
         if (desc.view_count == 0 || desc.view_count >= 32 ||
             (desc.view_count > 1 && (!multiview_enabled_ || desc.view_count > max_multiview_views_))) {
             tc_log(TC_LOG_ERROR,
@@ -271,38 +287,40 @@ namespace tgfx {
                    desc.view_count,
                    multiview_enabled_ ? 1 : 0,
                    max_multiview_views_);
-            return {};
+            return false;
         }
-        VkPipelineResource res;
+        auto& res = out.resource;
         res.desc = desc;
 
         if ((desc.geometry_shader && (!enabled_features_.geometryShader || desc.view_count > 1)) ||
             (desc.raster.depth_bias_clamp != 0.0f && !enabled_features_.depthBiasClamp) ||
             (desc.raster.polygon_mode != PolygonMode::Fill && !enabled_features_.fillModeNonSolid)) {
             tc_log_error("VulkanRenderDevice: pipeline requests a disabled geometry/raster feature");
-            return {};
+            return false;
         }
 
         // Reflect every graphics stage, including resources used only by geometry.
         std::vector<VkShaderResource::DescriptorBinding> merged_bindings;
         auto* vs = get_shader(desc.vertex_shader);
         auto* fs = get_shader(desc.fragment_shader);
-        if (vs) {
-            merged_bindings.insert(
-                merged_bindings.end(), vs->descriptor_bindings.begin(), vs->descriptor_bindings.end());
+        const auto* gs = get_shader(desc.geometry_shader);
+        if (!vs || (desc.fragment_shader && !fs) || (desc.geometry_shader && !gs)) {
+            tc_log_error("VulkanRenderDevice: invalid shader handle in graphics pipeline");
+            return false;
         }
+        merged_bindings.insert(merged_bindings.end(), vs->descriptor_bindings.begin(), vs->descriptor_bindings.end());
         if (fs) {
             merged_bindings.insert(
                 merged_bindings.end(), fs->descriptor_bindings.begin(), fs->descriptor_bindings.end());
         }
-        if (const auto* gs = get_shader(desc.geometry_shader)) {
+        if (gs) {
             merged_bindings.insert(
                 merged_bindings.end(), gs->descriptor_bindings.begin(), gs->descriptor_bindings.end());
         }
         for (const auto& binding : merged_bindings) {
             if (binding.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
                 tc_log_error("VulkanRenderDevice: storage texture pipelines are unsupported");
-                return {};
+                return false;
             }
         }
         res.descriptor_set_layout = get_or_create_descriptor_set_layout(merged_bindings);
@@ -312,7 +330,7 @@ namespace tgfx {
             tc_log(TC_LOG_WARN,
                    "VulkanRenderDevice: create_pipeline vs='%s' fs='%s' — "
                    "no descriptor bindings reflected from SPIR-V",
-                   vs ? vs->debug_name.c_str() : "null",
+                   vs->debug_name.c_str(),
                    fs ? fs->debug_name.c_str() : "null");
         }
 
@@ -350,13 +368,23 @@ namespace tgfx {
                                                         view_mask,
                                                         desc.color_resolve_mask);
         }
+        out.color_count = color_fmts.size();
+        out.stages[0] = *vs;
+        if (fs)
+            out.stages[1] = *fs;
+        if (gs)
+            out.stages[2] = *gs;
+        return true;
+    }
 
+    // Only owned values and native dependencies pinned by the owner cross
+    // this boundary. In particular no shader pool or layout map is consulted.
+    void VulkanRenderDevice::compile_pipeline(VkDevice device, VkPipelineCache cache, PreparedPipeline& input) {
+        auto& res = input.resource;
+        const auto& desc = res.desc;
         // Shader stages
         std::vector<VkPipelineShaderStageCreateInfo> stages;
-        auto add_stage = [&](ShaderHandle h, VkShaderStageFlagBits vk_stage) {
-            auto* sh = get_shader(h);
-            if (!sh)
-                return;
+        auto add_stage = [&](const VkShaderResource* sh, VkShaderStageFlagBits vk_stage) {
             VkPipelineShaderStageCreateInfo si{};
             si.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             si.stage = vk_stage;
@@ -364,11 +392,12 @@ namespace tgfx {
             si.pName = sh->entry_point.c_str();
             stages.push_back(si);
         };
-        add_stage(desc.vertex_shader, VK_SHADER_STAGE_VERTEX_BIT);
-        add_stage(desc.fragment_shader, VK_SHADER_STAGE_FRAGMENT_BIT);
+        add_stage(&input.stages[0], VK_SHADER_STAGE_VERTEX_BIT);
+        if (desc.fragment_shader)
+            add_stage(&input.stages[1], VK_SHADER_STAGE_FRAGMENT_BIT);
         if (desc.geometry_shader)
-            add_stage(desc.geometry_shader, VK_SHADER_STAGE_GEOMETRY_BIT);
-        const VkShaderResource* vertex_shader = get_shader(desc.vertex_shader);
+            add_stage(&input.stages[2], VK_SHADER_STAGE_GEOMETRY_BIT);
+        const VkShaderResource* vertex_shader = &input.stages[0];
 
         // Vertex input
         std::vector<VkVertexInputBindingDescription> bindings;
@@ -528,7 +557,7 @@ namespace tgfx {
         // renderPass-06041 fires and some drivers silently reject the draw
         // (shadow/depth-only passes were hit by this — 0 color attachments
         // in the subpass but attachmentCount=1 on the pipeline).
-        std::vector<VkPipelineColorBlendAttachmentState> blend_atts(color_fmts.size());
+        std::vector<VkPipelineColorBlendAttachmentState> blend_atts(input.color_count);
         for (auto& ba : blend_atts) {
             ba.blendEnable = desc.blend.enabled ? VK_TRUE : VK_FALSE;
             ba.srcColorBlendFactor = vk::to_vk_blend_factor(desc.blend.src_color);
@@ -567,13 +596,97 @@ namespace tgfx {
 
         {
             VulkanStatsTimer timer(g_pipeline_create_us);
-            if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &res.pipeline) != VK_SUCCESS) {
+            VkResult result = vkCreateGraphicsPipelines(device, cache, 1, &pi, nullptr, &res.pipeline);
+            if (result != VK_SUCCESS) {
+                tc_log_error("VulkanRenderDevice: vkCreateGraphicsPipelines failed (%d)", int(result));
                 throw std::runtime_error("Failed to create graphics pipeline");
             }
         }
         vulkan_stats_increment(g_pipeline_count);
+    }
 
-        return {pipelines_.add(std::move(res))};
+    // At most one bounded batch per device. The device owns the future, never
+    // the caller. Even a dropped ticket cannot block the window on its destructor.
+    struct VulkanRenderDevice::PipelineWork {
+        VkDevice device;
+        std::weak_ptr<PipelineTicket> ticket;
+        std::atomic<bool> stop{false};
+        std::vector<PreparedPipeline> inputs;
+        std::vector<VkShaderModule> retired_modules;
+        std::future<void> worker;
+
+        ~PipelineWork() {
+            if (worker.valid())
+                worker.wait();
+            for (auto& input : inputs)
+                if (input.resource.pipeline)
+                    vkDestroyPipeline(device, input.resource.pipeline, nullptr);
+            for (auto module : retired_modules)
+                vkDestroyShaderModule(device, module, nullptr);
+        }
+    };
+
+    void VulkanRenderDevice::retire_shader_module(VkShaderModule module) {
+        // Layouts and render passes already live for the lifetime of the device.
+        if (pipeline_work_)
+            pipeline_work_->retired_modules.push_back(module);
+        else
+            vkDestroyShaderModule(device_, module, nullptr);
+    }
+
+    void VulkanRenderDevice::discard_pipeline_work(bool shutdown) {
+        using namespace std::chrono_literals;
+        if (!pipeline_work_ || (!shutdown && !pipeline_work_->ticket.expired()))
+            return;
+        pipeline_work_->stop = true;
+        if (!shutdown && pipeline_work_->worker.wait_for(0s) != std::future_status::ready)
+            return;
+        auto work = std::move(pipeline_work_);
+        try {
+            work->worker.get();
+        } catch (const std::exception& e) {
+            tc_log_error("VulkanRenderDevice: discarded pipeline batch failed: %s", e.what());
+        }
+    }
+
+    std::shared_ptr<PipelineTicket> VulkanRenderDevice::start_pipelines(std::span<const PipelineDesc> batch) {
+        discard_pipeline_work(false);
+        if (pipeline_work_)
+            return {};
+        if (batch.empty() || batch.size() > batch_limit)
+            throw std::invalid_argument("Invalid Vulkan pipeline batch size");
+        auto work = std::make_shared<PipelineWork>();
+        auto ticket = std::make_shared<PipelineTicket>();
+        work->device = device_;
+        work->ticket = ticket;
+        for (const auto& desc : batch)
+            if (!prepare_pipeline(desc, work->inputs.emplace_back()))
+                throw std::runtime_error("Failed to prepare Vulkan graphics pipeline");
+        work->worker = std::async(std::launch::async, [job = work.get(), cache = pipeline_cache_] {
+            for (auto& input : job->inputs) {
+                if (job->stop || job->ticket.expired())
+                    break;
+                compile_pipeline(job->device, cache, input);
+            }
+        });
+        pipeline_work_ = std::move(work);
+        return ticket;
+    }
+
+    bool VulkanRenderDevice::take_pipelines(const PipelineTicket& ticket, std::vector<PipelineHandle>& results) {
+        using namespace std::chrono_literals;
+        if (!pipeline_work_ || pipeline_work_->ticket.lock().get() != &ticket)
+            throw std::logic_error("Unknown Vulkan pipeline preparation ticket");
+        if (pipeline_work_->worker.wait_for(0s) != std::future_status::ready)
+            return false;
+        auto work = std::move(pipeline_work_);
+        work->worker.get();
+        results.reserve(work->inputs.size());
+        for (auto& input : work->inputs) {
+            results.push_back({pipelines_.add(std::move(input.resource))});
+            input.resource.pipeline = VK_NULL_HANDLE;
+        }
+        return true;
     }
 
     // --- Resource set ---
@@ -1029,7 +1142,8 @@ namespace tgfx {
 
             if (b.value.kind == BoundResourceKind::SampledTexture && b.value.texture) {
                 const auto* texture = get_texture(b.value.texture);
-                if (!texture || !has_flag(texture->desc.usage, TextureUsage::Sampled) || !texture->view) {
+                if (!texture || texture->pending_destroy ||
+                    !has_flag(texture->desc.usage, TextureUsage::Sampled) || !texture->view) {
                     tc_log_error("VulkanRenderDevice: resource '%s' requires a valid sampled texture",
                                  bound_resource_debug_name(b));
                     bound_ok = false;
@@ -1037,17 +1151,28 @@ namespace tgfx {
                 }
             }
             if ((b.value.kind == BoundResourceKind::SampledTexture || b.value.kind == BoundResourceKind::Sampler) &&
-                b.value.sampler && !get_sampler(b.value.sampler)) {
-                tc_log_error("VulkanRenderDevice: resource '%s' references an invalid sampler",
-                             bound_resource_debug_name(b));
-                bound_ok = false;
-                return;
+                b.value.sampler) {
+                const auto* sampler = get_sampler(b.value.sampler);
+                if (!sampler || sampler->pending_destroy) {
+                    tc_log_error("VulkanRenderDevice: resource '%s' references an invalid sampler",
+                                 bound_resource_debug_name(b));
+                    bound_ok = false;
+                    return;
+                }
             }
 
             uint64_t range = b.value.range;
-            if (b.value.kind == BoundResourceKind::UniformBuffer) {
+            if (b.value.kind == BoundResourceKind::StorageBuffer) {
                 const auto* buffer = get_buffer(b.value.buffer);
-                if (!buffer || !has_flag(buffer->desc.usage, BufferUsage::Uniform) ||
+                if (!buffer || buffer->pending_destroy) {
+                    tc_log_error("VulkanRenderDevice: resource '%s' references an invalid storage buffer",
+                                 bound_resource_debug_name(b));
+                    bound_ok = false;
+                    return;
+                }
+            } else if (b.value.kind == BoundResourceKind::UniformBuffer) {
+                const auto* buffer = get_buffer(b.value.buffer);
+                if (!buffer || buffer->pending_destroy || !has_flag(buffer->desc.usage, BufferUsage::Uniform) ||
                     b.value.offset >= buffer->desc.size || b.value.offset % ubo_alignment_ != 0) {
                     tc_log_error("VulkanRenderDevice: resource '%s' has invalid UBO handle/base offset=%llu",
                                  bound_resource_debug_name(b), static_cast<unsigned long long>(b.value.offset));

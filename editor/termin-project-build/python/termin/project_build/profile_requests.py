@@ -187,12 +187,14 @@ def validate_resolved_profile_request(request: ProfileBuildRequest) -> None:
                 message="selected project modules are currently supported only for desktop bundles",
             )
         )
-    if request.resource_includes:
+    if request.resource_includes and (
+        request.target != "desktop" or not all(name.endswith(".resources.json") for name in request.resource_includes)
+    ):
         unsupported.append(
             ProfileDiagnostic(
                 code="profile.feature_pending",
                 path=f"profiles.{request.name}.content.resources.include",
-                message="explicit dynamic resource roots are not implemented yet",
+                message="resource includes currently require desktop .resources.json descriptors",
             )
         )
     if request.target != "desktop" and request.python_requirements:

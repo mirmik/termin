@@ -477,11 +477,11 @@
         ],
         "lighting": {
           "ambient_color": [
-            0.800000011920929,
-            0.8999999761581421,
+            1.0,
+            1.0,
             1.0
           ],
-          "ambient_intensity": 0.2199999988079071,
+          "ambient_intensity": 0.6,
           "shadow_settings": {
             "method": 1.0,
             "softness": 1.0,

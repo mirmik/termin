@@ -312,10 +312,7 @@ if(TERMIN_BUILD_TESTS AND NOT TERMIN_BOOTSTRAP_MINIMAL_ONLY)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
         add_test(NAME termin_bootstrap_deferred_prototype_pixel_smoke
             COMMAND termin_bootstrap_deferred_prototype_pixel_smoke)
-        set_tests_properties(termin_bootstrap_deferred_prototype_pixel_smoke PROPERTIES
-            TIMEOUT 40
-            SKIP_REGULAR_EXPRESSION "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
-        termin_add_test_labels(termin_bootstrap_deferred_prototype_pixel_smoke "termin:capability:vulkan")
+        termin_configure_vulkan_lighting_test(termin_bootstrap_deferred_prototype_pixel_smoke)
     endif()
     termin_label_tests_in_directory("termin-bootstrap")
 endif()

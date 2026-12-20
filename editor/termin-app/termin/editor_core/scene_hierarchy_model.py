@@ -9,8 +9,10 @@ import logging
 from termin.editor_core.dialog_service import DialogService
 from termin.editor_core.editor_commands import EntityPropertyEditCommand
 from termin.editor_core.entity_operations import EntityOperations
+from termin.editor_core.scene_document_view import DocumentEntity, SUPPRESSION_VALUES, Suppression
 from termin.editor_core.undo_stack import UndoCommand
 from termin.scene import Entity
+from termin.scene.scene_overrides import FieldAddress
 
 
 _logger = logging.getLogger(__name__)
@@ -26,10 +28,13 @@ class SceneHierarchyNode:
     visible: bool
     enabled: bool
     component_count: int
+    suppression: Suppression | None = None
 
     @property
     def subtitle(self) -> str:
         state = []
+        if self.suppression and self.suppression.label:
+            state.append(self.suppression.label)
         if not self.visible:
             state.append("hidden")
         if not self.enabled:
@@ -73,10 +78,14 @@ class SceneHierarchyController:
         self._on_object_selected = on_object_selected
         self._request_viewport_update = request_viewport_update
         self._undo_handler = undo_handler
+        self._dialog = dialog_service
         self._on_snapshot_changed = on_snapshot_changed
         self._expanded_ids: set[str] = set()
         self._selected_id: str | None = None
+        self._document_provider = None
         self._entities: dict[str, Entity] = {}
+        self._parents: dict[str, str | None] = {}
+        self._hidden: dict[str, DocumentEntity] = {}
         self._nodes: tuple[SceneHierarchyNode, ...] = ()
         self._revision = 0
         self._ops = EntityOperations(
@@ -110,21 +119,50 @@ class SceneHierarchyController:
         self._expanded_ids.clear()
         return self.rebuild()
 
+    def set_document_provider(self, provider) -> None:
+        self._document_provider = provider
+        self.rebuild()
+
+    def _editing(self):
+        return self._document_provider(self._scene) if self._document_provider else None
+
     def rebuild(self, select_obj: object | None = None) -> SceneHierarchySnapshot:
+        previous = next((node.suppression for node in self._nodes if node.stable_id == self._selected_id), None)
         self._entities.clear()
+        self._hidden.clear()
         nodes: list[SceneHierarchyNode] = []
-        if self._scene is not None:
+        session = self._editing()
+        if session is not None:
+            view = session.view
+            for uid, parent in view.parents.items():
+                state = view.suppression(uid)
+                node = view.document.entities[uid]
+                if state.hidden:
+                    self._hidden[uid] = DocumentEntity(session, uid)
+                else:
+                    entity = self._scene.get_entity(uid)
+                    if entity is None:
+                        continue
+                    self._entities[uid] = entity
+                nodes.append(SceneHierarchyNode(
+                    uid, node.get("name") or "(unnamed)", parent, node.get("visible", True),
+                    node.get("enabled", True), len(node.get("components", ())), state,
+                ))
+        elif self._scene is not None:
             self._append_entities(nodes, None, list(self._scene.root_entities))
         self._nodes = tuple(nodes)
-        live_ids = set(self._entities)
-        self._expanded_ids.intersection_update(live_ids)
-        if self._selected_id not in live_ids:
+        self._parents = {node.stable_id: node.parent_id for node in nodes}
+        self._expanded_ids.intersection_update(self._parents)
+        if self._selected_id not in self._parents:
             self._selected_id = None
         self._revision += 1
         if select_obj is not None:
             stable_id = self._entity_id(select_obj) if isinstance(select_obj, Entity) else None
-            if stable_id in self._entities:
+            if stable_id in self._parents:
                 return self.select_id(stable_id)
+        current = next((node.suppression for node in nodes if node.stable_id == self._selected_id), None)
+        if previous != current:
+            return self.select_id(self._selected_id)
         return self._publish(self.snapshot())
 
     def _append_entities(
@@ -178,34 +216,31 @@ class SceneHierarchyController:
         return self._entities.get(stable_id) if stable_id is not None else None
 
     def select_id(self, stable_id: str | None) -> SceneHierarchySnapshot:
-        if stable_id is not None and stable_id not in self._entities:
+        if stable_id is not None and stable_id not in self._parents:
             _logger.error("Scene hierarchy selection references unknown entity: %s", stable_id)
             raise KeyError(stable_id)
         self._selected_id = stable_id
         self._expand_selected_ancestors()
         self._revision += 1
-        self._on_object_selected(self.entity_for_id(stable_id))
+        self._on_object_selected(self._hidden.get(stable_id) or self.entity_for_id(stable_id))
         return self._publish(self.snapshot())
 
     def select_object(self, obj: object | None) -> SceneHierarchySnapshot:
         if not isinstance(obj, Entity):
             return self.select_id(None)
         stable_id = self._entity_id(obj)
-        if stable_id not in self._entities:
+        if stable_id not in self._parents:
             return self.rebuild(select_obj=obj)
         return self.select_id(stable_id)
 
     def _expand_selected_ancestors(self) -> None:
-        entity = self.entity_for_id(self._selected_id)
-        parent = entity.transform.parent.entity if entity is not None and entity.transform.parent else None
+        parent = self._parents.get(self._selected_id)
         while parent is not None:
-            parent_id = self._entity_id(parent)
-            if parent_id is not None:
-                self._expanded_ids.add(parent_id)
-            parent = parent.transform.parent.entity if parent.transform.parent else None
+            self._expanded_ids.add(parent)
+            parent = self._parents.get(parent)
 
     def set_expanded(self, stable_id: str, expanded: bool) -> SceneHierarchySnapshot:
-        if stable_id not in self._entities:
+        if stable_id not in self._parents:
             raise KeyError(stable_id)
         if expanded:
             self._expanded_ids.add(stable_id)
@@ -223,25 +258,38 @@ class SceneHierarchyController:
         return sorted(self._expanded_ids)
 
     def set_expanded_entity_uuids(self, uuids: list[str]) -> SceneHierarchySnapshot:
-        self._expanded_ids = set(uuids).intersection(self._entities)
+        self._expanded_ids = set(uuids).intersection(self._parents)
         self._revision += 1
         return self._publish(self.snapshot())
 
     def context_actions(self, stable_id: str | None) -> tuple[SceneHierarchyAction, ...]:
         entity = self.entity_for_id(stable_id)
-        if entity is None:
+        session = self._editing()
+        if stable_id not in self._parents:
             return (SceneHierarchyAction("create-root", "Add Entity"),)
-        return (
-            SceneHierarchyAction("create-child", "Add Child Entity"),
-            SceneHierarchyAction("rename", "Rename..."),
-            SceneHierarchyAction("duplicate", "Duplicate"),
-            SceneHierarchyAction(
-                "toggle-visible",
-                "Hide" if entity.visible else "Show",
-            ),
-            SceneHierarchyAction("delete", "Delete"),
-            SceneHierarchyAction("create-root", "Add Root Entity"),
-        )
+        actions = []
+        if session is not None:
+            state = session.view.suppression(stable_id)
+            actions.extend(SceneHierarchyAction(*item) for item in state.actions())
+            after = FieldAddress.after(stable_id)
+            local = session.layer.owns(after)
+            if local:
+                actions.append(SceneHierarchyAction("delete", "Delete Local Entity"))
+            parent_changed = not local and session.layer.contains(FieldAddress(stable_id, None, "parent"))
+            if parent_changed or session.layer.contains(after):
+                label = "Reset Placement and Pose" if parent_changed else "Reset Order"
+                actions.append(SceneHierarchyAction("reset-placement", label))
+        if entity is not None:
+            actions.extend((
+                SceneHierarchyAction("create-child", "Add Child Entity"),
+                SceneHierarchyAction("rename", "Rename..."),
+                SceneHierarchyAction("duplicate", "Duplicate"),
+                SceneHierarchyAction("toggle-visible", "Hide" if entity.visible else "Show"),
+            ))
+            if session is None:
+                actions.append(SceneHierarchyAction("delete", "Delete"))
+        actions.append(SceneHierarchyAction("create-root", "Add Root Entity"))
+        return tuple(actions)
 
     def execute_context_action(
         self,
@@ -249,6 +297,19 @@ class SceneHierarchyController:
         stable_id: str | None,
     ) -> SceneHierarchySnapshot:
         entity = self.entity_for_id(stable_id)
+        session = self._editing()
+        if action_id in SUPPRESSION_VALUES and stable_id in self._parents and session is not None:
+            command = session.suppression_action(stable_id, None, SUPPRESSION_VALUES[action_id])
+            self._undo_handler(command, False)
+            return self.rebuild()
+        if session is not None and stable_id in self._parents:
+            if action_id == "delete":
+                self._delete_document_entity(session, stable_id)
+                return self.snapshot()
+            if action_id == "reset-placement":
+                self._undo_handler(session.reset_placement_action(stable_id), False)
+                self.rebuild()
+                return self.select_id(stable_id)
         if action_id == "create-root":
             self._ops.create_entity(None)
         elif action_id == "create-child" and entity is not None:
@@ -276,66 +337,88 @@ class SceneHierarchyController:
             raise ValueError(f"invalid scene hierarchy action: {action_id}")
         return self._publish(self.snapshot())
 
+    def _delete_document_entity(self, session, uid: str) -> None:
+        command = session.delete_action(uid)
+
+        def apply(choice):
+            if choice == "Delete" and self._editing() is session:
+                self._undo_handler(command, False)
+                self.rebuild()
+                if self._request_viewport_update is not None:
+                    self._request_viewport_update()
+
+        view = session.view
+        if not session.layer.owns(FieldAddress.after(uid)) or not view.siblings(uid):
+            apply("Delete")
+            return
+        local, inherited = view.branch_ownership(uid)
+
+        def names(items):
+            return ", ".join(view.document.entities[item].get("name") or item for item in items)
+
+        message = f"Delete local entities ({len(local)})?\n{names(local)}"
+        if inherited:
+            message += (f"\nSuppress inherited descendants ({len(inherited)})\n"
+                        f"and detach them from deleted parents?\n{names(inherited)}")
+        self._dialog.show_choice(
+            title="Delete Local Branch", message=message, choices=["Delete", "Cancel"],
+            default="Cancel", cancel="Cancel", on_result=apply,
+        )
+
     def drop_entity(
         self,
         dragged_id: str,
         target_id: str | None,
         position: str,
     ) -> SceneHierarchySnapshot:
-        dragged = self.entity_for_id(dragged_id)
-        target = self.entity_for_id(target_id)
-        if dragged is None:
+        if dragged_id not in self._parents:
             raise KeyError(dragged_id)
         if position not in ("root", "inside", "before", "after"):
             raise ValueError(f"invalid scene hierarchy drop position: {position}")
-        if position == "inside":
-            new_parent = target
-        elif position == "root" or target is None:
-            new_parent = None
+        if target_id is not None and target_id not in self._parents:
+            raise ValueError(f"Unknown drop target {target_id}")
+        if position == "root" or target_id is None:
+            parent_id = None
+        elif position == "inside":
+            parent_id = target_id
         else:
-            parent_transform = target.transform.parent if target.transform is not None else None
-            new_parent = parent_transform.entity if parent_transform is not None else None
-        if new_parent is dragged or self._is_descendant(new_parent, dragged):
-            _logger.error("Scene hierarchy rejected cyclic drop of %s", dragged_id)
-            raise ValueError("scene hierarchy drop would create a cycle")
+            if target_id == dragged_id:
+                return self.snapshot()
+            parent_id = self._parents[target_id]
+        cursor = parent_id
+        while cursor is not None:
+            if cursor == dragged_id:
+                _logger.error("Scene hierarchy rejected cyclic drop of %s", dragged_id)
+                raise ValueError("scene hierarchy drop would create a cycle")
+            cursor = self._parents[cursor]
 
-        sibling_ids = self._sibling_ids(new_parent)
+        sibling_ids = [uid for uid, parent in self._parents.items() if parent == parent_id]
         if dragged_id in sibling_ids:
-            sibling_ids.remove(dragged_id)
+            old_index = sibling_ids.index(dragged_id)
+            sibling_ids.pop(old_index)
+        else:
+            old_index = None
         if position in ("before", "after") and target_id in sibling_ids:
             index = sibling_ids.index(target_id)
             if position == "after":
                 index += 1
-            sibling_ids.insert(index, dragged_id)
         else:
-            sibling_ids.append(dragged_id)
+            index = len(sibling_ids)
+        if index == old_index:
+            return self.snapshot()
+        session = self._editing()
+        if session is not None:
+            self._undo_handler(session.move_entity_action(dragged_id, parent_id, index), False)
+            self.rebuild()
+            if self._request_viewport_update is not None:
+                self._request_viewport_update()
+            return self.select_id(dragged_id)
         self._ops.reparent_entity(
-            dragged,
-            new_parent,
-            sibling_index=sibling_ids.index(dragged_id),
+            self.entity_for_id(dragged_id),
+            self.entity_for_id(parent_id),
+            sibling_index=index,
         )
         return self.snapshot()
-
-    @staticmethod
-    def _is_descendant(candidate: Entity | None, ancestor: Entity) -> bool:
-        current = candidate
-        while current is not None:
-            if current.uuid == ancestor.uuid:
-                return True
-            parent = current.transform.parent if current.transform is not None else None
-            current = parent.entity if parent is not None else None
-        return False
-
-    def _sibling_ids(self, parent: Entity | None) -> list[str]:
-        if parent is None:
-            entities = list(self._scene.root_entities)
-        else:
-            entities = [
-                transform.entity
-                for transform in parent.transform.children
-                if transform.entity is not None
-            ]
-        return [stable_id for entity in entities if (stable_id := self._entity_id(entity)) is not None]
 
     def can_drop_project_file(self, extension: str) -> bool:
         return extension.casefold() in _EXTERNAL_EXTENSIONS
@@ -347,6 +430,8 @@ class SceneHierarchyController:
         target_id: str | None,
         position: str,
     ) -> SceneHierarchySnapshot:
+        if target_id in self._hidden:
+            raise ValueError("Cannot drop a file on a suppressed branch")
         normalized = extension.casefold()
         if not self.can_drop_project_file(normalized):
             raise ValueError(f"unsupported scene hierarchy file drop: {extension}")

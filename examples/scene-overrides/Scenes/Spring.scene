@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "0b7d62c0-36e5-4e9d-87a8-9e1e08036aba",
+    "base": {
+      "path": "Scenes/Winter.scene",
+      "uuid": "ce3de447-a056-4e00-b7d4-dfe23f130c1b"
+    },
+    "overrides": {
+      "entities": {
+        "081680ba-2518-5b74-a876-558d5a9489b8": {
+          "suppressed": false
+        },
+        "f6d95de8-759f-5d58-8714-0699b1dc90d6": {
+          "components": {
+            "LightComponent": {
+              "source_id": "86e62ff8-125b-5259-b4d4-4c7e92782ad2",
+              "suppressed": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

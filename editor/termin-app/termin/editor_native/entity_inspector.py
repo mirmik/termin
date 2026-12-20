@@ -9,10 +9,11 @@ import weakref
 from termin.editor_core.entity_inspector_model import (
     EntityInspectorController,
     EntityInspectorSnapshot,
+    SceneOverrideField,
 )
-
-InputDialogHandler = Callable[[str, str, str, Callable[[str | None], None]], None]
+from termin.editor_core.scene_document_view import SUPPRESSION_VALUES
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
+from termin.editor_native.entity_inspector_overrides import SceneOverridePanel
 from termin.editor_native.inspector_fields import (
     ColorDialogHandler,
     LayerMaskDialogHandler,
@@ -44,10 +45,13 @@ class NativeEntityInspector:
     name_input: object
     uuid_value: object
     prefab_status: object
+    suppression_status: object
     layer_combo: object
     apply_layer_button: object
     flags_button: object
     transform_boxes: tuple[tuple[object, object, object], ...]
+    transform_overrides: SceneOverridePanel
+    component_overrides: SceneOverridePanel
     component_model: CollectionModel
     component_list: object
     add_component_model: CommandModel
@@ -62,7 +66,6 @@ class NativeEntityInspector:
     fields: NativeInspectorFields
     viewport: Callable[[], Rect]
     request_render: Callable[[], None]
-    show_input: InputDialogHandler | None
     add_component_types: dict[str, str]
     add_soa_component_types: dict[str, str]
     context_menu_position: Point | None = None
@@ -72,7 +75,10 @@ class NativeEntityInspector:
         self.updating = True
         try:
             self.name_input.text = snapshot.name
-            self.name_input.widget.enabled = snapshot.entity is not None
+            self.name_input.widget.enabled = bool(snapshot.uuid)
+            status = snapshot.suppression.label if snapshot.suppression else ""
+            self.suppression_status.text = status
+            self.suppression_status.widget.visible = bool(status)
             self.uuid_value.text = snapshot.uuid or "No entity selected"
             self.prefab_status.text = snapshot.prefab_status
             self.prefab_status.widget.visible = bool(snapshot.prefab_status)
@@ -85,9 +91,9 @@ class NativeEntityInspector:
                 for name in snapshot.layer_names:
                     self.layer_combo.add_item(name)
             self.layer_combo.selected_index = snapshot.layer
-            self.layer_combo.widget.enabled = snapshot.entity is not None
+            self.layer_combo.widget.enabled = bool(snapshot.uuid)
             self.apply_layer_button.widget.enabled = snapshot.entity is not None
-            self.flags_button.widget.enabled = snapshot.entity is not None
+            self.flags_button.widget.enabled = bool(snapshot.uuid)
             transform_values = (
                 snapshot.transform.position,
                 snapshot.transform.rotation_degrees,
@@ -112,9 +118,14 @@ class NativeEntityInspector:
             else:
                 self.component_list.clear_selection()
             self.fields.rebuild(snapshot.fields)
+            self.apply_overrides(snapshot.overrides)
         finally:
             self.updating = False
         self.request_render()
+
+    def apply_overrides(self, rows: tuple[SceneOverrideField, ...]) -> None:
+        self.transform_overrides.apply(tuple(row for row in rows if row.component_type is None))
+        self.component_overrides.apply(tuple(row for row in rows if row.component_type is not None))
 
     def set_target(self, target) -> None:
         self.controller.set_target(target)
@@ -181,35 +192,34 @@ class NativeEntityInspector:
         commands = []
         if index >= 0:
             component = snapshot.components[index]
-            if not component.soa and self.show_input is not None:
-                commands.append(CommandData("rename-component", "Rename Component..."))
-            commands.append(
-                CommandData(
-                    "remove-component",
-                    "Remove SoA Component" if component.soa else "Remove Component",
-                )
-            )
-            commands.append(CommandData("separator", kind=CommandKind.Separator))
-        commands.append(CommandData("add-component", "Add Component..."))
-        commands.append(CommandData("add-soa-component", "Add SoA Component..."))
+            if component.suppression is not None:
+                if component.local_addition:
+                    commands.append(CommandData("remove-component", "Remove Local Component"))
+                commands.extend(CommandData(key, label) for key, label in component.suppression.actions())
+                if not component.suppression.editable:
+                    commands.append(CommandData("missing-id", "No stable component ID", enabled=False))
+                else:
+                    commands.append(CommandData("move-component-up", "Move Up", enabled=index > 0))
+                    commands.append(CommandData(
+                        "move-component-down", "Move Down",
+                        enabled=index + 1 < len(snapshot.components)
+                        and snapshot.components[index + 1].suppression is not None,
+                    ))
+            else:
+                commands.append(CommandData(
+                    "remove-component", "Remove SoA Component" if component.soa else "Remove Component",
+                ))
+        if snapshot.entity is not None:
+            if commands:
+                commands.append(CommandData("separator", kind=CommandKind.Separator))
+            commands.append(CommandData("add-component", "Add Component..."))
+            commands.append(CommandData("add-soa-component", "Add SoA Component..."))
+        if not commands:
+            return
         self.component_context_model.set_commands(commands)
         if not self.component_context_menu.show(Point(x, y), self.viewport()):
             raise RuntimeError("failed to show native component context menu")
         self.request_render()
-
-    def rename_selected_component(self) -> None:
-        if self.show_input is None:
-            raise RuntimeError("native component rename requested without an input dialog service")
-        self.show_input(
-            "Rename Component",
-            "Name:",
-            self.controller.selected_component_display_name(),
-            self._apply_component_rename,
-        )
-
-    def _apply_component_rename(self, value: str | None) -> None:
-        if value is not None:
-            self.controller.rename_selected_component(value)
 
     def set_extension_panel(self, panel: WidgetRef | None) -> None:
         self.clear_extension_panel()
@@ -240,7 +250,6 @@ def build_native_entity_inspector(
     show_layer_mask_dialog: LayerMaskDialogHandler | None = None,
     show_texture_preview: TexturePreviewHandler | None = None,
     resource_catalog: InspectorResourceCatalog | None = None,
-    show_input: InputDialogHandler | None = None,
 ) -> NativeEntityInspector:
     root = document.create_vstack("native-entity-inspector")
     root.stable_id = "editor.inspector.entity"
@@ -271,6 +280,11 @@ def build_native_entity_inspector(
     uuid_value = document.create_status_bar("No entity selected")
     uuid_row.add_stretch_child(uuid_value.widget)
     content.add_fixed_child(uuid_row, 26.0)
+
+    suppression_status = document.create_status_bar("")
+    suppression_status.widget.stable_id = "editor.inspector.suppression"
+    suppression_status.widget.visible = False
+    content.add_fixed_child(suppression_status.widget, 26.0)
 
     prefab_status = document.create_status_bar("")
     prefab_status.widget.stable_id = "editor.inspector.prefab-status"
@@ -317,6 +331,9 @@ def build_native_entity_inspector(
         transform_boxes.append(tuple(boxes))
         content.add_fixed_child(row, 30.0)
 
+    transform_overrides = SceneOverridePanel(document, controller, "transform")
+    content.add_preferred_child(transform_overrides.root)
+
     component_label = document.create_label("Components", "native-inspector-components-label")
     content.add_fixed_child(component_label, 26.0)
     component_model = CollectionModel()
@@ -343,6 +360,8 @@ def build_native_entity_inspector(
         resource_catalog=resource_catalog,
     )
     content.add_preferred_child(fields.root)
+    component_overrides = SceneOverridePanel(document, controller, "component")
+    content.add_preferred_child(component_overrides.root)
     extension_host = document.create_vstack("native-component-extension-host")
     extension_host.set_layout_spacing(4.0)
     extension_host.visible = False
@@ -355,10 +374,13 @@ def build_native_entity_inspector(
         name_input=name_input,
         uuid_value=uuid_value,
         prefab_status=prefab_status,
+        suppression_status=suppression_status,
         layer_combo=layer_combo,
         apply_layer_button=apply_layer_button,
         flags_button=flags_button,
         transform_boxes=tuple(transform_boxes),
+        transform_overrides=transform_overrides,
+        component_overrides=component_overrides,
         component_model=component_model,
         component_list=component_list,
         add_component_model=add_component_model,
@@ -373,7 +395,6 @@ def build_native_entity_inspector(
         fields=fields,
         viewport=viewport,
         request_render=request_render,
-        show_input=show_input,
         add_component_types={},
         add_soa_component_types={},
     )
@@ -386,6 +407,12 @@ def build_native_entity_inspector(
         owner = current()
         if owner is not None:
             owner.apply_snapshot(snapshot)
+
+    def on_overrides_changed(rows: tuple[SceneOverrideField, ...]) -> None:
+        owner = current()
+        if owner is not None:
+            owner.apply_overrides(rows)
+            owner.request_render()
 
     def on_name_submitted(value: str) -> None:
         owner = current()
@@ -456,10 +483,14 @@ def build_native_entity_inspector(
         owner = current()
         if owner is None:
             return
-        if command.stable_id == "remove-component":
+        if command.stable_id in SUPPRESSION_VALUES:
+            owner.controller.suppress_selected_component(SUPPRESSION_VALUES[command.stable_id])
+        elif command.stable_id == "remove-component":
             owner.controller.remove_selected_component()
-        elif command.stable_id == "rename-component":
-            owner.rename_selected_component()
+        elif command.stable_id == "move-component-up":
+            owner.controller.move_selected_component(-1)
+        elif command.stable_id == "move-component-down":
+            owner.controller.move_selected_component(1)
         elif command.stable_id == "add-component":
             owner.show_add_component_menu(owner.context_menu_position)
         elif command.stable_id == "add-soa-component":
@@ -478,6 +509,7 @@ def build_native_entity_inspector(
     add_soa_component_menu.connect_activated(on_add_soa_component_activated)
     component_context_menu.connect_activated(on_component_context_activated)
     controller.set_snapshot_changed_handler(on_snapshot)
+    controller.set_overrides_changed_handler(on_overrides_changed)
     inspector.apply_snapshot(controller.snapshot)
     return inspector
 

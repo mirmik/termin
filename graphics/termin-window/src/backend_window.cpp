@@ -1,6 +1,8 @@
 #include "termin/platform/backend_window.hpp"
 
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 
 #include "tgfx2/graphics_host.hpp"
 
@@ -22,6 +24,10 @@ namespace termin {
     std::shared_ptr<WindowEventWake> BackendWindowSystem::wake_handle() {
         tc_log_error("[BackendWindowSystem] event wake is not implemented by this host");
         throw std::logic_error("BackendWindowSystem does not support event wake");
+    }
+
+    void BackendWindow::wait_for_events(double timeout) {
+        std::this_thread::sleep_for(std::chrono::duration<double>(timeout));
     }
 
     void BackendWindow::poll_events() {

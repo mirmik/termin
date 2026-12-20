@@ -5,6 +5,12 @@ description: Control a running Termin editor for Termin engine and Termin-based 
 
 # Termin Editor MCP
 
+For a saved game scene with its camera and HUD, use
+`termin preview Scenes/Main.scene --play --frames 60 -o game.png`.
+See `docs/diagnostics/player-series.md` in the engine checkout for
+controlled steps, widget crops, HDR stages and screenshot comparison.
+Use the editor for unsaved changes or a requested live session.
+
 Prefer the configured `termin_editor` MCP server and call its native tools
 directly. Treat `scripts/termin-editor-mcp` primarily as the stdio transport
 used by the MCP host; use its CLI commands only as a fallback when the current

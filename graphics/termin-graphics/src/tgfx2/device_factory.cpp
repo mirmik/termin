@@ -143,6 +143,7 @@ namespace tgfx {
 #ifdef TGFX2_HAS_VULKAN
         {
             VulkanDeviceCreateInfo info;
+            info.pipeline_storage = tgfx::vulkan_pipeline_storage_from_environment();
             // Validation layer is opt-in via TGFX2_VULKAN_VALIDATION=1.
             // Leaving it on in release costs 3-5× on ShadowPass / ColorPass
             // because every vkCmdDraw, descriptor update and submit routes

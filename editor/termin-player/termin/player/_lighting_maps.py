@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
 
 # Independent of the binary format and the chart layout. Revision 1 traced
 # from a single centre and did not store any sampling data.
-SAMPLING_REVISION = 2
+# Revision 3 matches bilinear samples across visible smooth chart seams.
+# Revision 4 protects texels shared with occluded portions of a seam.
+SAMPLING_REVISION = 4
 
 
 def _positive(value, maximum):
@@ -18,9 +21,18 @@ def _positive(value, maximum):
     return value
 
 
+def receivers(objects):
+    """The receiver prefix of the BVH input, also the UV stream order."""
+    return {uid: objects[uid] for uid in sorted(objects) if objects[uid].get("lightmap_scale", 1) > 0}
+
+
 def _triangle_count(objects):
     total = 0
+    mapped = 0
     for obj in objects.values():
+        scale = obj.get("lightmap_scale", 1)
+        if type(scale) not in (int, float) or not math.isfinite(scale) or scale < 0:
+            raise ValueError("invalid lightmap scale on static mesh")
         previous = -1
         count = 0
         for index, slot, triangles in obj["sections"]:
@@ -31,7 +43,12 @@ def _triangle_count(objects):
         if not count or count != obj["triangles"]:
             raise ValueError("inconsistent lightmap section triangle counts")
         total += count
-    return _positive(total, 4194304)
+        if scale > 0:
+            mapped += count
+    _positive(total, 4194304)
+    if not mapped:
+        raise ValueError("no lightmap receivers. Increase Lightmap Scale on a static mesh or use --lightmap-density 0")
+    return mapped
 
 
 def _validate_sampling(sampling, width, height, texels, triangles):
@@ -40,6 +57,10 @@ def _validate_sampling(sampling, width, height, texels, triangles):
     counts = [sampling[key] for key in ("recovered_texels", "guarded_texels", "center_only_texels")]
     if any(type(n) is not int or n < 0 for n in counts) or sum(counts) > texels:
         raise ValueError("invalid lightmap sampling counters")
+    if sampling["revision"] >= 3:
+        samples = sampling["seam_samples"]
+        if type(samples) is not int or samples < 0:
+            raise ValueError("invalid lightmap seam sample count")
     examples = sampling["recoveries"]
     if not isinstance(examples, list) or len(examples) > 16:
         raise ValueError("invalid lightmap recovery list")
@@ -56,8 +77,7 @@ def _validate_sampling(sampling, width, height, texels, triangles):
 def _locate_recovery(item, objects):
     # Convert the BVH input index to the same address as --lightmap-probe.
     triangle = item["triangle"]
-    for uid in sorted(objects):
-        obj = objects[uid]
+    for uid, obj in receivers(objects).items():
         if triangle >= obj["triangles"]:
             triangle -= obj["triangles"]
             continue
@@ -76,34 +96,48 @@ class Layout:
     uv: np.ndarray
 
     def summary(self, objects, density, texels=None):
-        return {"size": [self.width, self.height], "charts": self.charts, "texels": texels,
-                "density": density, "instances": len(objects),
-                "sections": sum(len(obj["sections"]) for obj in objects.values())}
+        mapped = receivers(objects)
+        result = {"size": [self.width, self.height], "charts": self.charts, "texels": texels,
+                  "density": density, "instances": len(mapped), "occluders_only": len(objects) - len(mapped),
+                  "sections": sum(len(obj["sections"]) for obj in mapped.values())}
+        if any("lightmap_scale" in obj for obj in objects.values()):
+            result["overrides"] = [
+                {"uuid": uid, "name": obj["name"], "density": obj["lightmap_scale"] * density}
+                for uid, obj in sorted(objects.items()) if "lightmap_scale" in obj
+            ]
+        return result
 
     def bindings(self, objects):
         start = 0
-        for uid in sorted(objects):
-            end = start + objects[uid]["triangles"]
+        for uid, obj in receivers(objects).items():
+            end = start + obj["triangles"]
             yield uid, self.uv[start:end].reshape(-1, 2)
             start = end
+
+
+def section_counts(objects):
+    return [n for obj in receivers(objects).values() for _, _, n in obj["sections"]]
 
 
 def prepare_layout(objects, triangles, density, previous, report):
     from termin.lighting import lightmap_layout
 
-    total = _triangle_count(objects)
-    if len(triangles) != total:
+    count = _triangle_count(objects)
+    if len(triangles) != sum(obj["triangles"] for obj in objects.values()):
         raise ValueError("lightmap geometry does not match the section manifest")
+    mapped = receivers(objects)
+    previous_mapped = receivers(previous.objects) if previous is not None and previous.lightmap else {}
     reusable = (previous is not None and previous.lightmap is not None
                 and previous.settings["lightmap_density"] == density
-                and objects.keys() == previous.objects.keys()
+                and mapped.keys() == previous_mapped.keys()
                 and all(previous.objects[uid]["digest"] == obj["digest"]
-                        and previous.objects[uid]["sections"] == obj["sections"] for uid, obj in objects.items()))
+                        and previous.objects[uid].get("lightmap_scale", 1) == obj.get("lightmap_scale", 1)
+                        and previous.objects[uid]["sections"] == obj["sections"] for uid, obj in mapped.items()))
     if reusable:
         layout = previous.lightmap.layout
     else:
-        counts = [n for uid in sorted(objects) for _, _, n in objects[uid]["sections"]]
-        layout = Layout(*lightmap_layout(triangles, counts, density))
+        scales = [obj.get("lightmap_scale", 1) for obj in mapped.values() for _ in obj["sections"]]
+        layout = Layout(*lightmap_layout(triangles[:count], section_counts(objects), density, section_scales=scales))
     report["lightmap_layout_reused"] = reusable
     report["lightmap"] = layout.summary(objects, density)
     return layout
@@ -184,7 +218,10 @@ class Lightmap:
         u, v = float(u), float(v)
         if not (u >= 0 and v >= 0 and u + v <= 1):
             raise ValueError("--lightmap-probe requires u >= 0, v >= 0 and u + v <= 1")
-        start = sum(obj["triangles"] for key, obj in objects.items() if key < uid)
+        mapped = receivers(objects)
+        if uid not in mapped:
+            raise ValueError(f"--lightmap-probe: {entity!r} has Lightmap Scale 0 and receives probes only")
+        start = sum(obj["triangles"] for key, obj in mapped.items() if key < uid)
         for index, material_slot, count in objects[uid]["sections"]:
             if index == section:
                 slot = material_slot

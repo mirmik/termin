@@ -288,6 +288,50 @@ GUARD_C_TEST(test_raycast_never_publishes_non_finite_geometry) {
     return 0;
 }
 
+GUARD_C_TEST(test_raycast_blocks_preserve_order_endpoints_and_mesh_versions) {
+    tc_mesh_init();
+    const tc_mesh_handle handle = tc_mesh_create("ray-blocks");
+    const tc_vertex_layout layout = tc_vertex_layout_pos();
+    float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 10, 0, 0, 11, 0, 0, 10, 1, 0};
+    uint32_t indices[65 * 3];
+    for (unsigned i = 0; i < 65 * 3; ++i)
+        indices[i] = i % 3 + (i / 3 >= 32 && i / 3 < 64 ? 3 : 0);
+    GUARD_C_REQUIRE(tc_mesh_set_data(handle, vertices, 6, &layout, indices, 65 * 3, NULL));
+    const tc_mesh* held = tc_mesh_read(handle);
+    GUARD_C_REQUIRE(held);
+    tc_mesh reference = *held;
+    reference._cache = NULL; // The same triangle test with no block rejection.
+    tc_mesh_ray ray = make_default_ray();
+    ray.origin.z = -1;
+    ray.t_min = -1;
+    ray.t_max = 0;
+    tc_mesh_hit hit, expected;
+    const float xs[] = {0, 0.25f, 0.75f, 0.751f, 10.25f, 11};
+    for (size_t i = 0; i < sizeof(xs) / sizeof(xs[0]); ++i) {
+        ray.origin.x = xs[i];
+        const bool found = tc_mesh_raycast(&reference, &ray, &expected);
+        GUARD_C_CHECK(tc_mesh_raycast(held, &ray, &hit) == found);
+        if (found) {
+            GUARD_C_CHECK_EQ_UINT(xs[i] < 1 ? 64 : 63, hit.triangle_index);
+            GUARD_C_CHECK_EQ_UINT(expected.triangle_index, hit.triangle_index);
+            GUARD_C_CHECK_NEAR_DOUBLE(expected.t, hit.t, 1e-6);
+        }
+    }
+
+    for (unsigned i = 0; i < 6; ++i)
+        vertices[3 * i] += 20;
+    GUARD_C_REQUIRE(tc_mesh_set_data(handle, vertices, 6, &layout, indices, 65 * 3, NULL));
+    ray.origin.x = 20.25f;
+    GUARD_C_CHECK(tc_mesh_raycast_handle(handle, &ray, &hit));
+    GUARD_C_CHECK_FALSE(tc_mesh_raycast(held, &ray, &hit));
+    ray.origin.x = 0.25f;
+    GUARD_C_CHECK(tc_mesh_raycast(held, &ray, &hit));
+    tc_mesh_read_release(held);
+    tc_mesh_release(handle);
+    tc_mesh_shutdown();
+    return 0;
+}
+
 enum lazy_load_mode {
     LOAD_GROW,
     LOAD_FAIL,
@@ -422,8 +466,14 @@ GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_chan
         GUARD_C_CHECK(memcmp(&hit, &unchanged, sizeof(hit)) == 0);
         GUARD_C_CHECK(state.grew);
         GUARD_C_CHECK(state.uuid_survived);
-        GUARD_C_CHECK(g_raycast_error_log_count > 0);
-        GUARD_C_CHECK(strstr(g_last_raycast_error, "mesh-loader-target") != NULL);
+        if (mode == LOAD_REBOOTSTRAP) {
+            // Shutting down the registry unregisters its provider and cancels
+            // the pending request before it can commit to the new generation.
+            GUARD_C_CHECK_EQ_INT(0, g_raycast_error_log_count);
+        } else {
+            GUARD_C_CHECK(g_raycast_error_log_count > 0);
+            GUARD_C_CHECK(strstr(g_last_raycast_error, "mesh-loader-target") != NULL);
+        }
         if (mode == LOAD_FAIL || mode == LOAD_UNPUBLISH) {
             GUARD_C_CHECK_FALSE(tc_mesh_is_loaded(state.target));
         } else {
@@ -528,6 +578,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_raycast_rejects_non_finite_public_inputs_transactionally);
     GUARD_C_RUN(test_raycast_rejects_degenerate_direction_and_reversed_range);
     GUARD_C_RUN(test_raycast_never_publishes_non_finite_geometry);
+    GUARD_C_RUN(test_raycast_blocks_preserve_order_endpoints_and_mesh_versions);
     GUARD_C_RUN(test_mesh_lazy_queries_reacquire_after_pool_growth);
     GUARD_C_RUN(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_change);
     GUARD_C_RUN(test_mesh_pointer_queries_require_resident_data_without_loading);

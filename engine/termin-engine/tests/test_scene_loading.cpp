@@ -1,6 +1,7 @@
 #include "guard_main.h"
 
 #include <termin/engine/engine_core.hpp>
+#include <termin/engine/scene_resources.hpp>
 #include <core/tc_scene_render_mount.h>
 #include <tc_viewport_config.h>
 
@@ -193,6 +194,8 @@ TEST_CASE("Preload leaves the old world running and registers one coherent inact
     CHECK_EQ(run.world.scene_load_status().id, request.id);
     CHECK(run.world.scene_load_status().transition == SceneTransitionState::None);
     CHECK(run.world.preload_scene(room.identity));
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Queued);
+    run.engine.tick(0);
     CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
     REQUIRE(run.world.transition_to(room.identity));
     run.engine.tick(0);
@@ -488,4 +491,143 @@ TEST_CASE("Session close cannot claim a new registration made by an observer") {
     CHECK(tc_scene_handle_eq(manager.get_scene(menu), initial));
     CHECK_FALSE(WorldContext::from_scene(initial).valid());
     CHECK(engine.shutdown());
+}
+
+TEST_CASE("A custom C policy survives its handle and releases project state outside the world lock") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    struct State {
+        tc_world_context* context;
+        int visits = 0;
+        int releases = 0;
+        bool private_scene = false;
+        bool terminal = false;
+    } state{run.world.native_handle()};
+    auto* choice = tc_scene_resource_policy_custom(
+        [](tc_scene_handle scene, void* data) {
+            auto& state = *static_cast<State*>(data);
+            ++state.visits;
+            state.private_scene = !tc_scene_can_attach(scene) && tc_scene_get_mode(scene) == TC_SCENE_MODE_INACTIVE;
+            return tc_scene_collect_resources(scene);
+        }, &state, [](void* data) {
+            auto& state = *static_cast<State*>(data);
+            ++state.releases;
+            const auto* snapshot = tc_world_context_scene_load_status(state.context);
+            state.terminal = snapshot && !snapshot->pending;
+            tc_scene_load_status_release(snapshot);
+        });
+    REQUIRE(choice);
+    REQUIRE(tc_world_context_preload_scene_with_policy(state.context, "room", choice));
+    run.dispatch();
+    CHECK_FALSE(tc_world_context_transition_to(state.context, "room"));
+    CHECK(tc_world_context_transition_to_with_policy(state.context, "room", choice));
+    tc_scene_resource_policy_free(choice);
+    CHECK_EQ(state.releases, 0);
+    run.complete();
+    run.engine.tick(0);
+    CHECK(state.private_scene);
+    CHECK(state.terminal);
+    CHECK_EQ(state.visits, 1);
+    CHECK_EQ(state.releases, 1);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+    auto* skip = tc_scene_resource_policy_skip();
+    REQUIRE(skip);
+    REQUIRE(tc_world_context_transition_to_with_policy(state.context, "menu", skip));
+    run.engine.tick(0);
+    REQUIRE(tc_world_context_preload_scene_with_policy(state.context, "room", skip));
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    tc_scene_resource_policy_free(skip);
+}
+
+TEST_CASE("Scene resource work keeps a private candidate, supports cancellation and wakes the loop on retry") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    tc_material_init();
+    struct Queue {
+        tc_resource_load_job* job = nullptr;
+        ~Queue() {
+            if (job) tc_resource_load_cancel(job);
+            tc_material_shutdown();
+        }
+    } queue;
+    tc_resource_load_provider provider{};
+    provider.user = &queue;
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        static_cast<Queue*>(user)->job = job;
+        return true;
+    };
+    provider.prepare = [](const tc_resource_load_context* context, void*) -> void* {
+        return tc_material_edit_empty(context->handle, context->expected_version);
+    };
+    provider.commit = [](const tc_resource_load_context*, void* edit, void*) {
+        return tc_material_edit_commit(static_cast<tc_material*>(edit));
+    };
+    provider.discard = [](void* edit, void*) { tc_material_edit_discard(static_cast<tc_material*>(edit)); };
+    REQUIRE(tc_material_register_loader(provider));
+    auto material = TcMaterial::adopt(tc_material_declare("request-resource", "room"));
+    int visits = 0;
+    auto policy = SceneResourcePolicy::custom([&](tc_scene_handle scene) {
+        ++visits;
+        auto roots = collect_scene_resources(scene);
+        if (!roots.add(material)) throw std::runtime_error("missing material");
+        return roots;
+    });
+
+    for (bool cancel : {true, false}) {
+        REQUIRE(run.world.preload_scene(room.identity, policy));
+        run.dispatch();
+        run.complete();
+        run.engine.tick(0);
+        REQUIRE(queue.job);
+        const auto id = run.world.scene_load_status().id;
+        CHECK_FALSE(run.world.transition_to(room.identity, SceneResourcePolicy::skip()));
+        CHECK_FALSE(run.world.transition_to(room.identity));
+        CHECK(run.world.scene_load_status().transition == SceneTransitionState::None);
+        auto copy = policy;
+        CHECK(run.world.transition_to(room.identity, copy));
+        int updates = run.updates;
+        for (int i = 0; i < 3; ++i) {
+            run.engine.tick(0.01);
+            CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+            CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+            CHECK(run.world.scene_load_status().state == SceneLoadState::Loading);
+        }
+        CHECK_EQ(run.updates, updates + 3);
+        run.signal_completion = true;
+        std::thread worker(cancel ? tc_resource_load_cancel : tc_resource_load_run,
+                           std::exchange(queue.job, nullptr));
+        worker.join();
+        REQUIRE(run.posted.try_acquire_for(5s));
+        CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+        run.engine.tick(0);
+        const auto status = run.world.scene_load_status();
+        CHECK_EQ(status.id, id);
+        CHECK_FALSE(status.pending());
+        if (cancel) {
+            CHECK(status.state == SceneLoadState::Cancelled);
+            CHECK(status.transition == SceneTransitionState::Cancelled);
+            CHECK_FALSE(tc_scene_alive(run.seen));
+            CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+        } else {
+            CHECK(status.state == SceneLoadState::Ready);
+            CHECK(status.transition == SceneTransitionState::Succeeded);
+            CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+        }
+    }
+    CHECK_EQ(visits, 2);
+    REQUIRE(run.world.transition_to(menu.identity));
+    run.engine.tick(0);
+    material = TcMaterial::adopt(tc_material_declare("another-resource", "next"));
+    REQUIRE(run.world.transition_to(room.identity, policy));
+    run.engine.tick(0);
+    REQUIRE(queue.job);
+    CHECK_EQ(visits, 3);
+    CHECK_EQ(run.calls.load(), 2);
+    REQUIRE(run.engine.end_session());
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Cancelled);
+    CHECK_FALSE(tc_scene_alive(run.seen));
+    tc_resource_load_run(std::exchange(queue.job, nullptr));
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Cancelled);
 }

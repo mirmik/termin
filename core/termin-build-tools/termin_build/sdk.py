@@ -732,8 +732,8 @@ def main(argv: list[str] | None = None) -> int:
                 sdk_prefix=args.sdk_prefix,
                 modules_only=args.modules_only,
             )
-        except RuntimeError as error:
-            print(f"ERROR: {error}", file=sys.stderr)
+        except (OSError, RuntimeError) as error:
+            print(f"ERROR: failed to publish CMake Python install: {error}", file=sys.stderr)
             return 1
         return 0
     if args.command == "install-packages":

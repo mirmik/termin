@@ -4,10 +4,16 @@ preload_sdk_libs("termin_engine")
 
 from termin.engine._engine_native import (
     EngineCore,
+    ResourceSet,
+    ResourcePreload,
+    preload_resources,
+    collect_scene_resources,
+    collect_inspect_resources,
     EngineLoopClient,
     EngineLoopPlan,
     EngineLoopClientConnection,
     SceneLoadState,
+    SceneResourcePolicy,
     SceneLoadStatus,
     SceneTransitionState,
     WorldContext,
@@ -59,6 +65,11 @@ ViewportRenderState = render.ViewportRenderState
 
 __all__ = [
     "EngineCore",
+    "ResourceSet",
+    "ResourcePreload",
+    "preload_resources",
+    "collect_scene_resources",
+    "collect_inspect_resources",
     "EngineLoopClient",
     "EngineLoopPlan",
     "EngineLoopClientConnection",
@@ -79,6 +90,7 @@ __all__ = [
     "TermModulesIntegration",
     "ViewportRenderState",
     "SceneLoadState",
+    "SceneResourcePolicy",
     "SceneLoadStatus",
     "SceneTransitionState",
     "WorldContext",

@@ -8,6 +8,7 @@
 #include "render_target_context_builder.hpp"
 #include "rendering_manager_utils.hpp"
 #include "scene_light_collector.hpp"
+#include "scene_shader_preparation.hpp"
 #include "termin/viewport/tc_viewport_handle.hpp"
 #include <termin/entity/entity.hpp>
 #include <termin/tc_scene.hpp>
@@ -690,13 +691,7 @@ namespace termin {
                 }
             }
 
-            tc_pipeline_handle pipeline = TC_PIPELINE_HANDLE_INVALID;
-            if (rtc->pipeline_uuid && rtc->pipeline_uuid[0] != '\0') {
-                pipeline = create_pipeline(rtc->pipeline_uuid);
-            }
-            if (!tc_pipeline_handle_valid(pipeline) && rtc->pipeline_name && rtc->pipeline_name[0] != '\0') {
-                pipeline = create_pipeline(rtc->pipeline_name);
-            }
+            const auto pipeline = engine_detail::create_target_pipeline(*this, *rtc);
             if (tc_pipeline_handle_valid(pipeline)) {
                 tc_render_target_set_pipeline(rt, pipeline);
             }
@@ -1131,7 +1126,7 @@ namespace termin {
                 RenderPipeline pipeline(job->pipeline);
                 return termin::render_scene_pipeline_offscreen(*manager->render_engine(), pipeline, job->scene, contexts,
                     internal_entities, lights, default_context, execution.captures, &manager->static_mesh_batches_,
-                    &execution.schedule, &planned->backend_frame);
+                    &execution.schedule, &planned->backend_frame, &execution.materials, &manager->view_lights_);
             },
             &planned_context,
             nullptr,
@@ -1146,7 +1141,7 @@ namespace termin {
                     [job](tc_scene_handle scene) { return tc_scene_handle_eq(scene, job->scene); });
                 if (!prepared && tc_scene_handle_valid(job->scene)) {
                     const tc::ProfilerScope scope("Scene render prepare");
-                    RenderPrepareContext context(job->scene);
+                    RenderPrepareContext context(job->scene, manager.topology_.render_targets(job->scene));
                     tc_scene_render_mount_prepare(job->scene,
                         reinterpret_cast<const tc_render_prepare_context*>(&context));
                     planned.prepared_scenes.push_back(job->scene);
@@ -1346,7 +1341,8 @@ namespace termin {
                                                 internal_entities_by_context,
                                                 lights,
                                                 first_viewport_name,
-                                                capture_requests, &static_mesh_batches_);
+                                                capture_requests, &static_mesh_batches_,
+                                                nullptr, nullptr, nullptr, &view_lights_);
         finish_render_execution(execution, capture_requests);
     }
 
@@ -1455,7 +1451,8 @@ namespace termin {
                                                 internal_entities_by_context,
                                                 lights,
                                                 default_context,
-                                                capture_requests, &static_mesh_batches_);
+                                                capture_requests, &static_mesh_batches_,
+                                                nullptr, nullptr, nullptr, &view_lights_);
         finish_render_execution(execution, capture_requests);
     }
 
@@ -1530,7 +1527,7 @@ namespace termin {
             tgfx::RenderContextFrameScope backend_frame;
             termin::render_scene_pipeline_offscreen(*engine, render_pipeline, scene, contexts,
                 internal_entities_by_context, lights, default_context, capture_requests, &static_mesh_batches_,
-                &schedule, &backend_frame);
+                &schedule, &backend_frame, nullptr, &view_lights_);
             backend_frame.finish();
         }
         finish_render_execution(execution, capture_requests);
@@ -1560,6 +1557,7 @@ namespace termin {
 
     void RenderingManager::detach_scene(tc_scene_handle scene) {
         static_mesh_batches_.clear_scene(scene);
+        view_lights_.clear_scene((uint64_t(scene.index) << 32) | scene.generation);
         if (!tc_scene_handle_valid(scene))
             return;
         topology_.detach_scene(scene);

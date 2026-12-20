@@ -1,4 +1,6 @@
 #include <cstdint>
+#include <string_view>
+#include <termin/render/view_lighting.hpp>
 #include <tcbase/tc_log.hpp>
 #include <termin/entity/entity.hpp>
 #include <termin/render/skeleton_controller.hpp>
@@ -14,7 +16,9 @@ namespace termin {
     }
 
     SkinnedMeshRenderer::SkinnedMeshRenderer()
-        : MeshRenderer("SkinnedMeshRenderer") {}
+        : MeshRenderer("SkinnedMeshRenderer") {
+        tc_drawable_set_lightmap_source(&_c, nullptr);
+    }
 
     SkinnedMeshRenderer::~SkinnedMeshRenderer() = default;
 
@@ -124,6 +128,40 @@ namespace termin {
                       TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS;
         item.payload.mesh.skinning_matrices = _bone_matrices_flat.data();
         item.payload.mesh.skinning_matrix_count = static_cast<uint32_t>(_bone_count);
+    }
+
+    void SkinnedMeshRenderer::collect_contact_shadows(ContactShadowCollector& contacts) const {
+        const auto* controller = skeleton_controller();
+        if (!cast_shadow || !contact_shadows || !controller || _bone_count <= 0) return;
+        // Match the anatomical names independently of the rig namespace.
+        struct Foot { Entity ankle, toe, tip; };
+        Foot left, right;
+        for (const auto& bone : controller->bone_entities) {
+            if (!bone.valid()) continue;
+            const auto* raw = bone.name();
+            if (!raw) continue;
+            std::string_view name(raw);
+            const auto colon = name.rfind(':');
+            if (colon != name.npos) name.remove_prefix(colon + 1);
+            if (name == "LeftFoot") left.ankle = bone;
+            else if (name == "LeftToeBase") left.toe = bone;
+            else if (name == "LeftToe_End") left.tip = bone;
+            else if (name == "RightFoot") right.ankle = bone;
+            else if (name == "RightToeBase") right.toe = bone;
+            else if (name == "RightToe_End") right.tip = bone;
+        }
+        for (const auto& foot : {left, right}) {
+            if (!foot.ankle.valid() || !foot.toe.valid()) continue;
+            Vec3 heel = foot.ankle.transform().global_position();
+            const Vec3 toe = foot.toe.transform().global_position();
+            const double length = (toe - heel).norm();
+            if (!(length > 1e-5)) continue;
+            // The ankle pivot sits above the sole. Scale its offset and the
+            // footprint with the rig, retaining independent heel/toe heights.
+            heel.z -= 0.52 * length;
+            const Vec3 tip = foot.tip.valid() ? foot.tip.transform().global_position() : toe;
+            contacts.add(heel, tip, contact_shadow_radius > 0 ? contact_shadow_radius : 1.25 * length);
+        }
     }
 
     void SkinnedMeshRenderer::start() {

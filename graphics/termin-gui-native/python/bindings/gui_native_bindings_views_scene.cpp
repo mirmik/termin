@@ -342,7 +342,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
             [](const FrameTimelineWidgetRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().selection_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::FrameTimelineWidget&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::FrameTimelineWidget&,
                                                             int64_t stable_id) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -475,7 +475,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
             [](const Viewport3DRef& self, nb::object callback) {
                 const std::shared_ptr<DocumentState> state = self.widget.state;
                 return self.get().before_resize().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Viewport3D&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::Viewport3D&,
                                                             termin::gui_native::ViewportSurfaceSize previous,
                                                             termin::gui_native::ViewportSurfaceSize next) {
                         if (!state || tc_ui_document_handle_is_invalid(state->document))
@@ -507,7 +507,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                     return;
                 }
                 const std::shared_ptr<DocumentState> state = self.widget.state;
-                self.get().set_external_drag_handler([state, callback = std::move(callback)](
+                self.get().set_external_drag_handler([state, callback = PyHandler(callback)](
                                                          const termin::gui_native::ViewportExternalDragEvent& event) {
                     if (!state || tc_ui_document_handle_is_invalid(state->document))
                         return false;
@@ -605,7 +605,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                 }
                 const auto state = self.widget.state;
                 self.get().set_pointer_handler(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::SceneView&, tc_ui_point world, const tc_ui_pointer_event& event) {
                         nb::gil_scoped_acquire gil;
                         try {
@@ -628,7 +628,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                     return;
                 }
                 const auto state = self.widget.state;
-                self.get().set_key_handler([state, callback = std::move(callback)](termin::gui_native::SceneView&,
+                self.get().set_key_handler([state, callback = PyHandler(callback)](termin::gui_native::SceneView&,
                                                                                    const tc_ui_key_event& event) {
                     nb::gil_scoped_acquire gil;
                     try {
@@ -651,7 +651,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                     return;
                 }
                 const auto state = self.widget.state;
-                self.get().set_text_handler([state, callback = std::move(callback)](termin::gui_native::SceneView&,
+                self.get().set_text_handler([state, callback = PyHandler(callback)](termin::gui_native::SceneView&,
                                                                                     const tc_ui_text_event& event) {
                     nb::gil_scoped_acquire gil;
                     try {
@@ -684,7 +684,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
             [](const SceneViewRef& self, nb::object callback) {
                 const auto state = self.widget.state;
                 return self.get().transform_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::SceneView&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::SceneView&,
                                                             const termin::gui_native::SceneTransform& transform) {
                         nb::gil_scoped_acquire gil;
                         try {
@@ -735,7 +735,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                 }
                 const std::shared_ptr<DocumentState> state = self.widget.state;
                 self.get().set_camera_provider(
-                    [state, callback = std::move(callback)](termin::gui_native::ViewportSurfaceSize size)
+                    [state, callback = PyHandler(callback)](termin::gui_native::ViewportSurfaceSize size)
                         -> std::optional<termin::gui_native::SceneView3DCamera> {
                         if (!state || tc_ui_document_handle_is_invalid(state->document))
                             return std::nullopt;
@@ -789,7 +789,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                 const std::shared_ptr<DocumentState> state = self.widget.state;
                 self.get().interaction().set_target_pointer_handler(
                     item,
-                    [state, scene, callback = std::move(callback)](const termin::visual::TargetPointerEvent3D& event) {
+                    [state, scene, callback = PyHandler(callback)](const termin::visual::TargetPointerEvent3D& event) {
                         if (!state || tc_ui_document_handle_is_invalid(state->document))
                             return;
                         nb::gil_scoped_acquire gil;
@@ -820,7 +820,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                 }
                 const std::shared_ptr<DocumentState> state = self.widget.state;
                 self.get().interaction().set_action_handler(
-                    item, [state, callback = std::move(callback)](const termin::visual::ActionEvent3D& event) {
+                    item, [state, callback = PyHandler(callback)](const termin::visual::ActionEvent3D& event) {
                         if (!state || tc_ui_document_handle_is_invalid(state->document))
                             return;
                         nb::gil_scoped_acquire gil;
@@ -847,7 +847,7 @@ void bind_gui_native_scene_views(nb::module_& m) {
                 }
                 const std::shared_ptr<DocumentState> state = self.widget.state;
                 self.get().set_fallback_pointer_handler(
-                    [state, callback = std::move(callback)](termin::gui_native::SceneView3D&,
+                    [state, callback = PyHandler(callback)](termin::gui_native::SceneView3D&,
                                                             const tc_ui_pointer_event& event,
                                                             const std::optional<termin::Ray3>& ray) {
                         if (!state || tc_ui_document_handle_is_invalid(state->document))

@@ -570,8 +570,8 @@ int main() {
                 "reversing a source reparent should converge idempotently");
 
     auto* local_component = new PrefabRefProbeV2();
-    reconcile_instance.root.add_component(local_component);
-    TEST_ASSERT(local_component->entity() == reconcile_instance.root, "local component fixture should attach");
+    reordered_child.add_component(local_component);
+    TEST_ASSERT(local_component->entity() == reordered_child, "local component fixture should attach");
     nos::trent component_add_data = refreshed_data;
     nos::trent added_component;
     added_component["source_id"] = "prefab-source-added-component";
@@ -582,21 +582,36 @@ int main() {
     termin::prefab::PrefabDocumentResult component_add_document =
         termin::prefab::PrefabDocument::parse_json(nos::json::dump(component_add_data));
     TEST_ASSERT(component_add_document.ok(), "component addition fixture should parse");
+    auto* conflicting_component = new PrefabRefProbeV2();
+    conflicting_component->gain = 3.0;
+    reconcile_instance.root.add_component(conflicting_component);
+    const auto conflict = reconcile_state->reconcile(component_add_document.document, &reconcile_resource_resolver);
+    TEST_ASSERT(!conflict.ok() && !conflict.revision_updated &&
+                    reconcile_instance.root.get_component<PrefabRefProbeV2>() == conflicting_component &&
+                    conflicting_component->gain == 3.0 &&
+                    !reconcile_state->component_owner_for_source("prefab-source-added-component").valid(),
+                "source addition must not adopt or overwrite a local component of the same type");
+    reconcile_instance.root.remove_component(conflicting_component);
     termin::prefab::PrefabReconcileResult component_add_result =
         reconcile_state->reconcile(component_add_document.document, &reconcile_resource_resolver);
-    PrefabRefProbeV2* added_runtime_component = nullptr;
-    for (size_t index = 0; index < reconcile_instance.root.component_count(); ++index) {
-        tc_component* candidate = reconcile_instance.root.component_at(index);
-        if (candidate != nullptr &&
-            std::string(tc_component_get_source_id(candidate)) == "prefab-source-added-component") {
-            added_runtime_component = dynamic_cast<PrefabRefProbeV2*>(termin::CxxComponent::from_tc(candidate));
-        }
-    }
+    auto* added_runtime_component = reconcile_instance.root.get_component<PrefabRefProbeV2>();
     TEST_ASSERT(component_add_result.ok() && added_runtime_component != nullptr &&
-                    added_runtime_component->gain == 9.5 && local_component->entity() == reconcile_instance.root,
+                    added_runtime_component->source_id() == "prefab-source-added-component" &&
+                    added_runtime_component->gain == 9.5 && local_component->entity() == reordered_child,
                 "source component addition should attach checked data and preserve local components");
+    component_add_data["root"]["components"].as_list()[0]["source_id"] = "replacement-id";
+    component_add_data["root"]["components"].as_list()[0]["data"]["gain"] = 12.0;
+    const auto replacement = termin::prefab::PrefabDocument::parse_json(nos::json::dump(component_add_data));
+    TEST_ASSERT(replacement.ok() && reconcile_state->reconcile(replacement.document, &reconcile_resource_resolver).ok(),
+                "a retired source component can be replaced by the same type with a new identity");
+    auto* replaced = reconcile_instance.root.get_component<PrefabRefProbeV2>();
+    TEST_ASSERT(replaced != nullptr && replaced->source_id() == "replacement-id" && replaced->gain == 12.0 &&
+                    !reconcile_state->component_owner_for_source("prefab-source-added-component").valid() &&
+                    reconcile_state->component_owner_for_source("replacement-id") == reconcile_instance.root,
+                "same-type replacement must retire the old mapping and apply the new data");
     TEST_ASSERT(reconcile_state->reconcile(refreshed_document.document, &reconcile_resource_resolver).ok() &&
-                    local_component->entity() == reconcile_instance.root,
+                    local_component->entity() == reordered_child &&
+                    reconcile_instance.root.get_component<PrefabRefProbeV2>() == nullptr,
                 "source component removal should preserve unrelated local components");
 
     nos::trent incompatible_type_data = refreshed_data;
@@ -697,6 +712,32 @@ int main() {
     auto* cloned_structural_state = structural_clone.get_component<termin::prefab::PrefabInstanceState>();
     TEST_ASSERT(cloned_structural_state != nullptr && cloned_structural_state->structural_override_count() == 1,
                 "clone serialization should retain structural override metadata");
+    // The source IDs sort in the opposite order from the placement dependencies.
+    // Moving the grandchild before a local sibling must carry its predecessor.
+    termin::prefab::PrefabStructuralOverride first_in_chain;
+    first_in_chain.kind = termin::prefab::PrefabStructuralOverrideKind::PlaceEntity;
+    first_in_chain.source_entity_id = "prefab-source-child";
+    first_in_chain.parent.kind = termin::prefab::PrefabStructureReferenceKind::Source;
+    first_in_chain.parent.source_id = "prefab-source-root";
+    first_in_chain.before.kind = termin::prefab::PrefabStructureReferenceKind::Source;
+    first_in_chain.before.source_id = "prefab-source-grandchild";
+    auto second_in_chain = first_in_chain;
+    second_in_chain.source_entity_id = "prefab-source-grandchild";
+    second_in_chain.before.kind = termin::prefab::PrefabStructureReferenceKind::Local;
+    second_in_chain.before.source_id.clear();
+    second_in_chain.before.local_entity = surviving_local;
+    TEST_ASSERT(surviving_local.sibling_index() == 0 || surviving_local.set_sibling_index(0),
+                "local anchor should start before the two placed nodes");
+    TEST_ASSERT(structural_state->set_structural_override(std::move(first_in_chain), reconcile_override_error) &&
+                    structural_state->set_structural_override(std::move(second_in_chain), reconcile_override_error) &&
+                    structural_state->reconcile(refreshed_document.document, &reconcile_resource_resolver).ok(),
+                "chained placements should reconcile");
+    TEST_ASSERT(structural_state->entity_for_source("prefab-source-child").sibling_index() == 0 &&
+                    placed_grandchild.sibling_index() == 1 && surviving_local.sibling_index() == 2,
+                "chained placements should resolve the anchor before its predecessor");
+    TEST_ASSERT(structural_state->discard_structural_override(termin::prefab::PrefabStructuralOverrideKind::PlaceEntity,
+                                                              "prefab-source-child"),
+                "temporary chain override should be removable");
     TEST_ASSERT(structural_state->discard_structural_override(termin::prefab::PrefabStructuralOverrideKind::PlaceEntity,
                                                               "prefab-source-grandchild") &&
                     structural_state->reconcile(refreshed_document.document, &reconcile_resource_resolver).ok() &&
@@ -719,7 +760,7 @@ int main() {
     TEST_ASSERT(structural_state->discard_structural_override(termin::prefab::PrefabStructuralOverrideKind::PlaceEntity,
                                                               "prefab-source-child"),
                 "cyclic placement fixture should be removable");
-    auto* duplicate_runtime_component = new PrefabRefProbe();
+    auto* duplicate_runtime_component = new PrefabRefProbeV2();
     duplicate_runtime_component->set_source_id("prefab-source-probe-component");
     structural_instance.root.add_component(duplicate_runtime_component);
     termin::prefab::PrefabReconcileResult duplicate_runtime_component_result =
@@ -831,6 +872,18 @@ int main() {
                 "duplicate component source ID should be rejected");
     TEST_ASSERT(scene.entity_count() == stable_count,
                 "duplicate component source ID should not modify the target scene");
+
+    duplicate_component["components"].as_list()[1]["source_id"] = "different-component-id";
+    nos::trent duplicate_type_data = document_data;
+    duplicate_type_data["root"] = duplicate_component;
+    const auto duplicate_type = termin::prefab::PrefabDocument::parse_json(nos::json::dump(duplicate_type_data));
+    TEST_ASSERT(!duplicate_type.ok() && duplicate_type.message.find("duplicates component type") != std::string::npos,
+                "the prefab document must reject two components of one type with distinct IDs");
+    const auto duplicate_raw =
+        termin::prefab::PrefabInstantiator::instantiate(duplicate_component, scene.handle(), parent);
+    TEST_ASSERT(duplicate_raw.error == termin::prefab::PrefabInstantiateError::InvalidDocument &&
+                    scene.entity_count() == stable_count,
+                "raw hierarchy instantiation should reject duplicate component types before creating entities");
 
     termin::TcSceneRef other_scene = termin::TcSceneRef::create("prefab-other-scene");
     termin::Entity foreign_parent = other_scene.create_entity("ForeignParent");

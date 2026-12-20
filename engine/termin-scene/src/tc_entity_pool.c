@@ -1,5 +1,6 @@
 // tc_entity_pool.c - Entity pool implementation
 #include "core/tc_entity_pool.h"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_archetype.h"
 #include "core/tc_component.h"
 #include "core/tc_scene.h"
@@ -498,6 +499,8 @@ static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name,
     // No further allocations or callbacks before publication.
     --pool->free_count;
     pool->visible[idx] = true;
+    pool->presentation_hides[idx] = 0;
+    pool->presentation_hidden[idx] = false;
     pool->enabled[idx] = true;
     pool->pickable[idx] = true;
     pool->selectable[idx] = true;
@@ -584,6 +587,56 @@ static void detach_entity_component(tc_scene_handle scene, tc_component* c) {
     c->_removing_from_entity = false;
 }
 
+// Cache the inherited result for the hot scene filters. Only transitions
+// propagate. A nested hold stops the walk until its own last owner releases it.
+static void refresh_presentation(tc_entity_pool* pool, tc_entity_id id) {
+    const uint32_t i = id.index;
+    const tc_entity_id parent = pool->parent_ids[i];
+    const bool hidden = pool->presentation_hides[i] != 0 ||
+                        (tc_entity_pool_alive(pool, parent) && pool->presentation_hidden[parent.index]);
+    if (pool->presentation_hidden[i] == hidden)
+        return;
+    pool->presentation_hidden[i] = hidden;
+    const EntityIdArray* children = &pool->children[i];
+    for (size_t j = 0; j < children->count; ++j) {
+        const tc_entity_id child = children->items[j];
+        if (tc_entity_pool_alive(pool, child))
+            refresh_presentation(pool, child);
+    }
+}
+
+bool tc_entity_push_presentation_hide(tc_entity_handle root) {
+    tc_entity_pool* pool = tc_entity_pool_registry_get(root.pool);
+    if (!tc_entity_pool_alive(pool, root.id) || pool->presentation_hides[root.id.index] == UINT32_MAX) {
+        tc_log_error("[tc_entity_push_presentation_hide] invalid entity or counter overflow at slot %u", root.id.index);
+        return false;
+    }
+    ++pool->presentation_hides[root.id.index];
+    refresh_presentation(pool, root.id);
+    return true;
+}
+
+bool tc_entity_pop_presentation_hide(tc_entity_handle root) {
+    tc_entity_pool* pool = tc_entity_pool_registry_get(root.pool);
+    if (!tc_entity_pool_alive(pool, root.id) || !pool->presentation_hides[root.id.index]) {
+        tc_log_error("[tc_entity_pop_presentation_hide] invalid entity or unmatched pop at slot %u", root.id.index);
+        return false;
+    }
+    --pool->presentation_hides[root.id.index];
+    refresh_presentation(pool, root.id);
+    return true;
+}
+
+bool tc_entity_requested_visible(tc_entity_handle entity) {
+    const tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
+    return tc_entity_pool_alive(pool, entity.id) && pool->visible[entity.id.index];
+}
+
+bool tc_entity_requested_pickable(tc_entity_handle entity) {
+    const tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
+    return tc_entity_pool_alive(pool, entity.id) && pool->pickable[entity.id.index];
+}
+
 void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
     if (!pool || !tc_entity_pool_alive(pool, id))
         return;
@@ -625,6 +678,7 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
         tc_entity_id child = pool->children[idx].items[i];
         if (tc_entity_pool_alive(pool, child)) {
             pool->parent_ids[child.index] = TC_ENTITY_ID_INVALID;
+            refresh_presentation(pool, child);
             pool->roots.items[pool->roots.count++] = child;
             tc_entity_pool_mark_dirty(pool, child);
         }
@@ -739,109 +793,6 @@ void tc_entity_pool_set_uuid(tc_entity_pool* pool, tc_entity_id id, const char* 
     tc_str_map_remove(pool->by_uuid, pool->uuids[idx]);
     free(pool->uuids[idx]);
     pool->uuids[idx] = new_uuid;
-}
-
-uint64_t tc_entity_pool_runtime_id(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return 0;
-    return pool->runtime_ids[id.index];
-}
-
-bool tc_entity_pool_visible(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return false;
-    return pool->visible[id.index];
-}
-
-void tc_entity_pool_set_visible(tc_entity_pool* pool, tc_entity_id id, bool v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->visible[id.index] = v;
-}
-
-bool tc_entity_pool_enabled(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return false;
-    return pool->enabled[id.index];
-}
-
-void tc_entity_pool_set_enabled(tc_entity_pool* pool, tc_entity_id id, bool v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->enabled[id.index] = v;
-}
-
-bool tc_entity_pool_pickable(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return false;
-    return pool->pickable[id.index];
-}
-
-void tc_entity_pool_set_pickable(tc_entity_pool* pool, tc_entity_id id, bool v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->pickable[id.index] = v;
-}
-
-bool tc_entity_pool_selectable(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return false;
-    return pool->selectable[id.index];
-}
-
-void tc_entity_pool_set_selectable(tc_entity_pool* pool, tc_entity_id id, bool v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->selectable[id.index] = v;
-}
-
-int tc_entity_pool_priority(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return 0;
-    return pool->priorities[id.index];
-}
-
-void tc_entity_pool_set_priority(tc_entity_pool* pool, tc_entity_id id, int v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->priorities[id.index] = v;
-}
-
-uint64_t tc_entity_pool_layer(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return 0;
-    return pool->layers[id.index];
-}
-
-void tc_entity_pool_set_layer(tc_entity_pool* pool, tc_entity_id id, uint64_t v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    if (v >= 64) {
-        tc_log(TC_LOG_ERROR,
-               "[tc_entity_pool_set_layer] rejected layer %llu for entity idx=%u: valid range is 0..63",
-               (unsigned long long)v,
-               id.index);
-        return;
-    }
-    pool->layers[id.index] = v;
-}
-
-uint64_t tc_entity_pool_flags(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return 0;
-    return pool->entity_flags[id.index];
-}
-
-void tc_entity_pool_set_flags(tc_entity_pool* pool, tc_entity_id id, uint64_t v) {
-    if (!tc_entity_pool_alive(pool, id))
-        return;
-    pool->entity_flags[id.index] = v;
-}
-
-uint32_t tc_entity_pool_pick_id(const tc_entity_pool* pool, tc_entity_id id) {
-    if (!tc_entity_pool_alive(pool, id))
-        return 0;
-    return pool->pick_ids[id.index];
 }
 
 tc_entity_id tc_entity_pool_find_by_pick_id(const tc_entity_pool* pool, uint32_t pick_id) {
@@ -1204,6 +1155,7 @@ static void update_entity_transform(tc_entity_pool* pool, uint32_t idx) {
                parent_id.generation,
                pool->generations[parent_id.index]);
         pool->parent_ids[idx] = TC_ENTITY_ID_INVALID; // Fix the stale reference
+        refresh_presentation(pool, (tc_entity_id){idx, pool->generations[idx]});
         set_root_world_transform(pool, idx);
     } else {
         // Has valid parent - update parent first if dirty, then combine
@@ -1269,6 +1221,7 @@ tc_entity_id tc_entity_pool_parent(const tc_entity_pool* pool, tc_entity_id id) 
     if (!tc_entity_pool_alive(pool, parent_id)) {
         // Parent was deleted - orphan this entity
         ((tc_entity_pool*)pool)->parent_ids[id.index] = TC_ENTITY_ID_INVALID;
+        refresh_presentation((tc_entity_pool*)pool, id);
         return TC_ENTITY_ID_INVALID;
     }
 
@@ -1314,6 +1267,7 @@ bool tc_entity_pool_set_parent_checked(tc_entity_pool* pool, tc_entity_id id, tc
 
     pool->parent_ids[idx] = new_parent_id;
     destination->items[destination->count++] = id;
+    refresh_presentation(pool, id);
 
     tc_entity_pool_mark_dirty(pool, id);
 
@@ -1408,6 +1362,20 @@ tc_entity_pool_find_component_assignable_to(tc_entity_pool* pool, tc_entity_id i
     return NULL;
 }
 
+static bool component_slot_available(tc_entity_pool* pool, tc_entity_id id, tc_component* incoming,
+                                     const tc_component* replaced) {
+    const ComponentArray* components = &pool->components[id.index];
+    const char* type = tc_component_source_type(incoming);
+    for (size_t i = 0; i < components->count; ++i) {
+        tc_component* current = components->items[i];
+        if (current != replaced && strcmp(tc_component_source_type(current), type) == 0) {
+            tc_log_error("[Entity] '%s' already has component '%s'", tc_entity_pool_name(pool, id), type);
+            return false;
+        }
+    }
+    return true;
+}
+
 static void tc_entity_pool_add_component_raw(tc_entity_pool* pool, tc_entity_id id, tc_component* c) {
     if (!tc_entity_pool_alive(pool, id) || !c) {
         if (!tc_entity_pool_alive(pool, id))
@@ -1446,10 +1414,15 @@ static bool tc_entity_pool_add_component_with_requirements(
         return false;
     }
 
+    if (!component_slot_available(pool, id, c, NULL)) {
+        if (dependency_created)
+            tc_component_discard_unattached(c);
+        return false;
+    }
     tc_component_try_link_declared_type(c);
     if (!tc_component_ensure_source_id(c)) {
         if (dependency_created)
-            tc_component_drop(c);
+            tc_component_discard_unattached(c);
         return false;
     }
 
@@ -1457,7 +1430,7 @@ static bool tc_entity_pool_add_component_with_requirements(
     if (type_name && string_array_contains(resolving_stack, type_name)) {
         tc_log(TC_LOG_ERROR, "[tc_entity_pool_add_component] component dependency cycle detected for '%s'", type_name);
         if (dependency_created) {
-            tc_component_drop(c);
+            tc_component_discard_unattached(c);
         }
         return false;
     }
@@ -1467,7 +1440,7 @@ static bool tc_entity_pool_add_component_with_requirements(
         if (!string_array_push(resolving_stack, type_name)) {
             tc_log(TC_LOG_ERROR, "[tc_entity_pool_add_component] failed to grow dependency stack for '%s'", type_name);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1494,7 +1467,7 @@ static bool tc_entity_pool_add_component_with_requirements(
             if (pushed)
                 string_array_pop(resolving_stack);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1503,7 +1476,7 @@ static bool tc_entity_pool_add_component_with_requirements(
             if (pushed)
                 string_array_pop(resolving_stack);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1513,6 +1486,12 @@ static bool tc_entity_pool_add_component_with_requirements(
         string_array_pop(resolving_stack);
     }
 
+    // A dependency's on_added may have populated the slot while resolving requirements.
+    if (requirement_count && (!tc_entity_pool_alive(pool, id) || !component_slot_available(pool, id, c, NULL))) {
+        if (dependency_created)
+            tc_component_discard_unattached(c);
+        return false;
+    }
     tc_entity_pool_add_component_raw(pool, id, c);
     return true;
 }
@@ -1575,6 +1554,8 @@ bool tc_entity_pool_replace_component_at_checked(
         return false;
     }
 
+    if (!component_slot_available(pool, id, replacement, expected))
+        return false;
     tc_component_try_link_declared_type(replacement);
     if (!tc_component_ensure_source_id(replacement))
         return false;
@@ -1585,7 +1566,8 @@ bool tc_entity_pool_replace_component_at_checked(
 
     component_array_remove(components, expected);
     detach_entity_component(scene, expected);
-    if (!entity_survived_callback(pool, owner) || tc_entity_id_valid(replacement->owner.id)) {
+    if (!entity_survived_callback(pool, owner) || tc_entity_id_valid(replacement->owner.id) ||
+        !component_slot_available(pool, id, replacement, NULL)) {
         tc_component_release(expected);
         return false;
     }
@@ -1673,38 +1655,112 @@ bool tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, t
 // Migration between pools
 // ============================================================================
 
-static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst) {
+static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst,
+                                      size_t* count) {
     const char* uuid = src->uuids[id.index];
     if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(dst, uuid))) {
         tc_log_error("[tc_entity_pool_migrate] destination already contains UUID: %s", uuid);
         return false;
     }
+    ++*count;
     const EntityIdArray* children = &src->children[id.index];
     for (size_t i = 0; i < children->count; ++i) {
         tc_entity_id child = children->items[i];
-        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst))
+        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst, count))
             return false;
     }
     return true;
 }
 
-static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
+typedef struct {
+    tc_entity_id source, destination;
+    tc_archetype* target;
+} MigrationNode;
+
+typedef struct {
+    MigrationNode* nodes;
+    size_t prepared, published;
+    size_t* rows_by_source_archetype;
+    tc_migration_members members;
+} MigrationPlan;
+
+static bool prepare_subtree(tc_entity_pool* src, tc_entity_id id, tc_entity_pool* dst, MigrationPlan* plan) {
+    const uint32_t i = id.index;
+    tc_entity_id reserved = allocate_entity_slot(dst, src->names[i], src->uuids[i]);
+    if (!tc_entity_id_valid(reserved))
+        return false;
+    // Keep the slot and its index entries reserved. Public lookups verify
+    // liveness, so callbacks cannot see uninitialized descendants.
+    dst->alive[reserved.index] = false;
+    --dst->count;
+    --dst->roots.count;
+    MigrationNode* node = &plan->nodes[plan->prepared++];
+    node->source = id;
+    node->destination = reserved;
+
+    const EntityIdArray* children = &src->children[i];
+    if (!entity_id_array_reserve(&dst->children[reserved.index], children->count, dst->allocate))
+        return false;
+    const ComponentArray* components = &src->components[i];
+    if (components->count) {
+        ComponentArray* staged = &dst->components[reserved.index];
+        staged->items = dst->allocate(components->count, sizeof(*staged->items));
+        if (!staged->items)
+            return false;
+        staged->capacity = components->count;
+        if (tc_scene_handle_valid(dst->scene)) {
+            for (size_t j = 0; j < components->count; ++j) {
+                if (!tc_scene_prepare_migration(dst->scene, components->items[j], &plan->members, dst->allocate))
+                    return false;
+            }
+        }
+    }
+    if (src->soa_type_masks[i]) {
+        node->target = tc_entity_pool_ensure_archetype(dst, src->soa_type_masks[i]);
+        size_t rows = ++plan->rows_by_source_archetype[src->soa_archetype_ids[i]];
+        if (!node->target || !tc_archetype_reserve_rows(node->target, node->target->count + rows,
+                                                       tc_soa_global_registry(), dst->allocate))
+            return false;
+    }
+    for (size_t j = 0; j < children->count; ++j) {
+        tc_entity_id child = children->items[j];
+        if (tc_entity_pool_alive(src, child) && !prepare_subtree(src, child, dst, plan))
+            return false;
+    }
+    return true;
+}
+
+static void discard_reserved_slots(tc_entity_pool* dst, MigrationPlan* plan) {
+    while (plan->prepared > plan->published) {
+        uint32_t i = plan->nodes[--plan->prepared].destination.index;
+        tc_str_map_remove(dst->by_uuid, dst->uuids[i]);
+        tc_u32_map_remove(dst->by_pick_id, dst->pick_ids[i]);
+        free(dst->uuids[i]);
+        free(dst->names[i]);
+        dst->uuids[i] = dst->names[i] = NULL;
+        entity_id_array_free(&dst->children[i]);
+        component_array_free(&dst->components[i]);
+        dst->free_stack[dst->free_count++] = i;
+    }
+}
+
+static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool,
+                                    MigrationPlan* plan) {
     uint32_t src_idx = src_id.index;
-    uint64_t mask = src_pool->soa_type_masks[src_idx];
-    tc_archetype* target = mask ? tc_entity_pool_ensure_archetype(dst_pool, mask) : NULL;
-    if (mask && !target) {
-        tc_log_error("[tc_entity_pool_migrate] cannot prepare destination archetype for %s", src_pool->uuids[src_idx]);
+    MigrationNode* node = &plan->nodes[plan->published];
+    if (plan->published == plan->prepared || !tc_entity_id_eq(node->source, src_id) ||
+        src_pool->soa_type_masks[src_idx] != (node->target ? node->target->type_mask : 0) ||
+        !entity_id_array_reserve(&dst_pool->roots, dst_pool->count + 1, dst_pool->allocate)) {
+        tc_log_error("[tc_entity_pool_migrate] branch changed while publishing migration");
         return TC_ENTITY_ID_INVALID;
     }
-
-    // Allocation still checks for conflicts introduced by lifecycle callbacks.
-    const char* src_uuid = src_pool->uuids[src_idx];
-    tc_entity_id dst_id = allocate_entity_slot(dst_pool, src_pool->names[src_idx], src_uuid);
-    if (!tc_entity_id_valid(dst_id)) {
-        return TC_ENTITY_ID_INVALID;
-    }
-
+    tc_archetype* target = node->target;
+    tc_entity_id dst_id = node->destination;
     uint32_t dst_idx = dst_id.index;
+    ++plan->published;
+    dst_pool->alive[dst_idx] = true;
+    ++dst_pool->count;
+    dst_pool->roots.items[dst_pool->roots.count++] = dst_id;
 
     // Copy flags
     dst_pool->visible[dst_idx] = src_pool->visible[src_idx];
@@ -1771,18 +1827,19 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
         EntityIdArray* src_children = &src_pool->children[src_idx];
         tc_entity_id child_src_id = src_children->items[0];
         if (tc_entity_pool_alive(src_pool, child_src_id)) {
-            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool);
+            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool, plan);
             if (!entity_survived_callback(dst_pool, dst_owner))
                 return TC_ENTITY_ID_INVALID;
             if (!entity_survived_callback(src_pool, src_owner))
                 return dst_id;
-            if (tc_entity_id_valid(child_dst_id)) {
-                // Set parent in destination pool
-                tc_entity_pool_set_parent(dst_pool, child_dst_id, dst_id);
-            } else {
+            if (!tc_entity_id_valid(child_dst_id) || !tc_entity_pool_set_parent_checked(dst_pool, child_dst_id, dst_id)) {
                 tc_log_error("[tc_entity_pool_migrate] failed to migrate child hierarchy");
                 return TC_ENTITY_ID_INVALID;
             }
+            if (!entity_survived_callback(dst_pool, dst_owner))
+                return TC_ENTITY_ID_INVALID;
+            if (!entity_survived_callback(src_pool, src_owner))
+                return dst_id;
         } else {
             entity_id_array_remove(src_children, child_src_id);
         }
@@ -1817,9 +1874,42 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
 tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
     if (!dst_pool || src_pool == dst_pool || !tc_entity_pool_alive(src_pool, src_id))
         return TC_ENTITY_ID_INVALID;
-    if (!migration_uuids_available(src_pool, src_id, dst_pool))
+    size_t count = 0;
+    if (!migration_uuids_available(src_pool, src_id, dst_pool, &count))
         return TC_ENTITY_ID_INVALID;
-    return migrate_subtree(src_pool, src_id, dst_pool);
+    if (count > UINT32_MAX - dst_pool->count) {
+        tc_log_error("[tc_entity_pool_migrate] destination slot limit exceeded");
+        return TC_ENTITY_ID_INVALID;
+    }
+    const size_t required = dst_pool->count + count;
+    if (count > dst_pool->free_count) {
+        size_t capacity = dst_pool->capacity > UINT32_MAX / 2 ? UINT32_MAX : 2 * dst_pool->capacity;
+        if (!reserve_slots(dst_pool, capacity < required ? required : capacity))
+            return TC_ENTITY_ID_INVALID;
+    }
+
+    const uint64_t runtime_id = dst_pool->next_runtime_id;
+    const uint32_t pick_id = dst_pool->next_pick_id;
+    const tc_entity_pool_handle handle = tc_entity_pool_registry_find(dst_pool);
+    MigrationPlan plan = {0};
+    plan.nodes = dst_pool->allocate(count, sizeof(*plan.nodes));
+    if (src_pool->archetype_count)
+        plan.rows_by_source_archetype = dst_pool->allocate(src_pool->archetype_count, sizeof(size_t));
+    tc_entity_id result = TC_ENTITY_ID_INVALID;
+    if (!plan.nodes || (src_pool->archetype_count && !plan.rows_by_source_archetype) ||
+        !entity_id_array_reserve(&dst_pool->roots, required, dst_pool->allocate) ||
+        !prepare_subtree(src_pool, src_id, dst_pool, &plan)) {
+        tc_log_error("[tc_entity_pool_migrate] failed to prepare branch at slot %u", src_id.index);
+        dst_pool->next_runtime_id = runtime_id;
+        dst_pool->next_pick_id = pick_id;
+    } else {
+        result = migrate_subtree(src_pool, src_id, dst_pool, &plan);
+    }
+    if (!tc_entity_pool_handle_valid(handle) || tc_entity_pool_registry_get(handle) == dst_pool)
+        discard_reserved_slots(dst_pool, &plan);
+    free(plan.rows_by_source_archetype);
+    free(plan.nodes);
+    return result;
 }
 
 // ============================================================================

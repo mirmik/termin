@@ -54,13 +54,19 @@ def _spirv_fixture(*names: str) -> bytes:
     return struct.pack(f"<{len(words)}I", *words)
 
 
+_FAKE_SLANGC_HEADER = (
+    "#!/usr/bin/env python3\n"
+    "import json, os, pathlib, struct, sys\n"
+    "if '-no-codegen' in sys.argv and '-reflection-json' not in sys.argv: raise SystemExit(0)\n"
+)
+
+
 def _write_fake_slangc(
     path: Path, *, exit_code: int = 0, spirv_resources: tuple[str, ...] = ()
 ) -> Path:
     path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, pathlib, sys\n"
-        "args_path = os.environ.get('FAKE_SLANGC_ARGS')\n"
+        _FAKE_SLANGC_HEADER
+        + "args_path = os.environ.get('FAKE_SLANGC_ARGS')\n"
         "if args_path:\n"
         "    pathlib.Path(args_path).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
         f"exit_code = {exit_code}\n"
@@ -68,6 +74,8 @@ def _write_fake_slangc(
         "    sys.stderr.write('fake slangc failure\\n')\n"
         "    raise SystemExit(exit_code)\n"
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
+        "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n"
         "target = sys.argv[sys.argv.index('-target') + 1]\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture(*spirv_resources)!r} if target == 'spirv' else ('FAKE-' + target).encode('ascii'))\n",

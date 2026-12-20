@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <exception>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +41,29 @@ namespace termin {
         }
     };
 
+    class ResourceSet;
+
+    // Copies of a custom policy share selector identity. The session invokes
+    // it at its safe point, never on a scene or resource worker.
+    class TERMIN_ENGINE_API SceneResourcePolicy {
+    public:
+        using Selector = std::function<ResourceSet(tc_scene_handle)>;
+
+        SceneResourcePolicy() = default; // collect the scene graph
+        static SceneResourcePolicy skip();
+        static SceneResourcePolicy custom(Selector selector);
+        bool automatic() const noexcept { return !_skip && !_selector; }
+        bool skipped() const noexcept { return _skip; }
+        bool operator==(const SceneResourcePolicy& other) const noexcept {
+            return _skip == other._skip && _selector == other._selector;
+        }
+        ResourceSet select(tc_scene_handle scene) const;
+
+    private:
+        bool _skip = false;
+        std::shared_ptr<const Selector> _selector;
+    };
+
     class EngineCore;
     class WorldControllerRef;
 
@@ -74,8 +99,10 @@ namespace termin {
         tc_scene_handle primary_scene() const noexcept;
         std::vector<std::string> scene_identities() const;
         bool preload_scene(std::string_view scene_identity) const;
+        bool preload_scene(std::string_view scene_identity, const SceneResourcePolicy& resources) const;
         SceneLoadStatus scene_load_status() const;
         bool transition_to(std::string_view scene_identity) const;
+        bool transition_to(std::string_view scene_identity, const SceneResourcePolicy& resources) const;
 
         tc_world_context* native_handle() const noexcept {
             return _native;

@@ -1,9 +1,11 @@
 ---
 name: termin-editor
-description: Connect to Termin Editor MCP, inspect a live Termin scene, run a Play smoke test, send input to a game viewport, capture a screenshot, or diagnose a Termin framegraph.
+description: Connect to Termin Editor MCP, inspect a live scene, run a Play smoke test, send viewport input, capture an editor screenshot or diagnose the live editor framegraph.
 ---
 
 # Work with the Termin Editor
+
+Use this workflow for a live editor or unsaved edits. For a screenshot of a saved game scene with its own camera and HUD, use `termin preview <scene> --play --frames 60 -o game.png`. The `termin-player-capture` skill covers controlled steps, widget crops, HDR stages and visual comparisons with the editor closed.
 
 ## Select the project and session
 

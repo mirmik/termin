@@ -7,6 +7,14 @@
 
 #include <tcbase/tc_version.h>
 
+// Installed SDKs supply this header. In-tree targets use the same build
+// graph as their host and do not have an installation prefix yet.
+#if defined(__has_include)
+#if __has_include(<termin_modules/sdk_header_id.h>)
+#include <termin_modules/sdk_header_id.h>
+#endif
+#endif
+
 #if defined(__cplusplus) && defined(__has_include)
 #if __has_include(<bits/c++config.h>)
 #include <bits/c++config.h>
@@ -128,8 +136,18 @@ typedef struct termin_native_module_descriptor_v1_data {
     termin_native_module_shutdown_v1_fn shutdown;
 } termin_native_module_descriptor_v1_data;
 
+#define TERMIN_MODULE_SDK_ID_PREFIX "termin-module-sdk-v1:"
+#ifdef TERMIN_SDK_HEADER_ID
+#define TERMIN_MODULE_EXPORT_SDK_ID                                                                                   \
+    TERMIN_NATIVE_MODULE_EXTERN_C TERMIN_NATIVE_MODULE_EXPORT const char termin_module_sdk_id[] =                     \
+        TERMIN_MODULE_SDK_ID_PREFIX TERMIN_SDK_HEADER_ID;
+#else
+#define TERMIN_MODULE_EXPORT_SDK_ID
+#endif
+
 #define TERMIN_NATIVE_MODULE_DESCRIPTOR_V1(                                                                            \
     module_id_value, module_version_value, build_id_value, capabilities_value, init_value, shutdown_value)             \
+    TERMIN_MODULE_EXPORT_SDK_ID                                                                                       \
     TERMIN_NATIVE_MODULE_EXTERN_C TERMIN_NATIVE_MODULE_EXPORT const termin_native_module_descriptor_v1_data            \
         termin_module_descriptor_v1 = {sizeof(termin_native_module_descriptor_v1_data),                                \
                                        TERMIN_NATIVE_MODULE_ABI_VERSION,                                               \

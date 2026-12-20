@@ -4,7 +4,10 @@
 #include "tgfx2/enums.hpp"
 #include "tgfx2/handles.hpp"
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace tgfx {
 
@@ -32,6 +35,21 @@ namespace tgfx {
     constexpr uint32_t TGFX2_D3D11_PUSH_CONSTANTS_BINDING = 13;
     constexpr uint32_t TGFX2_PUSH_CONSTANTS_MAX_BYTES = 128;
 
+    struct GpuPassTiming {
+        std::string name;
+        double duration_ms = 0;
+    };
+
+    // Explicit, synchronous diagnostic capture. Measure physical groups outside
+    // render passes. The normal asynchronous frame profiler is independent.
+    class IGpuPassCapture {
+    public:
+        virtual ~IGpuPassCapture() = default;
+        virtual uint32_t begin(const char* name) = 0;
+        virtual void end(uint32_t index) = 0;
+        virtual std::vector<GpuPassTiming> read() = 0;
+    };
+
     class ICommandList {
     public:
         virtual ~ICommandList() = default;
@@ -48,6 +66,9 @@ namespace tgfx {
             return false;
         }
         virtual void end_gpu_frame_timing() {}
+        virtual std::unique_ptr<IGpuPassCapture> create_gpu_pass_capture() {
+            return {};
+        }
 
         // Render pass
         virtual void begin_render_pass(const RenderPassDesc& pass) = 0;

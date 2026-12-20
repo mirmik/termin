@@ -601,7 +601,7 @@ class NativeInspectorFields:
             self.field_widgets[row.key] = editor
             return editor.widget
         integer_kind = kind == "int"
-        if kind in ("float", "double", "int"):
+        if kind in ("float", "double", "int") and not (integer_kind and field_info.choices):
             value = 0.0 if row.mixed or row.value is None else float(row.value)
             spin = self.document.create_spin_box(0.0)
             minimum = -1.0e9 if field_info.min is None else float(field_info.min)
@@ -668,6 +668,9 @@ class NativeInspectorFields:
             self.field_widgets[row.key] = checkbox
             return checkbox.widget
         choices = tuple(field_info.choices or ())
+        if integer_kind:
+            # Native choice IDs are strings, but int fields serialize and undo as numbers.
+            choices = tuple((int(value), label) for value, label in choices)
         if not choices:
             choices = self.special_choices.choices(kind, self.controller.targets) or ()
         if kind in ("enum", "combo") or choices:

@@ -510,6 +510,7 @@ class ProjectModulesRuntime:
         return success
 
     def close(self) -> bool:
+        global _instance
         if self._closed:
             return True
 
@@ -520,6 +521,8 @@ class ProjectModulesRuntime:
         self._listeners.clear()
         self._build_output_listeners.clear()
         self._closed = True
+        if _instance is self:
+            _instance = None
         return True
 
     def __enter__(self) -> ProjectModulesRuntime:
@@ -565,6 +568,12 @@ class ProjectModulesRuntime:
         if target == descriptor:
             return True
         if target != module_dir and module_dir not in target.parents:
+            return False
+        # Generated extensions may live in a source package outside build/.
+        # Their absence is detected by needs_rebuild, not by an input event.
+        outputs = record.native_additional_outputs
+        if outputs and (target == Path(record.native_artifact_path).resolve()
+                        or any(target == output.resolve() for output in outputs)):
             return False
         return not self._is_module_input_ignored(target, module_dir)
 
@@ -721,13 +730,66 @@ class ProjectModulesRuntime:
             raise RuntimeError("ProjectModulesRuntime is closed")
 
 
+class _PackagedModules:
+    """Borrow generations published by the player. Only the host owns their lifecycle."""
+
+    def __init__(self) -> None:
+        self._symbols = {}
+
+    def _publish(self, module_id: str, capsule) -> None:
+        from termin_modules._termin_modules_native import NativeModuleSymbols
+
+        self._symbols[module_id] = NativeModuleSymbols._from_capsule(capsule)
+
+    def bind_native_library(self, module_id: str):
+        from termin_modules.native_library import NativeLibrary
+
+        if _packaged_modules is not self:
+            raise RuntimeError("Packaged module session has ended")
+        symbols = self._symbols.get(module_id)
+        if symbols is None or not symbols.valid:
+            raise RuntimeError(f"Native module is not loaded: {module_id}")
+        return NativeLibrary(symbols)
+
+    def _detach(self) -> None:
+        global _packaged_modules
+        if _packaged_modules is self:
+            _packaged_modules = None
+        self._symbols.clear()
+
+
 _instance: ProjectModulesRuntime | None = None
+_packaged_modules: _PackagedModules | None = None
 
 
-def get_project_modules_runtime(scene_manager=None) -> ProjectModulesRuntime:
+def _require_no_active_runtime() -> None:
+    if _packaged_modules is not None or (_instance is not None and not _instance.closed):
+        raise RuntimeError("Another project module runtime is already active")
+
+
+def _install_packaged_modules() -> _PackagedModules:
+    global _packaged_modules
+    _require_no_active_runtime()
+    _packaged_modules = _PackagedModules()
+    return _packaged_modules
+
+
+def open_project_modules_runtime(scene_manager=None) -> ProjectModulesRuntime:
+    """Own a fresh SDK runtime, visible to imported project code until close()."""
     global _instance
+    _require_no_active_runtime()
+    _instance = ProjectModulesRuntime(scene_manager=scene_manager)
+    return _instance
+
+
+def get_project_modules_runtime(scene_manager=None) -> ProjectModulesRuntime | _PackagedModules:
+    packaged = _packaged_modules
+    if packaged is not None:
+        if scene_manager is not None:
+            raise RuntimeError("Packaged modules are managed by the player")
+        return packaged
     if _instance is None or _instance.closed:
-        _instance = ProjectModulesRuntime(scene_manager=scene_manager)
+        return open_project_modules_runtime(scene_manager)
     elif scene_manager is not None and _instance._scene_manager is not scene_manager:
         _instance.set_scene_manager(scene_manager)
     return _instance

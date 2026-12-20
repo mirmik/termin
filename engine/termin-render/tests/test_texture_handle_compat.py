@@ -32,6 +32,8 @@ def test_default_texture_helpers_return_tc_texture() -> None:
     assert white_srgb.uuid == "__white_srgb_1x1__"
     assert white_srgb.uuid != white.uuid
     assert normal.uuid == "__normal_1x1__"
+    _, pixels = normal.source_pixels()
+    np.testing.assert_array_equal(np.frombuffer(pixels, dtype=np.float16), [0.5, 0.5, 1.0, 1.0])
 
 
 def test_default_texture_helpers_keep_no_python_singletons() -> None:

@@ -145,7 +145,13 @@ namespace tgfx {
         IRenderDevice* gpu_device_ = nullptr;
         std::weak_ptr<const void> gpu_device_lifetime_;
         TextureHandle gpu_texture_{};
-        bool dirty_ = false;
+        // Union of bitmap writes since the last upload. New textures always
+        // receive the complete CPU atlas, including its zero-filled padding.
+        struct DirtyRect {
+            int left = 0, top = 0, right = 0, bottom = 0;
+            bool empty() const { return left == right; }
+            void include(int x, int y, int width, int height);
+        } dirty_;
 
         // SDF config.
         bool sdf_enabled_ = true;

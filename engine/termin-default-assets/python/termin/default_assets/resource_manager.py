@@ -140,10 +140,32 @@ class DefaultResourceManagerBase(DefaultAssetRegistryFactoryMixin, AssetRuntimeM
     @classmethod
     def instance(cls) -> "DefaultResourceManagerBase":
         if cls._instance is None:
-            cls._instance = cls()
-            from termin_assets import set_resource_manager_factory
+            return cls._create_instance(install_source_loaders=True)
+        return cls._instance
 
-            set_resource_manager_factory(cls.instance)
+    @classmethod
+    def initialize_for_package(cls) -> "DefaultResourceManagerBase":
+        """Publish the Python catalog before importing game modules.
+
+        RuntimePackageLoader owns the native resource stores. Game code and
+        automation can still share Python assets without claiming those stores.
+        """
+        from termin_assets import get_resource_manager
+
+        if cls._instance is not None or get_resource_manager() is not None:
+            raise RuntimeError("Packaged player requires an unclaimed resource catalog")
+        return cls._create_instance(install_source_loaders=False)
+
+    @classmethod
+    def _create_instance(cls, *, install_source_loaders: bool) -> "DefaultResourceManagerBase":
+        from termin_assets import set_resource_manager_factory
+
+        cls._instance = cls()
+        try:
+            set_resource_manager_factory(cls.instance, install_source_loaders=install_source_loaders)
+        except BaseException:
+            cls.shutdown_instance()
+            raise
         return cls._instance
 
     def clear_runtime_state(self) -> None:

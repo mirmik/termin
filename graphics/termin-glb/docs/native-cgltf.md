@@ -52,11 +52,18 @@ and version. Loading one mesh leaves sibling declarations untouched.
 
 For reimport, `NativeGLBDocument.prepare_mesh(..., existing=mesh)` keeps the
 destination handle and records its version before decoding. The adapter
-prepares every child before calling `publish()` on each candidate. Publishing
-moves the builder buffers directly into a fresh version. A failed preparation
-drops its private buffers. An unpublished target or a newer intervening version
-causes the individual publication to fail. The store does not guarantee an
-atomic operation across several children.
+prepares every child before calling `PreparedMesh.publish_batch` on all
+mesh candidates. The Python glTF decoder supplies private `TcMeshDraft`
+buffers to the same operation. The store checks every target and expected
+version under one lock before moving any buffers. A conflict preserves the
+competing edit and rejects all geometry from this import. Existing reads
+still refer to their original versions.
+
+The transaction covers mesh payloads. Skeleton and clip exchanges, child
+retirement and sidecar updates follow a successful mesh commit and run outside
+the store lock. A rejected batch leaves these steps unexecuted and the adapter
+removes newly discovered child declarations. Independent readers spanning
+the commit can still observe different generations across separate reads.
 
 In C, `termin_glb_document_build_mesh` accepts a caller-owned strong
 `tc_mesh_handle`. For deferred publication, capture `tc_mesh_version(target)`

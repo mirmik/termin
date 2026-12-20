@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "core/tc_entity_pool_registry.h"
+#include "core/tc_entity_presentation.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_pool.h"
 #include "core/tc_component.h"
@@ -597,6 +598,97 @@ static void observe_creation(const tc_event* event, void* data) {
                       tc_entity_id_eq(id, tc_entity_pool_find_by_pick_id(pool, tc_entity_pool_pick_id(pool, id)));
 }
 
+GUARD_C_TEST(test_migration_prepares_entire_branch_before_notification) {
+    // Repeat with fresh pools so each budget fails the next allocation,
+    // including the SoA column growth on the second node.
+    bool completed = false;
+    for (size_t budget = 0; budget < 64 && !completed; ++budget) {
+        tc_scene_handle first = tc_scene_new_named("source");
+        tc_scene_handle second = tc_scene_new_named("destination");
+        tc_entity_pool* src = tc_scene_entity_pool(first);
+        tc_entity_pool* dst = tc_scene_entity_pool(second);
+        GUARD_C_REQUIRE(src && dst);
+        const tc_soa_type_desc desc = {.name = "MigrationBudgetValue", .element_size = sizeof(int)};
+        tc_soa_type_id type = tc_entity_pool_register_soa_type(src, &desc);
+        GUARD_C_REQUIRE(type != TC_SOA_TYPE_INVALID);
+        tc_entity_id resident = TC_ENTITY_ID_INVALID;
+        for (size_t i = 0; i < 15; ++i) {
+            resident = tc_entity_pool_alloc(dst, "resident");
+            tc_entity_pool_add_soa(dst, resident, type);
+        }
+        *(int*)tc_entity_pool_get_soa(dst, resident, type) = 77;
+
+        const char* names[] = {"branch", "child", "grandchild", "sibling"};
+        const size_t parents[] = {0, 0, 1, 0};
+        tc_entity_id ids[4];
+        tc_component components[4];
+        for (size_t i = 0; i < 4; ++i) {
+            ids[i] = tc_entity_pool_alloc_with_uuid(src, names[i], names[i]);
+            if (i)
+                GUARD_C_REQUIRE(tc_entity_pool_set_parent_checked(src, ids[i], ids[parents[i]]));
+            tc_component_init(&components[i], NULL);
+            GUARD_C_REQUIRE(tc_entity_pool_add_component_checked(src, ids[i], &components[i]));
+            tc_entity_pool_add_soa(src, ids[i], type);
+            *(int*)tc_entity_pool_get_soa(src, ids[i], type) = (int)i + 1;
+        }
+        creation_probe probe = {0};
+        tc_event_subscription subscription =
+            tc_event_bus_subscribe(tc_scene_event_bus(second), TC_EVENT_SCENE_STRUCTURE_CHANGED, observe_creation, &probe);
+        GUARD_C_REQUIRE(tc_event_subscription_valid(subscription));
+        allocations_left = budget;
+        dst->allocate = budget_calloc;
+        tc_entity_id moved = tc_entity_pool_migrate(src, ids[0], dst);
+        dst->allocate = calloc;
+        completed = tc_entity_id_valid(moved);
+        if (!completed) {
+            GUARD_C_CHECK_EQ_UINT(0, probe.created);
+            GUARD_C_CHECK_EQ_UINT(4, tc_entity_pool_count(src));
+            GUARD_C_CHECK_EQ_UINT(15, tc_entity_pool_count(dst));
+            GUARD_C_CHECK_EQ_UINT(15, tc_entity_pool_root_count(dst));
+            GUARD_C_CHECK_EQ_UINT(15, tc_str_map_count(dst->by_uuid));
+            GUARD_C_CHECK_EQ_UINT(15, tc_u32_map_count(dst->by_pick_id));
+            GUARD_C_CHECK_EQ_INT(77, *(int*)tc_entity_pool_get_soa(dst, resident, type));
+            GUARD_C_CHECK(tc_entity_id_eq(ids[1], tc_entity_pool_child_at(src, ids[0], 0)));
+            GUARD_C_CHECK(tc_entity_id_eq(ids[3], tc_entity_pool_child_at(src, ids[0], 1)));
+            for (size_t i = 0; i < 4; ++i) {
+                GUARD_C_REQUIRE(tc_entity_id_eq(ids[i], tc_entity_pool_find_by_uuid(src, names[i])));
+                GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_find_by_uuid(dst, names[i])));
+                if (i)
+                    GUARD_C_CHECK(tc_entity_id_eq(ids[parents[i]], tc_entity_pool_parent(src, ids[i])));
+                GUARD_C_CHECK(tc_entity_id_eq(ids[i], components[i].owner.id));
+                GUARD_C_CHECK(tc_scene_handle_eq(first, components[i].lifecycle_scene));
+                GUARD_C_CHECK_EQ_INT((int)i + 1, *(int*)tc_entity_pool_get_soa(src, ids[i], type));
+            }
+            moved = tc_entity_pool_migrate(src, ids[0], dst);
+        }
+        GUARD_C_REQUIRE(tc_entity_id_valid(moved));
+        GUARD_C_CHECK_EQ_UINT(4, probe.created);
+        GUARD_C_CHECK(probe.complete);
+        GUARD_C_CHECK_EQ_UINT(0, tc_entity_pool_count(src));
+        GUARD_C_CHECK_EQ_UINT(16, tc_entity_pool_root_count(dst));
+        GUARD_C_CHECK_EQ_UINT(16, tc_entity_pool_pick_id(dst, moved));
+        GUARD_C_CHECK_EQ_INT(77, *(int*)tc_entity_pool_get_soa(dst, resident, type));
+        for (size_t i = 0; i < 4; ++i) {
+            tc_entity_id id = tc_entity_pool_find_by_uuid(dst, names[i]);
+            GUARD_C_REQUIRE(tc_entity_pool_alive(dst, id));
+            if (i) {
+                const tc_entity_id parent = tc_entity_pool_find_by_uuid(dst, names[parents[i]]);
+                GUARD_C_CHECK(tc_entity_id_eq(parent, tc_entity_pool_parent(dst, id)));
+            }
+            GUARD_C_CHECK(tc_entity_id_eq(id, components[i].owner.id));
+            GUARD_C_CHECK(tc_scene_handle_eq(second, components[i].lifecycle_scene));
+            GUARD_C_CHECK_EQ_INT((int)i + 1, *(int*)tc_entity_pool_get_soa(dst, id, type));
+        }
+        tc_event_bus_unsubscribe(tc_scene_event_bus(second), subscription);
+        tc_scene_free(first);
+        tc_scene_free(second);
+    }
+    GUARD_C_REQUIRE(completed);
+    tc_scene_pool_shutdown();
+    tc_entity_pool_registry_shutdown();
+    return 0;
+}
+
 static int check_creation_budget(size_t existing, size_t budget, bool explicit_uuid) {
     tc_scene_handle scene = tc_scene_new_named("allocation budget");
     tc_entity_pool* pool = tc_scene_entity_pool(scene);
@@ -934,6 +1026,53 @@ GUARD_C_TEST(test_handles_stay_stale_across_scene_and_entity_registry_restarts) 
     return 0;
 }
 
+GUARD_C_TEST(test_temporary_hides_follow_subtree_and_preserve_requested_state) {
+    tc_scene_handle scene = tc_scene_new_named("temporary-hides");
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    tc_entity_pool_handle handle = tc_entity_pool_registry_find(pool);
+    tc_entity_handle root = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "root"));
+    tc_entity_handle child = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "child"));
+    tc_entity_handle prop = tc_entity_handle_make(handle, tc_entity_pool_alloc(pool, "prop"));
+    tc_entity_pool_set_parent(pool, child.id, root.id);
+    tc_entity_set_visible(root, false);
+    GUARD_C_CHECK(tc_entity_visible(child));
+    tc_entity_set_visible(root, true);
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(root));
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(child));
+    GUARD_C_CHECK(tc_entity_enabled(child));
+    tc_entity_pool_set_parent(pool, prop.id, child.id);
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_pickable(prop));
+    GUARD_C_REQUIRE(tc_entity_pop_presentation_hide(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(child));
+    GUARD_C_REQUIRE(tc_entity_push_presentation_hide(child));
+    GUARD_C_REQUIRE(tc_entity_pop_presentation_hide(root));
+    GUARD_C_CHECK(tc_entity_visible(root));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    tc_entity_set_visible(prop, false);
+    tc_entity_set_pickable(prop, false);
+    tc_entity_pool_set_parent(pool, prop.id, root.id);
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop));
+    tc_entity_set_visible(prop, true);
+    GUARD_C_CHECK(tc_entity_visible(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_pickable(prop));
+    tc_entity_pool_set_parent(pool, prop.id, child.id);
+    tc_entity_set_pickable(prop, true);
+    GUARD_C_CHECK(tc_entity_requested_visible(prop) && tc_entity_requested_pickable(prop));
+    GUARD_C_CHECK_FALSE(tc_entity_visible(prop) || tc_entity_pickable(prop));
+    tc_entity_pool_free(pool, child.id);
+    GUARD_C_CHECK(tc_entity_visible(prop) && tc_entity_pickable(prop));
+    tc_entity_id next = tc_entity_pool_alloc(pool, "new");
+    GUARD_C_CHECK(next.index == child.id.index);
+    GUARD_C_CHECK(tc_entity_pool_visible(pool, next) && tc_entity_pool_pickable(pool, next));
+    GUARD_C_CHECK_FALSE(tc_entity_pop_presentation_hide(child));
+    GUARD_C_CHECK_FALSE(tc_entity_pop_presentation_hide(root));
+    tc_scene_free(scene);
+    tc_scene_pool_shutdown();
+    return 0;
+}
+
 GUARD_C_TEST(test_exhausted_slot_generation_never_wraps) {
     uint64_t next = UINT32_MAX - 1u;
     GUARD_C_REQUIRE(tc_slot_advance_generation(&next));
@@ -956,6 +1095,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_entity_pool_registry_failed_creation_preserves_free_slot);
     GUARD_C_RUN(test_failed_slot_growth_preserves_entities_and_allows_retry);
     GUARD_C_RUN(test_migration_can_retry_when_destination_slot_growth_is_refused);
+    GUARD_C_RUN(test_migration_prepares_entire_branch_before_notification);
     GUARD_C_RUN(test_creation_commits_only_after_strings_roots_and_indexes_are_ready);
     GUARD_C_RUN(test_failed_metadata_changes_keep_original_values_and_parent);
     GUARD_C_RUN(test_entity_layer_rejects_values_outside_mask_range);
@@ -964,6 +1104,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_creation_preserves_callback_order_across_pool_growth);
     GUARD_C_RUN(test_replacing_scene_in_callback_stops_original_frame);
     GUARD_C_RUN(test_handles_stay_stale_across_scene_and_entity_registry_restarts);
+    GUARD_C_RUN(test_temporary_hides_follow_subtree_and_preserve_requested_state);
     GUARD_C_RUN(test_exhausted_slot_generation_never_wraps);
     return GUARD_C_END();
 }

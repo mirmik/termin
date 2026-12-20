@@ -20,6 +20,8 @@ def _source(component, light: Light) -> dict:
         source["direction"] = data["direction"]
     if kind != "directional":
         source.update(position=data["position"], attenuation=data["attenuation"], range=data["range"])
+        if data["range"] is not None and data["range"] > 0:
+            source["range_falloff"] = "smoothstep-80-100"
     if kind == "spot":
         source.update(inner_angle=data["inner_angle"], outer_angle=data["outer_angle"])
     return source

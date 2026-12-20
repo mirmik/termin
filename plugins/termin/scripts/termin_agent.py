@@ -257,7 +257,7 @@ def main() -> int:
     common.add_argument("--engine-root", type=Path, default=argparse.SUPPRESS, help="Engine checkout containing the built SDK.")
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("doctor", parents=[common], help="Print the resolved project, SDK executables and broker.")
+    actions.add_parser("doctor", parents=[common], help="Locate the project, SDK tools, Player capture guides, examples and editor broker.")
     example = actions.add_parser("example", parents=[common], help="Generate, validate and preview a bridge and prefab.")
     example.add_argument("output", type=Path, help="New or empty trial directory")
     example.add_argument("--no-preview", action="store_true", help="Generate and validate without a render device")
@@ -312,6 +312,9 @@ def main() -> int:
             "termin_editor": str(bin_dir / ("termin_editor" + EXE_SUFFIX)),
             "scene_guide": str(engine / "docs" / "scene-generation.md"),
             "scene_example": str(BRIDGE),
+            "player_guide": str(engine / "editor" / "termin-app" / "docs" / "source-player.md"),
+            "capture_guide": str(engine / "docs" / "diagnostics" / "player-series.md"),
+            "capture_example": str(engine / "docs" / "diagnostics" / "player_series.py"),
             "lighting_guide": str(engine / "docs" / "render" / "bake-lighting.md"),
             "lightmap_guide": str(engine / "docs" / "render" / "lightmaps.md"),
             "lighting_example": str(BRIDGE.with_name("generate_lighting.py")),

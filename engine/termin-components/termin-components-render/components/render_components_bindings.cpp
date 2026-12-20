@@ -19,6 +19,7 @@
 #include <termin/camera/camera.hpp>
 #include <termin/camera/camera_component.hpp>
 #include <termin/lighting/light_component.hpp>
+#include <termin/lighting/light_probe_volume.hpp>
 #include <termin/render/depth_pass.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/line_renderer.hpp>
@@ -77,7 +78,7 @@ namespace termin {
         return nb::cast<tc_scene_handle>(scene_py.attr("scene_handle")());
     }
 
-    template <typename T> void bind_xr_cxx_component_common(nb::class_<T, CxxComponent>& binding) {
+    template <typename T> void bind_cxx_component_common(nb::class_<T, CxxComponent>& binding) {
         binding.def("__init__", [](nb::handle self) { cxx_component_init<T>(self); })
             .def("c_component_ptr",
                  [](T& component) -> uintptr_t { return reinterpret_cast<uintptr_t>(component.c_component()); })
@@ -478,37 +479,39 @@ NB_MODULE(_components_render_native, m) {
     m.def(
         "PerspectiveCameraComponent",
         [](double fov_degrees, double aspect, double near, double far) {
-            auto* cam = new CameraComponent();
+            // Use the Python constructor so entity retention and the wrapper
+            // share the same lifetime through cxx_component_init.
+            nb::object camera = nb::type<CameraComponent>()();
+            auto* cam = nb::inst_ptr<CameraComponent>(camera);
             cam->set_fov_x_degrees(fov_degrees);
             cam->fov_mode = FovMode::FixHorizontal;
             cam->aspect = aspect;
             cam->near_clip = near;
             cam->far_clip = far;
             cam->projection_type = CameraProjection::Perspective;
-            return cam;
+            return camera;
         },
         nb::arg("fov_degrees") = 60.0,
         nb::arg("aspect") = 1.0,
         nb::arg("near") = 0.1,
-        nb::arg("far") = 100.0,
-        nb::rv_policy::take_ownership);
+        nb::arg("far") = 100.0);
 
     m.def(
         "OrthographicCameraComponent",
         [](double ortho_size, double aspect, double near, double far) {
-            auto* cam = new CameraComponent();
+            nb::object camera = nb::type<CameraComponent>()();
+            auto* cam = nb::inst_ptr<CameraComponent>(camera);
             cam->ortho_size = ortho_size;
             cam->aspect = aspect;
             cam->near_clip = near;
             cam->far_clip = far;
             cam->projection_type = CameraProjection::Orthographic;
-            return cam;
+            return camera;
         },
         nb::arg("ortho_size") = 5.0,
         nb::arg("aspect") = 1.0,
         nb::arg("near") = 0.1,
-        nb::arg("far") = 100.0,
-        nb::rv_policy::take_ownership);
+        nb::arg("far") = 100.0);
 
     bind_orbit_camera_controller(m);
     bind_tile_map(m);
@@ -621,7 +624,7 @@ NB_MODULE(_components_render_native, m) {
         });
 
     nb::class_<XrTrackedPoseComponent, CxxComponent> tracked_pose_binding(m, "XrTrackedPoseComponent");
-    bind_xr_cxx_component_common(tracked_pose_binding);
+    bind_cxx_component_common(tracked_pose_binding);
     tracked_pose_binding.def_rw("input_device_id", &XrTrackedPoseComponent::input_device_id)
         .def_prop_rw("hand", &XrTrackedPoseComponent::get_hand_str, &XrTrackedPoseComponent::set_hand_str)
         .def_prop_rw(
@@ -629,19 +632,19 @@ NB_MODULE(_components_render_native, m) {
         .def_prop_ro("tracking_active", &XrTrackedPoseComponent::tracking_active);
 
     nb::class_<XrGrabInteractableComponent, CxxComponent> interactable_binding(m, "XrGrabInteractableComponent");
-    bind_xr_cxx_component_common(interactable_binding);
+    bind_cxx_component_common(interactable_binding);
     interactable_binding.def_rw("grab_radius", &XrGrabInteractableComponent::grab_radius)
         .def_rw("grabbable", &XrGrabInteractableComponent::grabbable)
         .def_prop_ro("grabbed", &XrGrabInteractableComponent::grabbed);
 
     nb::class_<XrDirectGrabInteractorComponent, CxxComponent> interactor_binding(m, "XrDirectGrabInteractorComponent");
-    bind_xr_cxx_component_common(interactor_binding);
+    bind_cxx_component_common(interactor_binding);
     interactor_binding.def_rw("reach", &XrDirectGrabInteractorComponent::reach)
         .def_rw("select_threshold", &XrDirectGrabInteractorComponent::select_threshold)
         .def_prop_ro("holding_object", &XrDirectGrabInteractorComponent::holding_object);
 
     nb::class_<XrRayInteractorComponent, CxxComponent> ray_interactor_binding(m, "XrRayInteractorComponent");
-    bind_xr_cxx_component_common(ray_interactor_binding);
+    bind_cxx_component_common(ray_interactor_binding);
     ray_interactor_binding.def_rw("max_distance", &XrRayInteractorComponent::max_distance)
         .def_rw("select_threshold", &XrRayInteractorComponent::select_threshold)
         .def_prop_ro("pointing", &XrRayInteractorComponent::pointing)
@@ -652,12 +655,14 @@ NB_MODULE(_components_render_native, m) {
         .def("__init__", [](nb::handle self) { cxx_component_init<MeshRenderer>(self); })
         .def(
             "__init__",
-            [](nb::handle self, nb::object material_arg, bool cast_shadow, bool visible_in_camera, bool bake_static) {
+            [](nb::handle self, nb::object material_arg, bool cast_shadow, bool visible_in_camera, bool bake_static,
+               float lightmap_scale) {
                 cxx_component_init<MeshRenderer>(self);
                 auto* cpp = nb::inst_ptr<MeshRenderer>(self);
                 cpp->cast_shadow = cast_shadow;
                 cpp->visible_in_camera = visible_in_camera;
                 cpp->bake_static = bake_static;
+                cpp->lightmap_scale = lightmap_scale;
 
                 if (!material_arg.is_none()) {
                     if (nb::isinstance<TcMaterial>(material_arg)) {
@@ -671,15 +676,19 @@ NB_MODULE(_components_render_native, m) {
             nb::arg("cast_shadow") = true,
             nb::kw_only(),
             nb::arg("visible_in_camera") = true,
-            nb::arg("bake_static") = false)
+            nb::arg("bake_static") = false,
+            nb::arg("lightmap_scale") = 1.0f)
         .def_prop_rw(
             "material",
             [](MeshRenderer& self) -> TcMaterial& { return self.material; },
             [](MeshRenderer& self, const TcMaterial& v) { self.set_material(v); },
             nb::rv_policy::reference_internal)
         .def_rw("cast_shadow", &MeshRenderer::cast_shadow)
+        .def_rw("contact_shadows", &MeshRenderer::contact_shadows)
+        .def_rw("contact_shadow_radius", &MeshRenderer::contact_shadow_radius)
         .def_rw("visible_in_camera", &MeshRenderer::visible_in_camera)
         .def_rw("bake_static", &MeshRenderer::bake_static)
+        .def_rw("lightmap_scale", &MeshRenderer::lightmap_scale)
         .def_rw("static_batching", &MeshRenderer::static_batching)
         .def_prop_rw(
             "_override_material",
@@ -688,10 +697,12 @@ NB_MODULE(_components_render_native, m) {
         .def("get_material", &MeshRenderer::get_material)
         .def("get_base_material", &MeshRenderer::get_base_material)
         .def_prop_ro("material_slot_count", &MeshRenderer::material_slot_count)
-        .def_prop_ro("materials", [](MeshRenderer& self) { return self.materials; })
+        .def_prop_ro("materials", &MeshRenderer::get_material_slots)
         .def("get_material_for_slot", &MeshRenderer::get_material_for_slot, nb::arg("slot"))
         .def("get_material_for_submesh", &MeshRenderer::get_material_for_submesh, nb::arg("submesh_index"))
         .def("set_material_slot", &MeshRenderer::set_material_slot, nb::arg("slot"), nb::arg("material"))
+        .def("create_material_slot_instance", &MeshRenderer::create_material_slot_instance,
+             nb::arg("slot"), nb::arg("source"), nb::arg("name"))
         .def("set_material", &MeshRenderer::set_material)
         .def("set_material_by_name", &MeshRenderer::set_material_by_name)
         .def_prop_rw("override_material", &MeshRenderer::override_material, &MeshRenderer::set_override_material)
@@ -946,6 +957,12 @@ NB_MODULE(_components_render_native, m) {
         .def_prop_ro("world_bounds", &SpriteRenderer2D::world_bounds)
         .def_prop_ro("is_drawable", [](SpriteRenderer2D&) { return true; })
         .def_prop_ro("phase_mask", &SpriteRenderer2D::get_phase_mask);
+
+    nb::class_<LightProbeVolume, CxxComponent> probe_volume(m, "LightProbeVolume");
+    bind_cxx_component_common(probe_volume);
+    probe_volume.def_rw("spacing", &LightProbeVolume::spacing)
+        .def_rw("blend_distance", &LightProbeVolume::blend_distance)
+        .def("world_bounds", &LightProbeVolume::world_bounds);
 
     nb::class_<LightComponent, CxxComponent>(m, "LightComponent")
         .def("__init__", [](nb::handle self) { cxx_component_init<LightComponent>(self); })

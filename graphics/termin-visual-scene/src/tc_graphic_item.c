@@ -121,12 +121,13 @@ bool tc_graphic_item_remove_child(tc_graphic_item* parent, tc_graphic_item* chil
     if (parent == NULL || child == NULL || child->parent != parent) {
         return false;
     }
-    size_t index = 0;
-    while (index < parent->child_count && parent->children[index] != child) {
-        ++index;
-    }
-    if (index == parent->child_count)
+    // Subtree destruction detaches children from the end.
+    size_t index = parent->child_count;
+    while (index && parent->children[index - 1] != child)
+        --index;
+    if (index == 0)
         return false;
+    --index;
     memmove(&parent->children[index],
             &parent->children[index + 1],
             (parent->child_count - index - 1) * sizeof(tc_graphic_item*));

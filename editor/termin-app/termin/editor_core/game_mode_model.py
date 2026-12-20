@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from termin.base import log
 from termin.editor_core.signal import Signal
-from termin.engine import SceneKey, SceneRole
+from termin.engine import SceneKey, SceneRole, SceneTransitionState
 
 
 def _authoring_key(identity: str) -> SceneKey:
@@ -175,6 +175,15 @@ class GameModeModel:
             return
         primary = session.context.primary_scene
         if primary is None:
+            # The authoring view was detached before the first safe point.
+            # Keep waiting during preparation, but restore it on terminal failure.
+            status = session.context.scene_load_status
+            if session.primary_scene is None and status.transition in (
+                SceneTransitionState.FAILED, SceneTransitionState.CANCELLED
+            ):
+                reason = status.error or status.transition.name
+                log.error(f"[GameModeModel] Cannot activate '{status.identity}': {reason}")
+                self.set_game_mode(False)
             return
         if session.primary_scene is not None and primary.equal(session.primary_scene):
             return
@@ -256,8 +265,7 @@ class GameModeModel:
             )
 
             project_path = self._get_project_path()
-            if project_path:
-                install_project_scene_provider(self._engine, project_path)
+            provider = install_project_scene_provider(self._engine, project_path) if project_path else None
 
             saved_tree_expanded_uuids = None
             if self._scene_tree_controller is not None:
@@ -265,7 +273,7 @@ class GameModeModel:
 
             self._render_scene_session.sync_scene_render_state(editor_scene_key)
             runtime_scene = copy_initial_scene(
-                self._engine, editor_scene, runtime_scene_key.identity
+                self._engine, editor_scene, runtime_scene_key.identity, provider=provider,
             )
             if runtime_scene is None:
                 raise RuntimeError(f"failed to copy editor scene '{editor_scene_name}'")

@@ -305,12 +305,16 @@ def _populate_tc_skeleton_from_glb(tc_skel: "TcSkeleton", skin, nodes) -> bool:
     if not tc_skel.is_valid:
         return False
 
+    bones = glb_skin_bones(skin, nodes)
+    if bones:
+        tc_skel.set_bones(bones)
+    return True
+
+
+def glb_skin_bones(skin, nodes) -> list[dict]:
+    """Build bone descriptors without looking up a skeleton."""
     joint_indices = skin.joint_node_indices
     inverse_bind_matrices = skin.inverse_bind_matrices
-    num_joints = len(joint_indices)
-
-    if num_joints == 0:
-        return True
 
     node_parents: Dict[int, int] = {}
     for parent_index, parent in enumerate(nodes):
@@ -340,10 +344,7 @@ def _populate_tc_skeleton_from_glb(tc_skel: "TcSkeleton", skin, nodes) -> bool:
             }
         )
 
-    # The native call validates and allocates the complete payload before
-    # replacing the existing skeleton, so reload failure cannot corrupt it.
-    tc_skel.set_bones(bones)
-    return True
+    return bones
 
 
 class _PendingSkinnedMesh:
@@ -684,6 +685,32 @@ def _registered_glb_texture(
     return registered if registered is not None and sampler.matches(registered) else None
 
 
+def prepare_glb_texture(tc_texture, expected, texture, texture_name, encoding, sampler):
+    """Decode a private draft with the exact glTF sampler and color space."""
+    from termin.image import decode_rgba8
+    from termin.graphics import TextureEncoding
+
+    decoded = decode_rgba8(texture.data, texture.name or f"glb-texture-{texture.index}")
+    return tc_texture.prepare(
+        expected, decoded.to_numpy(copy=False),
+        width=decoded.width,
+        height=decoded.height,
+        channels=decoded.channels,
+        flip_x=False,
+        flip_y=True,
+        transpose=False,
+        name=texture_name,
+        encoding=(
+            TextureEncoding.SRGB
+            if encoding == "srgb"
+            else TextureEncoding.LINEAR
+        ),
+        mipmap=sampler.mipmap,
+        filters=(sampler.min_filter, sampler.mag_filter, sampler.mip_filter),
+        wraps=(sampler.u, sampler.v, TextureAddress.REPEAT),
+    )
+
+
 def _decode_glb_texture(
     rm,
     texture: "GLBTcTexture",
@@ -693,9 +720,7 @@ def _decode_glb_texture(
     collision: bool,
 ):
     """Decode glTF image bytes into a registered TextureAsset."""
-    from termin.image import decode_rgba8
     from termin.default_assets.render.texture_asset import TextureAsset
-    from termin.graphics import TextureEncoding
     from termin.base import log
 
     texture_uuid = _stable_glb_texture_uuid(
@@ -742,25 +767,8 @@ def _decode_glb_texture(
         )
         tc_texture = asset.declare_runtime_texture()
         expected = tc_texture.revision
-        decoded = decode_rgba8(texture.data, texture.name or f"glb-texture-{texture.index}")
-        if not tc_texture.publish(
-            expected, decoded.to_numpy(copy=False),
-            width=decoded.width,
-            height=decoded.height,
-            channels=decoded.channels,
-            flip_x=False,
-            flip_y=True,
-            transpose=False,
-            name=texture_name,
-            encoding=(
-                TextureEncoding.SRGB
-                if encoding == "srgb"
-                else TextureEncoding.LINEAR
-            ),
-            mipmap=sampler.mipmap,
-            filters=(sampler.min_filter, sampler.mag_filter, sampler.mip_filter),
-            wraps=(sampler.u, sampler.v, TextureAddress.REPEAT),
-        ):
+        draft = prepare_glb_texture(tc_texture, expected, texture, texture_name, encoding, sampler)
+        if not draft.commit():
             raise RuntimeError(f"Rejected glTF texture publication for '{texture_uuid}'")
         asset.texture_data = tc_texture
         if existing_asset is None:
@@ -768,7 +776,7 @@ def _decode_glb_texture(
         log.info(
             f"[glb_instantiator] decoded glTF texture bytes into runtime asset: "
             f"index={texture.index} name='{texture.name}' registered_name='{texture_name}' "
-            f"uuid={asset.uuid} size={decoded.width}x{decoded.height}"
+            f"uuid={asset.uuid} size={tc_texture.width}x{tc_texture.height}"
         )
         return asset.texture_data
     except Exception:
@@ -832,19 +840,29 @@ def _plan_texture_imports(scene_data: "GLBSceneData") -> tuple[GLBTextureImport,
     return tuple(imports)
 
 
-def external_texture_sources(scene_data: "GLBSceneData"):
-    """Yield the file-backed imports needed by a package, without registering editor assets."""
+def package_texture_sampler(texture: "GLBTcTexture") -> dict:
+    """Translate a glTF sampler without silently changing its runtime behavior."""
+    settings = _native_sampler(texture).file_settings()
+    if settings is None:
+        raise ValueError(f"glTF sampler for '{texture.source_path or texture.name}' cannot be represented by a packaged texture")
+    return settings
+
+
+def package_texture_sources(scene_data: "GLBSceneData", variants: dict[str, str]):
+    """Resolve the same texture identities as the importer without loading editor assets."""
     from termin_assets import read_spec_file
 
     textures = {texture.index: texture for texture in scene_data.textures}
     for plan in _plan_texture_imports(scene_data):
         texture = textures[plan.texture_indices[0]]
         path = texture.source_path
-        if path is None:
+        variant = variants.get(f"{texture.index}:{plan.encoding}")
+        if path is None and not variant:
             continue
-        settings = _native_sampler(texture).file_settings()
-        if settings is None:
-            raise ValueError(f"glTF sampler for '{path}' cannot be represented by a packaged texture")
+        settings = package_texture_sampler(texture)
+        if variant:
+            yield variant, texture, {**settings, "encoding": plan.encoding}
+            continue
         metadata = read_spec_file(str(path)) or {}
         compatible = (
             not plan.collision
@@ -854,24 +872,28 @@ def external_texture_sources(scene_data: "GLBSceneData"):
         texture_uuid = metadata.get("uuid") if compatible else None
         if not texture_uuid:
             texture_uuid = _stable_glb_texture_uuid(texture, plan.encoding if plan.collision else None)
-        yield texture_uuid, path, {**settings, "encoding": plan.encoding}
+        yield texture_uuid, texture, {**settings, "encoding": plan.encoding}
+
+
+def external_texture_sources(scene_data: "GLBSceneData"):
+    """Yield only file-backed imports when no model metadata is available."""
+    for uid, texture, settings in package_texture_sources(scene_data, {}):
+        yield uid, texture.source_path, settings
 
 
 def _build_texture_lookup(
     rm,
     scene_data: "GLBSceneData",
+    owner: "GLBAsset | None" = None,
 ) -> TextureLookup:
     """Create a (glTF texture index, encoding) to TcTexture map."""
     from termin.base import log
 
-    texture_names = rm.list_runtime_asset_names(TEXTURE_ASSET_TYPE)
-    log.info(
-        f"[glb_instantiator] building glTF texture lookup: "
-        f"textures={len(scene_data.textures)} registered_texture_assets={len(texture_names)}"
-    )
+    log.info(f"[glb_instantiator] building glTF texture lookup: textures={len(scene_data.textures)}")
     textures_by_index = {texture.index: texture for texture in scene_data.textures}
     imports = _plan_texture_imports(scene_data)
     textures: dict[tuple[int, TextureEncodingName], object] = {}
+    new_variants = False
     for texture_import in imports:
         texture = textures_by_index[texture_import.texture_indices[0]]
         try:
@@ -887,7 +909,13 @@ def _build_texture_lookup(
                 texture_import.encoding,
                 sampler,
             )
-        if tc_texture is None:
+        if tc_texture is None and owner is not None and owner.source_path is not None:
+            # File-backed models own their runtime variants. A scene may be
+            # opened without ever instantiating the model in this process.
+            asset, created = owner.texture_variant(texture.index, texture_import.encoding)
+            new_variants |= created
+            tc_texture = asset.texture_data
+        elif tc_texture is None:
             tc_texture = _decode_glb_texture(
                 rm,
                 texture,
@@ -898,30 +926,19 @@ def _build_texture_lookup(
         if tc_texture is not None and tc_texture.is_valid:
             for texture_index in texture_import.texture_indices:
                 textures[(texture_index, texture_import.encoding)] = tc_texture
-            resolved_name = _find_texture_name_for_tc_texture(rm, tc_texture)
             log.info(
                 f"[glb_instantiator] glTF texture lookup entry: "
                 f"indices={texture_import.texture_indices} encoding={texture_import.encoding} "
-                f"glTF_name='{texture.name}' resolved_asset_name='{resolved_name}' "
-                f"tc_uuid={tc_texture.uuid} tc_name='{tc_texture.name}'"
+                f"glTF_name='{texture.name}' tc_uuid={tc_texture.uuid} tc_name='{tc_texture.name}'"
             )
         else:
             log.error(
                 f"[glb_instantiator] glTF texture lookup failed: "
                 f"index={texture.index} name='{texture.name}' source_path={texture.source_path}"
             )
+    if new_variants:
+        owner.save_texture_variants()
     return textures
-
-
-def _find_texture_name_for_tc_texture(rm, tc_texture) -> str | None:
-    for name in rm.list_runtime_asset_names(TEXTURE_ASSET_TYPE):
-        asset = rm.get_runtime_asset(TEXTURE_ASSET_TYPE, name)
-        if asset is None:
-            continue
-        cached_texture = asset.cached_data
-        if cached_texture is not None and cached_texture._same_record(tc_texture):
-            return name
-    return None
 
 
 def _texture_for_index(
@@ -1013,7 +1030,8 @@ def _configure_import_material(
         f"emissive_index={glb_material.emissive_texture}"
     )
 
-    # glTF factors are linear. Publish them together with their texture bindings.
+    # Keep the source's raster defaults for single-sided primitives. Both
+    # override and slot materials are private copies at this point.
     textures = {
         "u_albedo_texture": base_color_texture,
         "u_metallic_roughness_texture": metallic_roughness_texture,
@@ -1026,34 +1044,14 @@ def _configure_import_material(
             "u_color": linear_to_srgb(color),
             "u_metallic": float(glb_material.metallic_factor),
             "u_roughness": float(glb_material.roughness_factor),
-            "u_normal_strength": float(glb_material.normal_scale),
+            **({"u_normal_strength": float(glb_material.normal_scale)} if normal_texture is not None else {}),
             "u_emission_color": linear_to_srgb(emission_color),
             "u_emission_intensity": emission_intensity,
         },
         textures={name: texture for name, texture in textures.items() if texture is not None},
         expected_version=expected,
+        cull=False if glb_material.double_sided else None,
     )
-
-
-def _create_import_material_slot(
-    base_material,
-    glb_material: "GLBMaterialData",
-    texture_lookup: TextureLookup,
-):
-    """Create one material instance for a glTF material slot."""
-    from termin.base import log
-
-    material = base_material.copy("")
-    if not material.is_valid:
-        log.error(f"[glb_instantiator] Failed to create material slot for '{glb_material.name}'")
-        return material
-    material.name = f"{base_material.name}_gltf_{glb_material.name}"
-    log.info(
-        f"[glb_instantiator] material slot created: "
-        f"source_material='{glb_material.name}' slot_name='{material.name}' phases={material.phase_count}"
-    )
-    _configure_import_material(material, glb_material, texture_lookup)
-    return material
 
 
 def _apply_import_material_override(
@@ -1097,13 +1095,12 @@ def _apply_glb_material_slots(
         return
 
     for slot, material_index in sorted(material_for_slot.items()):
-        material = _create_import_material_slot(
-            base_material,
-            scene_data.materials[material_index],
-            texture_lookup,
+        glb_material = scene_data.materials[material_index]
+        material = renderer.create_material_slot_instance(
+            slot, base_material, f"{base_material.name}_gltf_{glb_material.name}",
         )
         if material.is_valid:
-            renderer.set_material_slot(slot, material)
+            _configure_import_material(material, glb_material, texture_lookup)
 
 
 def _apply_glb_material_override_if_present(
@@ -1129,7 +1126,7 @@ def _create_entity_from_node(
     scene_data: "GLBSceneData",
     meshes: Dict[int, TcMesh],
     mesh_assets: Dict[str, "MeshAsset"],
-    base_material,
+    material_for_mesh,
     texture_lookup: TextureLookup,
     node_to_entity: Optional[Dict[int, Entity]] = None,
     pending_skinned: Optional[List[_PendingSkinnedMesh]] = None,
@@ -1185,14 +1182,14 @@ def _create_entity_from_node(
                 )
             else:
                 _add_mesh_component(entity, tc_mesh)
-                renderer = MeshRenderer(material=base_material)
+                renderer = MeshRenderer(material=material_for_mesh(tc_mesh))
                 _apply_glb_material_override_if_present(renderer, glb_mesh, scene_data, texture_lookup)
                 entity.add_component(renderer)
 
     # Recursively create children
     for child_index in node.children:
         child_entity = _create_entity_from_node(
-            child_index, scene_data, meshes, mesh_assets, base_material, texture_lookup,
+            child_index, scene_data, meshes, mesh_assets, material_for_mesh, texture_lookup,
             node_to_entity, pending_skinned, scene
         )
         entity.transform.add_child(child_entity.transform)
@@ -1324,18 +1321,28 @@ def instantiate_glb(
         )
         raise RuntimeError("Resource manager is not configured for GLB instantiation")
 
-    # Base material for all imported glTF primitives. Per-material glTF
-    # parameters are applied through MeshRenderer material overrides.
-    base_material_name = "CookTorrancePBR"
-    base_material = rm.get_material(base_material_name)
+    def builtin(name):
+        material = rm.get_material(name)
+        if material is None or not material.is_valid:
+            message = f"[glb_instantiator] Required builtin material '{name}' is not registered or invalid"
+            log.error(message)
+            raise RuntimeError(message)
+        return material
 
-    if base_material is None or not base_material.is_valid:
-        raise RuntimeError(
-            f"[glb_instantiator] Required builtin material "
-            f"'{base_material_name}' is not registered or invalid"
-        )
+    base_material = builtin("CookTorrancePBR")
+    solid_material = None
 
-    texture_lookup = _build_texture_lookup(rm, scene_data)
+    def material_for_mesh(mesh):
+        # Native import verifies UV requirements per primitive before merging
+        # layouts. Keep real UV meshes editable with texture overrides.
+        nonlocal solid_material
+        if mesh.mesh.layout.find("uv") is not None:
+            return base_material
+        if solid_material is None:
+            solid_material = builtin("SolidPBR")
+        return solid_material
+
+    texture_lookup = _build_texture_lookup(rm, scene_data, glb_asset)
 
     meshes: Dict[int, TcMesh] = {}
     node_to_entity: Dict[int, Entity] = {}
@@ -1359,7 +1366,7 @@ def instantiate_glb(
                 scene_data,
                 meshes,
                 mesh_assets,
-                base_material,
+                material_for_mesh,
                 texture_lookup,
                 node_to_entity=node_to_entity,
                 pending_skinned=pending_skinned,
@@ -1382,7 +1389,7 @@ def instantiate_glb(
             meshes[i] = tc_mesh
             mesh_entity = create_entity(glb_mesh.name)
             _add_mesh_component(mesh_entity, tc_mesh)
-            renderer = MeshRenderer(material=base_material)
+            renderer = MeshRenderer(material=material_for_mesh(tc_mesh))
             _apply_glb_material_override_if_present(renderer, glb_mesh, scene_data, texture_lookup)
             mesh_entity.add_component(renderer)
             root_entity.transform.add_child(mesh_entity.transform)

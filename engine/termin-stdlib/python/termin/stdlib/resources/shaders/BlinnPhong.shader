@@ -111,7 +111,7 @@ FragmentOutput main(FragmentInput input) {
         }
 
         float shadow = 1.0;
-        if (get_light_type(i) == LIGHT_TYPE_DIRECTIONAL) {
+        if (attenuation > 0.0) {
             shadow = compute_shadow_auto(i, input.world_pos);
         }
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from termin.default_assets.render.pipeline_plugin import PipelineImportPlugin
 from termin.default_assets.resource_manager import DefaultResourceManager
 
@@ -31,6 +33,41 @@ def test_pipeline_preload_uses_embedded_uuid_before_lazy_registration(tmp_path: 
         assert asset.uuid == "pipeline-uuid"
         assert manager.get_runtime_asset_by_uuid("pipeline", "pipeline-uuid") is asset
         assert not asset.is_loaded
+    finally:
+        manager.clear_runtime_state()
+
+
+@pytest.mark.parametrize(("group", "field"), [("nodes", "params"), ("passes", "data")])
+def test_pipeline_collects_cold_material_by_uuid_and_refreshes_metadata(tmp_path, group, field):
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.engine import ResourceSet
+
+    manager = DefaultResourceManager()
+    path = tmp_path / "post.pipeline"
+    plugin = PipelineImportPlugin()
+
+    def scan(uuid):
+        ref = {"uuid": uuid, "name": "other"}
+        entry = {"type": "MaterialPass", field: {"material": ref}}
+        path.write_text(json.dumps({"uuid": "post-uuid", group: [entry, entry]}))
+        return plugin.preload(str(path))
+
+    try:
+        for name in ("effect", "other"):
+            material = tmp_path / f"{name}.material"
+            material.write_text(json.dumps({"uuid": f"{name}-uuid"}))
+            manager.register_file(MaterialImportPlugin().preload(str(material)))
+        manager.register_file(scan("effect-uuid"))
+        asset = manager.get_pipeline_asset("post")
+        path.unlink()
+        roots = ResourceSet()
+        asset.collect_materials(manager, roots)
+        effect = manager.get_material_asset("effect")
+        assert len(roots) == 1 and effect.cached_data in roots
+        assert not effect.is_loaded and not asset.is_loaded
+        assert manager.reload_file(scan("missing-uuid"))
+        with pytest.raises(RuntimeError, match="missing-uuid"):
+            asset.collect_materials(manager, roots)
     finally:
         manager.clear_runtime_state()
 
@@ -194,6 +231,83 @@ def test_pipeline_rejects_mixed_or_unknown_authored_format(tmp_path: Path) -> No
         manager.clear_runtime_state()
 
 
+@pytest.mark.parametrize("kind,field,value", [
+    ("TonemapPass", "exposure", 0.5),
+    ("ColorGradingPass", "exposure_ev", -1.0),
+])
+def test_pipeline_preserves_authored_pass_type_and_exposure(tmp_path, kind, field, value):
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    method = 1
+    bootstrap_player()
+    path = tmp_path / "legacy.pipeline"
+    path.write_text(json.dumps({
+        "uuid": f"authored-type-{kind}",
+        "nodes": [
+            {"type": "FBO", "node_type": "resource", "name": "hdr"},
+            {"type": kind, "name": "Snow", "params": {field: value, "method": method}},
+            {"type": "PipelineOutput", "node_type": "pipeline_output"},
+        ],
+        "connections": [
+            {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+            {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "color"},
+        ],
+    }))
+    manager = DefaultResourceManager()
+    try:
+        manager.register_file(PipelineImportPlugin().preload(str(path)))
+        asset = manager.get_pipeline_asset("legacy")
+        assert asset.ensure_loaded()
+        desc = next(p for p in asset.canonical_resource.passes if p["name"] == "Snow")
+        assert desc["type"] == kind
+        assert json.loads(desc["parameters"])[field] == value
+        pipeline = asset.pipeline
+        try:
+            restored = next(p for p in pipeline.serialize()["passes"] if p["pass_name"] == "Snow")
+            assert restored["type"] == kind
+            assert restored["data"]["method"] == method
+            assert restored["data"][field] == value
+        finally:
+            pipeline.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
+@pytest.mark.parametrize("prefix", ["", "Multiview"])
+@pytest.mark.parametrize("name,params", [
+    ("Tonemap", {"exposure": 4}),
+    ("ColorGrading", {
+        "exposure_ev": -2, "temperature": 0.25, "tint": -0.5,
+        "lift": [0.125, 0, 0.25], "gamma": [1, 2, 1], "gain": [1, 1, 0.5],
+        "contrast": 1.25, "saturation": 0.5, "lut_weight": 0.75,
+        "lut": "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    }),
+])
+def test_pass_list_preserves_type_default_curve_and_parameters(prefix, name, params):
+    from termin.bootstrap import bootstrap_player, shutdown_player
+    from termin.render_framework import RenderPipeline
+
+    bootstrap_player()
+    manager = DefaultResourceManager()
+    original = {"type": f"{prefix}{name}Pass", "data": dict(params)}
+    try:
+        pipeline = RenderPipeline.deserialize({"passes": [original]}, manager)
+        try:
+            restored, = pipeline.serialize()["passes"]
+            assert restored["type"] == f"{prefix}{name}Pass"
+            assert restored["pass_name"] == f"{prefix}{name}"
+            assert restored["data"]["method"] == 0
+            for key, value in params.items():
+                assert restored["data"][key] == value
+            assert original["data"] == params
+        finally:
+            pipeline.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
 def test_pass_list_resource_instantiates_independent_execution_passes(tmp_path: Path) -> None:
     from termin.bootstrap import bootstrap_player, shutdown_player
 
@@ -345,6 +459,42 @@ def test_graph_and_its_lowered_pass_list_publish_equivalent_descriptors(tmp_path
         finally:
             graph_instance.destroy()
             pass_list_instance.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()
+
+
+def test_resource_scale_survives_graph_lowering(tmp_path: Path) -> None:
+    """A supersampled attachment must track the viewport through the pass-list boundary."""
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    bootstrap_player()
+    path = tmp_path / "supersampled.pipeline"
+    graph = {
+        "uuid": "supersampled-attachment",
+        "nodes": [
+            {"type": "FBO", "node_type": "resource", "name": "detail", "params": {"scale": 2.0}},
+            {"type": "ColorPass", "params": {"phase_mark": "opaque"}},
+            {"type": "PipelineOutput", "node_type": "pipeline_output"},
+        ],
+        "connections": [
+            {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+            {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "color"},
+        ],
+    }
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    manager = DefaultResourceManager()
+    try:
+        result = PipelineImportPlugin().preload(str(path))
+        assert result is not None
+        manager.register_file(result)
+        resource = manager.get_pipeline_asset("supersampled").canonical_resource
+        detail = next(item for item in resource.resources if item["name"] == "detail")
+        assert detail["scale"] == 2.0
+        # A graph without viewport frames still exports its PipelineOutput.
+        target, = resource.targets
+        assert target["viewport_name"] is None
+        assert target["export_name"]
     finally:
         manager.clear_runtime_state()
         shutdown_player()

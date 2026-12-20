@@ -6,9 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
-
 from termin.render.drawable import RenderItem
+from termin.voxels.voxel_shader import voxel_display_params
 
 
 @dataclass(frozen=True)
@@ -20,66 +19,18 @@ class VoxelizerDebugLayer:
     configure_phases: Callable[[Any, Any, int], list[Any]] | None = None
 
 
-def _apply_voxel_display_params(
-    material,
-    phase: int,
-    color_below: np.ndarray,
-    color_above: np.ndarray,
-    slice_axis: np.ndarray,
-    fill_percent: float,
-    bounds_min: np.ndarray,
-    bounds_max: np.ndarray,
-) -> list[Any]:
-    slice_axis_fill = np.array(
-        [slice_axis[0], slice_axis[1], slice_axis[2], fill_percent],
-        dtype=np.float32,
-    )
-    padded_bounds_min = np.array(
-        [bounds_min[0], bounds_min[1], bounds_min[2], 0.0],
-        dtype=np.float32,
-    )
-    padded_bounds_max = np.array(
-        [bounds_max[0], bounds_max[1], bounds_max[2], 0.0],
-        dtype=np.float32,
-    )
-
-    return material.set_params({
-        "u_color_below": color_below,
-        "u_color_above": color_above,
-        "u_slice_axis_fill_percent": slice_axis_fill,
-        "u_bounds_min": padded_bounds_min,
-        "u_bounds_max": padded_bounds_max,
-    }, phase=phase)
-
-
 def _configure_vertex_color_voxel_phases(component, material, phase: int) -> list[Any]:
-    white_color = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
-    z_axis = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    return _apply_voxel_display_params(
-        material,
-        phase,
-        white_color,
-        white_color,
-        z_axis,
-        1.0,
-        component._debug_bounds_min,
-        component._debug_bounds_max,
-    )
+    params = voxel_display_params(component._debug_bounds_min, component._debug_bounds_max)
+    return material.set_params(params, phase=phase)
 
 
 def _configure_inner_contour_phases(component, material, phase: int) -> list[Any]:
-    color = np.array([1.0, 0.5, 0.0, 0.5], dtype=np.float32)
-    z_axis = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    return _apply_voxel_display_params(
-        material,
-        phase,
-        color,
-        color,
-        z_axis,
-        1.0,
-        component._debug_bounds_min,
-        component._debug_bounds_max,
+    color = (1.0, 0.5, 0.0, 0.5)
+    params = voxel_display_params(
+        component._debug_bounds_min, component._debug_bounds_max,
+        color_below=color, color_above=color, color_surface=(1.0, 1.0, 1.0, color[3]),
     )
+    return material.set_params(params, phase=phase)
 
 
 VOXELIZER_DEBUG_LAYERS = (

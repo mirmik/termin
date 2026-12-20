@@ -61,6 +61,20 @@ VertexOutput termin_material_vertex_output(TerminWorldVertex world) {
     return output;
 }
 
+struct ColoredVertexOutput {
+    VertexOutput material;
+    float4 color : TEXCOORD6;
+};
+
+ColoredVertexOutput termin_colored_material_vertex_output(
+    TerminWorldVertex world, float4 color)
+{
+    ColoredVertexOutput output;
+    output.material = termin_material_vertex_output(world);
+    output.color = color;
+    return output;
+}
+
 struct LightmappedVertexOutput {
     VertexOutput material;
     float2 lightmap_uv : TEXCOORD6;
@@ -70,5 +84,19 @@ LightmappedVertexOutput termin_lightmapped_material_vertex_output(TerminWorldVer
     LightmappedVertexOutput output;
     output.material = termin_material_vertex_output(world);
     output.lightmap_uv = lightmap_uv;
+    return output;
+}
+
+struct LightmappedColoredVertexOutput {
+    LightmappedVertexOutput lightmapped;
+    float4 color : TEXCOORD7;
+};
+
+LightmappedColoredVertexOutput termin_lightmapped_colored_material_vertex_output(
+    TerminWorldVertex world, float2 lightmap_uv, float4 color)
+{
+    LightmappedColoredVertexOutput output;
+    output.lightmapped = termin_lightmapped_material_vertex_output(world, lightmap_uv);
+    output.color = color;
     return output;
 }

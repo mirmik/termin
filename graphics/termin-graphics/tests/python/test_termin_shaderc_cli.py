@@ -5,6 +5,7 @@ import re
 import pytest
 
 from shaderc_test_helpers import (
+    _FAKE_SLANGC_HEADER,
     _resolve_slangc,
     _run_shaderc,
     _shader_tool,
@@ -104,9 +105,8 @@ def test_termin_shaderc_patches_d3d11_fragment_struct_input_with_sv_position(tmp
     output = tmp_path / "out.ps.cso"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         "out.write_text(\n"
@@ -298,14 +298,16 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
         "import termin_shadows;\n"
         "import termin_ibl;\n"
         "import termin_standard_pbr;\n"
+        "import termin_sky_visibility;\n"
         "struct FragmentInput { float3 world_pos : TEXCOORD0; };\n"
         "[shader(\"fragment\")]\n"
         "float4 fs_main(FragmentInput input) : SV_Target0 {\n"
         "    float visibility = compute_shadow_auto(0, input.world_pos);\n"
-        "    float4 baked = sample_forward_baked_lighting(input.world_pos, normalize(input.world_pos));\n"
+        "    float4 baked = sample_baked_lighting(input.world_pos, normalize(input.world_pos));\n"
         "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos) * baked.r + baked.gba;\n"
         "    float3 specular = sample_ibl_prefiltered_specular(input.world_pos, 1.0);\n"
-        "    return float4((diffuse + specular) * visibility, 1.0);\n"
+        "    float2 brdf = sample_ibl_brdf(abs(normalize(input.world_pos).z), 1.0 / 6.0);\n"
+        "    return float4((diffuse + specular * (brdf.x + brdf.y)) * visibility, 1.0);\n"
         "}\n",
         encoding="utf-8",
     )
@@ -351,30 +353,29 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
     textures = bindings["fragment"]
     shadow_slots = range(textures["shadow_maps"], textures["shadow_maps"] + shadow_count)
     scalar_slots = {
-        textures["ibl_diffuse_irradiance"], textures["ibl_prefiltered_specular"],
+        textures["ibl_brdf_lut"], textures["ibl_prefiltered_specular"], textures["sky_visibility"],
         bindings["vertex"]["vertex_offset"],
     }
-    assert len(scalar_slots) == 3
+    assert len(scalar_slots) == 4
     assert scalar_slots.isdisjoint(shadow_slots)
     assert bindings["vertex"]["ibl_prefiltered_specular"] == textures["ibl_prefiltered_specular"]
     if target in {"opengl330", "webgl2"}:
-        assert "sky_visibility" not in textures
         assert max(*scalar_slots, shadow_slots[-1]) < 16
-    else:
-        assert textures["sky_visibility"] not in scalar_slots
-        assert textures["sky_visibility"] not in shadow_slots
 
 
 @pytest.mark.parametrize("target", ["opengl330", "webgl2"])
-def test_lightmap_replaces_diffuse_ibl_within_sixteen_texture_units(tmp_path: Path, target: str) -> None:
+@pytest.mark.parametrize("receiver", ["lightmap", "probes", "deferred"])
+def test_standard_lighting_within_sixteen_texture_units(tmp_path: Path, target: str, receiver: str) -> None:
     source_root = Path(__file__).resolve().parents[2] / "resources" / "builtin_shaders"
-    source = tmp_path / "lightmapped.frag.slang"
-    source.write_text(
-        """import termin_prelude;
+    source = tmp_path / f"{receiver}.frag.slang"
+    fragment = """import termin_prelude;
 import termin_standard_pbr;
 import termin_shadows;
-import termin_ibl_specular;
+#ifdef LIGHTMAPPED
 import termin_lightmap;
+#else
+import termin_sky_visibility;
+#endif
 [[TerminScope("material")]] Sampler2D base_color;
 [[TerminScope("material")]] Sampler2D normal;
 [[TerminScope("material")]] Sampler2D metal_rough;
@@ -384,14 +385,22 @@ struct FragmentInput { float3 world_pos : TEXCOORD0; };
 [shader("fragment")]
 float4 fs_main(FragmentInput input, [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6) : SV_Target0 {
     float2 uv = input.world_pos.xy;
-    float3 lit = lightmap_diffuse(lightmap_uv, base_color.Sample(uv).rgb, metal_rough.Sample(uv).b, ao.Sample(uv).r);
-    float3 spec = sample_ibl_prefiltered_specular(normal.Sample(uv).rgb, 1.0) * sample_ibl_brdf(0.5, 0.5).x;
-    return float4(lit + spec + emission.Sample(uv).rgb, compute_shadow_auto(0, input.world_pos));
+    StandardPbrLighting surface = prepare_standard_pbr_lighting(base_color.Sample(uv).rgb, normal.Sample(uv).rgb,
+        metal_rough.Sample(uv).b, metal_rough.Sample(uv).g, ao.Sample(uv).r, input.world_pos);
+#ifdef LIGHTMAPPED
+    float3 lit = lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion)
+        + standard_pbr_environment_specular(surface);
+#else
+    float3 lit = standard_pbr_indirect_lighting(surface, sample_baked_lighting(input.world_pos, surface.normal));
+#endif
+    return float4(lit + emission.Sample(uv).rgb, compute_shadow_auto(0, input.world_pos));
 }
-""",
-        encoding="utf-8",
-    )
-    output = tmp_path / "lightmapped.glsl"
+"""
+    if receiver == "deferred":
+        source = source_root / "termin-engine-standard-deferred-lighting.frag.slang"
+    else:
+        source.write_text(("#define LIGHTMAPPED 1\n" if receiver == "lightmap" else "") + fragment, encoding="utf-8")
+    output = tmp_path / f"{receiver}.glsl"
     result = _run_shaderc([
         "compile", "--language", "slang", "--target", target,
         "--stage", "fragment", "--entry", "fs_main", "--input", str(source), "--output", str(output),
@@ -400,12 +409,15 @@ float4 fs_main(FragmentInput input, [[vk::location(6)]] float2 lightmap_uv : TEX
     assert result.returncode == 0, result.stderr
     layout = json.loads(Path(f"{output}.layout.json").read_text(encoding="utf-8"))
     textures = {r["name"]: r["binding"] for r in layout["resources"] if r["kind"] == "texture"}
-    assert "lightmap" in textures
-    assert "sky_visibility" not in textures
+    assert ("lightmap" in textures) == (receiver == "lightmap")
+    assert ("sky_visibility" in textures) == (receiver != "lightmap")
+    assert {"ibl_prefiltered_specular", "ibl_brdf_lut"} <= textures.keys()
     assert "ibl_diffuse_irradiance" not in textures
     first_shadow = textures.pop("shadow_maps")
+    assert len(textures) == 8
     assert set(textures.values()) | set(range(first_shadow, first_shadow + 8)) == set(range(16))
-    assert re.search(r"in\s+(?:highp\s+)?vec2\s+termin_varying_6\b", output.read_text(encoding="utf-8"))
+    if receiver == "lightmap":
+        assert re.search(r"in\s+(?:highp\s+)?vec2\s+termin_varying_6\b", output.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -595,9 +607,8 @@ def test_termin_shaderc_rejects_split_slang_texture_resources_for_vulkan(tmp_pat
     output = tmp_path / "out.spv"
     fake_slangc = tmp_path / "fake_slangc.py"
     fake_slangc.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        _FAKE_SLANGC_HEADER
+        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture('albedo_texture', 'linear_sampler')!r})\n"
@@ -841,6 +852,63 @@ def test_termin_shaderc_propagates_slangc_failure(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "slangc failed with exit code 7" in result.stderr
+
+
+@pytest.mark.parametrize("reflection", [None, "", "{", "{}", '{"parameters": null}'])
+def test_slang_compilation_rejects_missing_or_broken_reflection(tmp_path: Path, reflection: str | None) -> None:
+    source = tmp_path / "test.slang"
+    source.write_text("void main() {}\n", encoding="utf-8")
+    output = tmp_path / "out.spv"
+    fake_slangc = tmp_path / "fake_slangc.py"
+    fake_slangc.write_text(
+        _FAKE_SLANGC_HEADER
+        + f"pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes({_spirv_fixture()!r})\n"
+        + f"reflection = {reflection!r}\n"
+        "if reflection is not None:\n"
+        "    pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1]).write_text(reflection)\n",
+        encoding="utf-8",
+    )
+    fake_slangc.chmod(0o755)
+    result = _run_shaderc([
+        "compile", "--language", "slang", "--target", "vulkan", "--stage", "vertex",
+        "--input", str(source), "--output", str(output), "--slangc", str(fake_slangc),
+    ])
+    assert result.returncode == 1
+    assert "Slang reflection" in result.stderr
+    assert not output.exists()
+    assert not output.with_suffix(".spv.layout.json").exists()
+
+
+def test_slang_semantic_error_stops_before_reflection_then_compiles_after_edit(tmp_path: Path) -> None:
+    source = tmp_path / "edit.frag.slang"
+    output = tmp_path / "edit.spv"
+    args = [
+        "compile", "--language", "slang", "--target", "vulkan", "--stage", "fragment",
+        "--entry", "fs_main", "--input", str(source), "--output", str(output),
+        "--slangc", str(_resolve_slangc()),
+    ]
+    invalid = """[shader("fragment")]
+float4 fs_main() : SV_Target {
+    float3 ink = float3(1);
+    float3 ink = float3(0);
+    return float4(ink, 1);
+}
+"""
+    source.write_text(invalid, encoding="utf-8")
+    failure = _run_shaderc(args)
+    assert failure.returncode == 1
+    assert "ink" in failure.stderr and "conflicting declaration" in failure.stderr, failure.stderr
+    assert "Segmentation fault" not in failure.stderr
+    assert "core dumped" not in failure.stderr
+    assert "exit code 139" not in failure.stderr
+    assert "exit code -11" not in failure.stderr
+    assert not list(tmp_path.glob("edit.spv*"))
+
+    source.write_text(invalid.replace("float3 ink = float3(0);", "ink = float3(0);"), encoding="utf-8")
+    success = _run_shaderc(args)
+    assert success.returncode == 0, success.stderr
+    assert output.read_bytes()[:4] == bytes.fromhex("03022307")
+    assert output.with_suffix(".spv.layout.json").is_file()
 
 
 def test_termin_shaderc_rejects_missing_slang_entry_before_invoking_compiler(

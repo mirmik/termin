@@ -10,7 +10,7 @@
 запись сопровождает ссылка на близкую тему в справочнике. Так можно
 проверить, сохранился ли сегодня тот же путь от вызова до результата.
 
-## Загрузка ColdRelay и ColdRelayShift
+## Загрузка и работа ColdRelay и ColdRelayShift
 
 При проверке освещения понадобились меши и материалы миссии. Опыт
 с одновременным чтением из двух потоков уточняет
@@ -18,6 +18,10 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 19.12 | [Подёргивания камеры в Player на Wayland](2026-12-19-player-frame-pacing.md) | [Цикл движка](../engine/loop.md) |
+| 15.12 | [Загрузка ColdRelay после фоновой подготовки атласов, границ мешей и HUD](2026-12-15-cold-relay-loading.md) | [Выбор ресурсов для запроса](../engine/world.md#scene-resource-policy) |
+| 15.12 | [Сколько стоит объявить материал и обновить его в кадре](2026-12-15-material-cost.md) | [Версии материалов](../canonical-c-layer-resource-storage.md#material-versions) |
+| 14.12 | [Почему при входе в ColdRelay пропадает окно](2026-12-14-cold-relay-first-frames.md) | [Поставщик и предзагрузка](../engine/world.md#native-preload) |
 | 14.12 | [Что нужно знать об объекте, кроме его дескриптора](2026-12-14-pool-ownership.md) | [Владение ресурсами и версиями](../canonical-c-layer-resource-storage.md) |
 | 14.12 | [Что делают MainMenu и частная ColdRelay до активации](2026-12-14-cold-relay-callbacks.md) | [Открытые сцены и файлы](../engine/scene-manager.md) |
 | 14.12 | [Две сцены и один список экземпляров](2026-12-14-parallel-scenes.md) | [Реестр типов](../core/registry.md) |
@@ -65,13 +69,14 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 20.12 | [Когда Player готов к снимку](2026-12-20-player-capture.md) | [Что видит отладчик графа](../diagnostics/graph.md) |
 | 23.05 | [Состояние поддержки OpenGL в tgfx2](2026-05-23-tgfx2-opengl-backend-support.md) | [Устройство, контекст и команды GPU](../render/devices.md) |
 | 12.06 | [Заданные в коде номера привязок](2026-06-12-hardcoded-bindings-audit.md) | [Как данные попадают в шейдер](../gpu-pipeline-layout.md) |
 | 12.06 | [Связывание ресурсов Slang по именам](2026-06-12-slang-shader-bind-by-name-review.md) | [Что описывает файл .shader](../render/shaders.md) |
 | 15.06 | [Кто выбирает места ресурсов при компиляции](2026-06-15-shaderc-placement-policy.md) | [Компиляция для устройства](../render/artifacts.md) |
 | 21.06 | [Различия между D3D11 и Vulkan](2026-06-21-d3d11-vulkan-abstraction-gap.md) | [Что нужно устройству от шейдера](../districts/graphics/shaders-and-backends.md) |
 | 21.06 | [Границы ответственности termin-graphics](2026-06-21-termin-graphics-architecture-review.md) | [Где кончается Graphics](../districts/graphics/boundaries.md) |
-| 28.06 | [Что должно попасть в описание раскладки](2026-06-28-shader-resource-layout-boundaries.md) | [Что лежит по смещению 2064](../render/layout.md) |
+| 28.06 | [Что должно попасть в описание раскладки](2026-06-28-shader-resource-layout-boundaries.md) | [Что лежит по смещению 10256](../render/layout.md) |
 | 02.07 | [Проверка реализации D3D11](2026-07-02-d3d11-backend-inspection.md) | [Устройство, контекст и команды GPU](../render/devices.md) |
 | 02.07 | [Задача об определении области ресурса в shaderc](../tickets/2026-07-02-remove-shaderc-abi-scope-inference.md) | [Как данные попадают в шейдер](../gpu-pipeline-layout.md) |
 | 04.07 | [Выбор прохода по фазе](2026-07-04-phase-routing-contract-review.md) | [Метка фазы и выбор программы](../render-phase-semantics.md) |
@@ -97,6 +102,8 @@
 | 06.08 | [Отменённые изменения пути Vulkan на Quest](2026-08-06-quest-vulkan-followups.md) | [Приложение на Quest и сеанс OpenXR](../platform/quest.md) |
 | 07.08 | [Проверка удалённого отладчика графа](2026-08-07-remote-framegraph-verification.md) | [Удалённый граф и цена снимка](../diagnostics/graph-remote.md) |
 | 07.08 | [Цена непрерывного обновления графика в WPF](2026-08-07-retained-wpf-streaming-chart-performance.md) | [Графики и документы в WPF](../embedding/wpf-charts.md) |
+| 20.12 | [Что остаётся после удаления контекста OpenGL](2026-12-20-opengl-context-lsan.md) | [Проверки установленного движка](../smoke-checks.md) |
+| 20.12 | [Когда Vulkan требуется отдельный буфер параметров](2026-12-20-ring-ubo.md) | [Что получает рисовальщик](../districts/graphics/rendering.md) |
 
 ## Сцена, редактор и ресурсы
 

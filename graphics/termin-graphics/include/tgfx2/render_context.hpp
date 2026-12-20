@@ -77,6 +77,7 @@ namespace tgfx {
         PipelineCache& cache_;
         GraphicsHost* graphics_host_ = nullptr;
         std::unique_ptr<ICommandList> cmd_;
+        std::unique_ptr<IGpuPassCapture> gpu_pass_capture_;
 
         // --- Pending state ---
         RasterState raster_;
@@ -237,6 +238,13 @@ namespace tgfx {
         FrameDataCache& derived_data_cache() { return derived_data_cache_; }
 
         void begin_frame();
+        // Begin just after begin_frame(), read once after end_frame(). Only
+        // supported on backends with per-pass GPU timestamp instrumentation.
+        void begin_gpu_pass_capture();
+        std::vector<GpuPassTiming> read_gpu_pass_timings();
+        IGpuPassCapture* gpu_pass_capture() const {
+            return in_frame() ? gpu_pass_capture_.get() : nullptr;
+        }
         void end_frame(); // submits command list
         // True between begin_frame() and end_frame() — i.e. command list
         // is live and draws/passes can be recorded. Used by guest renderers
@@ -278,6 +286,8 @@ namespace tgfx {
         void set_depth_func(CompareOp op);
         void set_blend(bool enabled);
         void set_blend_func(BlendFactor src, BlendFactor dst);
+        void set_blend_func_separate(BlendFactor src_color, BlendFactor dst_color,
+                                     BlendFactor src_alpha, BlendFactor dst_alpha);
         void set_cull(CullMode mode);
         void set_polygon_mode(PolygonMode mode);
         void set_depth_bias(bool enabled, float constant = 0.0f, float slope = 0.0f, float clamp = 0.0f);
@@ -441,17 +451,18 @@ namespace tgfx {
             return graphics_host_;
         }
 
-        // Return the built-in fullscreen-quad vertex shader, lazily creating it
-        // and the FSQ VBO/IBO on first access. Exposed for passes that provide
-        // their own fragment shader but use RenderContext2's canonical fullscreen
-        // quad vertex stream.
+        // Pipeline preparation needs the actual context-owned VS, but no buffers.
         ShaderHandle fsq_vertex_shader();
+        static VertexLayoutDesc fullscreen_quad_vertex_layout_desc();
+        CompareOp depth_func() const { return depth_stencil_.depth_compare; }
+        const BlendState& blend_state() const { return blend_; }
 
     private:
         // Shared body for draw_immediate_lines / draw_immediate_triangles.
         void draw_immediate_generic(const float* data, uint32_t vertex_count, PrimitiveTopology topo);
 
         void ensure_fsq_resources(termin::ShaderArtifactLoadStatus* status = nullptr);
+        void ensure_fsq_shader(termin::ShaderArtifactLoadStatus* status);
         // Returns false when the backend cannot create the requested pipeline.
         // Callers must not issue a draw in that case: an old bound pipeline may
         // still be active on the command list.

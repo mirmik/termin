@@ -57,9 +57,11 @@ set(TERMIN_RENDER_SOURCES
     src/tc_camera_capability.c
     src/tc_scene_drawable.c
     src/tc_baked_lighting.cpp
+    src/lighting_pixels.cpp
     src/tc_baked_lighting_file.cpp
     src/tc_scene_lightmaps.c
     src/tc_scene_render_mount.c
+    src/tc_atmosphere.c
     src/tc_scene_render_state.c
     src/tc_scene_skybox.c
     src/tc_render_target.c
@@ -78,7 +80,10 @@ set(TERMIN_RENDER_SOURCES
     src/static_mesh_batch.cpp
     src/scene_render_services.cpp
     src/scene_render_execution.cpp
+    src/view_lighting.cpp
     src/shader_usage_collector.cpp
+    src/mesh_upload_selection.cpp
+    src/texture_upload_selection.cpp
 )
 
 
@@ -123,10 +128,17 @@ target_link_libraries(termin_render PUBLIC
     termin_lighting::termin_lighting
 )
 
-if(NOT TARGET ZLIB::ZLIB)
+# The lightmap reader is part of the relocatable engine runtime even when
+# termin-image uses system codecs. Keep the private archive out of SDK exports.
+if(COMMAND termin_require_package AND (TERMIN_RENDER_BUILD_SHARED OR EMSCRIPTEN))
+    include(TerminImageCodecs)
+    termin_configure_bundled_zlib()
+    set(_termin_render_zlib $<BUILD_INTERFACE:zlibstatic>)
+else()
     find_package(ZLIB REQUIRED)
+    set(_termin_render_zlib ZLIB::ZLIB)
 endif()
-target_link_libraries(termin_render PRIVATE ZLIB::ZLIB)
+target_link_libraries(termin_render PRIVATE ${_termin_render_zlib})
 
 if(UNIX AND NOT APPLE)
     target_link_libraries(termin_render PRIVATE m)
@@ -237,8 +249,11 @@ if(TERMIN_BUILD_TESTS)
         termin_render_scene_item_snapshot_test
         tests/test_render_scene_item_snapshot.cpp)
     find_package(Threads REQUIRED)
+    add_executable(termin_render_view_lighting_test tests/test_view_lighting.cpp)
+    target_link_libraries(termin_render_view_lighting_test PRIVATE termin_render)
+    add_test(NAME termin_render_view_lighting_test COMMAND termin_render_view_lighting_test)
     add_executable(termin_render_baked_lighting_test tests/test_baked_lighting.cpp)
-    target_link_libraries(termin_render_baked_lighting_test PRIVATE termin_render Threads::Threads)
+    target_link_libraries(termin_render_baked_lighting_test PRIVATE termin_render Threads::Threads ${_termin_render_zlib})
     add_test(NAME termin_render_baked_lighting_test COMMAND termin_render_baked_lighting_test)
     add_executable(termin_render_static_mesh_batch_test tests/test_static_mesh_batch.cpp)
     target_link_libraries(termin_render_static_mesh_batch_test PRIVATE termin_render)
@@ -257,6 +272,7 @@ if(TERMIN_BUILD_TESTS)
         termin_render_project_surface_contract_test
         termin_render_scene_item_snapshot_test
         termin_render_static_mesh_batch_test
+        termin_render_view_lighting_test
         termin_render_baked_lighting_test
         PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )

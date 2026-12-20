@@ -11,6 +11,7 @@
 #include "termin/render/drawable.hpp"
 #include "termin/render/execute_context.hpp"
 #include "termin/render/frame_pass.hpp"
+#include "termin/render/raster_plan.hpp"
 #include "termin/render/material_pipeline_shader_assembler.hpp"
 #include "termin/render/render_context.hpp"
 #include "termin/render/render_item_culling.hpp"
@@ -46,6 +47,9 @@ namespace termin {
         std::string input_res = "empty";
         std::string output_res = "color";
         std::string shadow_res = "shadow_maps";
+        std::string cloud_shadow_res;
+        std::string fog_res;
+        std::string atmosphere_res;
         std::string environment_res = "environment_lighting";
         std::string phase_mark = "opaque";
         std::string pass_name = "Color";
@@ -56,6 +60,7 @@ namespace termin {
         bool final_color_only = false;
     };
 
+    struct ViewLighting;
     struct ColorPassExecuteData {
         Rect2i rect;
         tc_scene_handle scene = {};
@@ -63,6 +68,7 @@ namespace termin {
         Mat44f projection;
         Vec3 camera_position;
         std::span<const Light> lights;
+        const ViewLighting* view_lighting = nullptr;
         Vec3 ambient_color{1.0, 1.0, 1.0};
         float ambient_intensity = 0.1f;
         std::span<const ShadowMapArrayEntry> shadow_maps;
@@ -78,12 +84,18 @@ namespace termin {
      * Collects all Drawable components from entities, filters by phase_mark,
      * sorts by priority, and renders with materials and lighting.
      */
-    class TERMIN_RENDER_PASSES_API ColorPass : public CxxFramePass, public SceneShaderUsageProvider {
+    class TERMIN_RENDER_PASSES_API ColorPass : public CxxFramePass, public RasterScopeProvider, public SceneShaderUsageProvider {
     public:
+        RasterScopePlan raster_scope_plan() const override {
+            return {output_res, multiview_mode_ ? 2u : 1u, {}, {}, clear_depth};
+        }
         // Pass configuration
         std::string input_res = "empty";
         std::string output_res = "color";
         std::string shadow_res = "shadow_maps"; // Shadow map resource name (empty = no shadows)
+        std::string cloud_shadow_res;
+        std::string fog_res;
+        std::string atmosphere_res;
         std::string environment_res = "environment_lighting";
         // Drawable/material representation requested by this pass. This filters
         // drawables and material phases; shader layout comes from the explicit
@@ -150,6 +162,9 @@ namespace termin {
         INSPECT_FIELD(ColorPass, input_res, "Input Resource", "string")
         INSPECT_FIELD(ColorPass, output_res, "Output Resource", "string")
         INSPECT_FIELD(ColorPass, shadow_res, "Shadow Resource", "string")
+        INSPECT_FIELD(ColorPass, cloud_shadow_res, "Cloud Shadow", "string")
+        INSPECT_FIELD(ColorPass, fog_res, "Transparent Fog", "string")
+        INSPECT_FIELD(ColorPass, atmosphere_res, "Transparent Atmosphere", "string")
         INSPECT_FIELD(ColorPass, environment_res, "Environment Lighting", "string")
         INSPECT_FIELD(ColorPass, phase_mark, "Phase Mark", "string")
         INSPECT_FIELD_CHOICES(ColorPass,
@@ -167,9 +182,13 @@ namespace termin {
                               graph,
                               make_pass_graph_metadata({{"input_res", "fbo"},
                                                         {"shadow_res", "shadow"},
+                                                        {"cloud_shadow_res", "cloud_shadow"},
+                                                        {"fog_res", "homogeneous_fog"},
+                                                        {"atmosphere_res", "sunlit_atmosphere"},
                                                         {"environment_res", "environment_lighting"}},
                                                        {{"output_res", "fbo"}},
-                                                       {{"input_res", "output_res"}}))
+                                                       {{"input_res", "output_res"}},
+                                                       {"cloud_shadow_res", "fog_res", "atmosphere_res"}))
 
         explicit ColorPass(const ColorPassConfig& config = {});
 
@@ -204,6 +223,8 @@ namespace termin {
         void destroy() override;
         bool get_raster_contract(ExecuteContext& ctx, tc_raster_pass_contract& out_contract) const override;
         bool record_raster(ExecuteContext& ctx) override;
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override;
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
 

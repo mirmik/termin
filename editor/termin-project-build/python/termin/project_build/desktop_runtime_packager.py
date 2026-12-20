@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import importlib.metadata
+import io
 import json
 import os
 import shutil
@@ -157,6 +159,8 @@ def package_desktop_runtime(
             diagnostics=diagnostics,
         )
 
+    manifest_path = dist_dir_path / "python-runtime.json"
+    manifest_path.unlink(missing_ok=True)
     _replace_dir(bin_dir)
     _replace_dir(lib_dir)
     _clean_root_native_libraries(dist_dir_path)
@@ -211,13 +215,11 @@ def package_desktop_runtime(
                 search_paths,
             )
         )
-        python_runtime_manifest_path = dist_dir_path / "python-runtime.json"
-        _write_python_runtime_manifest(
-            python_runtime_manifest_path,
-            python_runtime,
-            python_package_policy,
-            bundled_distributions,
-        )
+        if not any(diagnostic.level == "error" for diagnostic in diagnostics):
+            _write_python_runtime_manifest(
+                manifest_path, python_runtime, python_package_policy, bundled_distributions,
+            )
+            python_runtime_manifest_path = manifest_path
 
     return DesktopRuntimeBundleResult(
         sdk_root=resolved_sdk_root,
@@ -526,6 +528,29 @@ def _copy_runtime_seed_distributions(
 
 
 
+def _runtime_distribution_files(distribution: importlib.metadata.Distribution) -> list[Path]:
+    # Python 3.14 filters missing entries out of Distribution.files. Read the
+    # wheel's own inventory before consulting the filesystem.
+    record = distribution.read_text("RECORD")
+    if record is None:
+        files = [Path(file) for file in distribution.files or ()]
+    else:
+        files = [Path(row[0]) for row in csv.reader(io.StringIO(record)) if row and row[0]]
+
+    payload = []
+    for file in files:
+        if file.parent.name == "__pycache__" and file.suffix in {".pyc", ".pyo"}:
+            continue
+        # Installers list console launchers alongside importable files. SDK
+        # builds discard those external bin/ or Scripts/ wrappers. Keep bin/
+        # directories *inside* the package, which can contain runtime tools.
+        parents = file.parent.parent.parts
+        if file.parent.name in {"bin", "Scripts"} and parents and all(part == ".." for part in parents):
+            continue
+        payload.append(file)
+    return payload
+
+
 def _copy_distributions(
     requirements: list[str],
     site_packages: Path,
@@ -545,6 +570,7 @@ def _copy_distributions(
             pending.append(parsed)
 
     copied: dict[str, importlib.metadata.Distribution] = {}
+    reported_missing: set[Path] = set()
     processed_dependency_contexts: dict[str, set[str]] = {}
     bundled: list[PythonBundledDistribution] = []
 
@@ -618,8 +644,8 @@ def _copy_distributions(
                 )
             continue
 
-        files = distribution.files
-        if files is None:
+        files = _runtime_distribution_files(distribution)
+        if not files:
             if missing_files_is_error:
                 diagnostics.append(
                     RuntimePackageExportDiagnostic(
@@ -631,11 +657,28 @@ def _copy_distributions(
                 )
             continue
 
+        # Validate a distribution before copying any part of it.
+        payload = []
+        incomplete = False
         for file in files:
             source_file = Path(distribution.locate_file(file))
             if not source_file.is_file():
+                if missing_files_is_error and source_file not in reported_missing:
+                    reported_missing.add(source_file)
+                    diagnostics.append(
+                        RuntimePackageExportDiagnostic(
+                            "error",
+                            "python/requirements",
+                            f"Incomplete Python distribution {package_name} {distribution.version}: "
+                            f"missing file listed in RECORD: {file.as_posix()}",
+                        )
+                    )
+                incomplete = True
                 continue
-            target = site_packages / Path(file)
+            payload.append((source_file, site_packages / file))
+        if incomplete:
+            continue
+        for source_file, target in payload:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_file, target)
 

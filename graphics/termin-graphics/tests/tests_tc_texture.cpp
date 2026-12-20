@@ -1,5 +1,6 @@
 #include "guard_main.h"
 #include "tgfx/tgfx_texture_handle.hpp"
+#include "tgfx2/float16.hpp"
 
 #include <array>
 #include <cstring>
@@ -671,15 +672,17 @@ TEST_CASE("tc_texture registry owns canonical default textures") {
     REQUIRE(normal_texture->data != nullptr);
 
     const auto* white_pixel = static_cast<const uint8_t*>(white_texture->data);
-    const auto* normal_pixel = static_cast<const uint8_t*>(normal_texture->data);
+    REQUIRE_EQ(normal_texture->format, TC_TEXTURE_RGBA16F);
+    CHECK_EQ(normal_texture->encoding, TC_TEXTURE_ENCODING_LINEAR);
+    const auto* normal_pixel = static_cast<const uint16_t*>(normal_texture->data);
     CHECK_EQ(white_pixel[0], 255);
     CHECK_EQ(white_pixel[1], 255);
     CHECK_EQ(white_pixel[2], 255);
     CHECK_EQ(white_pixel[3], 255);
-    CHECK_EQ(normal_pixel[0], 128);
-    CHECK_EQ(normal_pixel[1], 128);
-    CHECK_EQ(normal_pixel[2], 255);
-    CHECK_EQ(normal_pixel[3], 255);
+    CHECK_EQ(tgfx::half_to_float(normal_pixel[0]), 0.5f);
+    CHECK_EQ(tgfx::half_to_float(normal_pixel[1]), 0.5f);
+    CHECK_EQ(tgfx::half_to_float(normal_pixel[2]), 1.0f);
+    CHECK_EQ(tgfx::half_to_float(normal_pixel[3]), 1.0f);
 
     tc_texture_shutdown();
     CHECK_FALSE(tc_texture_is_valid(white));

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import sqrt
 from uuid import uuid4
 
 from termin.base import log
+from termin.geombase import Affine3d, Basis3d, Vec3
 
 from termin.csg.operation_specs import (
     BOOLEAN_OPERATION_KINDS,
@@ -32,43 +32,19 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:12]}"
 
 
-def _v_sub(a: Vec3Data, b: Vec3Data) -> Vec3Data:
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+def _plane_error(message: str) -> ValueError:
+    log.error(f"[ProceduralMeshDocument] invalid sketch plane: {message}")
+    return ValueError(message)
 
 
-def _v_add(a: Vec3Data, b: Vec3Data) -> Vec3Data:
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
-
-
-def _v_mul(a: Vec3Data, k: float) -> Vec3Data:
-    return (a[0] * k, a[1] * k, a[2] * k)
-
-
-def _dot(a: Vec3Data, b: Vec3Data) -> float:
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a: Vec3Data, b: Vec3Data) -> Vec3Data:
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _norm(a: Vec3Data) -> float:
-    return sqrt(_dot(a, a))
-
-
-def _normalized(a: Vec3Data, fallback: Vec3Data) -> Vec3Data:
-    n = _norm(a)
-    if n < 1e-9:
-        return fallback
-    return (a[0] / n, a[1] / n, a[2] / n)
-
-
-def _as_vec3(value) -> Vec3Data:
-    return (float(value[0]), float(value[1]), float(value[2]))
+def _plane_vector(value, name: str) -> Vec3:
+    try:
+        vector = Vec3(value)
+    except (TypeError, ValueError, RuntimeError, OverflowError) as exc:
+        raise _plane_error(f"{name} requires three coordinates: {exc}") from exc
+    if not vector.is_finite():
+        raise _plane_error(f"{name} must be finite")
+    return vector
 
 
 def _as_vec2(value) -> Vec2Data:
@@ -91,42 +67,84 @@ def _validated_primitive_kind(kind: str) -> str:
     return primitive_kind
 
 
-@dataclass
 class ProceduralPlane:
-    origin: Vec3Data = (0.0, 0.0, 0.0)
-    x_axis: Vec3Data = (1.0, 0.0, 0.0)
-    y_axis: Vec3Data = (0.0, 1.0, 0.0)
+    """Checked right-handed frame with read-only public coordinate tuples."""
+
+    __slots__ = ("_frame",)
+
+    def __init__(
+        self,
+        origin: Vec3Data | Vec3 = (0.0, 0.0, 0.0),
+        x_axis: Vec3Data | Vec3 = (1.0, 0.0, 0.0),
+        y_axis: Vec3Data | Vec3 = (0.0, 1.0, 0.0),
+    ):
+        origin = _plane_vector(origin, "origin")
+        x = _plane_vector(x_axis, "x_axis")
+        y = _plane_vector(y_axis, "y_axis")
+        # Preserve the authored axes exactly on a JSON round trip. Scaling or
+        # orthogonalizing invalid input would move existing sketch points.
+        tolerance = 1.0e-9
+        if (abs(x.norm_squared() - 1.0) > tolerance
+                or abs(y.norm_squared() - 1.0) > tolerance
+                or abs(x.dot(y)) > tolerance):
+            raise _plane_error("x_axis and y_axis must be orthonormal")
+        self._frame = Affine3d(Basis3d(x, y, x.cross(y).normalized()), origin)
+
+    def __eq__(self, other):
+        if not isinstance(other, ProceduralPlane):
+            return NotImplemented
+        return self.to_dict() == other.to_dict()
+
+    @property
+    def frame(self) -> Affine3d:
+        """Return a copy so callers can adapt the Z axis for oblique extrusion."""
+        return Affine3d(self._frame.basis, self._frame.translation)
+
+    @property
+    def origin(self) -> Vec3Data:
+        return tuple(self._frame.translation)
+
+    @property
+    def x_axis(self) -> Vec3Data:
+        return tuple(self._frame.basis.x)
+
+    @property
+    def y_axis(self) -> Vec3Data:
+        return tuple(self._frame.basis.y)
 
     @property
     def normal(self) -> Vec3Data:
-        return _normalized(_cross(self.x_axis, self.y_axis), (0.0, 0.0, 1.0))
+        return tuple(self._frame.basis.z)
 
     @classmethod
-    def from_points(cls, points: list[Vec3Data]) -> "ProceduralPlane":
+    def from_points(cls, points: list[Vec3Data], *, allow_collinear: bool = False) -> "ProceduralPlane":
         if len(points) < 2:
-            return cls()
+            raise _plane_error("at least two points are required")
+        vertices = [_plane_vector(point, "point") for point in points]
+        origin = vertices[0]
+        x_axis = (vertices[1] - origin).try_normalized(1.0e-9)
+        if x_axis is None:
+            raise _plane_error("the first edge is degenerate")
+        for point in vertices[2:]:
+            normal = x_axis.cross(point - origin).try_normalized(1.0e-6)
+            if normal is not None:
+                return cls(origin, x_axis, normal.cross(x_axis).normalized())
+        if len(points) > 2 and not allow_collinear:
+            raise _plane_error("collinear contour points")
 
-        origin = points[0]
-        x_axis = _normalized(_v_sub(points[1], origin), (1.0, 0.0, 0.0))
-        normal = (0.0, 0.0, 1.0)
-        for point in points[2:]:
-            candidate = _cross(x_axis, _v_sub(point, origin))
-            if _norm(candidate) >= 1e-6:
-                normal = _normalized(candidate, (0.0, 0.0, 1.0))
-                break
-
-        y_axis = _normalized(_cross(normal, x_axis), (0.0, 1.0, 0.0))
+        # A straight path only fixes one axis. Keep the transverse axis
+        # horizontal unless the path itself is vertical.
+        y_axis = Vec3.unit_z().cross(x_axis).try_normalized(1.0e-9)
+        if y_axis is None:
+            y_axis = x_axis.cross(Vec3.unit_x()).normalized()
         return cls(origin=origin, x_axis=x_axis, y_axis=y_axis)
 
     def project(self, point: Vec3Data) -> Vec2Data:
-        rel = _v_sub(point, self.origin)
-        return (_dot(rel, self.x_axis), _dot(rel, self.y_axis))
+        rel = _plane_vector(point, "point") - self._frame.translation
+        return (rel.dot(self._frame.basis.x), rel.dot(self._frame.basis.y))
 
     def unproject(self, point: Vec2Data) -> Vec3Data:
-        return _v_add(
-            self.origin,
-            _v_add(_v_mul(self.x_axis, point[0]), _v_mul(self.y_axis, point[1])),
-        )
+        return tuple(self._frame.transform_point(Vec3(point[0], point[1], 0.0)))
 
     def to_dict(self) -> dict:
         return {
@@ -137,10 +155,12 @@ class ProceduralPlane:
 
     @classmethod
     def from_dict(cls, data: dict) -> "ProceduralPlane":
+        if not isinstance(data, dict):
+            raise _plane_error("plane must be an object")
         return cls(
-            origin=_as_vec3(data.get("origin", (0.0, 0.0, 0.0))),
-            x_axis=_as_vec3(data.get("x_axis", (1.0, 0.0, 0.0))),
-            y_axis=_as_vec3(data.get("y_axis", (0.0, 1.0, 0.0))),
+            origin=data.get("origin", (0.0, 0.0, 0.0)),
+            x_axis=data.get("x_axis", (1.0, 0.0, 0.0)),
+            y_axis=data.get("y_axis", (0.0, 1.0, 0.0)),
         )
 
 
@@ -235,9 +255,13 @@ class SketchItemDocument:
                     f"outer parent not found '{parent_id}'"
                 )
                 return None
+        try:
+            projected = [self.plane.project(point) for point in points]
+        except ValueError:
+            return None
         contour = ContourDocument(
             name=f"Contour {len(self.contours) + 1}",
-            points=[self.plane.project(point) for point in points],
+            points=projected,
             role=contour_role,
             parent_contour_id=parent_id if contour_role == CONTOUR_ROLE_HOLE else None,
         )
@@ -256,9 +280,13 @@ class SketchItemDocument:
         if len(points) < 2:
             log.error(f"[ProceduralMeshDocument] path needs at least 2 points, got {len(points)}")
             return None
+        try:
+            projected = [self.plane.project(point) for point in points]
+        except ValueError:
+            return None
         path = SketchPathDocument(
             name=f"Path {len(self.paths) + 1}",
-            points=[self.plane.project(point) for point in points],
+            points=projected,
             closed=bool(closed),
             purpose=str(purpose),
         )
@@ -349,7 +377,11 @@ class ProceduralMeshDocument:
     operations: list[OperationDocument] = field(default_factory=list)
 
     def add_contour_from_points(self, points: list[Vec3Data]) -> ContourDocument | None:
-        return self.add_contour_on_plane_from_points(points, ProceduralPlane.from_points(points))
+        try:
+            plane = ProceduralPlane.from_points(points)
+        except ValueError:
+            return None
+        return self.add_contour_on_plane_from_points(points, plane)
 
     def add_contour_on_plane_from_points(
         self,
@@ -543,12 +575,12 @@ class ProceduralMeshDocument:
         if not inputs:
             log.error(f"[ProceduralMeshDocument] cannot create extrude operation: sketch has no outer contours '{sketch.id}'")
             return None
-        extrusion_vector = _v_mul(sketch.plane.normal, float(height)) if vector is None else _as_vec3(vector)
+        extrusion_vector = sketch.plane.frame.basis.z * float(height) if vector is None else Vec3(vector)
         operation = OperationDocument(
             name=f"Extrude {len(self.operations) + 1}",
             kind="extrude",
             inputs=inputs,
-            params={**extrude_default_params(extrusion_vector), "source_sketch_id": sketch.id},
+            params={**extrude_default_params(tuple(extrusion_vector)), "source_sketch_id": sketch.id},
         )
         self.operations.append(operation)
         return operation

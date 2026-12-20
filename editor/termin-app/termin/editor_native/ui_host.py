@@ -13,6 +13,7 @@ import time
 from typing import Callable, Protocol
 
 from termin.display.window import WindowHandle, WindowManager
+from termin.editor_core.application_icon import apply_editor_window_icon
 from termin.graphics import Tgfx2Context
 from termin.gui_native import (
     TcDocument,
@@ -122,6 +123,7 @@ class NativeWidgetContent:
         self.window = self.adapter.window
         self.adapter.set_repaint_wake(window_manager.wake_handle())
         try:
+            apply_editor_window_icon(self.window)
             if always_on_top:
                 self.window.set_always_on_top(True)
             self.graphics = (
@@ -140,6 +142,7 @@ class NativeWidgetContent:
             file_drop_handler=file_drop_handler,
         )
         self._closed = False
+        self.close_request: Callable[[], None] | None = None
         self._pre_render_callbacks: list[PreRenderCallback] = []
         self._image_previews: list[_ImagePreview] = []
         self.adapter.set_before_frame_callback(self._before_ui_frame)
@@ -365,6 +368,9 @@ class NativeWidgetContent:
 
     def close(self) -> None:
         if self._closed:
+            return
+        if self.close_request is not None:
+            self.close_request()
             return
         self._closed = True
         self.adapter.set_before_frame_callback(None)

@@ -9,6 +9,9 @@
 
 #include <tcbase/tc_log.h>
 #include <termin/gui_native/draw_list2d_bridge.hpp>
+#include <termin/gui_native/widget_paint.hpp>
+
+#include "tc_ui_document_internal.h"
 
 struct tc_ui_draw_list {
     std::vector<tc_ui_draw_command> commands;
@@ -19,9 +22,22 @@ struct tc_ui_draw_list {
 
 struct tc_ui_paint_context {
     tc_ui_draw_list* draw_list = nullptr;
+    std::vector<termin::gui_native::UiWidgetPaint>* markers = nullptr;
 };
 
 extern "C" {
+
+void tc_ui_internal_mark_widget(tc_ui_paint_context* context, const tc_widget* widget) {
+    if (context && context->markers) {
+        try {
+            context->markers->push_back({widget->handle, context->draw_list->commands.size(), widget->bounds});
+        } catch (const std::exception& error) {
+            tc_log_error("[termin-gui-native] failed to record widget bounds: %s", error.what());
+            context->markers->clear();
+            context->markers = nullptr;
+        }
+    }
+}
 
 tc_ui_draw_list* tc_ui_draw_list_create(void) {
     return new (std::nothrow) tc_ui_draw_list();
@@ -383,6 +399,23 @@ void tc_ui_painter_pop_opacity(tc_ui_paint_context* context) {
 } // extern "C"
 
 namespace termin::gui_native {
+
+    void paint_document_with_markers(tc_ui_document_handle document,
+                                     tc_ui_paint_context* context,
+                                     std::vector<UiWidgetPaint>& markers) {
+        markers.clear();
+        if (!context || !context->draw_list) {
+            tc_log_error("[termin-gui-native] missing paint context for widget capture");
+            return;
+        }
+        struct Restore {
+            tc_ui_paint_context* context;
+            std::vector<UiWidgetPaint>* previous;
+            ~Restore() { context->markers = previous; }
+        } restore{context, context->markers};
+        context->markers = &markers;
+        tc_ui_document_paint(document, context);
+    }
 
     bool append_draw_list2d(tc_ui_paint_context* context, tgfx::DrawList2D draw_list) {
         if (!context || !context->draw_list) {

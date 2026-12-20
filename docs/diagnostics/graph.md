@@ -118,6 +118,80 @@
 но до самого прохода дойдёт всё то же имя. Надёжно различить эти
 отрисовки по индексу символа нельзя.
 
+## Стадии одного кадра в Player {#player-stages}
+
+Чтобы найти этап, на котором потерялись детали в светах, сравните
+выходы графа до и после цветокоррекции. В [управляемом Player](https://mirmik.github.io/termin/termin-app/source-player/#controlled-player)
+метод `capture_stages()` ставит все запросы до одной принудительной
+отрисовки. Игровое время при этом стоит. Граф копирует каждую стадию
+до того, как следующий проход перезапишет общее хранилище.
+
+Этот пример запускается из корня репозитория через `sdk/bin/termin_python`
+в графической сессии или под Xvfb.
+
+```python
+from pathlib import Path
+
+from termin.image import write_exr_file
+from termin.player import PlayerRuntime
+from termin.player.screenshot import capture_player_screenshot
+from termin.stdlib import sync_stdlib
+
+root = Path("test-projects/deferred-prototype-showcase").resolve()
+sync_stdlib(root)
+with PlayerRuntime.controlled(root, "Scenes/Main.scene", size=(640, 400)) as player:
+    player.wait_for_resources()
+    targets = player.capture_targets()
+    for target in targets:
+        print(target.label, target.renderable)
+        for p in target.passes:
+            print(p.name, p.outputs, p.writes)
+
+    main, = targets  # В этом проекте одна цель.
+    frame = player.capture_stages({
+        "albedo": ("Standard G-buffer", "base_ao_res"),
+        "depth": ("Standard G-buffer", "depth_res"),
+        "lighting": ("Deferred Lighting", "output_res"),
+        "hdr": ("Bloom", "output_res"),
+        "graded": ("ColorGrading", "output_res"),
+        "ui": ("UIWidgets", "output_res"),
+    }, target=main)
+    capture_player_screenshot(player, output_path="/tmp/display.png")
+
+write_exr_file("/tmp/bloom.exr", frame.stages["hdr"])
+for name, image in frame.stages.items():
+    print(name, frame.resources[name], image.shape)
+print(frame.stages["hdr"][:, :, :3].max(), frame.display.shape)
+```
+
+В `bloom.exr` сохранён [линейный HDR](screenshot.md#exr) до
+цветокоррекции, в `display.png` — итоговый экран той же отрисовки.
+Записать EXR можно и после закрытия Player.
+
+* Ключ словаря задаёт имя снимка. Значение — пара `(имя прохода, поле выхода)`
+  или точное имя ресурса из `target.resources`. Например, здесь для `"albedo"`
+  можно указать `"StandardGBufferPass_9_base_ao_res"`. В `outputs` видны
+  поля, связанные с записью, в `writes` — все имена записей прохода.
+* При нескольких целях передайте в `target` полную строку `label` или объект
+  из `capture_targets()`. Объект различает одноимённые цели по дескрипторам
+  с поколениями. После замены цели или конвейера получите список заново.
+  Выключенный проход, `passthrough` и пропущенная точка копирования
+  дают ошибку. При ошибке чтения весь запрос завершается исключением.
+* У каждого снимка свой массив NumPy `float32`. Формат цвета — `(H, W, 4)`,
+  глубины — `(H, W)`. Первая строка верхняя. Данные сохраняют исходный
+  диапазон, в том числе значения выше единицы. Их можно использовать
+  после следующей отрисовки и после закрытия Player.
+* `frame.display` содержит композицию всех областей игрового экрана
+  той же отрисовки. Размеры отдельной цели и экрана могут различаться.
+  При `include_display=False` чтение экрана пропускается, поле равно `None`.
+  Для PNG того же кадра используйте `capture_player_screenshot` сразу после
+  захвата. `player.capture(path)` запустит ещё одну отрисовку.
+
+В `DeferredPrototype` граница интерфейса проходит между `ColorGrading`
+и `UIWidgets`. В игровом конвейере ChronoSquad между ними есть
+`InteractionHints`. Чтобы сохранить подсказки без виджетов, нужен выход
+`("InteractionHints", "output_res")`. Имена зависят от проекта.
+
 ## Запрос из Python
 
 В редакторе служба `framegraph_debugger` и окно локальной отладки
@@ -157,6 +231,10 @@ if capture.has_capture() and not capture.is_depth:
 сбрасывается и нужен новый кадр. `cancel_request()` прекращает захват.
 Для своего экземпляра отладчика нужен `close()` до разрушения
 менеджера и графического устройства.
+
+Для [снимка нескольких стадий одного кадра](../analysis/2026-12-20-player-capture.md)
+можно заранее подключить по одному экземпляру отладчика на каждый
+выход. В примере с Player пять запросов используют одну отрисовку.
 
 ## Запрос через MCP
 

@@ -71,5 +71,11 @@ class InputComponent(PythonComponent):
     def on_key(self, event):
         pass
 
+    def on_text(self, event):
+        """Receive committed Unicode text. Set event.handled to consume it."""
+
+    def on_focus_lost(self, event):
+        """Release held input for event.viewport. All eligible handlers are notified."""
+
 
 __all__ = ["INPUT_SOURCE_EDITOR", "INPUT_SOURCE_RUNTIME", "InputComponent"]

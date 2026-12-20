@@ -5,9 +5,12 @@ import pytest
 from termin.engine import EngineCore
 
 
-def test_engine_core_accepts_zero_as_unlimited_frame_rate():
+def test_engine_core_defaults_to_unlimited_and_can_restore_it():
     engine = EngineCore()
+    assert engine.target_fps == 0
 
+    engine.target_fps = 120
+    assert engine.target_fps == 120
     engine.target_fps = 0
 
     assert engine.target_fps == 0

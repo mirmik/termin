@@ -193,10 +193,16 @@ namespace termin {
                 }
             }
 
-            // Light-space depth is +Y; the image plane spans X/Z.
-            const float near = std::max(light_bounds.min_point.y - padding, 0.1f);
-            const float far = light_bounds.max_point.y + caster_offset;
-            if (!std::isfinite(near) || !std::isfinite(far) || far <= near) {
+            // These are signed +Y offsets from the slice center. Keep the whole
+            // receiver interval and extend it toward the light for upstream casters.
+            const double start = static_cast<double>(light_bounds.min_point.y) - padding - caster_offset;
+            const double end = static_cast<double>(light_bounds.max_point.y) + padding;
+            // shadow_camera_position places the eye half a depth span before
+            // params.center (plus near), so center the box on this interval.
+            center += normalized_light_direction * ((start + end) * 0.5);
+            constexpr float near = 0.1f;
+            const float far = static_cast<float>(near + (end - start));
+            if (!center.is_finite() || !std::isfinite(far) || far <= near) {
                 tc::Log::error("[ShadowCamera] cannot fit shadow corners: depth range is invalid or empty");
                 return std::nullopt;
             }

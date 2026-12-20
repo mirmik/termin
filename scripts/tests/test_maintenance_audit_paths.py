@@ -34,7 +34,7 @@ def test_webgpu_audit_default_catalog_uses_graphics_district() -> None:
     assert audit.DEFAULT_CATALOG.is_file()
 
 
-def test_webgpu_audit_includes_skybox_artifact_stages(monkeypatch, tmp_path) -> None:
+def test_webgpu_audit_selects_catalog_targets_and_skybox_artifacts(monkeypatch, tmp_path) -> None:
     audit = _load_webgpu_audit()
 
     def compile_stage(slangc, naga, source_root, output_root, shader_uuid, stage, spec):
@@ -62,6 +62,12 @@ def test_webgpu_audit_includes_skybox_artifact_stages(monkeypatch, tmp_path) -> 
         "vertex": "termin-engine-skybox.vert.slang",
         "fragment": "termin-engine-skybox.frag.slang",
     }
+    results = {shader["uuid"]: shader for shader in report["shaders"]}
+    assert results["termin-engine-standard-deferred-lighting"]["status"] == "passed"
+    msaa = results["termin-engine-standard-deferred-lighting-msaa4"]
+    assert msaa["status"] == "excluded"
+    assert not msaa["stages"]
+    assert "webgpu" in msaa["reason"]
 
 
 def test_duplication_audit_defaults_cover_district_manifest() -> None:

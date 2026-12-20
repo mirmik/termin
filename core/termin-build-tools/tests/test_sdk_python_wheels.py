@@ -133,8 +133,9 @@ def test_force_package_cache_cleanup_removes_plain_build_lib_and_nested_egg_info
     assert not nested_egg_info.exists()
 
 
-@pytest.mark.parametrize("offline", (False, True))
-def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch, offline):
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("cache", ["missing", "valid", "stale"])
+def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch, offline, cache):
     if offline:
         monkeypatch.setenv("TERMIN_PYTHON_RUNTIME_OFFLINE", "1")
     else:
@@ -159,22 +160,26 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
     )
     monkeypatch.setattr(sdk_wheel_pipeline, "supported_wheel_tags", lambda _python: {"py3-none-any"})
     validated = []
-    monkeypatch.setattr(
-        sdk_wheel_pipeline,
-        "validate_locked_wheelhouse",
-        lambda directory, lock, **_kwargs: validated.append((directory, lock)),
-    )
+    def validate(directory, lock, **_kwargs):
+        validated.append((directory, lock))
+        if directory == wheel_dir and cache != "valid":
+            raise sdk_wheel_pipeline.WheelhouseError("wheelhouse incompatible with lock")
+
+    monkeypatch.setattr(sdk_wheel_pipeline, "validate_locked_wheelhouse", validate)
     monkeypatch.setattr(
         sdk_wheel_pipeline,
         "_run",
         lambda command, **_kwargs: commands.append(command) or 0,
     )
 
+    if cache != "missing":
+        wheel_dir.mkdir(parents=True)
+        (wheel_dir / "cached.whl").touch()
     result = sdk_wheel_pipeline._prepare_external_runtime_wheels(repo_root, wheel_dir, Path("python"))
 
-    assert result == 0
+    assert result == int(offline and cache != "valid")
     expected = {"numpy": ("numpy", "2.2.6"), "watchdog": ("watchdog", "6.0.0")}
-    if offline:
+    if offline or cache == "valid":
         assert commands == []
         assert validated == [(wheel_dir, expected)]
         return
@@ -188,7 +193,8 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
         "--no-deps",
     ]
     assert commands[0][6] == "--wheel-dir"
-    assert validated == [(Path(commands[0][7]), expected)]
+    initial = [(wheel_dir, expected)] if cache == "stale" else []
+    assert validated == initial + [(Path(commands[0][7]), expected)]
     assert Path(commands[0][7]).parent.parent == wheel_dir.parent
     assert commands[0][8:] == ["-r", str(lock_path)]
 

@@ -111,13 +111,9 @@ def register_triangle_pipeline(rm: DefaultAssetsResourceApiMixin) -> None:
     from termin.render_framework import RenderPipeline
     from termin.render_passes import DebugTrianglePass
 
-    pipeline = RenderPipeline(
-        name="Triangle",
-        _init_passes=[
-            DebugTrianglePass(output_res="triangle_color", pass_name="DebugTriangle"),
-        ],
-    )
-    pipeline.set_color_export("triangle_color", "display_linear")
+    triangle = DebugTrianglePass()
+    pipeline = RenderPipeline(name="Triangle", _init_passes=[triangle])
+    pipeline.set_color_export(triangle.output_res, "display_linear")
     rm.register_pipeline("Triangle", pipeline, uuid=BUILTIN_UUIDS.get("TrianglePipeline"))
 
 

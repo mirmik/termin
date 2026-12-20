@@ -5,11 +5,13 @@ import weakref
 import pytest
 
 from termin.bootstrap import bootstrap_player, shutdown_player
+from termin.editor_core.scene_editing_session import SceneEditingSession
 from termin.editor_core.scene_settings_model import (
     EntityClassificationController,
     ScenePropertiesController,
     ShadowSettingsController,
 )
+from termin.editor_core.undo_stack import UndoStack
 from termin.editor_native.dialog_service import NativeDialogService
 from termin.editor_native.metrics import EDITOR_UI_METRICS
 from termin.editor_native.scene_settings_dialogs import (
@@ -17,9 +19,10 @@ from termin.editor_native.scene_settings_dialogs import (
     build_native_scene_properties_dialog,
     build_native_shadow_settings_dialog,
 )
-from termin.gui_native import Rect
+from termin.gui_native import EventResult, PointerEvent, PointerEventType, Rect
 from termin.render import DebugGeometryTypeRegistration
 from termin.scene import TcScene
+from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
 from termin.project.settings import ProjectSettingsManager
 
 @pytest.fixture(scope="module", autouse=True)
@@ -139,6 +142,8 @@ def test_native_scene_properties_dialog_mutates_reopens_and_releases(scene):
     assert dialog.show()
     root = dialog.dialog.widget.children[0]
     assert root.children[0].children[0].bounds.width == EDITOR_UI_METRICS.form_label
+    for label, button in dialog.time_overrides.values():
+        assert not label.visible and not button.widget.visible
     assert dialog.debug_geometry_rows.bounds.height >= EDITOR_UI_METRICS.field_row
     debug_row = next(
         row
@@ -180,3 +185,73 @@ def test_native_scene_properties_dialog_mutates_reopens_and_releases(scene):
     gc.collect()
     assert reference() is None
     assert renders
+
+
+def test_native_scene_properties_pin_reset_and_undo_time_settings(scene, tmp_path):
+    base = tmp_path / "City.scene"
+    base.write_text(
+        '{"scene":{"uuid":"city","entities":[],"time_scale":0.5,"fixed_timestep":0.01}}',
+        encoding="utf-8",
+    )
+    source, = read_scene_chain(tmp_path, base)
+    derived = new_derived_document(tmp_path, "Night.scene", source)
+    write_scene_document(derived)
+    session = SceneEditingSession(read_scene_chain(tmp_path, derived.path))
+    scene.uuid = derived.uuid
+    scene.load_from_data(session.project())
+    session.attach(scene)
+    stack = UndoStack()
+
+    def push(command, merge=False):
+        stack.push(session.wrap(command), merge=merge)
+
+    def toggle(uid, component, name, reset):
+        push(session.field_action(uid, component, name, reset))
+
+    def click(button):
+        widget = button.widget
+        pointer = PointerEvent()
+        pointer.x = widget.bounds.x + widget.bounds.width * 0.5
+        pointer.y = widget.bounds.y + widget.bounds.height * 0.5
+        pointer.type = PointerEventType.Down
+        assert widget.dispatch_pointer_event(pointer) == EventResult.Handled
+        pointer.type = PointerEventType.Up
+        assert widget.dispatch_pointer_event(pointer) == EventResult.Handled
+
+    document, _renders, viewport, render = _host()
+    dialog = build_native_scene_properties_dialog(
+        document, ScenePropertiesController(scene, push_undo_command=push),
+        dialog_service=NativeDialogService(document, viewport=viewport, request_render=render),
+        viewport=viewport, request_render=render,
+    )
+    try:
+        dialog.set_scene_override_handlers(session.query, toggle)
+        assert dialog.show()
+        frequency, frequency_button = dialog.time_overrides["fixed_timestep"]
+        scale, scale_button = dialog.time_overrides["time_scale"]
+        assert frequency.text == "Base 100 Hz · City.scene"
+        assert scale.text == "Base 0.5 · City.scene"
+        assert frequency_button.widget.bounds.width > 0
+        assert not session.dirty and not stack.can_undo
+        click(scale_button)
+        assert scale.text.startswith("• ")
+        assert session.layer.local["settings"] == {"time_scale": 0.5}
+        dialog.set_fixed_update_frequency(250.0)
+        assert frequency.text == "• Base 100 Hz · City.scene"
+        assert scene.fixed_timestep == pytest.approx(0.004)
+        click(frequency_button)
+        assert dialog.fixed_update_frequency.value == pytest.approx(100.0)
+        assert frequency.text == "Base 100 Hz · City.scene"
+        stack.undo()
+        dialog.refresh()
+        assert dialog.fixed_update_frequency.value == pytest.approx(250.0)
+        assert frequency.text.startswith("• ")
+        stack.redo()
+        dialog.refresh()
+        assert dialog.fixed_update_frequency.value == pytest.approx(100.0)
+        click(scale_button)
+        assert dialog.time_scale.value == pytest.approx(0.5)
+        assert not session.dirty
+    finally:
+        dialog.close()
+        tc_ui_document_destroy(document)

@@ -264,7 +264,6 @@ namespace termin {
         ctx.ctx2->set_depth_test(true);
         ctx.ctx2->set_depth_write(true);
         ctx.ctx2->set_blend(false);
-        ctx.ctx2->set_cull(tgfx::CullMode::Back);
 
         MaterialPipelineShaderBinding depth_shader{};
         if (!ensure_material_pipeline_shader(*ctx.ctx2, device, depth_shader_handle_, "DepthPass", depth_shader)) {
@@ -310,7 +309,6 @@ namespace termin {
             ctx.ctx2->set_depth_test(true);
             ctx.ctx2->set_depth_write(true);
             ctx.ctx2->set_blend(false);
-            ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(depth_shader.vertex, depth_shader.fragment);
             ctx.ctx2->use_shader_resource_layout(depth_shader.resolved_shader);
             prepare_material_pipeline_resources(*ctx.ctx2, device, depth_shader.shader, nullptr, depth_resources);
@@ -318,6 +316,7 @@ namespace termin {
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
             const tc_render_item& item = snapshot->items()[dc.item_index];
+            ctx.ctx2->set_cull(render_item_cull_mode(item));
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);
@@ -750,7 +749,6 @@ namespace termin {
         ctx.ctx2->set_depth_test(true);
         ctx.ctx2->set_depth_write(true);
         ctx.ctx2->set_blend(false);
-        ctx.ctx2->set_cull(tgfx::CullMode::Back);
 
         MaterialPipelineShaderBinding depth_shader{};
         if (!ensure_material_pipeline_shader(*ctx.ctx2, device, depth_shader_handle_, "DepthOnlyPass", depth_shader)) {
@@ -790,7 +788,6 @@ namespace termin {
             ctx.ctx2->set_depth_test(true);
             ctx.ctx2->set_depth_write(true);
             ctx.ctx2->set_blend(false);
-            ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(depth_shader.vertex, depth_shader.fragment);
             ctx.ctx2->use_shader_resource_layout(depth_shader.resolved_shader);
             prepare_material_pipeline_resources(*ctx.ctx2, device, depth_shader.shader, nullptr, depth_resources);
@@ -798,6 +795,7 @@ namespace termin {
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
             const tc_render_item& item = snapshot->items()[dc.item_index];
+            ctx.ctx2->set_cull(render_item_cull_mode(item));
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);

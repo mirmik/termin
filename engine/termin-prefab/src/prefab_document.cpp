@@ -185,6 +185,7 @@ namespace termin::prefab {
                 message = path + ".components must be a list";
                 return false;
             }
+            std::unordered_set<std::string> component_types;
             size_t component_index = 0;
             for (const nos::trent& component : entity["components"].as_list()) {
                 const std::string component_path = path + ".components[" + std::to_string(component_index) + "]";
@@ -204,6 +205,10 @@ namespace termin::prefab {
                 }
                 if (!component_ids.insert(component_id).second) {
                     message = component_path + ".source_id duplicates component source identity '" + component_id + "'";
+                    return false;
+                }
+                if (!component_types.insert(type_name).second) {
+                    message = component_path + ".type duplicates component type '" + type_name + "' on this entity";
                     return false;
                 }
                 ++component_index;

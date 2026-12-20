@@ -525,7 +525,17 @@
     },
     {
       "path": "editor/termin-player",
-      "distribution": "termin-player"
+      "distribution": "termin-player",
+      "native_extensions": [
+        {
+          "extension": "termin.player._player_native",
+          "target": "_player_native",
+          "optional": true,
+          "features": [
+            "sdl"
+          ]
+        }
+      ]
     },
     {
       "path": "graphics/termin-nodegraph",

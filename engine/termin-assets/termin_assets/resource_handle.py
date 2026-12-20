@@ -13,6 +13,7 @@ T = TypeVar("T")
 AssetT = TypeVar("AssetT", bound=Asset)
 
 _resource_manager_factory: Callable[[], object] | None = None
+_source_loaders_enabled = False
 _providers: list[Callable] = []
 _detach: list[Callable[[], None]] = []
 _executor: ThreadPoolExecutor | None = None
@@ -25,7 +26,7 @@ def register_resource_provider(install: Callable) -> None:
     The adapter captures the supplied factory, never the next global factory.
     """
     _providers.append(install)
-    if _resource_manager_factory is not None:
+    if _source_loaders_enabled:
         _detach.append(install(_resource_manager_factory, _executor.submit))
 
 
@@ -74,15 +75,18 @@ def _load_resource_by_uuid(uuid: str) -> bool:
     return False
 
 
-def set_resource_manager_factory(factory: Callable[[], object] | None) -> None:
-    """Set the canonical manager factory and its process UUID loader bridge."""
-    global _resource_manager_factory, _executor
+def set_resource_manager_factory(
+    factory: Callable[[], object] | None, *, install_source_loaders: bool = True,
+) -> None:
+    """Publish a catalog. A packaged host owns the native loaders independently."""
+    global _resource_manager_factory, _source_loaders_enabled, _executor
     while _detach:
         _detach.pop()()
-    _resource_manager_factory = factory
-    if factory is None:
+    if _source_loaders_enabled:
         clear_resource_loader()
-    else:
+    _resource_manager_factory = factory
+    _source_loaders_enabled = factory is not None and install_source_loaders
+    if _source_loaders_enabled:
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="resource-load")
         for install in _providers:

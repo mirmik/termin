@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -711,6 +712,77 @@ def test_publish_cmake_python_install_normalizes_staged_bindings(
     assert not (sdk_prefix / "lib" / "python").exists()
     assert not list(site_packages.rglob("__pycache__"))
     assert not list(site_packages.rglob("*.pyc"))
+
+
+@pytest.fixture
+def linux_publication(tmp_path, monkeypatch):
+    sdk_prefix = tmp_path / "sdk"
+    site_packages = sdk_prefix / "lib/python3.14t/site-packages"
+    base = site_packages / "termin/base"
+    base.mkdir(parents=True)
+    (base / "_base_native.so").write_bytes(b"base")
+    monkeypatch.setattr(sdk_python_layout, "_is_windows", lambda: False)
+    monkeypatch.setattr(sdk_python_layout, "_python_executable", lambda: "python")
+    monkeypatch.setattr(
+        sdk_python_layout,
+        "_python_version_and_paths",
+        lambda _py_exec: {"version": "3.14", "free_threaded": True},
+    )
+    return tmp_path / "install", sdk_prefix, site_packages
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX replacement of open files")
+@pytest.mark.parametrize("root", ["lib/python", "lib/python3.14/site-packages"])
+@pytest.mark.parametrize("module", ["_sample.so", "termin/engine/_engine_native.cpython-314t.so"])
+def test_publish_preserves_open_extension(linux_publication, root, module):
+    install_dir, sdk_prefix, site_packages = linux_publication
+    source = install_dir / root / module
+    target = site_packages / module
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"new extension")
+    source.chmod(0o755)
+    target.write_bytes(b"old")
+    before = set(site_packages.rglob("*"))
+
+    for previous in (b"old", b"new extension"):
+        with target.open("rb") as loaded:
+            sdk.publish_cmake_python_install(install_dir, sdk_prefix)
+            assert loaded.read() == previous
+            assert not os.path.samestat(os.fstat(loaded.fileno()), target.stat())
+        assert target.read_bytes() == b"new extension"
+        assert target.stat().st_mode == source.stat().st_mode
+    assert set(site_packages.rglob("*")) == before
+
+
+@pytest.mark.parametrize("failure", ["copy", "replace"])
+def test_publish_discards_failed_extension(linux_publication, monkeypatch, failure):
+    install_dir, sdk_prefix, site_packages = linux_publication
+    source = install_dir / "lib/python/termin/base/_base_native.so"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"replacement")
+    target = site_packages / "termin/base" / source.name
+    previous = target.stat()
+
+    def fail_copy(src, dst):
+        assert Path(dst).parent == target.parent
+        Path(dst).write_bytes(b"partial")
+        raise OSError("extension copy failed")
+
+    def fail_replace(src, dst):
+        assert Path(src).read_bytes() == source.read_bytes()
+        assert Path(dst) == target
+        raise OSError("extension replace failed")
+
+    if failure == "copy":
+        monkeypatch.setattr(sdk_python_layout.shutil, "copy2", fail_copy)
+    else:
+        monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match=f"extension {failure} failed"):
+        sdk.publish_cmake_python_install(install_dir, sdk_prefix)
+    assert target.read_bytes() == b"base"
+    assert os.path.samestat(previous, target.stat())
+    assert list(target.parent.iterdir()) == [target]
 
 
 def test_publish_cmake_python_modules_only_needs_no_bundled_runtime(

@@ -56,7 +56,7 @@ void bind_gui_native_control_views(nb::module_& m) {
             [](const ComboBoxRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().changed().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::ComboBox&, int index, const std::string& text) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -137,7 +137,7 @@ void bind_gui_native_control_views(nb::module_& m) {
             [](const IconButtonRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().clicked().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::IconButton&) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::IconButton&) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback();
@@ -244,7 +244,7 @@ void bind_gui_native_control_views(nb::module_& m) {
             [](const CanvasRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().zoom_changed().connect(
-                    [state, callback = std::move(callback)](termin::gui_native::Canvas&, float zoom) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::Canvas&, float zoom) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback(zoom);
@@ -261,7 +261,7 @@ void bind_gui_native_control_views(nb::module_& m) {
             [](const CanvasRef& self, nb::object callback) {
                 auto state = self.widget.state;
                 return self.get().pointer_input().connect(
-                    [state, callback = std::move(callback)](
+                    [state, callback = PyHandler(callback)](
                         termin::gui_native::Canvas&, tc_ui_point image_point, const tc_ui_pointer_event& event) {
                         try {
                             nb::gil_scoped_acquire gil;
@@ -292,7 +292,7 @@ void bind_gui_native_control_views(nb::module_& m) {
                 }
                 auto state = self.widget.state;
                 self.get().set_paint_callback(
-                    [state, callback = std::move(callback)](termin::gui_native::Canvas&, tc_ui_paint_context* context) {
+                    [state, callback = PyHandler(callback)](termin::gui_native::Canvas&, tc_ui_paint_context* context) {
                         try {
                             nb::gil_scoped_acquire gil;
                             PaintContext borrowed(context, false);

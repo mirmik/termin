@@ -14,6 +14,20 @@ namespace termin {
     namespace detail {
 
         template <typename Scalar>
+        Scalar mat44_product_term(Scalar left, Scalar right) noexcept {
+            // Matrix multiplication and inverse validation must round each
+            // product to Scalar before adding it. Contracting only one of two
+            // cancelling terms can leave a large residual in world space.
+            // On FMA targets an explicit zero addend fixes the rounding point
+            // without a volatile store. Avoid a software fma on other targets.
+#if defined(FP_FAST_FMA) || defined(__FMA__) || defined(__ARM_FEATURE_FMA)
+            return std::fma(left, right, Scalar{0});
+#else
+            return left * right;
+#endif
+        }
+
+        template <typename Scalar>
         bool mat44_inverse_products_are_reliable(const Scalar* input, const Scalar* inverse, Scalar epsilon) noexcept {
             // An inverse is useful only when it behaves as an inverse in the
             // matrix's storage precision. Requiring both products catches the
@@ -32,7 +46,7 @@ namespace termin {
                     for (int row = 0; row < 4; ++row) {
                         Scalar value = Scalar{0};
                         for (int k = 0; k < 4; ++k) {
-                            value += left[k * 4 + row] * right[column * 4 + k];
+                            value += mat44_product_term(left[k * 4 + row], right[column * 4 + k]);
                         }
                         const Scalar expected = column == row ? Scalar{1} : Scalar{0};
                         if (!std::isfinite(value) || std::abs(value - expected) > tolerance) {
@@ -168,7 +182,7 @@ namespace termin {
                     for (int row = 0; row < 4; ++row) {
                         Scalar product = Scalar{0};
                         for (int k = 0; k < 4; ++k) {
-                            const Scalar term = input[k * 4 + row] * result[column * 4 + k];
+                            const Scalar term = mat44_product_term(input[k * 4 + row], result[column * 4 + k]);
                             if (!std::isfinite(term)) {
                                 return false;
                             }
@@ -192,7 +206,7 @@ namespace termin {
                     for (int row = 0; row < 4; ++row) {
                         Scalar correction = Scalar{0};
                         for (int k = 0; k < 4; ++k) {
-                            const Scalar term = result[k * 4 + row] * residual[column * 4 + k];
+                            const Scalar term = mat44_product_term(result[k * 4 + row], residual[column * 4 + k]);
                             if (!std::isfinite(term)) {
                                 return false;
                             }
@@ -309,7 +323,7 @@ namespace termin {
                 for (int row = 0; row < 4; ++row) {
                     float sum = 0;
                     for (int k = 0; k < 4; ++k) {
-                        sum += (*this)(k, row) * b(col, k);
+                        sum += detail::mat44_product_term((*this)(k, row), b(col, k));
                     }
                     result(col, row) = sum;
                 }
@@ -727,7 +741,7 @@ namespace termin {
                 for (int row = 0; row < 4; ++row) {
                     double sum = 0;
                     for (int k = 0; k < 4; ++k) {
-                        sum += (*this)(k, row) * b(col, k);
+                        sum += detail::mat44_product_term((*this)(k, row), b(col, k));
                     }
                     result(col, row) = sum;
                 }

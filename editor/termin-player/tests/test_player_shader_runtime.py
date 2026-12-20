@@ -136,7 +136,7 @@ def test_player_runtime_explicit_window_args_override_project_settings(tmp_path:
     settings_path = tmp_path / "project_settings" / "project.json"
     settings_path.parent.mkdir()
     settings_path.write_text(
-        '{"player_window": {"width": 1440, "height": 810, "fullscreen": false, "vsync": false}}',
+        '{"player_window": {"width": 1440, "height": 810, "fullscreen": false, "vsync": false, "target_fps": 90}}',
         encoding="utf-8",
     )
 
@@ -152,6 +152,7 @@ def test_player_runtime_explicit_window_args_override_project_settings(tmp_path:
     assert runtime.height == 600
     assert runtime.fullscreen is True
     assert runtime.vsync is False
+    assert runtime.target_fps == 90
 
 
 def test_player_runtime_old_project_window_settings_default_to_vsync(tmp_path: Path):
@@ -165,6 +166,7 @@ def test_player_runtime_old_project_window_settings_default_to_vsync(tmp_path: P
     runtime = PlayerRuntime(project_path=tmp_path, scene_name="scene.scene")
 
     assert runtime.vsync is True
+    assert runtime.target_fps == 0
 
 
 def test_python_player_cli_exposes_source_modes_only(monkeypatch, capsys) -> None:

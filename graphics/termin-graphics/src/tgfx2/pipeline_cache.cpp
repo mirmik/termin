@@ -1,6 +1,9 @@
 // pipeline_cache.cpp - Lazy pipeline creation from mutable render state.
 #include "tgfx2/pipeline_cache.hpp"
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/pipeline_compiler.hpp"
+
+#include <stdexcept>
 
 #ifdef TGFX2_HAS_VULKAN
 #include "vulkan/vulkan_stats.hpp"
@@ -109,6 +112,8 @@ namespace tgfx {
         hash_combine(h, std::hash<bool>{}(k.blend.enabled));
         hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.src_color)));
         hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.dst_color)));
+        hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.src_alpha)));
+        hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.dst_alpha)));
         hash_combine(h, std::hash<uint32_t>{}(k.color_format_count));
         for (uint32_t i = 0; i < k.color_format_count; ++i) {
             hash_combine(h, std::hash<int>{}(static_cast<int>(k.color_formats[i])));
@@ -141,17 +146,12 @@ namespace tgfx {
         clear();
     }
 
-    PipelineHandle PipelineCache::get(const PipelineCacheLookupKey& key) {
-        const uint64_t shader_handle_revision = device_.shader_handle_revision();
-        if (shader_handle_revision_ != shader_handle_revision) {
-            clear();
-            shader_handle_revision_ = shader_handle_revision;
-        }
+    static bool valid_key(const PipelineCacheKeyState& key) {
         if (key.vertex_shader.id == 0 || key.fragment_shader.id == 0) {
             tc_log(TC_LOG_ERROR,
                    "PipelineCache: graphics pipeline requires valid vertex and fragment shaders; "
                    "backend call skipped");
-            return {};
+            return false;
         }
         if (key.color_format_count > TGFX2_MAX_COLOR_ATTACHMENTS) {
             tc_log(TC_LOG_ERROR,
@@ -159,13 +159,13 @@ namespace tgfx {
                    "backend call skipped",
                    key.color_format_count,
                    TGFX2_MAX_COLOR_ATTACHMENTS);
-            return {};
+            return false;
         }
         if (key.view_count == 0 || key.view_count >= 32) {
             tc_log(TC_LOG_ERROR,
                    "PipelineCache: invalid graphics pipeline view count %u; backend call skipped",
                    key.view_count);
-            return {};
+            return false;
         }
         const uint32_t valid_resolve_mask = key.color_format_count == 32
                                                   ? 0xffffffffu
@@ -177,33 +177,19 @@ namespace tgfx {
                    key.color_resolve_mask,
                    key.color_format_count,
                    key.sample_count);
-            return {};
+            return false;
         }
         for (uint32_t i = 0; i < key.color_format_count; ++i) {
             if (key.color_formats[i] == PixelFormat::Undefined) {
                 tc_log(TC_LOG_ERROR, "PipelineCache: color format %u is undefined; backend call skipped", i);
-                return {};
+                return false;
             }
         }
+        return true;
+    }
 
-        auto it = cache_.find(key);
-        if (it != cache_.end()) {
-            ++hit_count_;
-#ifdef TGFX2_HAS_VULKAN
-            vulkan_stats_increment(g_pipeline_cache_hit_count);
-#endif
-            return it->second;
-        }
-
-        ++miss_count_;
-        const bool new_vertex_layout_signature = observed_vertex_layout_hashes_.insert(key.vertex_layouts_hash).second;
-#ifdef TGFX2_HAS_VULKAN
-        vulkan_stats_increment(g_pipeline_cache_miss_count);
-        if (new_vertex_layout_signature) {
-            vulkan_stats_increment(g_pipeline_cache_unique_vertex_layout_count);
-        }
-#endif
-
+    template<class Key>
+    static PipelineDesc describe_pipeline(const Key& key) {
         // Build PipelineDesc from key
         PipelineDesc desc;
         desc.vertex_shader = key.vertex_shader;
@@ -227,8 +213,37 @@ namespace tgfx {
         desc.sample_count = key.sample_count;
         desc.view_count = key.view_count;
         desc.color_resolve_mask = key.color_resolve_mask;
+        return desc;
+    }
 
-        auto handle = device_.create_pipeline(desc);
+    PipelineHandle PipelineCache::get(const PipelineCacheLookupKey& key) {
+        const uint64_t shader_handle_revision = device_.shader_handle_revision();
+        if (shader_handle_revision_ != shader_handle_revision) {
+            clear();
+            shader_handle_revision_ = shader_handle_revision;
+        }
+        if (!valid_key(key))
+            return {};
+
+        auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            ++hit_count_;
+#ifdef TGFX2_HAS_VULKAN
+            vulkan_stats_increment(g_pipeline_cache_hit_count);
+#endif
+            return it->second;
+        }
+
+        ++miss_count_;
+        const bool new_vertex_layout_signature = observed_vertex_layout_hashes_.insert(key.vertex_layouts_hash).second;
+#ifdef TGFX2_HAS_VULKAN
+        vulkan_stats_increment(g_pipeline_cache_miss_count);
+        if (new_vertex_layout_signature) {
+            vulkan_stats_increment(g_pipeline_cache_unique_vertex_layout_count);
+        }
+#endif
+
+        auto handle = device_.create_pipeline(describe_pipeline(key));
         ++create_pipeline_count_;
         if (!handle) {
             tc_log(TC_LOG_ERROR,
@@ -237,6 +252,78 @@ namespace tgfx {
         }
         cache_.emplace(PipelineCacheKey(key), handle);
         return handle;
+    }
+
+    bool PipelineCache::supports_preparation() const {
+        return dynamic_cast<IPipelineCompiler*>(&device_) != nullptr;
+    }
+
+    PipelineBatch PipelineCache::prepare(std::vector<PipelineCacheKey> keys) {
+        PipelineBatch batch;
+        if (!supports_preparation())
+            return batch;
+        if (shader_handle_revision_ != device_.shader_handle_revision())
+            clear();
+        batch.device_lifetime_ = device_.lifetime_token();
+        batch.revision_ = shader_handle_revision_;
+        std::unordered_set<PipelineCacheKey, PipelineCacheKeyHash, PipelineCacheKeyEqual> unique;
+        for (auto& key : keys) {
+            if (!valid_key(key))
+                throw std::invalid_argument("Invalid graphics pipeline preparation key");
+            if (!cache_.contains(key) && unique.insert(key).second)
+                batch.keys_.push_back(std::move(key));
+        }
+        return batch;
+    }
+
+    PipelineProgress PipelineCache::advance(PipelineBatch& batch) {
+        if (batch.revision_ && (batch.revision_ != device_.shader_handle_revision() ||
+                                batch.device_lifetime_.expired() ||
+                                batch.device_lifetime_.lock() != device_.lifetime_token().lock())) {
+            batch = {};
+            return PipelineProgress::Stale;
+        }
+        if (!batch.pending())
+            return PipelineProgress::Complete;
+        auto& compiler = dynamic_cast<IPipelineCompiler&>(device_);
+        if (batch.ticket_) {
+            std::vector<PipelineHandle> handles;
+            try {
+                if (!compiler.take_pipelines(*batch.ticket_, handles))
+                    return PipelineProgress::Pending;
+                batch.ticket_.reset();
+                if (handles.size() != batch.submitted_ ||
+                    std::any_of(handles.begin(), handles.end(), [](auto h) { return !h; }))
+                    throw std::runtime_error("Incomplete graphics pipeline batch");
+                for (auto& handle : handles) {
+                    auto& key = batch.keys_.back();
+                    observed_vertex_layout_hashes_.insert(key.vertex_layouts_hash);
+                    ++create_pipeline_count_;
+                    // A synchronous draw may already have populated this key.
+                    if (!cache_.emplace(std::move(key), handle).second)
+                        device_.destroy(handle);
+                    handle = {};
+                    batch.keys_.pop_back();
+                }
+            } catch (...) {
+                batch = {};
+                for (auto handle : handles)
+                    if (handle)
+                        device_.destroy(handle);
+                throw;
+            }
+        }
+        while (batch.pending() && cache_.contains(batch.keys_.back()))
+            batch.keys_.pop_back();
+        if (!batch.pending())
+            return PipelineProgress::Complete;
+
+        std::vector<PipelineDesc> work;
+        for (auto it = batch.keys_.rbegin(); it != batch.keys_.rend() && work.size() < compiler.batch_limit; ++it)
+            work.push_back(describe_pipeline(*it));
+        batch.submitted_ = work.size();
+        batch.ticket_ = compiler.start_pipelines(work);
+        return PipelineProgress::Pending;
     }
 
     void PipelineCache::clear() {

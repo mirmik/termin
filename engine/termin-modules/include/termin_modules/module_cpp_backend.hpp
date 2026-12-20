@@ -50,6 +50,11 @@ namespace termin_modules {
 
         bool needs_reload(const ModuleRecord& record, const ModuleEnvironment& environment) override;
 
+        // Packaging requires an installed SDK identity, even for prebuilt
+        // modules. Throws on failure without executing code from the artifact.
+        static void validate_artifact_sdk(const std::filesystem::path& sdk_prefix,
+                                          const std::filesystem::path& artifact);
+
         void set_output_callback(BuildOutputCallback callback) override;
 
         bool ensure_shadow_session(const ModuleEnvironment& environment, std::string& error);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Generic, TypeVar
@@ -96,7 +97,11 @@ def run_project_build_pipeline(
     validate_package: RuntimePackageValidator = validate_runtime_package,
     initialize_runtime_state: RuntimeStateInitializer = initialize_project_build_runtime_state,
     cleanup_runtime_state: RuntimeStateCleanup = cleanup_project_build_runtime_state,
+    use_editor_resources: bool = False,
+    component_types: Callable[[], AbstractContextManager[None]] = nullcontext,
+    resource_includes: Iterable[str] = (),
 ) -> ProjectBuildPipelineResult[PreflightPayloadT, TargetPayloadT]:
+    """Borrow the editor's open project or own a standalone build's resource lifecycle."""
     project_preflight_result = preflight_project_build_context(
         context=context,
         target_name=target_name,
@@ -105,8 +110,9 @@ def run_project_build_pipeline(
     try:
         prepare_output(context)
 
-        initialize_runtime_state(preload_log_tag)
-        preload_project_resources(context.project_root, preload_log_tag)
+        if not use_editor_resources:
+            initialize_runtime_state(preload_log_tag)
+            preload_project_resources(context.project_root, preload_log_tag)
 
         export_kwargs = dict(
             project_root=context.project_root,
@@ -118,12 +124,15 @@ def run_project_build_pipeline(
             shader_targets=shader_targets,
             resource_policy=context.resource_policy,
         )
+        if resource_includes:
+            export_kwargs["resource_includes"] = tuple(resource_includes)
         if target_platform is not None:
             export_kwargs["target_platform"] = target_platform
         if fxc is not None:
             export_kwargs["fxc"] = fxc
-        package_result = export_package(**export_kwargs)
-        package_validation_diagnostics = validate_package(package_result.package_dir)
+        with component_types():
+            package_result = export_package(**export_kwargs)
+            package_validation_diagnostics = validate_package(package_result.package_dir)
         pre_target_diagnostics = [
             *project_preflight_result.diagnostics,
             *target_preflight_result.diagnostics,
@@ -165,7 +174,8 @@ def run_project_build_pipeline(
             diagnostics=all_diagnostics,
         )
     finally:
-        cleanup_runtime_state(preload_log_tag)
+        if not use_editor_resources:
+            cleanup_runtime_state(preload_log_tag)
 
 
 def _has_error_diagnostic(diagnostics: list[DiagnosticLike]) -> bool:

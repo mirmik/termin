@@ -41,9 +41,9 @@
 <div id="loading" class="panel">Загрузка package и выбор WebGPU / WebGL2…</div>
 <div id="error" class="panel" role="alert"></div>
 <script type="module">
-import {createTerminCore, webAssetUrl} from "./termin-web-core.mjs?v=20261124-srgb1";
-import {createTerminWebHost} from "./termin-web-host.mjs?v=20261124-srgb1";
-import {createTerminWebInputAdapter} from "./termin-web-input.mjs?v=20261124-srgb1";
+import {createTerminCore, webAssetUrl} from "./termin-web-core.mjs?v=20261215-target";
+import {createTerminWebHost} from "./termin-web-host.mjs?v=20261215-target";
+import {createTerminWebInputAdapter} from "./termin-web-input.mjs?v=20261215-target";
 
 const canvas = document.querySelector("#termin-canvas");
 const status = document.querySelector("#status");
@@ -75,6 +75,7 @@ try {
             status.textContent = error ? `${state}: ${error}` : state;
         },
         onFrame({frameCount, metrics}) {
+            input.syncCanvasDensity();
             if (!project && frameCount % 30 === 0) {
                 status.textContent = `running · ${canvas.width}×${canvas.height} · ${metrics.averageFrameMs.toFixed(1)} ms · input ${input.metrics.events}`;
             }

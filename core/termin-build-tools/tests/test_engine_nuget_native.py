@@ -111,12 +111,12 @@ def test_windows_normal_and_delay_load_imports(sdk):
     projection = _projection(sdk, "win-x64")
     _write_pe(projection / "termin.dll", regular="Middle.DLL", delayed="Delayed.DLL")
     _write_pe(sdk / "bin" / "middle.dll", regular="Kernel32.dll")
-    _write_pe(sdk / "bin" / "delayed.dll", regular="VCRUNTIME140.dll")
+    _write_pe(sdk / "bin" / "delayed.dll", regular="VCRUNTIME140.dll", delayed="MSVCP140_ATOMIC_WAIT.dll")
 
     payloads, system = native.collect_native(sdk, "win-x64")
 
     assert set(payloads) == {"termin.dll", "middle.dll", "delayed.dll"}
-    assert system == ("kernel32.dll", "vcruntime140.dll")
+    assert system == ("kernel32.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll")
 
 
 def test_missing_windows_dependency_names_consumer(sdk):

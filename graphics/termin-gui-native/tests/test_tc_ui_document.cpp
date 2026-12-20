@@ -5,9 +5,12 @@
 #include <cassert>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
+
+extern "C" bool test_set_root_layout_policy(tc_ui_document_handle document, int value);
 
 struct TestWidget {
     tc_widget widget{};
@@ -128,7 +131,7 @@ struct RouteWidget {
     tc_widget_handle capture_on_cancel = tc_widget_handle_invalid();
     tc_widget_handle remove_root_on_down = tc_widget_handle_invalid();
     tc_widget_handle remove_root_on_enter = tc_widget_handle_invalid();
-    tc_ui_pointer_event_type handled_pointer = static_cast<tc_ui_pointer_event_type>(-1);
+    std::optional<tc_ui_pointer_event_type> handled_pointer;
     bool destroy_recursive = false;
     bool cancel_pointer_on_down = false;
     bool handle_key = false;
@@ -504,7 +507,7 @@ static void test_presentation_metrics_value_and_document_contract() {
     const uint64_t revision = document.presentation_revision();
     assert(!document.set_presentation_metrics(invalid));
     assert(document.presentation_revision() == revision);
-    assert(!document.set_root_layout_policy(static_cast<tc_ui_root_layout_policy>(99)));
+    assert(!test_set_root_layout_policy(document.handle(), 99));
     assert(document.presentation_revision() == revision);
 
     tc_ui_document_destroy(handle);

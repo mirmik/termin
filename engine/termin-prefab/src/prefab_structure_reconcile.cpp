@@ -1,9 +1,12 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 
+#include "prefab_identity.hpp"
+
 #include <algorithm>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_context.h>
@@ -141,10 +144,7 @@ namespace termin::prefab {
             for (const PrefabPropertyOverride& item : overrides) {
                 if (item.source_component_id != component_id)
                     continue;
-                if (item.field_path == "display_name") {
-                    if (item.target_kind == "string")
-                        continue;
-                } else if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
+                if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
                     if (item.target_kind == "bool")
                         continue;
                 } else {
@@ -235,10 +235,6 @@ namespace termin::prefab {
             data = synthetic["components"].as_list()[0]["data"];
 
             if (data.is_dict()) {
-                if (data.contains("display_name") && data["display_name"].is_string()) {
-                    tc_component_set_display_name(component, data["display_name"].as_string().c_str());
-                    data.as_dict().erase("display_name");
-                }
                 if (data.contains("enabled") && data["enabled"].is_bool()) {
                     tc_component_set_enabled(component, data["enabled"].as_bool());
                     data.as_dict().erase("enabled");
@@ -256,7 +252,7 @@ namespace termin::prefab {
             tc_value_free(&serialized);
             if (applied.status != TC_INSPECT_APPLY_OK) {
                 message = "checked deserialization rejected source component type '" + type + "'";
-                tc_component_drop(component);
+                tc_component_discard_unattached(component);
                 return nullptr;
             }
             return component;
@@ -269,7 +265,9 @@ namespace termin::prefab {
 
     } // namespace
 
-    void PrefabInstanceState::reconcile_structure(const PrefabDocument& source, PrefabReconcileResult& result) {
+    void PrefabInstanceState::reconcile_structure(const PrefabDocument& source,
+                                                  PrefabReconcileResult& result,
+                                                  Suppression& exclusions) {
         OrderedSourceIndex index;
         index_entity(source.source_hierarchy(), "", index);
         const std::string root_id = source.source_hierarchy()["uuid"].as_string_default("");
@@ -282,8 +280,7 @@ namespace termin::prefab {
             return;
         }
 
-        std::unordered_set<std::string> suppressed_entities;
-        std::unordered_set<std::string> suppressed_components;
+        auto& [suppressed_entities, suppressed_components] = exclusions;
         std::unordered_map<std::string, const PrefabStructuralOverride*> entity_placements;
         std::unordered_map<std::string, const PrefabStructuralOverride*> component_placements;
         for (const PrefabStructuralOverride& item : _structural_overrides) {
@@ -307,10 +304,25 @@ namespace termin::prefab {
                 result, Error::StructuralOverrideInvalid, root_id, "", "the prefab instance root cannot be suppressed");
             suppressed_entities.erase(root_id);
         }
+        // A member moved out of a source branch survives deletion of its old
+        // parent. Use the same effective hierarchy for suppression and cycles.
+        auto placement_parents = index.entity_parents;
+        for (const auto& [source_id, placement] : entity_placements) {
+            if (placement->parent.kind == PrefabStructureReferenceKind::Source) {
+                placement_parents[source_id] = placement->parent.source_id;
+            } else {
+                const std::string local_source =
+                    mapped_source_for_entity(_source_entity_ids, _runtime_entities, placement->parent.local_entity);
+                if (!local_source.empty())
+                    placement_parents[source_id] = local_source;
+                else
+                    placement_parents.erase(source_id);
+            }
+        }
         bool suppression_changed = true;
         while (suppression_changed) {
             suppression_changed = false;
-            for (const auto& [entity_id, parent_id] : index.entity_parents) {
+            for (const auto& [entity_id, parent_id] : placement_parents) {
                 if (!parent_id.empty() && suppressed_entities.contains(parent_id) &&
                     suppressed_entities.insert(entity_id).second) {
                     suppression_changed = true;
@@ -351,20 +363,6 @@ namespace termin::prefab {
         }
         std::sort(placed_component_ids.begin(), placed_component_ids.end());
 
-        std::unordered_map<std::string, std::string> placement_parents = index.entity_parents;
-        for (const std::string& source_id : placed_entity_ids) {
-            const PrefabStructuralOverride& placement = *entity_placements.at(source_id);
-            if (placement.parent.kind == PrefabStructureReferenceKind::Source) {
-                placement_parents[source_id] = placement.parent.source_id;
-            } else {
-                const std::string local_source =
-                    mapped_source_for_entity(_source_entity_ids, _runtime_entities, placement.parent.local_entity);
-                if (!local_source.empty())
-                    placement_parents[source_id] = local_source;
-                else
-                    placement_parents.erase(source_id);
-            }
-        }
         std::unordered_map<std::string, int> placement_colors;
         std::string placement_cycle_id;
         std::function<bool(const std::string&)> visit_parent = [&](const std::string& source_id) {
@@ -399,8 +397,11 @@ namespace termin::prefab {
                 return;
             }
         }
-        const auto anchor_cycle = [](const std::vector<std::string>& ids, const auto& placements) -> std::string {
+        // Resolve a chain of "before" constraints from the anchor backwards.
+        // Moving an anchor later would split the chain in source-ID order.
+        const auto order_placements = [](std::vector<std::string>& ids, const auto& placements) -> std::string {
             std::unordered_map<std::string, int> colors;
+            std::vector<std::string> ordered;
             std::string cycle;
             std::function<bool(const std::string&)> visit = [&](const std::string& source_id) {
                 const int color = colors[source_id];
@@ -417,19 +418,21 @@ namespace termin::prefab {
                     return false;
                 }
                 colors[source_id] = 2;
+                ordered.push_back(source_id);
                 return true;
             };
             for (const std::string& source_id : ids) {
                 if (!visit(source_id))
                     return cycle;
             }
+            ids = std::move(ordered);
             return {};
         };
-        if (const std::string cycle = anchor_cycle(placed_entity_ids, entity_placements); !cycle.empty()) {
+        if (const std::string cycle = order_placements(placed_entity_ids, entity_placements); !cycle.empty()) {
             add_failure(result, Error::OrderFailed, cycle, "", "entity placement anchors contain an ordering cycle");
             return;
         }
-        if (const std::string cycle = anchor_cycle(placed_component_ids, component_placements); !cycle.empty()) {
+        if (const std::string cycle = order_placements(placed_component_ids, component_placements); !cycle.empty()) {
             add_failure(result, Error::OrderFailed, "", cycle, "component placement anchors contain an ordering cycle");
             return;
         }
@@ -462,8 +465,11 @@ namespace termin::prefab {
             }
         }
 
-        // Allocate all missing entities before any component values are materialized so references
-        // can resolve through the prospective mapping.
+        // A derived scene can reopen the same saved base many times without
+        // writing these additions back. Match fresh keyed placement IDs so that
+        // upper layers can address each new child on every rebuild.
+        std::vector<std::pair<std::string, std::string>> additions;
+        std::unordered_set<std::string> reserved;
         for (const std::string& source_id : index.entity_preorder) {
             if (suppressed_entities.contains(source_id) || entity_for_source(source_id).valid()) {
                 continue;
@@ -475,10 +481,26 @@ namespace termin::prefab {
                             source_id,
                             "",
                             "the mapped prefab root is missing and cannot be replaced in place");
-                continue;
+                return;
             }
+            std::string uuid = detail::child_uuid(entity().uuid(), source.asset_uuid(), source_id);
+            if (!reserved.insert(uuid).second ||
+                tc_entity_id_valid(tc_entity_pool_find_by_uuid(entity().pool_ptr(), uuid.c_str()))) {
+                add_failure(result,
+                            Error::AttachmentFailed,
+                            source_id,
+                            "",
+                            "cannot add prefab source entity '" + source_id + "': UUID '" + uuid + "' is in use");
+                return;
+            }
+            additions.emplace_back(source_id, std::move(uuid));
+        }
+
+        // Allocate all missing entities before materializing any component references.
+        for (const auto& [source_id, uuid] : additions) {
             const nos::trent& source_entity = *index.entities.at(source_id);
-            Entity created = Entity::create(entity().pool_handle(), source_entity["name"].as_string_default("entity"));
+            Entity created = Entity::create_with_uuid(
+                entity().pool_handle(), source_entity["name"].as_string_default("entity"), uuid);
             if (!created.valid()) {
                 add_failure(result,
                             Error::AttachmentFailed,
@@ -564,6 +586,23 @@ namespace termin::prefab {
                         continue;
                     }
                 }
+                // A regenerated source can replace a component with a new source ID
+                // of the same type. Reuse its slot only if the old mapping can go.
+                tc_component* occupied = owner.get_component_by_type_name(desired_type);
+                std::string retired_id;
+                if (occupied != nullptr) {
+                    retired_id = source_for_component(owner, tc_component_get_source_id(occupied));
+                    if (retired_id.empty() || index.components.contains(retired_id) ||
+                        property_targets_component(_property_overrides, retired_id) ||
+                        component_placements.contains(retired_id) || find_component(owner, retired_id) != occupied) {
+                        add_failure(result,
+                                    Error::AttachmentFailed,
+                                    entity_id,
+                                    component_id,
+                                    "entity already has a component of type '" + desired_type + "'");
+                        continue;
+                    }
+                }
                 ++result.structure_operation_count;
                 std::string message;
                 tc_component* replacement = create_component_checked(owner, source_component, uuid_remap, message);
@@ -571,8 +610,12 @@ namespace termin::prefab {
                     add_failure(result, Error::FactoryUnavailable, entity_id, component_id, std::move(message));
                     continue;
                 }
-                if (!owner.add_component_ptr_checked(replacement)) {
-                    tc_component_drop(replacement);
+                const bool attached = occupied != nullptr
+                                          ? owner.replace_component_at_checked(
+                                                owner.component_index(occupied), occupied, replacement)
+                                          : owner.add_component_ptr_checked(replacement);
+                if (!attached) {
+                    tc_component_discard_unattached(replacement);
                     add_failure(result,
                                 Error::AttachmentFailed,
                                 entity_id,
@@ -580,6 +623,8 @@ namespace termin::prefab {
                                 "checked component attachment failed");
                     continue;
                 }
+                if (!retired_id.empty())
+                    erase_component_mapping(retired_id);
                 const size_t old_index = current != nullptr ? mapped_owner.component_index(current) : SIZE_MAX;
                 if (current != nullptr)
                     mapped_owner.remove_component_ptr(current);

@@ -398,6 +398,50 @@ float4 fs_main() : SV_Target0 { return float4(0.02, 0.02, 0.8, 0.5); }
         require(gbuffer_pixels.size() > base_sample && gbuffer_pixels[base_sample] > 0.7f,
                 "the standard surface must populate the G-buffer");
 
+        // Two isolated pools of light. Forty weak emitters and the two
+        // equivalent strong ones must agree, including bits in the high word.
+        const auto glass = make_material("cluster-transparent", make_pbr_shader(), true);
+        add_quad(scene, "Lit transparent", mesh, glass, 0.5, 0.0, 0.05, 0.25);
+        auto sample_rooms = [&](termin::RenderPipeline& pipeline, int copies) {
+            std::vector<termin::Light> lamps;
+            for (int room = 0; room < 2; ++room) {
+                for (int i = 0; i < copies; ++i) {
+                    auto& l = lamps.emplace_back();
+                    l.type = termin::LightType::Point;
+                    l.stable_id = 100 * room + i + 1;
+                    l.position = {room ? 0.5 : -0.5, 0, 0.5};
+                    l.range = 0.65;
+                    l.color = room ? termin::Vec3{0, 1, 0} : termin::Vec3{1, 0, 0};
+                    l.intensity = (room ? 6.0 : 1.5) / copies;
+                }
+            }
+            if (copies > 1) {
+                std::reverse(lamps.begin(), lamps.end());
+                auto distant = lamps.front();
+                distant.position.x = 100;
+                distant.stable_id = 999;
+                lamps.insert(lamps.begin(), distant);
+            }
+            device.clear_texture(target.output_color.texture, {0, 0, 0, 1}, termin::Bounds2i::from_size(width, height));
+            require(termin::render_scene_pipeline_offscreen(renderer, pipeline, scene_handle, targets, {}, lamps,
+                                                             target.name), "room lighting failed");
+            device.wait_idle();
+            return std::array{read_pixel(device, target.output_color.texture, width / 4, height / 2)[0],
+                              read_pixel(device, target.output_color.texture, 3 * width / 4, height / 2)[1]};
+        };
+        std::array<float, 2> reference{};
+        for (auto* pipeline : {forward.get(), deferred.get()}) {
+            const auto few = sample_rooms(*pipeline, 1);
+            const auto many = sample_rooms(*pipeline, 20);
+            std::printf("Room lighting (opaque, transparent) %.3f %.3f vs %.3f %.3f\n",
+                        few[0], few[1], many[0], many[1]);
+            for (int i = 0; i < 2; ++i) {
+                require(few[i] > 0.08 && few[i] < 0.97, "reference must be lit and unsaturated");
+                require(std::abs(few[i] - many[i]) < 0.02, "cluster sum differs from full direct sum");
+                if (pipeline == forward.get()) reference[i] = few[i];
+                else require(std::abs(reference[i] - many[i]) < 0.03, "Forward and Deferred room lighting differ");
+            }
+        }
         deferred.reset();
         forward.reset();
         device.destroy(target.output_depth_tex);

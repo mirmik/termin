@@ -271,8 +271,14 @@ namespace termin::gui_native {
     std::size_t NativeDocumentPainter::paint_documents(tgfx::RenderContext2& context,
                                                        int width,
                                                        int height,
-                                                       std::span<const UiDocumentSubmission> documents) {
+                                                       std::span<const UiDocumentSubmission> documents,
+                                                       std::vector<UiDocumentPaint>* placements) {
         impl_->require_open("paint_documents");
+        if (placements) {
+            placements->resize(documents.size());
+            for (auto& placement : *placements)
+                placement.rendered = false;
+        }
         if (width <= 0 || height <= 0) {
             painter_error("cannot paint into invalid viewport " + std::to_string(width) + "x" + std::to_string(height));
         }
@@ -350,15 +356,24 @@ namespace termin::gui_native {
                 const tc::ProfilerScope scope("UI Widget Layout");
                 submission.document.layout_roots(layout_rect);
             }
+            auto* placement = placements ? &(*placements)[batches.size()] : nullptr;
             {
                 const tc::ProfilerScope scope("UI Widget Paint Commands");
-                submission.document.paint(impl_->paint_context.get());
+                if (placement) {
+                    placement->document = submission.document.handle();
+                    placement->width = width;
+                    placement->height = height;
+                    paint_document_with_markers(placement->document, impl_->paint_context.get(), placement->widgets);
+                } else {
+                    submission.document.paint(impl_->paint_context.get());
+                }
             }
             const std::size_t last = tc_ui_draw_list_command_count(impl_->draw_list.get());
             batches.push_back(UiDrawListBatch{
                 first,
                 last - first,
                 submission.presentation_metrics,
+                placement,
             });
         }
         {

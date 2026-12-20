@@ -26,6 +26,7 @@ ConstantBuffer<DrawData> draw_data;
 struct VoxelDisplayParams {
     float4 u_color_below;
     float4 u_color_above;
+    float4 u_color_surface;
     float4 u_slice_axis_fill_percent;
     float4 u_bounds_min;
     float4 u_bounds_max;
@@ -43,7 +44,7 @@ struct VertexInput {
 
 struct VertexOutput {
     float4 position : SV_Position;
-    float3 world_pos : POSITION1;
+    float3 local_pos : POSITION1;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD0;
     float3 color : COLOR0;
@@ -55,7 +56,7 @@ VertexOutput vs_main(VertexInput input) {
     float4 world = mul(draw_data.model, float4(input.position, 1.0));
 
     output.position = termin_to_native_clip(mul(per_frame.u_view_projection, world));
-    output.world_pos = world.xyz;
+    output.local_pos = input.position;
     float orientation;
     output.normal = termin_world_normal((float3x3)draw_data.model, input.normal, orientation);
     output.uv = input.uv;
@@ -65,7 +66,7 @@ VertexOutput vs_main(VertexInput input) {
 
 struct FragmentInput {
     float4 screen_pos : SV_Position;
-    float3 world_pos : POSITION1;
+    float3 local_pos : POSITION1;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD0;
     float3 color : COLOR0;
@@ -82,18 +83,13 @@ FragmentOutput fs_main(FragmentInput input) {
     float3 slice_axis = material.u_slice_axis_fill_percent.xyz;
     float fill_percent = material.u_slice_axis_fill_percent.w;
 
-    float3 world_bounds_min = mul(draw_data.model, float4(bounds_min, 1.0)).xyz;
-    float3 world_bounds_max = mul(draw_data.model, float4(bounds_max, 1.0)).xyz;
-    float3 world_slice_axis = normalize(mul((float3x3)draw_data.model, slice_axis));
-
-    float axis_min = dot(world_bounds_min, world_slice_axis);
-    float axis_max = dot(world_bounds_max, world_slice_axis);
-    float axis_range = axis_max - axis_min;
-    float pos_on_axis = dot(input.world_pos, world_slice_axis);
-
+    // Axis and bounds are both local. Each component independently chooses
+    // the supporting corner, including for mixed signs and mirrored models.
+    float3 center = 0.5 * (bounds_min + bounds_max);
+    float axis_range = dot(bounds_max - bounds_min, abs(slice_axis));
     float normalized_pos = 0.5;
-    if (axis_range > 0.0001) {
-        normalized_pos = (pos_on_axis - axis_min) / axis_range;
+    if (axis_range > 0.0) {
+        normalized_pos += dot(input.local_pos - center, slice_axis) / axis_range;
     }
 
     float blend_zone = 0.05;
@@ -105,7 +101,7 @@ FragmentOutput fs_main(FragmentInput input) {
     float4 base_color;
     bool use_vertex_color = input.uv.x >= 1.5;
     if (use_vertex_color) {
-        base_color = float4(input.color, 1.0);
+        base_color = float4(input.color, 1.0) * material.u_color_surface;
     } else if (normalized_pos > fill_percent) {
         float t = (normalized_pos - fill_percent) / blend_zone;
         base_color = lerp(material.u_color_below, material.u_color_above, t);

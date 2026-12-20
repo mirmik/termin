@@ -12,15 +12,21 @@ from termin.bootstrap import bootstrap_editor, shutdown_editor
 bootstrap_editor()
 from termin.editor_core.editor_pipeline import make_editor_pipeline
 from termin.geombase import SrgbColor
+from termin.render_passes import TONEMAP_ACES, ColorGradingPass
 
 pipeline = make_editor_pipeline()
 environment = pipeline.get_pass_by_name("EnvironmentLighting").to_python()
 assert environment.output_res == "environment_lighting"
 pass_names = [frame_pass.pass_name for frame_pass in pipeline.passes]
 assert pass_names.index("EnvironmentLighting") < pass_names.index("Color")
-tonemap = pipeline.get_pass_by_name("Tonemap").to_python()
-assert tonemap.method == 0
+assert pass_names.index("Bloom") < pass_names.index("ColorGrading") < pass_names.index("UIWidgets")
+grading = pipeline.get_pass("ColorGrading").to_python()
+assert isinstance(grading, ColorGradingPass)
+assert grading.method == TONEMAP_ACES
+assert grading.exposure_ev == 0.0
+assert grading.input_res == "color_bloom"
 ui_widgets = pipeline.get_pass_by_name("UIWidgets").to_python()
+assert ui_widgets.input_res == grading.output_res
 assert ui_widgets.include_scene_entities is False
 assert ui_widgets.include_internal_entities is True
 assert "OutputTransform" not in pass_names
@@ -51,7 +57,7 @@ assert pipeline.color_exports == [{"resource": "color+widgets", "viewport_name":
 
 del hover_highlight
 del environment
-del tonemap
+del grading
 del ui_widgets
 pipeline.destroy()
 del pipeline

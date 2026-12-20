@@ -21,6 +21,13 @@ if(MODE STREQUAL "missing-layer")
 endif()
 ]=])
 
+# A multi-config generator emits a NOT_AVAILABLE test without the outer
+# configuration, even though the probe itself is an absolute path.
+set(_ctest_config)
+if(TEST_CONFIG)
+    set(_ctest_config -C "${TEST_CONFIG}")
+endif()
+
 foreach(_mode IN ITEMS clean invalid shutdown init missing-layer)
     set(_build "${TEST_ROOT}/${_mode}")
     execute_process(COMMAND "${CMAKE_COMMAND}"
@@ -31,7 +38,7 @@ foreach(_mode IN ITEMS clean invalid shutdown init missing-layer)
     if(NOT _configured EQUAL 0)
         message(FATAL_ERROR "Gate fixture configure failed: ${_out}${_err}")
     endif()
-    execute_process(COMMAND "${CTEST}" --test-dir "${_build}" --output-on-failure -V
+    execute_process(COMMAND "${CTEST}" --test-dir "${_build}" ${_ctest_config} --output-on-failure -V
         RESULT_VARIABLE _result OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     file(WRITE "${_build}/ctest.log" "${_out}${_err}")
     if(_mode STREQUAL "clean")

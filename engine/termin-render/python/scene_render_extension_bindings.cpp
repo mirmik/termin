@@ -7,11 +7,14 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
+#include <array>
 #include <optional>
 #include <stdexcept>
 
 #include <termin/geom/color.hpp>
 #include <termin/render/baked_lighting.hpp>
+#include <termin/render/lighting_pixels.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_ext.hpp>
 #include <termin/tc_scene.hpp>
@@ -33,6 +36,77 @@ namespace nb = nanobind;
 namespace termin {
 
     namespace {
+
+        template <class T, size_t N>
+        void bind_atmosphere_vector(nb::class_<T>& cls, const char* name, float (T::*member)[N]) {
+            cls.def_prop_rw(
+                name,
+                [member](const T& self) { return std::to_array(self.*member); },
+                [member](T& self, const std::array<float, N>& value) {
+                    std::copy(value.begin(), value.end(), self.*member);
+                });
+        }
+
+        void bind_atmosphere(nb::module_& m) {
+            nb::class_<tc_cloud_layer> layer(m, "CloudLayer", "World-space cloud layer in metres. Z is up.");
+            layer.def_rw("bottom", &tc_cloud_layer::bottom)
+                .def_rw("top", &tc_cloud_layer::top)
+                .def_rw("feather", &tc_cloud_layer::feather)
+                .def_rw("coverage", &tc_cloud_layer::coverage)
+                .def_rw("density", &tc_cloud_layer::density)
+                .def_rw("noise_scale", &tc_cloud_layer::noise_scale);
+            bind_atmosphere_vector(layer, "offset", &tc_cloud_layer::offset);
+            bind_atmosphere_vector(layer, "velocity", &tc_cloud_layer::velocity);
+
+            nb::class_<tc_atmosphere_region> region(m, "AtmosphereRegion", "Axis-aligned region in world space.");
+            region.def_rw("feather", &tc_atmosphere_region::feather);
+            bind_atmosphere_vector(region, "center", &tc_atmosphere_region::center);
+            bind_atmosphere_vector(region, "radii", &tc_atmosphere_region::radii);
+
+            nb::class_<tc_atmosphere_volume> volume(m, "AtmosphereVolume", "A moving local medium.");
+            volume.def("__init__", [](tc_atmosphere_volume* self) {
+                new (self) tc_atmosphere_volume();
+                tc_atmosphere_volume_init(self);
+            })
+                .def_rw("region", &tc_atmosphere_volume::region)
+                .def_rw("shape", &tc_atmosphere_volume::shape)
+                .def_rw("density", &tc_atmosphere_volume::density);
+            bind_atmosphere_vector(volume, "velocity", &tc_atmosphere_volume::velocity);
+            bind_atmosphere_vector(volume, "scattering_color", &tc_atmosphere_volume::scattering_color);
+            bind_atmosphere_vector(volume, "emission", &tc_atmosphere_volume::emission);
+            volume.attr("ELLIPSOID") = nb::int_(int(TC_ATMOSPHERE_ELLIPSOID));
+            volume.attr("BOX") = nb::int_(int(TC_ATMOSPHERE_BOX));
+
+            nb::class_<tc_atmosphere> atmosphere(m, "Atmosphere", "A copyable density field with explicit time.");
+            atmosphere.def("__init__", [](tc_atmosphere* self) {
+                new (self) tc_atmosphere();
+                tc_atmosphere_init(self);
+            })
+                .def_rw("time_seconds", &tc_atmosphere::time_seconds)
+                .def_rw("lower", &tc_atmosphere::lower)
+                .def_rw("upper", &tc_atmosphere::upper)
+                .def_rw("local_fog", &tc_atmosphere::local_fog)
+                .def_rw("local_density", &tc_atmosphere::local_density)
+                .def_prop_rw(
+                    "volumes",
+                    [](const tc_atmosphere& a) {
+                        return std::vector<tc_atmosphere_volume>(a.volumes, a.volumes + a.volume_count);
+                    },
+                    [](tc_atmosphere& a, const std::vector<tc_atmosphere_volume>& values) {
+                        if (values.size() > TC_ATMOSPHERE_MAX_VOLUMES)
+                            throw nb::value_error("Too many local atmosphere volumes");
+                        std::copy(values.begin(), values.end(), a.volumes);
+                        a.volume_count = uint32_t(values.size());
+                    },
+                    "Local volumes, copied on read and assignment. Active local_fog also uses a slot.")
+                .def_rw("gap", &tc_atmosphere::gap)
+                .def_rw("gap_layers", &tc_atmosphere::gap_layers);
+            bind_atmosphere_vector(atmosphere, "scattering_color", &tc_atmosphere::scattering_color);
+            bind_atmosphere_vector(atmosphere, "local_emission", &tc_atmosphere::local_emission);
+            atmosphere.attr("LOWER") = nb::int_(int(TC_ATMOSPHERE_LOWER));
+            atmosphere.attr("UPPER") = nb::int_(int(TC_ATMOSPHERE_UPPER));
+            atmosphere.attr("MAX_VOLUMES") = nb::int_(int(TC_ATMOSPHERE_MAX_VOLUMES));
+        }
 
         std::optional<BakedLighting> load_baked_lighting(const std::filesystem::path& path) {
             const auto utf8 = path.u8string();
@@ -158,6 +232,22 @@ namespace termin {
             .def("valid", &TcSceneLighting::valid, "Check if this lighting view is valid");
 
         nb::class_<BakedLighting>(m, "BakedLighting", "Strong owner of a baked lighting resource.")
+            .def_static("probe_atlas_size", [](const std::vector<std::array<uint32_t, 4>>& specs) {
+                if (specs.size() > TC_MAX_LIGHT_PROBE_VOLUMES + 1)
+                    throw nb::value_error("too many LightProbeVolume components (maximum 8 active volumes)");
+                std::vector<ProbeAtlasGrid> grids;
+                for (auto [width, height, layers, nodes] : specs)
+                    grids.push_back({width, height, layers, nodes});
+                ProbeAtlasLayout layout{};
+                if (!plan_probe_atlas(grids, 4096, layout))
+                    throw nb::value_error("combined probe grids exceed the 4096 x 4096 atlas. "
+                                          "Increase spacing or shrink local volumes");
+                return std::array{layout.width, layout.height};
+            }, nb::arg("grids"), "Plan one texture for (width, height, layers, BSP node count) per grid.")
+            .def_prop_ro("probe_volume_count", [](const BakedLighting& self) {
+                auto read = self.read();
+                return read ? read.field()->volume_count : 0u;
+            })
             .def_static("load", &load_baked_lighting, nb::arg("path"),
                         "Load a .lighting file. Return None if absent and raise ValueError on invalid data.")
             .def_prop_ro("is_valid", &BakedLighting::valid)
@@ -173,7 +263,35 @@ namespace termin {
         using Lightmap = nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
         using LightmapUVs = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
         using LightmapBindings = std::vector<std::tuple<std::string, LightmapUVs>>;
+        bind_atmosphere(m);
         nb::class_<SceneRenderState>(m, "SceneRenderState")
+            .def_prop_rw(
+                "atmosphere",
+                [](const SceneRenderState& self) -> std::optional<tc_atmosphere> {
+                    const auto* value = tc_scene_get_atmosphere(self.handle());
+                    if (!value)
+                        return std::nullopt;
+                    return *value;
+                },
+                [](SceneRenderState& self, const tc_atmosphere* value) {
+                    if (!tc_scene_set_atmosphere(self.handle(), value))
+                        throw nb::value_error("Cannot attach atmosphere. See the native log for details.");
+                },
+                nb::arg().none(),
+                "A snapshot. Assign to publish a validated copy, or assign None to detach.")
+            .def_prop_rw(
+                "atmosphere_time",
+                [](const SceneRenderState& self) -> std::optional<double> {
+                    const auto* value = tc_scene_get_atmosphere(self.handle());
+                    if (!value)
+                        return std::nullopt;
+                    return value->time_seconds;
+                },
+                [](SceneRenderState& self, double seconds) {
+                    if (!tc_scene_set_atmosphere_time(self.handle(), seconds))
+                        throw nb::value_error("Expected an attached atmosphere and finite time in seconds");
+                },
+                "Application time in seconds. Does not advance automatically.")
             .def("set_baked_lighting", [](SceneRenderState& self, const BakedLighting& lighting) {
                 if (!lighting.valid() || !tc_scene_set_baked_lighting(self.handle(), lighting.handle))
                     throw nb::value_error("Cannot attach baked lighting to this scene");

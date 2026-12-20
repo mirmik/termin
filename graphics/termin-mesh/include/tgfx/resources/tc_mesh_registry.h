@@ -155,6 +155,16 @@ TGFX_API bool tc_mesh_data_builder_commit(tc_mesh_handle h,
                                           uint32_t expected_version,
                                           tc_mesh_data_builder* builder,
                                           const char* name);
+typedef struct tc_mesh_publication {
+    tc_mesh_handle handle;
+    uint32_t expected_version;
+    tc_mesh_data_builder* builder;
+    const char* name;
+} tc_mesh_publication;
+
+// Each target and owned builder must be unique. Commits all versions together
+// or leaves every buffer with its builder for discard by the caller.
+TGFX_API bool tc_mesh_data_builder_commit_batch(const tc_mesh_publication* items, size_t count);
 TGFX_API bool tc_mesh_set_data(tc_mesh_handle h,
                                const void* vertices,
                                size_t vertex_count,

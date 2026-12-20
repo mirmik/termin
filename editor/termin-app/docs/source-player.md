@@ -52,7 +52,10 @@ termin run linux-dev --mode project --project "/work/Harbor town" --dry-run
 может понадобиться [окружение проекта](https://mirmik.github.io/termin/termin-modules/python-api/).
 В нашем проекте с одним таким модулем появился каталог `.venv`.
 
-Дальше возможны два режима. `PlayerRuntime` ведёт игру с окном.
+Дальше возможны два режима. Для игры с окном `PlayerRuntime` готовит
+исходный проект и передаёт управление в тот же C++-класс `PlayerSession`,
+что и [готовое приложение](app-run.md). Сцены из проекта загружаются
+по запросу, а поставка открывает заранее подготовленные сцены пакета.
 `HeadlessRuntime` выполняет [расчёт без графики](https://mirmik.github.io/termin/engine/headless/).
 Оба начинают с регистрации типов, загрузки модулей и выбора
 [контроллера мира](https://mirmik.github.io/termin/engine/world/). Если настройка `world_controller`
@@ -67,6 +70,29 @@ termin run linux-dev --mode project --project "/work/Harbor town" --dry-run
 по имени. Если тип остался неизвестным, на его месте может появиться
 [заместитель](https://mirmik.github.io/termin/termin-scene/unknown/).
 
+## Производные сцены
+
+Из каталога примера `examples/scene-overrides` можно запустить зимний
+квартал в окне или выполнить несколько шагов без графики.
+
+```bash
+termin play Scenes/Winter.scene
+termin play Scenes/Winter.scene --headless --frames 4
+```
+
+Для старта и перехода в новую комнату плеер читает сохранённые файлы от
+`City.generated.scene` до `Winter.scene`, сверяет префабы и применяет
+правки. Генератор не запускается. В игровую сцену попадают видимые ветви,
+поэтому поиск `tree-west` зимой ничего не вернёт. Состав и порядок можно
+сверить через [`termin inspect Scenes/Winter.scene --catalog --details`](inspect.md).
+Режим headless дополнительно убирает графику.
+
+Сцена получает путь и UUID зимнего документа. Если база пропала, её UUID
+изменился или у активной ссылки нет цели, переход завершается ошибкой.
+Текущая комната остаётся доступной. Новая ревизия префаба попадёт в
+производную сцену при следующей загрузке. Возврат в уже загруженную
+комнату сохраняет состояние игры.
+
 ## Что требуется для окна
 
 В окне плеер создаёт один `Display` с текстурой по размеру буфера
@@ -79,8 +105,7 @@ termin run linux-dev --mode project --project "/work/Harbor town" --dry-run
 После запроса на переход плеер делает `tick_and_render(0)` и сверяет
 дескриптор основной сцены вместе с поколением. Без доступной области
 вывода инициализация не завершится. Одной камеры среди сущностей
-недостаточно. Сообщение `source player requires a saved runtime viewport
-configuration` указывает на эту стадию. Для обычной двумерной текстуры
+недостаточно. Для обычной двумерной текстуры
 с камерой можно [проверить цепочку ссылок](validation.md) ещё до запуска.
 
 `PlayerRuntime.viewport` указывает на первую область основной сцены.
@@ -90,20 +115,102 @@ configuration` указывает на эту стадию. Для обычно�
 `editor` область пропускается. Для маршрутизации важны ещё
 [положение курсора и захват](https://mirmik.github.io/termin/interface/routing/).
 
+## Съёмка из Python {#controlled-player}
+
+Оконный Player исходного проекта можно вести из сценария в
+`sdk/bin/termin_python`. Нужна графическая сессия, под Linux подойдёт
+`xvfb-run -a`. Внутри `with` время игры продвигается только по вызову
+`step`. Сценарий работает в потоке, открывшем окно. Вход во второй цикл
+и рекурсивный шаг из игрового обработчика запрещены. При выходе из блока,
+в том числе по исключению, плеер освобождает сеанс.
+
+```python
+from pathlib import Path
+from time import monotonic
+
+from termin.engine import SceneTransitionState, require_world_context
+from termin.player import PlayerRuntime
+from termin.stdlib import sync_stdlib
+
+root = Path("/path/to/Game")
+sync_stdlib(root)
+with PlayerRuntime.controlled(root, "Scenes/Menu.scene", size=(1280, 720)) as player:
+    player.wait_for_resources(timeout=30)
+    player.capture("menu.png")
+    if player.step(1 / 60, count=10, render=False) != 10 or not player.running:
+        raise RuntimeError("Player quit during warmup")
+
+    world = require_world_context(player.scene, "capture")
+    target = "Scenes/Bridge.scene"
+    if not world.transition_to(target):
+        raise RuntimeError(f"Cannot open {target}")
+    deadline = monotonic() + 30
+    while player.scene_name != target:
+        status = world.scene_load_status
+        if status.transition in (SceneTransitionState.FAILED, SceneTransitionState.CANCELLED):
+            raise RuntimeError(status.error or str(status.transition))
+        if monotonic() >= deadline:
+            raise TimeoutError(f"{target} still in {status.state}")
+        if not player.step() or not player.running:
+            raise RuntimeError("Player quit during transition")
+    player.wait_for_resources()
+    player.capture("bridge.png")
+```
+
+Активация уже выполнила один нулевой шаг до входа в блок. `step(dt)`
+по умолчанию задаёт 1/60 секунды и рисует кадр. Результат вызова
+`step(dt, count=N)` равен числу выполненных шагов движка. При выходе
+из игры серия может прерваться. Число вызовов `fixed_update` зависит
+от накопленного времени. Даже `step(0)` вызывает игровую логику.
+После шага `scene`, `viewport` и `camera` отражают опубликованную сцену.
+
+* `wait_for_resources(timeout=30)` ждёт объявленные графические ресурсы
+  текущей сцены. При истечении времени возникает `TimeoutError`, при ошибке
+  загрузки — `RuntimeError`. После изменения состава ресурсов ожидание можно
+  повторить. Для фоновых задач самой игры, динамических данных HUD и анимаций
+  нужен свой признак готовности.
+* `render()` принудительно перерисовывает игровой `Display` без обновления
+  симуляции. `capture(path)` делает то же и возвращает путь к сохранённому PNG.
+  В [готовом сценарии](https://mirmik.github.io/termin/diagnostics/player-series/)
+  можно снять несколько ракурсов в один момент игры и проследить за движением
+  с одной точки.
+  Во время перехода между сценами эти операции отклоняются.
+* `termin.player.screenshot.capture_player_screenshot` читает последнюю
+  поверхность без перерисовки. Это удобно сразу после шага с отрисовкой.
+* `capture_widget("portrait_Arthur", "arthur.png")` вырезает из того же
+  кадра [видимую область виджета](https://mirmik.github.io/termin/diagnostics/screenshot/#widget)
+  вместе с фоном и перекрытиями. Вместо имени можно передать `WidgetRef`.
+* `capture_targets()` перечисляет цели и выходы графа. `capture_stages()`
+  возвращает [снимки нескольких стадий одного кадра](https://mirmik.github.io/termin/diagnostics/graph/#player-stages)
+  и итоговый экран в массивах `float32`. Подходит для сравнения освещения,
+  цветокоррекции и HUD без дополнительного шага игры.
+
 ## Кадр и смена сцены
 
 Чтобы завершить оконный `termin play`, нажмите **Ctrl+Shift+F12** в окне
 игры. Сочетание работает и в полноэкранном режиме. Плеер обрабатывает
 его до передачи ввода сцене и штатно завершает сеанс.
 
-Оконный плеер измеряет время между началами кадров. Сначала он
-опрашивает окно и сверяет размер поверхности. Затем исполняет
-ожидающие команды MCP, передаёт прошедшее время в `tick_and_render`
-и проверяет, не сменилась ли основная сцена. При смене обновляет
-`scene`, `scene_name`, список областей и обработчики ввода.
-Наконец, показывает кадр и при наличии запаса времени ждёт до следующего.
-Начальная цель `target_fps` равна 60. Реальный интервал зависит от
+`EngineCore::run()` измеряет время между началами кадров. Перед опросом
+окна плеер проверяет основную сцену. Если изменился её дескриптор или
+поколение, плеер переключает ввод и публикует новые `scene`, `scene_name`
+и `viewport`. Затем сверяет размер поверхности. В `tick_and_render`
+движок получает тот же интервал, который игровой код читает через
+`active_runtime().delta_time`. Окно показывает каждый отрисованный кадр
+один раз.
+
+Пустая очередь MCP не вызывает Python. При поступлении запроса основной
+поток исполняет до восьми команд за один опрос. Остаток ждёт следующего
+опроса. Пока фоновый загрузчик занят, уведомление сохраняется.
+Игровые компоненты Python по-прежнему получают свои обновления.
+
+Начальную цель задаёт [`player_window.target_fps`](project-settings.md).
+По умолчанию программного лимита нет. Реальный интервал зависит от
 стоимости кадра и [режима показа](monitor.md).
+
+Для [программного курсора](project-settings.md#software-cursor) включите
+`player_window.software_cursor`. Окно дорисовывает указатель при выводе
+кадра после всех виджетов. Пайплайны камер менять не требуется.
 
 Нулевой шаг при открытии уже может вызвать игровой код.
 `termin.player.active_runtime()` устанавливается на время самого
@@ -121,6 +228,6 @@ configuration` указывает на эту стадию. Для обычно�
 
 [Выбор команды](https://github.com/mirmik/termin/blob/master/editor/termin-cli/src/termin_runner.cpp) ·
 [Точка входа](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/__main__.py) ·
-[Оконный цикл](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/runtime.py) ·
+[Оконный цикл](https://github.com/mirmik/termin/blob/master/editor/termin-player/src/player_session.cpp) ·
 [Работа с проектом](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/project_runtime_support.py) ·
 [Граница плеера и библиотеки](https://github.com/mirmik/termin/blob/master/docs/architecture/2026-07-15-player-and-runtime-boundary.md)

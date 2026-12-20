@@ -21,6 +21,10 @@ extern "C" {
 #include <termin/render/debug_triangle_pass.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/grayscale_pass.hpp>
+#include <termin/render/homogeneous_fog_pass.hpp>
+#include <termin/render/atmosphere_pass.hpp>
+#include <termin/render/sunlit_atmosphere_pass.hpp>
+#include <termin/render/cloud_shadow_pass.hpp>
 #include <termin/render/id_pass.hpp>
 #include <termin/render/present_pass.hpp>
 #include <termin/render/resolve_pass.hpp>
@@ -30,6 +34,9 @@ extern "C" {
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <termin/render/tonemap_pass.hpp>
+#include <termin/render/color_grading_pass.hpp>
+#include <termin/render/color_grading_component.hpp>
+#include <termin/bindings/entity_helpers.hpp>
 #include <termin/render/ui_widget_pass.hpp>
 #include <termin/render/world2d_pass.hpp>
 
@@ -223,7 +230,7 @@ namespace termin {
                     new (self) DebugTrianglePass(output_res, pass_name);
                     init_pass_from_python(self, "DebugTrianglePass");
                 },
-                nb::arg("output_res") = "OUTPUT",
+                nb::arg("output_res") = DebugTrianglePass::default_output,
                 nb::arg("pass_name") = "DebugTriangle")
             .def_rw("output_res", &DebugTrianglePass::output_res)
             .def("compute_reads", &DebugTrianglePass::compute_reads)
@@ -281,7 +288,7 @@ namespace termin {
                     init_pass_from_python(self, "PresentToScreenPass");
                 },
                 nb::arg("input_res") = "color",
-                nb::arg("output_res") = "OUTPUT",
+                nb::arg("output_res") = PresentToScreenPass::default_output,
                 nb::arg("pass_name") = "PresentToScreen")
             .def_rw("input_res", &PresentToScreenPass::input_res)
             .def_rw("output_res", &PresentToScreenPass::output_res)
@@ -294,7 +301,7 @@ namespace termin {
 
         m.attr("PresentToScreenPass").attr("category") = "Output";
         m.attr("PresentToScreenPass").attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", "fbo"));
-        m.attr("PresentToScreenPass").attr("node_outputs") = nb::make_tuple();
+        m.attr("PresentToScreenPass").attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
 
         nb::class_<BlitPass, CxxFramePass>(m, "BlitPass")
             .def(
@@ -504,6 +511,9 @@ namespace termin {
                               .def_rw("input_res", &ColorPass::input_res)
                               .def_rw("output_res", &ColorPass::output_res)
                               .def_rw("shadow_res", &ColorPass::shadow_res)
+                              .def_rw("cloud_shadow_res", &ColorPass::cloud_shadow_res)
+                              .def_rw("fog_res", &ColorPass::fog_res)
+                              .def_rw("atmosphere_res", &ColorPass::atmosphere_res)
                               .def_rw("environment_res", &ColorPass::environment_res)
                               .def_rw("phase_mark", &ColorPass::phase_mark)
                               .def_rw("sort_mode", &ColorPass::sort_mode)
@@ -538,6 +548,9 @@ namespace termin {
         color_pass.attr("has_dynamic_inputs") = true;
         color_pass.attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", "fbo"),
                                                         nb::make_tuple("shadow_res", "shadow"),
+                                                        nb::make_tuple("cloud_shadow_res", "cloud_shadow"),
+                                                        nb::make_tuple("fog_res", "homogeneous_fog"),
+                                                        nb::make_tuple("atmosphere_res", "sunlit_atmosphere"),
                                                         nb::make_tuple("environment_res", "environment_lighting"));
         color_pass.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         color_pass.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("input_res", "output_res"));
@@ -560,6 +573,7 @@ namespace termin {
             .def_rw("depth_res", &StandardDeferredLightingPass::depth_res)
             .def_rw("background_res", &StandardDeferredLightingPass::background_res)
             .def_rw("shadow_res", &StandardDeferredLightingPass::shadow_res)
+            .def_rw("cloud_shadow_res", &StandardDeferredLightingPass::cloud_shadow_res)
             .def_rw("output_res", &StandardDeferredLightingPass::output_res)
             .def_rw("camera_name", &StandardDeferredLightingPass::camera_name)
             .def("compute_reads", &StandardDeferredLightingPass::compute_reads)
@@ -641,6 +655,24 @@ namespace termin {
         world2d_pass.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         world2d_pass.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("input_res", "output_res"));
 
+        auto painted_documents = [](const UIWidgetPass& pass) {
+            nb::list documents;
+            for (const auto& paint : pass.painted_documents()) {
+                gui_native::TcDocument document(paint.document);
+                if (!paint.rendered || !document.valid())
+                    continue;
+                nb::dict regions;
+                for (const auto& marker : paint.widgets) {
+                    if (!marker.hidden) {
+                        const auto& r = marker.bounds;
+                        regions[nb::make_tuple(marker.widget.index, marker.widget.generation)] =
+                            nb::make_tuple(r.x, r.y, r.width, r.height);
+                    }
+                }
+                documents.append(nb::make_tuple(document, paint.width, paint.height, regions));
+            }
+            return documents;
+        };
         auto ui_widget_pass = nb::class_<UIWidgetPass, CxxFramePass>(m, "UIWidgetPass")
                                   .def(
                                       "__init__",
@@ -670,6 +702,7 @@ namespace termin {
                                   .def_rw("monospace_font_path", &UIWidgetPass::monospace_font_path)
                                   .def_rw("include_scene_entities", &UIWidgetPass::include_scene_entities)
                                   .def_rw("include_internal_entities", &UIWidgetPass::include_internal_entities)
+                                  .def_prop_ro("painted_documents", painted_documents)
                                   .def("compute_reads", &UIWidgetPass::compute_reads)
                                   .def("compute_writes", &UIWidgetPass::compute_writes)
                                   .def("get_inplace_aliases", &UIWidgetPass::get_inplace_aliases)
@@ -775,6 +808,66 @@ namespace termin {
         m.attr("BloomPass").attr("node_inplace_pairs") =
             nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
 
+        nb::class_<FogCompositionPass, CxxFramePass>(m, "_FogCompositionPass")
+            .def_rw("input_res", &FogCompositionPass::input_res)
+            .def_rw("linear_depth_res", &FogCompositionPass::linear_depth_res)
+            .def_rw("output_res", &FogCompositionPass::output_res)
+            .def_rw("output_res_target", &FogCompositionPass::output_res_target)
+            .def_rw("fog_enabled", &FogCompositionPass::fog_enabled)
+            .def_rw("max_distance", &FogCompositionPass::max_distance)
+            .def("compute_reads", &FogCompositionPass::compute_reads)
+            .def("compute_writes", &FogCompositionPass::compute_writes)
+            .def("get_resource_specs", &FogCompositionPass::get_resource_specs)
+            .def("get_inplace_aliases", &FogCompositionPass::get_inplace_aliases)
+            .def_prop_ro("reads", &FogCompositionPass::compute_reads)
+            .def_prop_ro("writes", &FogCompositionPass::compute_writes);
+        nb::class_<HomogeneousFogPass, FogCompositionPass>(m, "HomogeneousFogPass")
+            .def("__init__", [](HomogeneousFogPass* self) {
+                new (self) HomogeneousFogPass();
+                init_pass_from_python(self, "HomogeneousFogPass");
+            })
+            .def_rw("fog_res", &HomogeneousFogPass::fog_res)
+            .def_rw("extinction", &HomogeneousFogPass::extinction)
+            .def_rw("scattering_color", &HomogeneousFogPass::scattering_color);
+        m.attr("HomogeneousFogPass").attr("category") = "Effects";
+        nb::class_<AtmospherePass, FogCompositionPass>(m, "AtmospherePass")
+            .def("__init__", [](AtmospherePass* self) {
+                new (self) AtmospherePass();
+                init_pass_from_python(self, "AtmospherePass");
+            })
+            .def_rw("step_size", &AtmospherePass::step_size);
+        m.attr("AtmospherePass").attr("category") = "Effects";
+        nb::class_<SunlitAtmospherePass, AtmospherePass>(m, "SunlitAtmospherePass")
+            .def("__init__", [](SunlitAtmospherePass* self) {
+                new (self) SunlitAtmospherePass();
+                init_pass_from_python(self, "SunlitAtmospherePass");
+            })
+            .def_rw("shadow_res", &SunlitAtmospherePass::shadow_res)
+            .def_rw("cloud_shadow_res", &SunlitAtmospherePass::cloud_shadow_res)
+            .def_rw("atmosphere_res", &SunlitAtmospherePass::atmosphere_res)
+            .def_rw("light_distance", &SunlitAtmospherePass::light_distance)
+            .def_rw("local_step_size", &SunlitAtmospherePass::local_step_size)
+            .def_rw("show_sample_count", &SunlitAtmospherePass::show_sample_count)
+            .def_rw("half_resolution", &SunlitAtmospherePass::half_resolution)
+            .def_rw("refine_edges", &SunlitAtmospherePass::refine_edges)
+            .def_rw("skip_empty", &SunlitAtmospherePass::skip_empty)
+            .def_rw("single_shadow_sample", &SunlitAtmospherePass::single_shadow_sample)
+            .def_rw("light_steps", &SunlitAtmospherePass::light_steps);
+        m.attr("SunlitAtmospherePass").attr("category") = "Effects";
+        nb::class_<CloudShadowPass, CxxFramePass>(m, "CloudShadowPass")
+            .def("__init__", [](CloudShadowPass* self) {
+                new (self) CloudShadowPass();
+                init_pass_from_python(self, "CloudShadowPass");
+            })
+            .def_rw("output_res", &CloudShadowPass::output_res)
+            .def_rw("shadows_enabled", &CloudShadowPass::shadows_enabled)
+            .def_rw("center_x", &CloudShadowPass::center_x)
+            .def_rw("center_y", &CloudShadowPass::center_y)
+            .def_rw("size_m", &CloudShadowPass::size_m)
+            .def_rw("resolution", &CloudShadowPass::resolution)
+            .def_rw("light_steps", &CloudShadowPass::light_steps);
+        m.attr("CloudShadowPass").attr("category") = "Effects";
+
         nb::class_<GrayscalePass, CxxFramePass>(m, "GrayscalePass")
             .def(
                 "__init__",
@@ -873,6 +966,83 @@ namespace termin {
         m.attr("TonemapPass").attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", "fbo"));
         m.attr("TonemapPass").attr("node_inplace_pairs") =
             nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
+
+        auto camera_grade = nb::class_<ColorGradingComponent, CxxComponent>(m, "ColorGradingComponent");
+        camera_grade.def("__init__", [](nb::handle self) { cxx_component_init<ColorGradingComponent>(self); })
+            .def("request_render", &ColorGradingComponent::request_render)
+            .def_static("_from_c_component_ptr", [](uintptr_t ptr) -> nb::object {
+                if (!ptr)
+                    return nb::none();
+                auto* raw = reinterpret_cast<tc_component*>(ptr);
+                if (raw->native_language == TC_LANGUAGE_PYTHON && raw->body)
+                    return nb::borrow<nb::object>(reinterpret_cast<PyObject*>(raw->body));
+                return nb::cast(dynamic_cast<ColorGradingComponent*>(CxxComponent::from_tc(raw)),
+                                nb::rv_policy::reference);
+            });
+        auto camera_parameter = [&]<class T>(const char* name, T ColorGradingComponent::*member) {
+            camera_grade.def_prop_rw(name,
+                [member](const ColorGradingComponent& self) { return self.*member; },
+                [member](ColorGradingComponent& self, T value) {
+                    self.*member = std::move(value);
+                    self.request_render();
+                });
+        };
+        camera_parameter("target_name", &ColorGradingComponent::target_name);
+        camera_parameter("pass_name", &ColorGradingComponent::pass_name);
+
+        auto grading = nb::class_<ColorGradingPass, CxxFramePass>(m, "ColorGradingPass");
+        auto multiview = nb::class_<MultiviewColorGradingPass, ColorGradingPass>(m, "MultiviewColorGradingPass");
+        auto configure_grading = []<class Pass, class Base>(nb::class_<Pass, Base>& cls, const char* type,
+                                                             const char* name, const char* output,
+                                                             const char* input_kind, const char* output_kind) {
+            cls.def("__init__",
+                    [type](Pass* self, const std::string& input_res, const std::string& output_res,
+                           const std::string& pass_name, float exposure_ev, int method) {
+                        new (self) Pass(input_res, output_res, exposure_ev, method);
+                        if (!pass_name.empty())
+                            self->set_pass_name(pass_name);
+                        init_pass_from_python(self, type);
+                    },
+                    nb::arg("input_res") = "color", nb::arg("output_res") = output, nb::arg("pass_name") = name,
+                    nb::arg("exposure_ev") = 0.0f, nb::arg("method") = 0);
+            cls.attr("category") = "Effects";
+            cls.attr("node_inputs") = nb::make_tuple(nb::make_tuple("input_res", input_kind),
+                                                      nb::make_tuple("output_res_target", output_kind));
+            cls.attr("node_outputs") = nb::make_tuple(nb::make_tuple("output_res", output_kind));
+            cls.attr("node_inplace_pairs") = nb::make_tuple(nb::make_tuple("output_res_target", "output_res"));
+        };
+        configure_grading(grading, "ColorGradingPass", "ColorGrading", "color", "fbo", "fbo");
+        configure_grading(multiview, "MultiviewColorGradingPass", "MultiviewColorGrading", "XR_MULTIVIEW_TARGET",
+                          "multiview_fbo", "external_xr_multiview_fbo");
+        nb::class_<ColorGradingSettings> settings(m, "ColorGradingSettings");
+        auto grade_parameter = [&]<class T>(const char* name, T ColorGradingSettings::*member) {
+            settings.def_ro(name, member);
+            camera_parameter(name, static_cast<T ColorGradingComponent::*>(member));
+            grading.def_rw(name, static_cast<T ColorGradingPass::*>(member));
+        };
+        grade_parameter("exposure_ev", &ColorGradingSettings::exposure_ev);
+        grade_parameter("temperature", &ColorGradingSettings::temperature);
+        grade_parameter("tint", &ColorGradingSettings::tint);
+        grade_parameter("contrast", &ColorGradingSettings::contrast);
+        grade_parameter("saturation", &ColorGradingSettings::saturation);
+        grade_parameter("lift", &ColorGradingSettings::lift);
+        grade_parameter("gamma", &ColorGradingSettings::gamma);
+        grade_parameter("gain", &ColorGradingSettings::gain);
+        grade_parameter("method", &ColorGradingSettings::method);
+        grade_parameter("lut_weight", &ColorGradingSettings::lut_weight);
+        grading
+            .def_prop_ro("effective_settings", &ColorGradingPass::effective_settings)
+            .def_rw("input_res", &ColorGradingPass::input_res)
+            .def_rw("output_res", &ColorGradingPass::output_res)
+            .def_rw("output_res_target", &ColorGradingPass::output_res_target)
+            .def_prop_rw("lut", &ColorGradingPass::lut, &ColorGradingPass::set_lut)
+            .def_static("validate_lut", &ColorGradingPass::validate_lut, nb::arg("data"))
+            .def("compute_reads", &ColorGradingPass::compute_reads)
+            .def("compute_writes", &ColorGradingPass::compute_writes)
+            .def("get_inplace_aliases", &ColorGradingPass::get_inplace_aliases)
+            .def_prop_ro("reads", &ColorGradingPass::compute_reads)
+            .def_prop_ro("writes", &ColorGradingPass::compute_writes)
+            .def("destroy", &ColorGradingPass::destroy);
 
         m.attr("TONEMAP_ACES") = 0;
         m.attr("TONEMAP_REINHARD") = 1;

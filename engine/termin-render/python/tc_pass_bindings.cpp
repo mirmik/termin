@@ -888,7 +888,6 @@ namespace termin {
                   std::vector<const char*> canonical_names = collect_frame_graph_canonical_names(fg);
                   size_t canon_count = canonical_names.size();
 
-                  result["OUTPUT"] = target_fbo;
                   result["DISPLAY"] = target_fbo;
 
                   for (size_t i = 0; i < canon_count; i++) {
@@ -897,8 +896,7 @@ namespace termin {
                       std::vector<const char*> alias_names = collect_frame_graph_alias_names(fg, canon);
                       size_t alias_count = alias_names.size();
 
-                      bool is_display = (strcmp(canon, "DISPLAY") == 0 || strcmp(canon, "OUTPUT") == 0);
-                      if (is_display) {
+                      if (strcmp(canon, "DISPLAY") == 0) {
                           for (size_t j = 0; j < alias_count; j++) {
                               result[nb::str(alias_names[j])] = target_fbo;
                           }

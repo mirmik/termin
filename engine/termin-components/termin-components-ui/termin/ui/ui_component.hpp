@@ -12,6 +12,7 @@
 
 extern "C" {
 #include <core/tc_input_platform_services.h>
+#include <render/tc_viewport_pool.h>
 }
 
 namespace termin {
@@ -75,7 +76,7 @@ namespace termin {
         bool instantiate_document(const gui_native::TcUiDocumentAsset& asset);
         gui_native::TcDocument current_document() const;
         void bind_document_services();
-        void update_platform_services(const tc_input_platform_services* services);
+        void update_platform_services(const tc_input_platform_services* services, tc_viewport_handle viewport);
         void sync_platform_state();
         void cancel_interaction(tc_ui_pointer_cancel_reason reason, bool clear_focus);
         bool physical_to_logical(float physical_x, float physical_y, tc_ui_point& logical);

@@ -43,6 +43,7 @@ set(TERMIN_SCENE_SOURCES
     src/tc_component.c
     src/tc_component_capability.c
     src/tc_entity_pool.c
+    src/tc_entity_pool_properties.c
     src/tc_entity_pool_soa.c
     src/tc_entity_pool_registry.c
     src/tc_hash_map.c
@@ -89,6 +90,7 @@ set(TERMIN_SCENE_HEADERS
     include/core/tc_component_capability.h
     include/core/tc_dlist.h
     include/core/tc_entity_pool.h
+    include/core/tc_entity_presentation.h
     include/core/tc_entity_pool_registry.h
     include/core/tc_scene.h
     include/core/tc_scene_extension.h

@@ -3,6 +3,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 
@@ -104,6 +105,7 @@ def test_builtin_shader_compiler_writes_versioned_artifact_manifest(
             }
         ],
     }
+    catalog["shaders"].append(dict(catalog["shaders"][0], uuid="desktop-only", targets=["vulkan"]))
     (source_root / "engine-shader-catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
     compiler = tmp_path / "fake_shaderc.py"
     compiler.write_text(
@@ -137,11 +139,26 @@ def test_builtin_shader_compiler_writes_versioned_artifact_manifest(
 
     assert completed.returncode == 0, completed.stderr
     manifest = json.loads((output_root / "builtin-shader-artifacts.json").read_text(encoding="utf-8"))
+    assert len(manifest["artifacts"]) == 1
     artifact = output_root / manifest["artifacts"][0]["path"]
     assert manifest["schema_version"] == 1
     assert manifest["targets"] == ["webgl2"]
     assert manifest["artifacts"][0]["sha256"] == hashlib.sha256(artifact.read_bytes()).hexdigest()
     assert (output_root / "builtin_shaders/example.slang").is_file()
+
+
+def test_shader_workers_overlap_and_stop_scheduling_after_failure() -> None:
+    module = _catalog_module()
+    barrier = threading.Barrier(2, timeout=5)
+    started = []
+
+    def compile_one(index):
+        started.append(index)
+        barrier.wait()
+        return False
+
+    assert not module.run_compilers([(i,) for i in range(10)], 2, compile_one)
+    assert sorted(started) == [0, 1]
 
 
 def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_path: Path) -> None:
@@ -181,18 +198,20 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
         "inputs = [pathlib.Path(sys.argv[index + 1]).read_text()\n"
         "          for index, arg in enumerate(sys.argv) if arg == '--program-source']\n"
         "out.write_text(opt('--debug-name') + opt('--target') + ''.join(inputs))\n"
-        "pathlib.Path(str(out) + '.layout.json').write_text('{}')\n",
+        "pathlib.Path(str(out) + '.layout.json').write_text('{}')\n"
+        "if opt('--stage') == 'fragment' and pathlib.Path(__file__).with_name('stop').exists(): sys.exit(1)\n",
         encoding="utf-8",
     )
     compiler.chmod(0o755)
     output = tmp_path / "output"
 
-    def build(destination=output, *, expected=0, count=None):
+    def build(destination=output, *, expected=0, count=None, jobs=1):
         result = subprocess.run(
             [
                 sys.executable, str(_catalog_module().__file__),
                 "--shaderc", str(compiler), "--source-dir", str(source_root),
                 "--output-root", str(destination), "--target", "vulkan", "--target", "webgl2",
+                "--jobs", str(jobs),
             ],
             capture_output=True,
             text=True,
@@ -203,12 +222,33 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
             assert result.stdout.count("] compiling ") == count, result.stdout
         return result.stdout
 
-    build(count=6)
+    # Fail after both vertex targets have completed. Even a failed compiler
+    # that leaves both files behind must not make its own result reusable.
+    stop = tmp_path / "stop"
+    stop.touch()
+    build(expected=1, count=3)
+    pending = output / ".builtin-shaders-pending"
+    assert not (output / "builtin-shader-artifacts.json").exists()
+    assert not (output / "shaders").exists()
+    build(expected=1, count=1)
+    (pending / "shaders/vulkan/program.vert.spv.layout.json").write_text("damaged")
+    build(expected=1, count=2)
+    (source_root / "math.slang").write_text("// changed while stopped\n", encoding="utf-8")
+    build(expected=1, count=3)
+    stop.unlink()
+    build(count=4, jobs=3)
+    assert not pending.exists()
     manifest = output / "builtin-shader-artifacts.json"
     reused = output / "shaders/vulkan/other.vert.spv"
+    stamp = Path(str(reused) + ".artifact")
+    foreign = reused.with_name("foreign.vert.spv.artifact")
+    foreign.write_text("unrelated")
+    stamp.write_text("shader_version=2")
     original_times = (manifest.stat().st_mtime_ns, reused.stat().st_mtime_ns)
     build(count=0)
     assert (manifest.stat().st_mtime_ns, reused.stat().st_mtime_ns) == original_times
+    assert not stamp.exists()
+    assert foreign.read_text() == "unrelated"
 
     (source_root / "math.slang").write_text("// updated helper\n", encoding="utf-8")
     progress = build(count=4)
@@ -221,15 +261,20 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
     layout.unlink()
     build(count=1)
     reused.write_bytes(b"corrupt")
+    stamp.write_text("shader_version=2")
     build(count=1)
+    assert not stamp.exists()
+    assert foreign.read_text() == "unrelated"
     clean = tmp_path / "clean"
     build(clean, count=6)
     assert manifest.read_bytes() == (clean / manifest.name).read_bytes()
 
     successful = manifest.read_bytes()
+    stamp.write_text("retained until successful publication")
     original_artifact = (output / "shaders/vulkan/program.vert.spv").read_bytes()
     (source_root / "fragment.slang").write_text("BROKEN", encoding="utf-8")
-    build(expected=1)
+    build(expected=1, jobs=2)
+    assert stamp.exists()
     assert manifest.read_bytes() == successful
     assert (output / "shaders/vulkan/program.vert.spv").read_bytes() == original_artifact
 
@@ -239,3 +284,55 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
     assert reused.exists()
     compiler.write_text(compiler.read_text(encoding="utf-8") + "# compiler update\n", encoding="utf-8")
     build(count=2)
+
+
+def test_builtin_shader_install_only_updates_manifest_entries(tmp_path: Path) -> None:
+    source = tmp_path / "share/termin"
+    sdk = tmp_path / "sdk"
+    destination = sdk / "share/termin"
+    path = "shaders/vulkan/example.vert.spv"
+    layout = path + ".layout.json"
+    foreign = "shaders/vulkan/foreign.vert.spv"
+    for root in (source, destination):
+        (root / path).parent.mkdir(parents=True)
+        (root / (path + ".artifact")).write_text("shader_version=2")
+        (root / (foreign + ".artifact")).write_text("foreign")
+    (source / foreign).write_bytes(b"dev")
+    (source / path).write_bytes(b"compiled")
+    (source / layout).write_text("{}")
+    (source / "builtin-shader-artifacts.json").write_text(json.dumps({
+        "schema_version": 1,
+        "artifacts": [{"path": path, "layout": layout,
+                       "sha256": hashlib.sha256(b"compiled").hexdigest(),
+                       "layout_sha256": hashlib.sha256(b"{}").hexdigest()}],
+    }))
+    template = Path(_catalog_module().__file__).with_name("install_builtin_shader_artifacts.cmake.in")
+    script = tmp_path / "install.cmake"
+    script.write_text(
+        'set(CMAKE_INSTALL_DATADIR share)\n'
+        f'configure_file("{template.as_posix()}" install-shaders.cmake @ONLY)\n'
+        'include(install-shaders.cmake)\n'
+    )
+    install = ["cmake", f"-DCMAKE_INSTALL_PREFIX={sdk}", "-P", str(script)]
+    for _ in range(2):
+        subprocess.run(install, cwd=tmp_path, check=True)
+        assert (destination / path).read_bytes() == b"compiled"
+        assert (destination / layout).read_text() == "{}"
+        assert not (destination / (path + ".artifact")).exists()
+        assert not (destination / foreign).exists()
+        assert (destination / (foreign + ".artifact")).read_text() == "foreign"
+        (destination / (path + ".artifact")).write_text("shader_version=2")
+
+    (source / path).write_bytes(b"partial")
+    failed = subprocess.run(install, cwd=tmp_path, capture_output=True, text=True)
+    assert failed.returncode != 0 and "differs from its manifest" in failed.stderr
+    assert (destination / path).read_bytes() == b"compiled"
+    assert (destination / (path + ".artifact")).exists()
+
+    # A target omitted by the next build retires only its owned files.
+    (source / "builtin-shader-artifacts.json").write_text('{"schema_version": 1, "artifacts": []}')
+    subprocess.run(install, cwd=tmp_path, check=True)
+    assert not (destination / path).exists()
+    assert not (destination / layout).exists()
+    assert not (destination / (path + ".artifact")).exists()
+    assert (destination / (foreign + ".artifact")).read_text() == "foreign"

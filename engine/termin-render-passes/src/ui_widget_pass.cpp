@@ -267,6 +267,8 @@ namespace termin {
     }
 
     void UIWidgetPass::execute(ExecuteContext& ctx) {
+        for (auto& previous : painted_documents_)
+            previous.rendered = false;
         if (!ctx.ctx2) {
             tc::Log::error("[UIWidgetPass] ctx.ctx2 is null");
             return;
@@ -328,7 +330,7 @@ namespace termin {
         ctx.ctx2->begin_pass(output, {}, nullptr, 1.0f, false);
         ctx.ctx2->set_viewport(0, 0, width, height);
         try {
-            painter_->paint_documents(*ctx.ctx2, width, height, submissions);
+            painter_->paint_documents(*ctx.ctx2, width, height, submissions, &painted_documents_);
         } catch (const std::exception& error) {
             ctx.ctx2->end_pass();
             tc::Log::error(
@@ -345,6 +347,7 @@ namespace termin {
     }
 
     void UIWidgetPass::destroy() {
+        painted_documents_.clear();
         if (!painter_ || !painter_->is_open()) {
             return;
         }

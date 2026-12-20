@@ -1,0 +1,1504 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "8fd405d5-de0c-484b-8806-203fc2eb1ecf",
+    "base": {
+      "path": "Scenes/City.generated.scene",
+      "uuid": "7ca8f204-c080-46b4-9c13-4566cecbc3ff"
+    },
+    "overrides": {
+      "entities": {
+        "2b0a8012-70f6-559c-bae9-d05dfcbf18ce": {
+          "fields": {
+            "transform.position": [1.45, -0.9, 0]
+          }
+        }
+      },
+      "added_entities": [
+        {
+          "parent": "e3667a3e-3d6d-53d2-9f68-105cad64c521",
+          "entity": {
+            "uuid": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+            "name": "balcony-mint",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                -0.6,
+                -1.23,
+                1.87
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "components": []
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "7322229c-ca69-5b52-9ac7-ba552b14d753",
+            "name": "deck",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0,
+                -0.36,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              1.32,
+              0.75,
+              0.12
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "0231870e-fec0-5b8f-b22b-23a62272a84c"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.9100000262260437,
+                            0.7300000190734863,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.9100000262260437,
+                            0.7300000190734863,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "a420db7f-2969-5821-b4ff-657ab73bf402"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "c6b2dbd7-df9e-5e97-b386-20f8f7590fde",
+            "name": "post-west",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                -0.59,
+                -0.66,
+                0.265
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.055,
+              0.055,
+              0.41
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "41153b09-1fbe-5b0a-8095-83f49f9113bb"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "c2d0fd08-c300-502b-883a-672d78272b99"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "57b3c960-8bda-54d4-b45f-b98703370e09",
+            "name": "post-middle-west",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                -0.2,
+                -0.66,
+                0.265
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.055,
+              0.055,
+              0.41
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "efa9f925-5b46-5e33-8727-8cbabb8773ed"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "73c8fc94-19b7-568c-878c-36e48bc38f8f"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "04525794-24d6-5a62-a412-c967c9921fd9",
+            "name": "post-middle-east",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0.2,
+                -0.66,
+                0.265
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.055,
+              0.055,
+              0.41
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "04bef6c0-eb30-5f4a-a4f7-1f6f81b59c83"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "33f42768-65ab-5a8d-85e9-3fb737c11044"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "c6a2c39a-f397-5d5b-b089-d0aa0765210f",
+            "name": "post-east",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0.59,
+                -0.66,
+                0.265
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.055,
+              0.055,
+              0.41
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "a06ca195-651d-534d-a630-55f3b1a51315"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.11999999731779099,
+                            0.20999999344348907,
+                            0.28999999165534973,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "d18d71ee-088c-5790-8ef1-4e6f23761e79"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "39dead08-bcaf-57ab-b42d-f0f8123ccfc2",
+            "name": "handrail",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0,
+                -0.66,
+                0.48
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              1.28,
+              0.085,
+              0.072
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "adbffa0a-4941-55f4-8fb7-cabde4d29778"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "1756d65e-c2a8-527d-a21b-4a2f51717533"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "5ed2d26a-3c72-5580-8840-686553232d5a",
+            "name": "rail-west",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                -0.59,
+                -0.31,
+                0.48
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.074,
+              0.63,
+              0.072
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "c985f314-112e-5eda-9d3d-c303fab00223"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "e70d9bfc-ad1f-5934-98f1-6b28bc506b11"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "14826287-0f81-5d27-85c8-b935255699f0",
+            "name": "rail-east",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0.59,
+                -0.31,
+                0.48
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.074,
+              0.63,
+              0.072
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "479a6f3a-534b-51e6-8009-7188a8e517e8"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            1,
+                            0.6200000047683716,
+                            0.12999999523162842,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "6e0f89de-c2cb-5654-bdb6-b7eb7fdc4ccd"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "e17a15da-4f76-52b1-83bd-5ca7208f9d22",
+            "name": "flowerbox",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0.32,
+                -0.76,
+                0.29
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.55,
+              0.17,
+              0.16
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "3b7bc8ec-ea38-5ead-86b2-0e50a4a31563"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.9100000262260437,
+                            0.30000001192092896,
+                            0.2199999988079071,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.9100000262260437,
+                            0.30000001192092896,
+                            0.2199999988079071,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "ecc0a38e-1889-513d-a607-b5c865e6e90d"
+              }
+            ]
+          }
+        },
+        {
+          "parent": "5a6273c5-299b-5ede-8bc0-c263197b6d22",
+          "entity": {
+            "uuid": "a0f4c2f9-9536-5208-8ded-060d66c8b6b1",
+            "name": "leaves",
+            "priority": 0,
+            "visible": true,
+            "enabled": true,
+            "pickable": true,
+            "selectable": true,
+            "layer": 0,
+            "flags": "0x0000000000000000",
+            "pose": {
+              "position": [
+                0.32,
+                -0.76,
+                0.39
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            "scale": [
+              0.51,
+              0.145,
+              0.08
+            ],
+            "components": [
+              {
+                "type": "MeshComponent",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "mesh_generated": false,
+                  "mesh": {
+                    "uuid": "00000000-0000-0000-0003-000000000001",
+                    "name": "Cube",
+                    "type": "uuid",
+                    "kind": "tc_mesh"
+                  },
+                  "mesh_offset_enabled": false,
+                  "mesh_offset_position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_euler": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "mesh_offset_scale": [
+                    1,
+                    1,
+                    1
+                  ]
+                },
+                "source_id": "7d4d3dc1-92f0-5a5e-ad6d-c44cd10b1b25"
+              },
+              {
+                "type": "MeshRenderer",
+                "data": {
+                  "enabled": true,
+                  "update_priority": 0,
+                  "fixed_update_priority": 0,
+                  "late_update_priority": 0,
+                  "material": {
+                    "uuid": "00000000-0001-0000-0001-000000000001",
+                    "name": "CookTorrancePBR",
+                    "type": "uuid",
+                    "kind": "tc_material"
+                  },
+                  "cast_shadow": true,
+                  "visible_in_camera": true,
+                  "bake_static": false,
+                  "static_batching": false,
+                  "_override_material": true,
+                  "materials": [],
+                  "_overridden_material_data": {
+                    "phases_uniforms": [
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.46000000834465027,
+                            0.7900000214576721,
+                            0.23000000417232513,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      },
+                      {
+                        "u_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0.46000000834465027,
+                            0.7900000214576721,
+                            0.23000000417232513,
+                            1
+                          ]
+                        },
+                        "u_metallic": 0,
+                        "u_roughness": 0.5,
+                        "u_emission_color": {
+                          "kind": "SrgbColor",
+                          "value": [
+                            0,
+                            0,
+                            0,
+                            1
+                          ]
+                        },
+                        "u_emission_intensity": 0,
+                        "u_normal_strength": 1
+                      }
+                    ],
+                    "phases_textures": [
+                      {},
+                      {}
+                    ]
+                  }
+                },
+                "source_id": "cc3b928f-11ae-5188-b2fe-874f43252afe"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

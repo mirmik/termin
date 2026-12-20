@@ -13,9 +13,10 @@ from termin.base import log
 from termin.player._lighting_artifact import Lighting, settings_for
 from termin.player._lighting_lights import light_counts
 from termin.player._lighting_maps import prepare_layout
-from termin.player._lighting_scene import Geometry, probe_grid, trace_lighting
+from termin.player._lighting_probes import collect_volumes, probe_atlas, probe_grid
+from termin.player._lighting_scene import Geometry, trace_lighting
 from termin.player._lighting_surfaces import rasterize
-from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.authoring_cli import read_scene_sources, reserve_json_output, resolve_authoring_project
 from termin.project_modules.runtime_scene import apply_baked_lighting, lighting_path
 
 __all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path"]
@@ -45,22 +46,54 @@ def _changes(geometry: Geometry, lighting: Lighting) -> dict:
     return changes
 
 
-def _source_digest(path: Path) -> bytes:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").digest()
+class _SceneChanged(Exception):
+    pass
+
+
+class _SceneInputs:
+    """Hash the bytes passed to the parser, including each ancestor as it is discovered."""
+
+    def __init__(self) -> None:
+        self._digests: dict[Path, bytes] = {}
+
+    def read_bytes(self, path: Path) -> bytes:
+        data = path.read_bytes()
+        self._digests[path] = hashlib.sha256(data).digest()
+        return data
+
+    def verify(self) -> None:
+        for path, digest in self._digests.items():
+            try:
+                with path.open("rb") as stream:
+                    current = hashlib.file_digest(stream, "sha256").digest()
+            except OSError as error:
+                raise _SceneChanged(f"Cannot recheck scene source {path}: {error}") from error
+            if current != digest:
+                raise _SceneChanged(f"Scene source changed during the operation: {path}. Retry after saving.")
 
 
 @contextmanager
-def _open_scene(project_file: Path, source: Path):
+def _open_scene(project_file: Path, source: Path, inputs: _SceneInputs):
     from termin.engine import SceneKey, SceneRole
     from termin.player.project_authoring import open_authoring_project
+    from termin.project_modules.scene_source import assemble_scene
     from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
+    documents = read_scene_sources(source, project_file.parent, read_bytes=inputs.read_bytes)
+    if not documents[-1].uuid:
+        raise ValueError(f"{source}: expected a saved scene with a stable UUID")
     with without_implicit_asset_metadata_writes(), open_authoring_project(project_file) as catalog:
-        scene = catalog.scene_manager.load_scene(SceneKey(source.as_posix(), SceneRole.AUTHORING), str(source))
-        if scene is None or not scene.uuid:
-            raise ValueError(f"{source}: expected a saved scene with a stable UUID")
-        yield scene
+        assembled = assemble_scene(documents, catalog.resource_manager.get_prefab_by_uuid)
+        data = assembled.checked_data(log_prefix="[BakeLighting]")
+        key = SceneKey(source.as_posix(), SceneRole.AUTHORING)
+        scene = catalog.scene_manager.create_scene(key)
+        if scene is None:
+            raise RuntimeError(f"Could not create scene for {source}")
+        scene.uuid = documents[-1].uuid
+        scene.load_from_data(data, context=None, update_settings=True)
+        catalog.scene_manager.set_scene_path(key, str(source))
+        scene.notify_editor_start()
+        yield scene, assembled.chain
 
 
 def _problem(report: dict, status: str, code: str, message: str) -> dict:
@@ -71,7 +104,7 @@ def _problem(report: dict, status: str, code: str, message: str) -> dict:
     return report
 
 
-def _prepare(report, scene, settings, previous, *, check, force):
+def _prepare(report, scene, settings, previous, volumes, *, check, force):
     density = settings.get("lightmap_density", 0)
     geometry = Geometry.collect(scene, keep_triangles=not check, include_materials=settings["bounces"] > 0,
                                 include_lightmaps=bool(density), estimate_layout=check and bool(density))
@@ -83,6 +116,11 @@ def _prepare(report, scene, settings, previous, *, check, force):
     matching = previous is not None and previous.scene_uuid == scene.uuid
     if matching:
         report.update(_changes(geometry, previous))
+        before = {p.volume.uuid: p.volume.metadata() for p in previous.volumes}
+        after = {v.uuid: v.metadata() for v in volumes}
+        if before or after:
+            report["changed_volumes"] = [uid for uid in sorted(before.keys() | after.keys())
+                                         if before.get(uid) != after.get(uid)]
     if not geometry.objects:
         _problem(
             report, "stale" if matching and check else "error", "no_static_meshes",
@@ -102,8 +140,12 @@ def _prepare(report, scene, settings, previous, *, check, force):
             reasons.append("mixed or baked lights changed")
         if report["sky_changed"]:
             reasons.append("sky or ambient lighting changed")
+        if report.get("changed_volumes"):
+            reasons.append("local probe volumes changed")
         if settings != previous.settings:
             reasons.append("bake settings changed")
+        if previous.sh is not None and previous.bsp is None:
+            reasons.append("probe visibility needs baking")
         if density and previous.lightmap and previous.lightmap.needs_resampling:
             reasons.append("lightmap sampling changed")
     triangles = layout = None
@@ -112,6 +154,10 @@ def _prepare(report, scene, settings, previous, *, check, force):
         report.update(previous.summary())
     else:
         report["grid"] = probe_grid(geometry.bounds, settings["spacing"], directional=settings["bounces"] > 0)
+        if volumes:
+            report["volumes"] = [v.metadata() for v in volumes]
+        grids = [(report["grid"], 0)] + [(v.grid, 0) for v in volumes]
+        report["probe_atlas"] = dict(probe_atlas(grids, report["representation"]), estimated_without_bsp=True)
         if not check or density:
             triangles = geometry.triangle_soup()
         if density:
@@ -157,14 +203,19 @@ def bake_lighting(
                 return _problem(report, "error", "invalid_artifact", f"{error}. Use --force to replace it.")
             log.warn(f"[BakeLighting] Replacing invalid lighting data: {error}")
             previous = None
-        before = _source_digest(source)
-        with _open_scene(project_file, source) as live:
+        inputs = _SceneInputs()
+        with _open_scene(project_file, source, inputs) as (live, chain):
+            if len(chain) > 1:
+                report["chain"] = chain
             uid = live.uuid
+            volumes = collect_volumes(live)
             defaults = previous.settings if previous and previous.scene_uuid == uid else {}
             density = lightmap_density if lightmap_density is not None else (
                 0 if bounces == 0 else defaults.get("lightmap_density", 0))
             if bounces is None:
-                bounces = defaults.get("bounces", 0) or (2 if density else 0)
+                bounces = defaults.get("bounces", 0) or (2 if density or volumes else 0)
+            if volumes and bounces == 0:
+                raise ValueError("LightProbeVolume requires directional probes. Use --bounces 1 to 4")
             settings = settings_for(
                 quality if quality is not None else defaults.get("quality", "preview"),
                 float(spacing if spacing is not None else defaults.get("spacing", 1.0)),
@@ -172,7 +223,7 @@ def bake_lighting(
             )
             if lightmap_probes and not density:
                 raise ValueError("--lightmap-probe needs a lightmap. Supply --lightmap-density or open a mapped scene.")
-            prepared = _prepare(report, live, settings, previous, check=check, force=force)
+            prepared = _prepare(report, live, settings, previous, volumes, check=check, force=force)
             if prepared is None:
                 return report
             geometry, triangles, layout = prepared
@@ -181,9 +232,10 @@ def bake_lighting(
                 surfaces = rasterize(project_file.parent, geometry.batches, settings["quality"], force=force, report=report)
             geometry.batches.clear()
         if triangles is not None:
-            values, sh, lightmap = trace_lighting(geometry, report["grid"], settings, surfaces, triangles, layout)
+            values, sh, lightmap, bsp, local = trace_lighting(
+                geometry, report["grid"], settings, surfaces, triangles, layout, volumes)
             result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky,
-                              sh=sh, lights=geometry.lights.manifest, lightmap=lightmap)
+                              sh=sh, lights=geometry.lights.manifest, lightmap=lightmap, bsp=bsp, volumes=local)
             report.update(result.summary())
             status = "baked"
         else:
@@ -192,12 +244,15 @@ def bake_lighting(
         report["probes"] = [result.sample(point, normals) for point in probes]
         if lightmap_probes:
             report["lightmap_probes"] = [result.lightmap.sample(geometry.objects, *args) for args in lightmap_probes]
-        if _source_digest(source) != before:
-            return _problem(report, "error", "scene_changed", "Scene changed during the operation. Retry after saving.")
         if status == "baked":
-            result.write(path)
+            result.write(path, before_publish=inputs.verify)
+        else:
+            inputs.verify()
+        report["storage"]["file_bytes"] = path.stat().st_size
         report.update(ok=True, status=status)
         return report
+    except _SceneChanged as error:
+        return _problem(report, "error", "scene_changed", str(error))
     except Exception as error:
         return _problem(report, "error", "bake_failed", f"{type(error).__name__}: {error}")
 
@@ -212,11 +267,13 @@ def _main() -> int:
     parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     parser.add_argument("--quality", choices=["preview", "final"], help="32 or 256 rays per probe (default: preview)")
-    parser.add_argument("--spacing", type=float, help="Distance between probes in metres (default: 1)")
-    parser.add_argument("--bounces", type=int, help="0 for sky visibility only (default), 1-4 for diffuse lighting")
+    parser.add_argument("--spacing", type=float, help="World probe spacing in metres (default: 1). "
+                        "A LightProbeVolume sets its own local spacing and exterior blend.")
+    parser.add_argument("--bounces", type=int, help="0 for sky visibility only, 1-4 for diffuse lighting. "
+                        "Defaults to 2 with lightmaps or local probe volumes, otherwise 0.")
     parser.add_argument("--lightmap-density", type=float, metavar="TEXELS_PER_METRE",
-                        help="Bake per-instance diffuse maps on static meshes. 0 disables maps. "
-                             "Enabling maps selects 2 bounces if none were set.")
+                        help="Base density multiplied by each static MeshRenderer.lightmap_scale. "
+                             "Zero density disables maps. Scale zero keeps the mesh as an occluder.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Check the inputs and existing result without writing")
     modes.add_argument("--force", action="store_true", help="Recompute even if the result is current or corrupt")

@@ -17,14 +17,15 @@ from termin.editor_core.shader_runtime import configure_shader_runtime
 from termin.engine import EngineCore, SceneKey, SceneRole, default_scene_extensions
 from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 from termin.graphics.mcp import capture_surface_screenshot
+from termin.player.authoring_cli import read_scene_sources
 from termin.player.project_runtime_support import open_source_project_resources
 from termin.player.project_settings import load_project_runtime_settings
 from termin.project_modules.runtime import upgrade_scene_unknown_components
+from termin.project_modules.scene_source import assemble_scene
 from termin.render import configure_project_render_phases, debug_geometry_types, scene_render_mount
 from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
 from termin.scene import SceneMode
-from termin.scene.scene_file import read_scene_data
 from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
 from . import PreviewCamera
@@ -44,7 +45,10 @@ def _require(success: bool, message: str) -> None:
 
 def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup: ExitStack):
     source = project / identity
-    data = read_scene_data(source)
+    documents = read_scene_sources(source, project)
+    lookup = resource_manager.get_prefab_by_uuid if resource_manager is not None else None
+    assembled = assemble_scene(documents, lookup)
+    data = assembled.checked_data(log_prefix=_LOG_PREFIX)
     repair_glb_animation_player_clip_refs(data, resource_manager)
 
     scene_manager = engine.scene_manager
@@ -265,9 +269,41 @@ def _show_window(graphics, window, renderer: _PreviewRenderer, view: dict, layer
         graphics.wait_events(timeout=0.25)
 
 
+def _play_frame(project: Path, identity: str, options: dict) -> None:
+    from termin.engine import SceneTransitionState, require_world_context
+    from termin.player import PlayerRuntime
+    from termin.player.screenshot import capture_player_screenshot
+    from termin.stdlib import sync_stdlib
+
+    sync_stdlib(project)
+    size = tuple(options["size"])
+    count = options["count"]
+    with PlayerRuntime.controlled(project, identity, size=size) as player:
+        player.wait_for_resources(timeout=options["timeout"])
+        if count:
+            completed = player.step(options["dt"], count=count)
+            if completed != count or not player.running:
+                raise RuntimeError(f"Player quit after {completed}/{count} steps (exit {player.exit_code})")
+            status = require_world_context(player.scene, "preview").scene_load_status
+            if status.transition in (SceneTransitionState.PENDING, SceneTransitionState.FAILED,
+                                     SceneTransitionState.CANCELLED):
+                raise RuntimeError(f"Cannot capture during scene transition {status.transition}: {status.error}")
+        else:
+            player.render()
+        actual = player.display.framebuffer_size()
+        if actual != size:
+            raise RuntimeError(f"Expected a {size} framebuffer, got {actual}")
+        capture_player_screenshot(player, output_path=options["output"])
+    if player.exit_code:
+        raise RuntimeError(f"Player exited with code {player.exit_code}")
+
+
 def _run_job(job: dict, workspace: Path) -> dict:
     project = Path(job["project"])
     scene_identity = job["scene"]
+    if job.get("play") is not None:
+        _play_frame(project, scene_identity, job["play"])
+        return {}
     scene_path = Path(scene_identity)
     preferred_assets = _preload_trial_navmeshes(scene_path) if scene_path.is_absolute() else ()
     frames = job["frames"]

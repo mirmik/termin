@@ -184,6 +184,12 @@ TGFX_API bool tc_mesh_get_position3f(const tc_mesh* mesh, uint32_t vertex_index,
 // Unavailable bounds leave the output unchanged.
 TGFX_API bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
 
+// Hold a registry read for the duration of preparation. A completed scan
+// includes sections with unavailable bounds. Cancellation discards partial
+// results. Concurrent queries may populate the same cache independently.
+TGFX_API bool tc_mesh_bounds_prepared(const tc_mesh* mesh);
+TGFX_API bool tc_mesh_prepare_bounds(const tc_mesh* mesh, bool (*cancelled)(void*), void* user);
+
 // Check positively weighted joints referenced by this indexed section only.
 // Shares the versioned geometry scan and synchronization rules with bounds.
 TGFX_API bool tc_mesh_validate_submesh_skinning(const tc_mesh* mesh,

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <tcbase/tc_log.h>
 
 namespace termin::engine_detail {
@@ -39,13 +40,44 @@ namespace termin::engine_detail {
             }
         };
 
+        struct Extra {
+            EngineCore::SceneResourceWork work;
+            EngineCore::ScenePublication publish;
+            std::exception_ptr failure;
+            std::stop_source cancel;
+            std::atomic<bool> done{false};
+            std::shared_ptr<Extra> previous;
+        };
+
         SceneLoader(EngineCore::SceneLoadProvider provider, EngineCore::SceneLoadExecution execution,
                     std::vector<tc_scene_ext_type_id> extensions, EngineCore::SceneWorkerJoin join,
-                    std::function<void()> wake)
+                    std::function<void()> wake, EngineCore::SceneResourcePlanner planner)
             : _provider(std::move(provider)), _extensions(std::move(extensions)),
-              _wake(std::move(wake)), _join(join) {
-            if (execution == EngineCore::SceneLoadExecution::Background)
-                _thread = std::jthread([this](std::stop_token stop) { run(stop); });
+              _wake(std::move(wake)), _join(join), _planner(std::move(planner)),
+              _background(execution == EngineCore::SceneLoadExecution::Background) {
+            if (_background) start_worker();
+        }
+
+        EngineCore::SceneResourceWork plan(tc_scene_handle scene, ResourceSet& roots) const {
+            return _planner ? _planner(scene, roots) : EngineCore::SceneResourceWork{};
+        }
+
+        // Reuse the now-idle scene worker. Even inline scene providers may
+        // submit CPU work without making the frame wait for it.
+        std::shared_ptr<Extra> submit_resources(EngineCore::SceneResourceWork work) {
+            auto task = std::make_shared<Extra>();
+            task->work = std::move(work);
+            if (!_thread.joinable()) start_worker();
+            std::shared_ptr<Extra> discarded;
+            {
+                std::lock_guard lock(_mutex);
+                if (_extra && !_extra->cancel.stop_requested())
+                    throw std::logic_error("resource preparation already queued");
+                // Release captured project callbacks outside the mailbox lock.
+                discarded = std::exchange(_extra, task);
+            }
+            _available.notify_one();
+            return task;
         }
 
         void populate(const SceneKey& key, tc_scene_handle scene, std::stop_token stop = {}) const {
@@ -65,6 +97,8 @@ namespace termin::engine_detail {
             else _thread.join();
             _input.reset();
             _output.reset();
+            _extra.reset();
+            _finished.reset();
         }
 
         ~SceneLoader() { stop(); }
@@ -72,7 +106,7 @@ namespace termin::engine_detail {
         // Inline loads return the same job for immediate acceptance. Background
         // loads transfer it to the worker until take() returns it on a later tick.
         std::unique_ptr<Job> submit(const SceneKey& key, std::unique_ptr<Job> job) {
-            if (!_thread.joinable()) {
+            if (!_background) {
                 populate(key, job->scene);
                 return job;
             }
@@ -89,33 +123,54 @@ namespace termin::engine_detail {
         bool ready() const {
             if (!_thread.joinable()) return false;
             std::lock_guard lock(_mutex);
-            return bool(_output);
+            return bool(_output) || bool(_finished);
         }
 
         std::unique_ptr<Job> take() {
             if (!_thread.joinable()) return nullptr;
+            std::shared_ptr<Extra> finished;
             std::lock_guard lock(_mutex);
+            finished = std::move(_finished);
             if (_output) _busy = false;
             return std::move(_output);
         }
 
     private:
+        void start_worker() {
+            _thread = std::jthread([this](std::stop_token stop) { run(stop); });
+        }
+
         void run(std::stop_token stop) {
             for (;;) {
                 std::unique_ptr<Job> job;
+                std::shared_ptr<Extra> task;
                 {
                     std::unique_lock lock(_mutex);
-                    _available.wait(lock, stop, [this] { return bool(_input); });
+                    _available.wait(lock, stop, [this] { return _input || _extra; });
                     if (stop.stop_requested()) return;
-                    job = std::move(_input);
+                    if (_input) job = std::move(_input);
+                    else task = std::move(_extra);
                 }
-                try {
-                    const SceneKey key(job->request.identity, SceneRole::Runtime);
-                    populate(key, job->scene, stop);
-                } catch (...) {
-                    job->failure = std::current_exception();
-                }
-                {
+                if (task) {
+                    try {
+                        if (!task->cancel.stop_requested())
+                            task->publish = task->work(task->cancel.get_token());
+                    } catch (...) {
+                        task->failure = std::current_exception();
+                    }
+                    // Return ownership even after cancellation. Callback captures
+                    // may release handles in registries confined to the owner.
+                    std::lock_guard lock(_mutex);
+                    task->previous = std::move(_finished);
+                    _finished = std::move(task);
+                    _finished->done.store(true, std::memory_order_release);
+                } else {
+                    try {
+                        const SceneKey key(job->request.identity, SceneRole::Runtime);
+                        populate(key, job->scene, stop);
+                    } catch (...) {
+                        job->failure = std::current_exception();
+                    }
                     std::lock_guard lock(_mutex);
                     _output = std::move(job);
                 }
@@ -132,6 +187,10 @@ namespace termin::engine_detail {
         std::vector<tc_scene_ext_type_id> _extensions;
         std::function<void()> _wake;
         EngineCore::SceneWorkerJoin _join;
+        EngineCore::SceneResourcePlanner _planner;
+        bool _background;
+        std::shared_ptr<Extra> _extra;
+        std::shared_ptr<Extra> _finished;
         mutable std::mutex _mutex;
         std::condition_variable_any _available;
         bool _busy = false;

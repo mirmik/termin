@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -30,6 +31,18 @@ def load_session(path: Path) -> dict[str, Any]:
     return session
 
 
+def _http_timeout(payload: object) -> float:
+    # Tool timeouts cover execution on the target thread. Keep five seconds
+    # for transport and for returning the tool's own timeout diagnostic.
+    if isinstance(payload, dict) and payload.get("method") == "tools/call":
+        params = payload.get("params")
+        if isinstance(params, dict) and isinstance(params.get("arguments"), dict):
+            seconds = params["arguments"].get("timeout")
+            if type(seconds) in (int, float) and 30 < seconds < threading.TIMEOUT_MAX - 5:
+                return seconds + 5.0
+    return 35.0
+
+
 def post_rpc(session: dict[str, Any], payload: object) -> object | None:
     request = urllib.request.Request(
         session["url"],
@@ -42,7 +55,7 @@ def post_rpc(session: dict[str, Any], payload: object) -> object | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=35) as response:
+        with urllib.request.urlopen(request, timeout=_http_timeout(payload)) as response:
             body = response.read()
             if response.status == 204 or not body:
                 return None

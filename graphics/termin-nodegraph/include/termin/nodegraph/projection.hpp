@@ -84,6 +84,11 @@ namespace termin::nodegraph {
     };
 
     struct ParameterEditorDescriptor {
+        struct VectorComponent {
+            std::string parameter;
+            std::size_t index;
+        };
+
         std::string name;
         std::string label;
         ParameterEditorKind kind = ParameterEditorKind::Automatic;
@@ -93,6 +98,17 @@ namespace termin::nodegraph {
         int decimals = 3;
         std::vector<ParameterChoice> choices;
         std::optional<tc_ui_style_override> style;
+        // A vector has one stored list but a distinct portal per component.
+        std::optional<VectorComponent> component;
+
+        tc::trent_view value(const Node& node) const {
+            if (!component)
+                return node.params.view().get(name);
+            const auto vector = node.params.view().get(component->parameter);
+            if (!vector.is_list() || vector.size() != 3 || !vector[component->index].is_numer())
+                return {};
+            return vector[component->index];
+        }
     };
 
     struct NodeBodyLayout {

@@ -22,6 +22,10 @@
 [команды проверки](editor/termin-app/docs/validation.md) и
 [инструменты агента](plugins/termin/README.md).
 
+Для [игровых скриншотов, виджетов, HDR и визуальных регрессий](docs/diagnostics/player-series.md)
+есть `termin preview --play`, [управляемый Player](editor/termin-app/docs/source-player.md#controlled-player)
+и [пример съёмки за одну загрузку](docs/diagnostics/player_series.py).
+
 ## Шесть районов
 
 | Район | Материал | Вопрос к одной пристани |

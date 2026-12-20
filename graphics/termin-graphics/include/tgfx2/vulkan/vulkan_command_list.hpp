@@ -37,6 +37,7 @@ namespace tgfx {
         void end() override;
         bool begin_gpu_frame_timing(std::int64_t frame_number) override;
         void end_gpu_frame_timing() override;
+        std::unique_ptr<IGpuPassCapture> create_gpu_pass_capture() override;
 
         void begin_render_pass(const RenderPassDesc& pass) override;
         void begin_multiview_render_pass(const MultiviewRenderPassDesc& pass) override;

@@ -1,5 +1,6 @@
 #include "guard_main.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -26,6 +27,8 @@ namespace {
     struct DeviceRecords {
         std::vector<tgfx::TextureDesc> created;
         std::vector<TextureEvent> uploaded;
+        std::vector<uint8_t> pixels;
+        std::vector<size_t> regions;
         std::vector<tgfx::TextureHandle> destroyed;
     };
 
@@ -74,14 +77,17 @@ namespace {
         void upload_buffer(tgfx::BufferHandle, std::span<const uint8_t>, uint64_t = 0) override {}
         void upload_texture(tgfx::TextureHandle dst, std::span<const uint8_t> data, uint32_t = 0) override {
             records_.uploaded.push_back({dst, data.size()});
+            records_.pixels.assign(data.begin(), data.end());
         }
-        void upload_texture_region(tgfx::TextureHandle,
-                                   uint32_t,
-                                   uint32_t,
-                                   uint32_t,
-                                   uint32_t,
-                                   std::span<const uint8_t>,
-                                   uint32_t = 0) override {}
+        void upload_texture_region(tgfx::TextureHandle dst, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                   std::span<const uint8_t> data, uint32_t = 0) override {
+            const auto& desc = records_.created.at(dst.id - 1);
+            REQUIRE(x + w <= desc.width && y + h <= desc.height);
+            REQUIRE_EQ(data.size(), w * h);
+            records_.regions.push_back(data.size());
+            for (uint32_t i = 0; i < h; ++i)
+                std::copy_n(data.data() + i * w, w, records_.pixels.data() + (y + i) * desc.width + x);
+        }
         void read_buffer(tgfx::BufferHandle, std::span<uint8_t>, uint64_t = 0) override {}
 
         tgfx::TextureDesc texture_desc(tgfx::TextureHandle) const override {
@@ -102,6 +108,44 @@ namespace {
     static_assert(!std::is_move_constructible_v<RecordingDevice>);
 
 } // namespace
+
+TEST_CASE("FontAtlas synchronizes new glyphs without reuploading the full bitmap") {
+    DeviceRecords records;
+    RecordingDevice device(records);
+    tgfx::PipelineCache cache(device);
+    tgfx::RenderContext2 context(device, cache);
+    tgfx::FontAtlas font(TGFX2_TEST_FONT_PATH, 14, 512, 512);
+    REQUIRE_EQ(font.ensure_texture(&context).id, 1u);
+    for (const char* label : {"New", "glyphs", "0123456789"}) {
+        const auto run = font.layout_bitmap_text(label, 21.0f);
+        for (const auto& glyph : run.glyphs)
+            REQUIRE(font.bitmap_glyph(glyph.glyph_id, 21.0f, 0).has_value());
+        font.ensure_texture(&context);
+        CHECK(std::equal(records.pixels.begin(), records.pixels.end(), font.cpu_atlas_data()));
+    }
+    font.ensure_glyphs("Other size", 17.0f, &context);
+    CHECK(std::equal(records.pixels.begin(), records.pixels.end(), font.cpu_atlas_data()));
+    REQUIRE_EQ(records.regions.size(), 4u);
+    for (size_t bytes : records.regions)
+        CHECK(bytes > 0 && bytes < records.pixels.size());
+    font.ensure_texture(&context);
+    CHECK_EQ(records.regions.size(), 4u);
+    CHECK_EQ(records.uploaded.size(), 1u);
+
+    // Exhaust the shelf and check that failed insertions do not erase old glyphs.
+    const auto run = font.layout_bitmap_text("M", 21.0f);
+    REQUIRE_EQ(run.glyphs.size(), 1u);
+    unsigned size = 22;
+    while (size < 256 && font.bitmap_glyph(run.glyphs.front().glyph_id, float(size), 0).has_value())
+        ++size;
+    REQUIRE(size < 256);
+    font.ensure_texture(&context);
+    CHECK(std::equal(records.pixels.begin(), records.pixels.end(), font.cpu_atlas_data()));
+    font.release_gpu();
+    font.ensure_texture(&context);
+    REQUIRE_EQ(records.uploaded.size(), 2u);
+    CHECK(std::equal(records.pixels.begin(), records.pixels.end(), font.cpu_atlas_data()));
+}
 
 TEST_CASE("FontAtlas invalidates both representations before switching isolated devices") {
     DeviceRecords first_records;

@@ -6,6 +6,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sdk-latest-ci
+  cancel-in-progress: false
+
 env:
   RELEASE_TAG: sdk-latest-ci
   LINUX_ASSET: termin-sdk-linux-x86_64-py314t-latest-ci.tar.zst
@@ -102,15 +106,9 @@ jobs:
           merge-multiple: true
 
       - name: Verify the complete release set
-        working-directory: dist/sdk-release
         run: |
-          test -f "$LINUX_ASSET"
-          test -f "$LINUX_CHECKSUM"
-          test -f "$WINDOWS_ASSET"
-          test -f "$WINDOWS_CHECKSUM"
-          sha256sum --check "$LINUX_CHECKSUM"
-          sha256sum --check "$WINDOWS_CHECKSUM"
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 4
+          python3 scripts/ci/verify-sdk-release.py dist/sdk-release \
+            --channel latest-ci --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
 
       - name: Move mutable release tag
         run: |

@@ -162,6 +162,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
+if(TERMIN_SDK_PROFILE STREQUAL "full")
+    # Libraries are replaced before InstallModuleSdkId publishes the new
+    # header identity. Do not let a packager accept the old ID in between.
+    install(CODE [[
+        file(WRITE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/.termin-module-sdk-installing" "")
+    ]])
+endif()
+
 add_subdirectory(core)
 
 # Core configures its own bindings inside core/'s CMake directory scope. The
@@ -211,6 +219,9 @@ else()
         add_subdirectory(engine/termin-input)
         add_subdirectory(physics/termin-collision)
         add_subdirectory(physics/termin-qopt)
+        # Normal variables override the standalone package options (CMP0077)
+        # on each configure, even in a build tree with old cached defaults.
+        set(TERMIN_ROBOTICS_BUILD_PYTHON "${TERMIN_BUILD_PYTHON}")
         add_subdirectory(physics/termin-robotics)
         add_subdirectory(physics/termin-physics-qopt)
         add_subdirectory(physics/termin-physics-world)
@@ -239,6 +250,7 @@ else()
         add_subdirectory(engine/termin-framegraph-remote-client)
 
         if(NOT TERMIN_PLATFORM_ANDROID)
+            set(TERMIN_PROFILER_BUILD_GUI "${TERMIN_ENABLE_SDL}")
             add_subdirectory(engine/termin-profiler)
             add_subdirectory(engine/termin-components/termin-components-animation)
         endif()
@@ -249,6 +261,8 @@ else()
         if(TERMIN_PLATFORM_ANDROID)
             add_subdirectory(platform/termin-openxr)
             add_subdirectory(platform/termin-android)
+        elseif(TERMIN_BUILD_TESTS)
+            add_subdirectory(platform/termin-openxr/tests)
         endif()
 
         if(NOT TERMIN_PLATFORM_ANDROID)
@@ -257,6 +271,11 @@ else()
             add_subdirectory(editor/termin-app/cpp)
         endif()
     endif()
+endif()
+
+if(TARGET termin_modules)
+    # Compute the module contract after all SDK packages have installed their headers.
+    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallModuleSdkId.cmake")
 endif()
 
 if(TERMIN_BUILD_PYTHON AND CMAKE_SYSTEM_NAME STREQUAL "Linux"

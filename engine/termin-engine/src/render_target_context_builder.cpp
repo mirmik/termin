@@ -308,6 +308,7 @@ namespace termin::rendering_manager_detail {
 
         RenderTargetContext ctx;
         ctx.name = context_name;
+        ctx.view_id = render_target_key(rt) ^ (uint64_t(reinterpret_cast<uintptr_t>(camera_comp)) * 1099511628211ull);
         ctx.view.primary = render_camera;
         ctx.render_rect = {0, 0, request.render_width, request.render_height};
         ctx.layer_mask = effective_layer_mask(camera_layer_mask, rt);

@@ -47,6 +47,8 @@ namespace termin::nodegraph {
                 continue;
             const tc::trent_view value(entry.value);
             const tc::trent_view spec = specs.get(entry.key);
+            if (spec.get("hidden").as_bool(false))
+                continue;
             ParameterEditorDescriptor descriptor;
             descriptor.name = entry.key;
             descriptor.label = spec.get("label").as_string(descriptor.name);
@@ -56,6 +58,19 @@ namespace termin::nodegraph {
             descriptor.step =
                 spec.get("step").as_numer(descriptor.kind == ParameterEditorKind::Integer ? 1.0 : descriptor.step);
             descriptor.decimals = static_cast<int>(spec.get("decimals").as_integer(descriptor.decimals));
+            if (spec.get("kind").as_string() == "vec3") {
+                const char* labels = spec.get("components").as_string() == "RGB" ? "RGB" : "XYZ";
+                descriptor.kind = ParameterEditorKind::FloatingPoint;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    auto channel = descriptor;
+                    channel.component = ParameterEditorDescriptor::VectorComponent{descriptor.name, i};
+                    channel.name += "[" + std::to_string(i) + "]";
+                    channel.label += ' ';
+                    channel.label += labels[i];
+                    result.push_back(std::move(channel));
+                }
+                continue;
+            }
             for (const tc::trent_view choice : spec.get("items").as_list()) {
                 if (choice.is_dict()) {
                     ParameterChoice item;

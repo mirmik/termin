@@ -57,7 +57,8 @@ namespace tgfx {
         enum class BatchMode {
             None,
             Solid,
-            Texture
+            Texture,
+            PremultipliedTexture
         };
         struct ClipRect {
             int x = 0;
@@ -133,7 +134,8 @@ namespace tgfx {
                           float h,
                           CanvasSrgbColor tint = CanvasSrgbColor{1.0f, 1.0f, 1.0f, 1.0f},
                           bool flip_v = false,
-                          CanvasTextureSampling sampling = CanvasTextureSampling::Linear);
+                          CanvasTextureSampling sampling = CanvasTextureSampling::Linear,
+                          DrawTextureAlpha2D alpha = DrawTextureAlpha2D::Straight);
 
         void draw_text(std::string_view text,
                        float x,
@@ -177,15 +179,13 @@ namespace tgfx {
         void push_quad_(termin::Bounds2f bounds, termin::Bounds2f uv);
         void append_solid_quad_(termin::Bounds2f bounds, termin::LinearColor color);
         void append_solid_triangle_(CanvasVec2 p0, CanvasVec2 p1, CanvasVec2 p2, termin::LinearColor color);
-        void append_textured_quad_(termin::Bounds2f bounds,
-                                   termin::Bounds2f uv,
-                                   termin::LinearColor tint,
-                                   TextureHandle texture,
-                                   CanvasTextureSampling sampling);
+        void select_texture_batch_(termin::LinearColor tint, TextureHandle texture,
+                                   CanvasTextureSampling sampling, DrawTextureAlpha2D alpha);
         void append_mesh_(std::span<const DrawVertex2D> vertices,
                           termin::LinearColor color,
                           TextureHandle texture,
-                          CanvasTextureSampling sampling);
+                          CanvasTextureSampling sampling,
+                          DrawTextureAlpha2D alpha);
     };
 
 } // namespace tgfx

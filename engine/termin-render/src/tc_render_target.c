@@ -36,6 +36,7 @@ typedef struct {
     uint64_t layer_mask;
     bool enabled;
     bool locked;
+    bool snapshot_pending;
     uint64_t render_revision;
     // Owned color + depth textures, allocated lazily by
     // tc_render_target_ensure_textures(). Invalid handles before the
@@ -281,6 +282,28 @@ void tc_render_target_request_render(tc_render_target_handle h) {
     RenderTargetSlot* slot = &RT_SLOTS[h.index];
     ++slot->render_revision;
     tc_scene_request_frame(slot->scene);
+}
+
+bool tc_render_target_request_snapshot(tc_render_target_handle h) {
+    if (!tc_render_target_get_enabled(h))
+        return false;
+    RenderTargetSlot* slot = &RT_SLOTS[h.index];
+    if (!slot->snapshot_pending) {
+        slot->snapshot_pending = true;
+        tc_render_target_request_render(h);
+    }
+    return true;
+}
+
+bool tc_render_target_snapshot_pending(tc_render_target_handle h) {
+    return render_target_handle_alive(h) && RT_SLOTS[h.index].snapshot_pending;
+}
+
+bool tc_render_target_take_snapshot_request(tc_render_target_handle h) {
+    if (!tc_render_target_snapshot_pending(h))
+        return false;
+    RT_SLOTS[h.index].snapshot_pending = false;
+    return true;
 }
 
 uint64_t tc_render_target_render_revision(tc_render_target_handle h) {
@@ -584,6 +607,10 @@ const char* tc_render_target_color_encoding_to_string(tc_texture_encoding encodi
         return "srgb";
     }
     return "unknown";
+}
+
+tc_texture_format tc_render_target_default_color_format(void) {
+    return RT_DEFAULT_COLOR_FORMAT;
 }
 
 tc_texture_format tc_render_target_get_color_format(tc_render_target_handle h) {
@@ -929,6 +956,8 @@ void tc_render_target_set_enabled(tc_render_target_handle h, bool enabled) {
     if (!render_target_handle_alive(h) || RT_SLOTS[h.index].enabled == enabled)
         return;
     RT_SLOTS[h.index].enabled = enabled;
+    if (!enabled)
+        RT_SLOTS[h.index].snapshot_pending = false;
     tc_render_target_request_render(h);
 }
 

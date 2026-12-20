@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,7 @@
 #include "termin/render/render_scene_item_collector.hpp"
 #include "termin/render/resource_spec.hpp"
 #include "termin/render/scene_shader_usage_provider.hpp"
+#include <termin/render/raster_plan.hpp>
 #include "termin/render/shadow_camera.hpp"
 #include "termin/render_passes/export.h"
 #include "tgfx/render_state.hpp"
@@ -50,6 +52,7 @@ namespace termin {
         int cascade_index = 0;
         float cascade_split_near = 0.0f;
         float cascade_split_far = 0.0f;
+        int atlas_x = 0, atlas_y = 0, atlas_width = 0, atlas_height = 0;
 
         ShadowMapResult() = default;
 
@@ -77,6 +80,7 @@ namespace termin {
      * Camera matrices stay double precision through frustum fitting. Conversion
      * to Mat44f happens only for the resulting GPU view/projection payloads.
      */
+    struct ShadowAtlas;
     struct TERMIN_RENDER_PASSES_API ShadowPassExecuteRequest {
         tc_scene_handle scene = {};
         std::span<const Light> lights;
@@ -86,10 +90,18 @@ namespace termin {
         float camera_far = 100.0f;
         uint64_t layer_mask = 0;
         uint64_t render_category_mask = UINT64_MAX;
+        const ShadowAtlas* atlas = nullptr;
+        bool cache_static_shadows = true;
+    };
+
+    struct ShadowCacheStats {
+        size_t reused_tiles = 0, rebuilt_tiles = 0;
+        size_t static_draws = 0, dynamic_draws = 0, saved_draws = 0;
+        size_t extra_bytes = 0;
     };
 
     /**
-     * Shadow pass - renders shadow maps for directional lights.
+     * Shadow pass for directional cascades, spot cones and point light faces.
      *
      * For each light with shadows enabled:
      * 1. Creates/gets shadow FBO from pool
@@ -98,7 +110,7 @@ namespace termin {
      *
      * Returns list of ShadowMapResult for use by ColorPass.
      */
-    class TERMIN_RENDER_PASSES_API ShadowPass : public CxxFramePass, public SceneShaderUsageProvider {
+    class TERMIN_RENDER_PASSES_API ShadowPass : public CxxFramePass, public SceneShaderUsageProvider, public RasterScopeProvider {
     public:
         // Pass configuration
         std::string output_res = "shadow_maps";
@@ -115,11 +127,15 @@ namespace termin {
 
         struct ShadowDepthSlot {
             tgfx::TextureHandle tex;
-            int resolution = 0;
+            int width = 0, height = 0;
         };
         // Native shadow-map pool: index -> depth texture.
         std::unordered_map<int, ShadowDepthSlot> depth_pool_;
+        struct StaticCache;
+        std::unique_ptr<StaticCache> static_cache_;
+        ShadowCacheStats cache_stats_;
         tgfx::IRenderDevice* depth_pool_device_ = nullptr;
+        uint64_t skipped_light_mask_ = 0;
         // Cached draw calls (reused between frames).
         std::vector<ShadowDrawCall> cached_draw_calls_;
 
@@ -135,7 +151,8 @@ namespace termin {
                    const std::string& pass_name = "Shadow",
                    float caster_offset = 50.0f);
 
-        virtual ~ShadowPass() = default;
+        ~ShadowPass() override;
+        const ShadowCacheStats& cache_stats() const { return cache_stats_; }
 
         // Dynamic resource computation
         std::set<const char*> compute_reads() const override {
@@ -157,6 +174,11 @@ namespace termin {
 
         // Override from CxxFramePass
         void execute(ExecuteContext& ctx) override;
+        RasterScopePlan raster_scope_plan() const override {
+            return {{}, 1, {}, {}, false, RasterScopePlan::Scope::DepthOnly};
+        }
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override;
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
 
@@ -184,8 +206,10 @@ namespace termin {
         void ensure_tgfx2_resources(tgfx::IRenderDevice& device);
         void release_tgfx2_resources();
 
-        // Get or create native depth texture for shadow map at (index, resolution).
-        tgfx::TextureHandle get_or_create_depth_tex2(tgfx::IRenderDevice& device, int resolution, int index);
+        // Slot -1 holds the local atlas, -2 its dynamic overlay (including
+        // restored static depth). Nonnegative slots hold standalone maps.
+        tgfx::TextureHandle get_or_create_depth_tex2(tgfx::IRenderDevice& device, int width, int height, int index);
+        void trim_depth_pool(int standalone_count, bool keep_atlas, bool keep_overlay = false);
 
         // Collect shadow caster draw calls
         void collect_shadow_casters(tc_scene_handle scene,

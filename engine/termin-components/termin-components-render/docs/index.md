@@ -10,6 +10,7 @@
 | --- | --- |
 | `CameraComponent`, `Camera`, `CameraProjection` | [Камера узла и параметры проекции](https://mirmik.github.io/termin/render/camera/) |
 | `LightComponent` | [Свет](https://mirmik.github.io/termin/render/lighting/) и [тени](https://mirmik.github.io/termin/render/shadows/) |
+| `LightProbeVolume` | [Локальная плотность проб и переход между сетками](https://mirmik.github.io/termin/render/bake-lighting/#local-probes) |
 | `MeshRenderer` | [Геометрия узла](https://mirmik.github.io/termin/assets/meshes/) и [выбор материала](https://mirmik.github.io/termin/render/materials/) |
 | `LineRenderer`, `WorldTextComponent` | [Линии и надписи в мире](https://mirmik.github.io/termin/render/annotations/) |
 | `SpriteRenderer2D`, `TileMapRenderer2D` | [Области атласа и порядок рисования](https://mirmik.github.io/termin/render/world2d/), [карта и заливка](https://mirmik.github.io/termin/render/tiles/) |

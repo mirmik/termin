@@ -12,7 +12,7 @@
 
 | Пакет | Что можно получить отдельно от проекта | Имена в SDK |
 | --- | --- | --- |
-| `termin-image` | [Массив RGBA и его размеры](../../assets/textures.md), закодированный PNG | `termin.image`, `termin_image::termin_image` |
+| `termin-image` | [Массив RGBA и его размеры](../../assets/textures.md), кодирование PNG, [сравнение снимков](../../diagnostics/image-diff.md) и [запись OpenEXR из Python](../../diagnostics/screenshot.md#exr) | `termin.image`, `termin_image::termin_image` |
 | `termin-mesh` | [Вершины, индексы и части сетки](../../assets/meshes.md) | `termin.mesh`, `tmesh::termin_mesh` |
 | `termin-glb-native` | [Состав документа GLB](../../assets/glb.md), байты изображения, публикацию выбранного меша | `termin.glb.native` |
 | `termin-glb` | Массивы и связи [модели glTF или GLB](../../assets/glb.md), варианты преобразования осей | `termin.glb`, `termin_glb::termin_glb` |

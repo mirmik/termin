@@ -1,3 +1,7 @@
+import subprocess
+import sys
+import textwrap
+
 import numpy as np
 import pytest
 
@@ -9,6 +13,32 @@ from termin.geombase import GeneralPose3, Pose3, ProjectedScreenPoint, Ray3, Rec
 VIEWPORT_WIDTH = 800
 VIEWPORT_HEIGHT = 600
 VIEWPORT = Rect2(0.0, 0.0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT)
+
+
+def test_camera_factories_share_wrapper_lifetime_with_standalone_entity():
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent("""
+            import gc
+            from termin.bootstrap import bootstrap_player, shutdown_player
+            from termin.render_components import PerspectiveCameraComponent, OrthographicCameraComponent
+            from termin.scene import Entity
+
+            for factory in (PerspectiveCameraComponent, OrthographicCameraComponent):
+                bootstrap_player()
+                entity = Entity(name="standalone")
+                camera = factory(aspect=1.5)
+                entity.add_component(camera)
+                assert camera.entity == entity
+                shutdown_player()
+                assert not entity.valid()
+                assert camera.entity is None
+                assert camera.aspect == 1.5
+                del entity, camera
+                gc.collect()
+        """)],
+        check=True,
+        timeout=30,
+    )
 
 
 def build_basic_camera(position=(0.0, 0.0, 0.0)):

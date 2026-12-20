@@ -7,6 +7,9 @@ from typing import Any
 import numpy as np
 from termin_nanobind.runtime import preload_sdk_libs
 
+from ._diff import ImageDiff, compare_images
+from ._exr import encode_exr as encode_exr, write_exr_file as write_exr_file
+
 preload_sdk_libs("termin_image")
 
 from termin.image._image_native import decode_rgba8 as _decode_rgba8_native
@@ -64,3 +67,41 @@ def encode_png_rgba8(data: Any) -> bytes:
 
 def write_png_rgba8_file(path: str | Path, data: Any) -> None:
     Path(path).write_bytes(encode_png_rgba8(data))
+
+
+def _read_png(path: str | Path) -> np.ndarray:
+    image = decode_rgba8_file(path)
+    if image.format != "png":
+        raise ValueError(f"{path}: expected PNG, got {image.format}")
+    return image.to_numpy(copy=False)
+
+
+def compare_png(
+    reference: str | Path,
+    actual: str | Path,
+    *,
+    mask: str | Path | None = None,
+    tolerance: int = 0,
+    include_alpha: bool = True,
+    output: str | Path | None = None,
+) -> ImageDiff:
+    """Compare two saved PNGs and optionally write a highlighted copy of the reference.
+
+    A mask pixel excludes the sample if its alpha and at least one RGB channel are nonzero.
+    """
+    before = _read_png(reference)
+    after = _read_png(actual)
+    ignored = None
+    if mask is not None:
+        pixels = _read_png(mask)
+        ignored = (pixels[..., 3] != 0) & pixels[..., :3].any(axis=2)
+    result = compare_images(before, after, mask=ignored, tolerance=tolerance, include_alpha=include_alpha)
+    if output is not None:
+        path = Path(output)
+        # A missing parent followed by ".." can become an alias of the baseline
+        # only after the parent has been created.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and any(path.samefile(src) for src in (reference, actual, mask) if src is not None):
+            raise ValueError(f"Diff output would overwrite an input image: {path}")
+        write_png_rgba8_file(path, result.to_rgba8(before))
+    return result

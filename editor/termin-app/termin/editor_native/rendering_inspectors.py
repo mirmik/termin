@@ -120,14 +120,9 @@ class NativeDisplayInspector:
         self.controls["viewports"] = _append_label(
             self.document, self.content, "Viewports", str(snapshot.viewport_count), "display-viewports"
         )
-        editor_row = _row(self.document, "Editor only", "display-editor-only")
-        editor_only = self.document.create_checkbox(snapshot.editor_only)
-        editor_only.connect_changed(
-            lambda value: self._mutate(lambda: self.controller.set_editor_only(value))
+        self.controls["editor_only"] = _append_label(
+            self.document, self.content, "Editor only", "Yes" if snapshot.editor_only else "No", "display-editor-only"
         )
-        editor_row.add_stretch_child(editor_only.widget)
-        self.content.add_fixed_child(editor_row, 28.0)
-        self.controls["editor_only"] = editor_only
         self.controls["identity"] = _append_label(
             self.document, self.content, "Identity", snapshot.debug_identity, "display-identity"
         )

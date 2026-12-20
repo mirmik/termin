@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from termin.project_build.common import find_project_or_standard_shader, iter_project_resource_files
+from termin.project_build.runtime_package.glb import GLBSources
 from termin.project_build.runtime_package.models import (
     RuntimePackageExportDiagnostic,
     ShaderSpec,
@@ -25,6 +26,7 @@ def prepare_project_material_resources(
     project_root: Path,
     materials: dict[str, str],
     diagnostics: list[RuntimePackageExportDiagnostic],
+    glb: GLBSources | None = None,
 ) -> None:
     """Load referenced project materials after registering their shader assets."""
     import json
@@ -33,6 +35,7 @@ def prepare_project_material_resources(
     from termin.default_assets.render.shader_asset import ShaderAsset
     from termin.default_assets.render.texture_asset import TextureAsset
     from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials import TcMaterial
     resource_manager = DefaultResourceManager.instance()
     material_paths: dict[str, Path] = {}
     material_documents: dict[str, dict[str, Any]] = {}
@@ -52,11 +55,28 @@ def prepare_project_material_resources(
                     if isinstance(value, str) and value
                 )
 
-    texture_sources, _rejected_texture_uuids = index_project_texture_sources(
+    texture_sources, rejected_texture_uuids = index_project_texture_sources(
         project_root,
         texture_uuids,
         diagnostics,
     )
+    if glb is not None:
+        # A direct export may have no editor catalogue or project preloader.
+        unresolved = texture_uuids.difference(texture_sources, rejected_texture_uuids)
+        glb.resolve_textures(unresolved, diagnostics)
+        for uid in sorted(unresolved.intersection(glb.textures)):
+            if resource_manager.get_asset_by_uuid(uid) is not None:
+                continue
+            source = glb.textures[uid]
+            try:
+                asset = TextureAsset(name=source.name, uuid=uid)
+                if not asset.load_from_content(source.data, source.settings):
+                    raise ValueError(f"Cannot decode texture '{uid}'")
+                resource_manager.register_texture_asset(source.name, asset, uuid=uid)
+            except Exception as exc:
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", f"textures/{uid}.texture.json", f"Cannot prepare GLB texture: {exc}",
+                ))
     for texture_uuid, texture_path in sorted(texture_sources.items()):
         if resource_manager.get_asset_by_uuid(texture_uuid) is not None:
             continue
@@ -91,7 +111,13 @@ def prepare_project_material_resources(
             if not isinstance(shader_name, str) or not shader_name:
                 raise ValueError("material has no canonical shader name")
 
-            if resource_manager.get_shader_asset(shader_name) is None:
+            # Match MaterialAsset's UUID-first resolution. Names can be shared
+            # by multiple assets, even when the exact shader is already loaded.
+            shader_uuid = document.get("shader_uuid")
+            shader = resource_manager.get_asset_by_uuid(shader_uuid) if shader_uuid else None
+            if shader is not None and not isinstance(shader, ShaderAsset):
+                raise ValueError(f"asset '{shader_uuid}' is not a shader")
+            if shader is None and resource_manager.get_shader_asset(shader_name) is None:
                 shader_path = find_project_or_standard_shader(project_root, shader_name)
                 shader_asset = ShaderAsset.from_file(shader_path, name=shader_name)
                 resource_manager.register_shader_asset(
@@ -102,14 +128,19 @@ def prepare_project_material_resources(
                 )
 
             existing_asset = resource_manager.get_material_asset_by_uuid(uuid_value)
-            existing_material = (
-                existing_asset.cached_data if existing_asset is not None else None
-            )
-            if existing_material is not None and existing_material.phase_count > 0:
+            if existing_asset is not None:
+                # The editor may have declared this material without requesting its content yet.
+                material = existing_asset.material
+                if material is None or not material.is_valid:
+                    raise ValueError(f"catalog material '{uuid_value}' could not be loaded")
+                if not TcMaterial.from_uuid(uuid_value)._same_record(material):
+                    raise ValueError(f"catalog material '{uuid_value}' does not own its native UUID")
+                if not material.phase_count:
+                    raise ValueError(f"catalog material '{uuid_value}' has no phases")
                 continue
-            if existing_material is not None:
+            if TcMaterial.from_uuid(uuid_value).is_valid:
                 raise ValueError(
-                    "material was preloaded before its shader dependency and has no phases"
+                    f"native material '{uuid_value}' already exists without a catalog owner"
                 )
 
             material_asset = MaterialAsset.from_file(material_path, name=name)
@@ -171,6 +202,7 @@ def write_materials(
             {
                 "type": "material",
                 "uuid": uuid_value,
+                "name": material_spec.get("name") or uuid_value,
                 "path": f"materials/{uuid_value}.tmat.json",
             }
         )

@@ -8,7 +8,7 @@ import sys
 
 # Each example uses a complete sidecar, including resources omitted by a different target.
 EXAMPLES = [
-    ("Освещение и тени", "vulkan", "termin-engine-standard-deferred-lighting", "fragment", "shadow_block", 2064),
+    ("Освещение и тени", "vulkan", "termin-engine-standard-deferred-lighting", "fragment", "shadow_block", 10256),
     ("Цвет", "vulkan", "termin-runtime-default-color", "vertex", "per_frame", 128),
     ("Глубина", "vulkan", "termin-engine-depth", "vertex", "per_frame", 136),
     ("Выбор объекта", "vulkan", "termin-engine-id", "vertex", "per_frame", 112),
@@ -41,13 +41,12 @@ def read_probe(lines):
         0: ("i", 2),
         16: ("4f", 1, 0, 0, -2),
         80: ("4f", 1, 0, 0, -3),
-        1040: ("8i", 3, 0, 0, 0, 3, 0, 0, 0),
-        1312: ("i", 1),
-        1552: ("f", 0.25),
-        1824: ("f", 32),
-        2064: ("4f", 0, 1, 0, 5),
-        2080: ("4f", 1 / 2048, 1 / 1024, 0, 0),
-        2096: ("4f", 1 / 1024, 1 / 512, 0, 0),
+        8208: ("4f", 3, 0, 0.25, 8),
+        8224: ("4f", 3, 1, 8, 32),
+        10256: ("4f", 0, 1, 0, 5),
+        10272: ("4f", 1 / 2048, 1 / 1024, 0, 0),
+        10288: ("4f", 1 / 1024, 1 / 512, 0, 1),
+        14368: ("4i", 0, 0, 0, 1),
     }
     for offset, (fmt, *values) in check.items():
         if struct.unpack_from("<" + fmt, payload, offset) != tuple(values):

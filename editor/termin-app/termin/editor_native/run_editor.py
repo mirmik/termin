@@ -12,8 +12,8 @@ from termin.editor_core.component_editor_extension import (
     ComponentEditorExtensionSession,
     ComponentExtensionPresentation,
 )
-from termin.editor_core.application_icon import apply_editor_window_icon
 from termin.editor_core.entity_inspector_model import EntityInspectorController
+from termin.editor_core.scene_document_view import DocumentEntity
 from termin.editor_core.inspector_model import InspectorKind, InspectorModel
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
 from termin.editor_core.material_inspector_model import MaterialInspectorController
@@ -56,7 +56,9 @@ from termin.editor_core.scene_settings_model import EntityClassificationControll
 from termin.editor_core.project_settings_model import ProjectSettingsController
 from termin.editor_native.project_session_controller import NativeProjectSessionController
 from termin.editor_core.scene_file_controller import SceneFileController
-from termin.editor_core.editor_state_io import EditorStateIO
+from termin.editor_native.scene_file_composition import (
+    connect_scene_file_commands, native_editor_state_io, scene_document_label,
+)
 from termin.editor_core.shader_runtime import resolve_slangc, resolve_termin_shaderc
 from termin.editor_core.game_mode_model import GameModeModel
 from termin.editor_core.game_mode_session_connectors import EditorGameModeConnector
@@ -108,6 +110,7 @@ from termin.editor_native.frame_profiler import (
 from termin.editor_native.pipeline_editor import (
     build_native_pipeline_editor,
     connect_pipeline_editor_command,
+    pipeline_preview_targets,
 )
 from termin.editor_native.pipeline_inspector import build_native_pipeline_inspector
 from termin.editor_native.tool_inspector import build_native_tool_inspector
@@ -228,7 +231,6 @@ def _compose_native_editor(
     render_engine.set_graphics_host(composition.graphics_host)
     render_engine.ensure_tgfx2()
     if composition.windowed:
-        apply_editor_window_icon(window)
         window.maximize()
     shell = platform_stage.own(
         "native editor shell",
@@ -427,8 +429,24 @@ def _compose_native_editor(
         shell.edit_menu_model.set_enabled(shell.undo_command, undo_history_controller.stack.can_undo)
         shell.edit_menu_model.set_enabled(shell.redo_command, undo_history_controller.stack.can_redo)
 
+    scene_file_controller: SceneFileController | None = None
+
     def push_undo_command(command, merge: bool = False) -> None:
-        undo_history_controller.stack.push(command, merge=merge)
+        editing = scene_file_controller.editing if scene_file_controller is not None else None
+        try:
+            if editing is not None:
+                command = editing.wrap(command)
+            undo_history_controller.stack.push(command, merge=merge)
+        except ValueError as error:
+            if editing is None:
+                raise
+            _logger.warning("Derived scene command rejected: %s", error)
+            dialog_service.show_error("Cannot edit derived scene", str(error))
+            return
+        if editing is not None:
+            update_window_title()
+            if editing.changes_tree_label(command):
+                scene_hierarchy_controller.rebuild()
         undo_history_controller.refresh()
         update_undo_commands()
 
@@ -548,7 +566,9 @@ def _compose_native_editor(
     suppress_scene_inspector = False
     inspector_model = InspectorModel(resource_manager)
     inspector_model.set_scene(initial_scene)
-    pipeline_editor_controller = PipelineEditorController()
+    pipeline_editor_controller = PipelineEditorController(
+        preview_targets=lambda: pipeline_preview_targets(engine.rendering_manager, native_viewport),
+    )
     inspector_resource_catalog = InspectorResourceCatalog(
         resource_manager,
         scene_getter=lambda: active_scene[0],
@@ -570,7 +590,6 @@ def _compose_native_editor(
         show_color_dialog=dialog_service.show_color,
         show_layer_mask_dialog=dialog_service.show_layer_mask,
         show_texture_preview=host.register_image_preview,
-        show_input=dialog_service.show_input,
         resource_catalog=inspector_resource_catalog,
     )
     workspace_stage.add_cleanup(
@@ -659,14 +678,14 @@ def _compose_native_editor(
 
     def on_scene_object_selected(obj: object | None) -> None:
         nonlocal selected_entity, suppress_scene_inspector
-        selected_entity = obj
+        selected_entity = None if isinstance(obj, DocumentEntity) else obj
         if suppress_scene_inspector:
             suppress_scene_inspector = False
         else:
             inspector_model.resync_from_selection(obj)
         if native_viewport is not None:
             native_viewport.select_scene_object(
-                obj,
+                selected_entity,
                 active_tools=extension_context.active_viewport_tools,
             )
         host.request_render_update()
@@ -968,6 +987,7 @@ def _compose_native_editor(
         request_editor_render()
 
     display_inspector_controller = DisplayInspectorController(
+        editor_displays=lambda: engine.rendering_manager.editor_displays,
         changed=rendering_inspector_changed,
     )
     viewport_inspector_controller = ViewportInspectorController(
@@ -1305,13 +1325,7 @@ def _compose_native_editor(
 
     def update_window_title() -> None:
         lighting_bake.scene_changed()
-        scene_identity = active_scene_name()
-        if scene_identity is None:
-            session_presentation.update(scene_label="No Scene")
-            return
-        from termin.project.scene_paths import scene_display_label
-
-        session_presentation.update(scene_label=scene_display_label(scene_identity))
+        session_presentation.update(scene_label=scene_document_label(active_scene_name(), scene_file_controller))
 
     pre_prefab_scene_name: str | None = None
 
@@ -1338,6 +1352,7 @@ def _compose_native_editor(
                 attach_editor_scene(authoring_key(previous), restore_state=True)
                 if render_scene_session is not None:
                     render_scene_session.attach(authoring_key(previous))
+                scene_file_controller.flush_prefab_reloads()
             update_window_title()
         request_editor_render()
 
@@ -1385,19 +1400,10 @@ def _compose_native_editor(
 
     shell.prefab_tool_bar.connect_activated(on_prefab_toolbar)
 
-    editor_state_io = None
-    if native_viewport is not None:
-        editor_state_io = EditorStateIO(
-            native_viewport.attachment,
-            native_viewport.interaction,
-        )
-        editor_state_io.get_scene = current_scene
-        editor_state_io.on_entity_selected = scene_tree.select_object
-        editor_state_io.get_expanded_entity_uuids = scene_hierarchy_controller.get_expanded_entity_uuids
-        editor_state_io.set_expanded_entity_uuids = scene_hierarchy_controller.set_expanded_entity_uuids
-
+    editor_state_io = native_editor_state_io(native_viewport, current_scene, scene_tree, scene_hierarchy_controller)
     scene_file_controller = SceneFileController(
         scene_manager=engine.scene_manager,
+        get_prefab_by_uuid=resource_manager.get_prefab_by_uuid,
         get_dialog_service=lambda: dialog_service,
         get_editor_scene_name=active_scene_name,
         set_editor_scene_name=lambda _name: None,
@@ -1424,21 +1430,15 @@ def _compose_native_editor(
         on_rendering_changed=sync_viewport_list,
         request_viewport_update=request_editor_render,
         update_window_title=update_window_title,
+        push_undo_command=push_undo_command,
     )
 
-    scene_file_commands = {
-        shell.new_scene_command: scene_file_controller.new_scene,
-        shell.load_scene_command: scene_file_controller.load_scene,
-        shell.save_scene_command: scene_file_controller.save_scene,
-        shell.save_scene_as_command: scene_file_controller.save_scene_as,
-    }
-
-    def on_scene_file_command(_menu_index: int, command_id: int, _command) -> None:
-        callback = scene_file_commands.get(command_id)
-        if callback is not None:
-            callback()
-
-    file_menu.connect_activated(on_scene_file_command)
+    connect_scene_file_commands(
+        scene_file_controller, shell=shell, file_menu=file_menu, dialog_service=dialog_service,
+        scene_tree=scene_tree, entity_inspector_controller=entity_inspector_controller,
+        scene_properties_dialog=scene_properties_dialog,
+        push_undo_command=push_undo_command, request_editor_render=request_editor_render,
+    )
 
     lighting_bake, lighting_bake_dialog = configure_native_lighting_bake(
         project_file=project_file,
@@ -1618,8 +1618,8 @@ def _compose_native_editor(
             _logger.exception("Native standard library deployment failed")
             dialog_service.show_error("Deploy Standard Library", str(error))
 
-    def request_editor_close() -> None:
-        window.set_should_close(True)
+    composition.bind_main_window_close(platform_stage)
+    request_editor_close = composition.request_close
 
     file_actions = {
         shell.close_scene_command: scene_file_controller.close_scene,
@@ -1637,10 +1637,14 @@ def _compose_native_editor(
 
     def apply_undo_redo(action) -> None:
         action()
+        if scene_file_controller.editing is not None:
+            update_window_title()
         undo_history_controller.refresh()
         update_undo_commands()
         scene_hierarchy_controller.rebuild()
         entity_inspector_controller.refresh()
+        if scene_properties_dialog is not None:
+            scene_properties_dialog.refresh()
         extension_session.refresh()
         request_editor_render()
 
@@ -1721,6 +1725,7 @@ def _compose_native_editor(
             if not playing:
                 # The editor switches back before EngineCore releases the Play copy.
                 undo_history_controller.discard_closed_scenes()
+                scene_file_controller.flush_prefab_reloads()
             session_presentation.update(playing=playing)
 
         game_mode_controller = NativeGameModeController(

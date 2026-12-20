@@ -14,6 +14,7 @@ from termin.gui_native import (
     CommandKind,
     CommandModel,
     tc_ui_document_create,
+    tc_ui_document_destroy,
     DialogAction,
     DialogDismissReason,
     DrawCommandType,
@@ -33,7 +34,9 @@ from termin.gui_native import (
     Point,
     PointerEvent,
     PointerEventType,
+    PresentationMetrics,
     Rect,
+    Size,
     SceneTransform,
     TableColumn,
     TableColumnModel,
@@ -544,6 +547,22 @@ def test_native_dialog_message_box_and_input_dialog_contracts(capfd):
     assert input_dialog.show(Rect(0.0, 0.0, 640.0, 480.0))
     assert document.dispatch_key_event(escape) == EventResult.Handled
     assert values == ["New name", None]
+
+
+@pytest.mark.parametrize("mode", [FileDialogMode.OpenFile, FileDialogMode.OpenDirectory])
+def test_open_dialog_drops_handles_for_unused_rows(mode, tmp_path: Path, capfd):
+    document = tc_ui_document_create()
+    try:
+        document.presentation_metrics = PresentationMetrics.identity(Size(1024.0, 768.0))
+        dialog = document.create_file_dialog(mode)
+        dialog.set_initial_directory(str(tmp_path))
+        assert dialog.show(Rect(0.0, 0.0, 1024.0, 768.0))
+        dialog.set_file_name("Candidate.scene")
+        assert dialog.model.file_name == "Candidate.scene"
+        assert dialog.activate("cancel")
+        assert "stale widget handle" not in capfd.readouterr().err
+    finally:
+        tc_ui_document_destroy(document)
 
 
 def test_native_file_dialog_model_and_overlay_contract(tmp_path: Path):

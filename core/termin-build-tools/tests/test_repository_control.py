@@ -478,6 +478,37 @@ def test_ctest_inventory_requires_standard_labels_and_registered_module(
     ]
 
 
+def test_ctest_prepare_run_validates_and_selects_one_snapshot(tmp_path, monkeypatch, capsys):
+    repo = _repository(tmp_path)
+    _add_ctest_suite(repo)
+    build = repo / "build"
+    build.mkdir()
+    (build / "CMakeCache.txt").write_text("TERMIN_SDK_PROFILE:STRING=full\n")
+    _write_json(build / "compile_commands.json", [])
+    selection = build / "selection.json"
+    labels = ["termin:module:alpha", "termin:tier:automatic", "termin:capability:host",
+              "termin:build-target:alpha_test"]
+    payload = {"tests": [{"name": "alpha.test", "properties": [{"name": "LABELS", "value": labels}]}]}
+    calls = []
+
+    def discover(directory, config):
+        calls.append((directory, config))
+        return payload
+
+    monkeypatch.setattr(repository_control, "_discover_ctest", discover)
+    monkeypatch.setattr(repository_control, "resolve_ctest_build_aggregate", lambda *_: "alpha_all")
+    args = ["--repo-root", str(repo), "ctest-plan", "--build-dir", str(build),
+            "--profile", "pr", "--platform", "linux", "--capability", "host",
+            "--prepare-run", str(selection)]
+    assert repository_control.main(args) == 0
+    assert calls == [(build, None)]
+    assert capsys.readouterr().out.splitlines() == ["alpha_all", r"^(alpha\.test)$"]
+    assert json.loads(selection.read_text())["selected"][0]["name"] == "alpha.test"
+    labels.remove("termin:tier:automatic")
+    assert repository_control.main(args) == 1
+    assert "expected one termin:tier label" in capsys.readouterr().err
+
+
 def test_ctest_discovery_command_supports_multi_config_generators(tmp_path: Path) -> None:
     assert repository_control._ctest_discovery_command(tmp_path, None) == [
         "ctest",
@@ -955,6 +986,24 @@ def test_run_selected_pytest_isolates_targets_by_manifest_suite(
     assert "Selected pytest suites: 2" in capsys.readouterr().out
 
 
+def test_selected_pytest_parallel_workers_preserve_failures(tmp_path: Path, monkeypatch, capsys):
+    repo = _repository(tmp_path)
+    _add_pytest_suite(repo, "beta-python", "alpha/beta-tests")
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fake_run(command, repo_root, environment, *, stream_output):
+        assert not stream_output
+        barrier.wait()
+        return (1, "failed") if "alpha/beta-tests" in command else (0, "passed")
+
+    monkeypatch.setattr(pytest_orchestration, "run_pytest_command", fake_run)
+    args = ["--repo-root", str(repo), "run-selected-pytest", "--pytest-jobs"]
+    assert repository_control.main([*args, "2", "--", "alpha"]) == 1
+    assert "  - beta-python" in capsys.readouterr().err
+    assert repository_control.main([*args, "0", "--", "alpha"]) == 1
+    assert "pytest jobs must be greater than zero" in capsys.readouterr().err
+
+
 def test_run_selected_pytest_rejects_unowned_target(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -1097,7 +1146,7 @@ def test_run_executes_pytest_suites_concurrently_with_isolated_output(
             active -= 1
         return 3, f"{suite_root}: first\n{suite_root}: second\n"
 
-    monkeypatch.setattr(repository_control, "_run_pytest_command", fake_run)
+    monkeypatch.setattr(pytest_orchestration, "run_pytest_command", fake_run)
 
     result = repository_control.main(
         [
@@ -1124,11 +1173,12 @@ def test_run_executes_pytest_suites_concurrently_with_isolated_output(
     )
 
 
-def test_run_schedules_longest_historical_pytest_suite_first(
+def test_run_schedules_new_then_longest_historical_pytest_suites_first(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repo = _repository(tmp_path)
     _add_pytest_suite(repo, "beta-python", "alpha/beta-tests")
+    _add_pytest_suite(repo, "new-python", "alpha/new-tests")
     duration_cache = repo / "build" / "pytest-cache" / "suite-durations.json"
     _write_json(
         duration_cache,
@@ -1156,7 +1206,7 @@ def test_run_schedules_longest_historical_pytest_suite_first(
         )
         return 0, "passed\n"
 
-    monkeypatch.setattr(repository_control, "_run_pytest_command", fake_run)
+    monkeypatch.setattr(pytest_orchestration, "run_pytest_command", fake_run)
 
     result = repository_control.main(
         [
@@ -1172,8 +1222,8 @@ def test_run_schedules_longest_historical_pytest_suite_first(
     )
 
     assert result == 0
-    assert executed_roots == ["alpha/beta-tests", "alpha/tests"]
-    assert "Pytest timing history: 2/2 suites" in capsys.readouterr().out
+    assert executed_roots == ["alpha/new-tests", "alpha/beta-tests", "alpha/tests"]
+    assert "Pytest timing history: 2/3 suites" in capsys.readouterr().out
 
 
 def test_run_logs_and_replaces_invalid_pytest_duration_cache(
@@ -1185,8 +1235,8 @@ def test_run_logs_and_replaces_invalid_pytest_duration_cache(
     duration_cache.write_text("{invalid", encoding="utf-8")
 
     monkeypatch.setattr(
-        repository_control,
-        "_run_pytest_command",
+        pytest_orchestration,
+        "run_pytest_command",
         lambda command, repo_root, environment, *, stream_output: (0, "passed\n"),
     )
 
@@ -1808,7 +1858,7 @@ def test_sdk_scope_run_omits_unsupported_suites_and_reports_product_identity(
         calls.append(command)
         return 0, "passed\n"
 
-    monkeypatch.setattr(repository_control, "_run_pytest_command", fake_run)
+    monkeypatch.setattr(pytest_orchestration, "run_pytest_command", fake_run)
     report = repo / "execution.json"
     assert repository_control.main([
         "--repo-root", str(repo), "run", "pr", "--platform", "linux",
@@ -1865,8 +1915,8 @@ def test_sdk_scope_manifest_rejects_unknown_product(tmp_path: Path) -> None:
 def test_graphics_showcase_contract_has_one_graphics_eligible_suite_owner() -> None:
     repo = Path(__file__).resolve().parents[3]
     catalog = repository_control.load_catalog(repo)
-    owners = repository_control._pytest_owners(
-        "examples/graphics-showcase/tests/test_contract.py", catalog.suites
+    owners = repository_control._TestOwners(catalog.suites, "pytest").owners(
+        Path("examples/graphics-showcase/tests/test_contract.py")
     )
     assert owners == ["graphics-showcase-tests"]
     for sdk_profile in ("full", "graphics", "core"):
@@ -1897,7 +1947,7 @@ def test_portable_graphics_and_full_integration_have_distinct_suite_owners(
 ) -> None:
     repo = Path(__file__).resolve().parents[3]
     catalog = repository_control.load_catalog(repo)
-    assert repository_control._pytest_owners(source, catalog.suites) == [suite_id]
+    assert repository_control._TestOwners(catalog.suites, "pytest").owners(Path(source)) == [suite_id]
     for sdk_profile in ("full", "graphics", "core"):
         plan = repository_control.build_plan(catalog, "pr", "linux", sdk_profile)
         assert (suite_id in {suite["id"] for suite in plan["suites"]}) == (

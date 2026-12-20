@@ -52,15 +52,32 @@ ENGINE_SKYBOX_SHADER_UUID = "termin-engine-skybox"
 ENGINE_FSQ_SHADER_UUID = "termin-engine-fsq"
 ENGINE_SHADOW_SHADER_UUID = "termin-engine-shadow"
 ENGINE_GRAYSCALE_SHADER_UUID = "termin-engine-grayscale"
+ENGINE_HOMOGENEOUS_FOG_SHADER_UUID = "termin-engine-homogeneous-fog"
+ENGINE_HOMOGENEOUS_FOG_SCENE_SHADER_UUID = "termin-engine-homogeneous-fog-scene"
+ENGINE_HOMOGENEOUS_FOG_SCENE_MSAA4_SHADER_UUID = "termin-engine-homogeneous-fog-scene-msaa4"
+ENGINE_ATMOSPHERE_SHADER_UUID = "termin-engine-atmosphere"
+ENGINE_ATMOSPHERE_RECONSTRUCT_SHADER_UUID = "termin-engine-atmosphere-reconstruct"
+ENGINE_ATMOSPHERE_RECONSTRUCT_CLOUDS_SHADER_UUID = "termin-engine-atmosphere-reconstruct-clouds"
+ENGINE_SUNLIT_ATMOSPHERE_SHADER_UUID = "termin-engine-sunlit-atmosphere"
+ENGINE_CLOUD_SHADOW_SHADER_UUID = "termin-engine-cloud-shadow"
+ENGINE_SUNLIT_ATMOSPHERE_CLOUDS_SHADER_UUID = "termin-engine-sunlit-atmosphere-clouds"
+ENGINE_SUNLIT_ATMOSPHERE_SCENE_SHADER_UUID = "termin-engine-sunlit-atmosphere-scene"
+ENGINE_SUNLIT_ATMOSPHERE_SCENE_MSAA4_SHADER_UUID = "termin-engine-sunlit-atmosphere-scene-msaa4"
+ENGINE_STANDARD_DEFERRED_LIGHTING_CLOUDS_SHADER_UUID = "termin-engine-standard-deferred-lighting-clouds"
+ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_CLOUDS_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4-clouds"
+ENGINE_DEPTH_SHADER_UUID = "termin-engine-depth"
 ENGINE_BLOOM_BRIGHT_SHADER_UUID = "termin-engine-bloom-bright"
 ENGINE_BLOOM_DOWNSAMPLE_SHADER_UUID = "termin-engine-bloom-downsample"
 ENGINE_BLOOM_BLUR_VERTICAL_SHADER_UUID = "termin-engine-bloom-blur-vertical"
 ENGINE_BLOOM_UPSAMPLE_SHADER_UUID = "termin-engine-bloom-upsample"
 ENGINE_BLOOM_COMPOSITE_SHADER_UUID = "termin-engine-bloom-composite"
 ENGINE_TONEMAP_SHADER_UUID = "termin-engine-tonemap"
+ENGINE_COLOR_GRADING_SHADER_UUID = "termin-engine-color-grading"
 ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting"
+ENGINE_STANDARD_DEFERRED_LIGHTING_MSAA4_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4"
 ENGINE_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-output-transform"
 ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID = "termin-engine-multiview-tonemap"
+ENGINE_MULTIVIEW_COLOR_GRADING_SHADER_UUID = "termin-engine-multiview-color-grading"
 ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-multiview-output-transform"
 ENGINE_CANVAS2D_SOLID_SHADER_UUID = "termin-engine-canvas2d-solid"
 ENGINE_CANVAS2D_TEXTURE_SHADER_UUID = "termin-engine-canvas2d-texture"
@@ -297,6 +314,14 @@ def write_shader_programs(
 ) -> None:
     shader_dir = package_dir / "shaders"
     shader_dir.mkdir(parents=True, exist_ok=True)
+    # Program phases publish atomically. Record their owner so opening the
+    # catalog never has to read their source or reconstruct a UUID convention.
+    phase_owners = {
+        phase["shader"]: uuid for uuid, program in shader_programs.items() for phase in program["phases"]
+    }
+    for entry in resources:
+        if entry["type"] == "shader" and entry["uuid"] in phase_owners:
+            entry["program_uuid"] = phase_owners[entry["uuid"]]
     for program_uuid, spec in sorted(shader_programs.items()):
         path = shader_dir / f"{program_uuid}.shader-program.json"
         write_json(path, spec)
@@ -304,6 +329,7 @@ def write_shader_programs(
             {
                 "type": "shader_program",
                 "uuid": program_uuid,
+                "name": spec["name"],
                 "path": f"shaders/{program_uuid}.shader-program.json",
             }
         )
@@ -527,7 +553,14 @@ def write_default_pipeline_shader_artifacts(
     additional_shader_uuids: Iterable[str] = (),
 ) -> dict[str, Any]:
     shaders = default_pipeline_engine_shaders()
-    shaders.extend(builtin_engine_shader_artifact(uuid) for uuid in sorted(set(additional_shader_uuids)))
+    for uuid in sorted(set(additional_shader_uuids)):
+        supported = builtin_shader_catalog_entry(uuid).get("targets")
+        if supported is not None:
+            targets = requested_targets or DEFAULT_SHADER_TARGETS_BY_LANGUAGE["slang"]
+            unsupported = sorted(set(targets).difference(supported))
+            if unsupported:
+                raise ValueError(f"Pipeline shader '{uuid}' does not support targets {unsupported}")
+        shaders.append(builtin_engine_shader_artifact(uuid))
     if builtin_artifact_root is not None:
         copy_prebuilt_engine_shader_artifacts(
             package_dir,
@@ -767,8 +800,10 @@ def default_pipeline_engine_shaders() -> list[EngineShaderArtifact]:
         builtin_engine_shader_artifact(ENGINE_BLOOM_UPSAMPLE_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_BLOOM_COMPOSITE_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_TONEMAP_SHADER_UUID),
+        builtin_engine_shader_artifact(ENGINE_COLOR_GRADING_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_OUTPUT_TRANSFORM_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID),
+        builtin_engine_shader_artifact(ENGINE_MULTIVIEW_COLOR_GRADING_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_CANVAS2D_SOLID_SHADER_UUID),
         builtin_engine_shader_artifact(ENGINE_CANVAS2D_TEXTURE_SHADER_UUID),

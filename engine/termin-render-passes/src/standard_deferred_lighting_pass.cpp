@@ -1,3 +1,4 @@
+#include <termin/render/cloud_shadow_pass.hpp>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 
 #include <algorithm>
@@ -5,6 +6,7 @@
 #include <span>
 
 #include <tcbase/tc_log.hpp>
+#include <termin/lighting/environment_lighting.hpp>
 #include <termin/lighting/lighting_ubo.hpp>
 #include <termin/render/camera_capability.hpp>
 #include <termin/render/execute_context.hpp>
@@ -27,7 +29,7 @@ namespace termin {
     namespace {
 
         constexpr const char* DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting";
-
+        constexpr const char* DEFERRED_LIGHTING_MSAA4_SHADER_UUID = "termin-engine-standard-deferred-lighting-msaa4";
     } // namespace
 
     StandardDeferredLightingPass::StandardDeferredLightingPass() {
@@ -38,6 +40,10 @@ namespace termin {
         std::set<const char*> reads{
             base_ao_res.c_str(), normal_rough_res.c_str(), metal_emit_res.c_str(), depth_res.c_str(), background_res.c_str(),
         };
+        if (!cloud_shadow_res.empty())
+            reads.insert(cloud_shadow_res.c_str());
+        if (!environment_res.empty())
+            reads.insert(environment_res.c_str());
         if (!shadow_res.empty()) {
             reads.insert(shadow_res.c_str());
         }
@@ -72,8 +78,14 @@ namespace termin {
             return;
         }
         const auto extent = device.texture_desc(output->second);
-        if (extent.width == 0 || extent.height == 0 || extent.sample_count != 1 || extent.array_layers != 1) {
-            tc::Log::error("[StandardDeferredLightingPass] output '%s' must be a single-sample 2D texture", output_res.c_str());
+        if (extent.width == 0 || extent.height == 0 || extent.array_layers != 1 ||
+            (extent.sample_count != 1 && extent.sample_count != 4)) {
+            tc::Log::error("[StandardDeferredLightingPass] output '%s' must be a 1x or 4x 2D texture", output_res.c_str());
+            return;
+        }
+        const bool msaa = extent.sample_count == 4;
+        if (msaa && !device.capabilities().supports_sample_shading) {
+            tc::Log::error("[StandardDeferredLightingPass] MSAA 4x requires sample shading and multisample loads");
             return;
         }
 
@@ -81,6 +93,7 @@ namespace termin {
             const char* uniform;
             const std::string& resource;
             bool depth = false;
+            bool background = false;
             tgfx::TextureHandle texture{};
         };
         Input inputs[] = {
@@ -88,7 +101,7 @@ namespace termin {
             {"u_normal_rough", normal_rough_res},
             {"u_metal_emit", metal_emit_res},
             {"u_scene_depth", depth_res, true},
-            {"u_background", background_res},
+            {"u_background", background_res, false, true},
         };
         for (auto& input : inputs) {
             const auto& textures = input.depth ? ctx.tex2_depth_reads : ctx.tex2_reads;
@@ -100,10 +113,11 @@ namespace termin {
             }
             input.texture = found->second;
             const auto desc = device.texture_desc(input.texture);
-            if (desc.width != extent.width || desc.height != extent.height || desc.sample_count != 1 ||
+            const auto samples = input.background ? 1u : extent.sample_count;
+            if (desc.width != extent.width || desc.height != extent.height || desc.sample_count != samples ||
                 desc.array_layers != 1) {
-                tc::Log::error("[StandardDeferredLightingPass] input '%s' must match the single-sample output extent",
-                               input.resource.c_str());
+                tc::Log::error("[StandardDeferredLightingPass] input '%s' must be a matching %ux 2D texture",
+                               input.resource.c_str(), samples);
                 return;
             }
         }
@@ -142,12 +156,12 @@ namespace termin {
             }
             shadow_maps = resource->entries;
         }
-        const auto shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
-        const auto shadow_block = pack_shadow_block(shadow_maps, view.to_float(), shadow_budget);
-        std::array<tgfx::TextureHandle, MAX_SHADOW_MAPS> shadow_textures;
-        const auto shadow_count = static_cast<size_t>(shadow_block.map_count);
+        const auto shadow_budget = std::min<size_t>(MAX_SHADOW_TEXTURES, device.capabilities().max_shadow_maps);
+        auto bindings = pack_shadow_block(shadow_maps, services->lights, view.to_float(), shadow_budget);
+        const auto& shadow_block = bindings.block;
+        auto& shadow_textures = bindings.textures;
+        const auto shadow_count = bindings.count;
         for (size_t i = 0; i < shadow_count; ++i) {
-            shadow_textures[i] = shadow_maps[i].depth_tex2;
             if (!shadow_textures[i]) {
                 tc::Log::error("[StandardDeferredLightingPass] shadow map %zu has no depth texture", i);
                 return;
@@ -178,17 +192,37 @@ namespace termin {
             destroy();
             device_ = &device;
         }
-        if (!sky_visibility_.prepare(device, render_scene_sky_visibility(scene, ctx.render_item_snapshot), false)) {
+        const EnvironmentLightingResource* environment = nullptr;
+        if (!environment_res.empty()) {
+            environment = ctx.get_frame_graph_resource_as<EnvironmentLightingResource>(environment_res);
+            if (!environment || !environment->ready()) {
+                tc::Log::error("[StandardDeferredLightingPass] missing or incomplete environment '%s'",
+                               environment_res.c_str());
+                return;
+            }
+        }
+        const auto* bake = render_scene_baked_lighting(scene, ctx.render_item_snapshot);
+        if (!sky_visibility_.prepare(device, tc_baked_lighting_field(bake), bake)) {
             return;
         }
         LightingUBO lighting;
         lighting.update_from_lights(services->lights, ambient_color, ambient_intensity, camera->get_position(),
-                                    shadow_settings, false, sky_visibility_.params());
+                                    shadow_settings, environment != nullptr, sky_visibility_.params(), services->view_lighting,
+                                    shadowed_light_mask(shadow_block, services->lights));
 
-        auto shader_handle = tgfx::register_builtin_shader_from_catalog(DEFERRED_LIGHTING_SHADER_UUID);
+        const auto* uuid = msaa ? DEFERRED_LIGHTING_MSAA4_SHADER_UUID : DEFERRED_LIGHTING_SHADER_UUID;
+        const CloudShadowResource* clouds = nullptr;
+        if (!cloud_shadow_res.empty()) {
+            clouds = CloudShadowResource::require(ctx, cloud_shadow_res);
+            if (!clouds)
+                return;
+            uuid = msaa ? "termin-engine-standard-deferred-lighting-msaa4-clouds"
+                        : "termin-engine-standard-deferred-lighting-clouds";
+        }
+        auto shader_handle = tgfx::register_builtin_shader_from_catalog(uuid);
         Tgfx2ShaderView shader;
         const auto vertex = render.fsq_vertex_shader();
-        if (!vertex || !builtin_shader_resolve_tgfx2(DEFERRED_LIGHTING_SHADER_UUID, &shader_handle, &device, &shader) ||
+        if (!vertex || !builtin_shader_resolve_tgfx2(uuid, &shader_handle, &device, &shader) ||
             !shader.fragment_shader) {
             tc::Log::error("[StandardDeferredLightingPass] fullscreen shader is unavailable");
             return;
@@ -228,6 +262,14 @@ namespace termin {
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
         render.bind_texture("sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler());
+        // Keep both descriptors valid even when the uniform disables IBL.
+        // The visibility atlas is always a sampled 2D color texture.
+        const auto sampler = environment ? environment->sampler : sky_visibility_.sampler();
+        render.bind_texture("ibl_brdf_lut", environment ? environment->brdf_lut : sky_visibility_.texture(), sampler);
+        render.bind_texture("ibl_prefiltered_specular",
+                            environment ? environment->prefiltered_specular : sky_visibility_.texture(), sampler);
+        if (clouds)
+            clouds->bind(render);
         for (const auto& input : inputs) {
             const bool load_depth = input.depth && device.backend_type() == tgfx::BackendType::WebGPU;
             render.bind_texture(input.uniform, input.texture, load_depth ? tgfx::SamplerHandle{} : nearest_sampler_);
@@ -268,6 +310,8 @@ namespace termin {
         _register_inspect_depth_res(inspect);
         _register_inspect_background_res(inspect);
         _register_inspect_shadow_res(inspect);
+        _register_inspect_environment_res(inspect);
+        _register_inspect_cloud_shadow_res(inspect);
         _register_inspect_output_res(inspect);
         _register_inspect_camera_name(inspect);
         _register_inspect_metadata_graph(inspect);

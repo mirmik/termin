@@ -621,7 +621,7 @@ TEST_CASE("first-access resolve suppresses an external target preclear") {
     pipeline.add_pass((new MsaaTargetInitializer())->tc_pass_ptr());
     pipeline.add_pass((new RasterFusionProbe("msaa_target_0", "msaa_target_1", TC_RASTER_CLEAR))->tc_pass_ptr());
     pipeline.add_pass((new RasterFusionProbe("msaa_target_1", "msaa_target_2", TC_RASTER_LOAD))->tc_pass_ptr());
-    pipeline.add_pass((new ResolveFusionProbe("OUTPUT", false))->tc_pass_ptr());
+    pipeline.add_pass((new ResolveFusionProbe("RT_COLOR", false))->tc_pass_ptr());
 
     auto device = std::make_unique<ExecutionRecordingDevice>();
     ExecutionRecordingDevice* recording_device = device.get();

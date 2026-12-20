@@ -1,24 +1,8 @@
 import termin_lighting;
 import termin_shadows;
-#if TERMIN_MAX_SHADOW_SAMPLERS != 8
-import termin_sky_visibility;
-#endif
+import termin_ibl;
 
 public static const float TERMIN_STANDARD_PBR_PI = 3.14159265359;
-
-public float4 sample_forward_baked_lighting(float3 world_pos, float3 normal_world) {
-#if TERMIN_MAX_SHADOW_SAMPLERS == 8
-    // GL 3.3 and WebGL2 spend all 16 guaranteed fragment texture units
-    // on eight shadow maps, five material textures and three IBL textures.
-    return float4(1.0, 0.0, 0.0, 0.0);
-#else
-    return sample_baked_lighting(world_pos, normal_world);
-#endif
-}
-
-public float4 sample_forward_baked_lighting(float3 world_pos) {
-    return sample_forward_baked_lighting(world_pos, float3(0.0));
-}
 
 public struct StandardPbrLighting {
     public float3 base_color;
@@ -84,10 +68,46 @@ public float3 standard_pbr_baked_diffuse(StandardPbrLighting surface, float3 ind
     return indirect * surface.base_color * (1.0 - surface.metallic) * surface.occlusion;
 }
 
-public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
+// A lightmap supplies total diffuse lighting, but the specular response
+// still depends on the view. Keep this function independent of the grid.
+public float3 standard_pbr_environment_specular(StandardPbrLighting surface) {
+    if (!has_environment_lighting() || surface.occlusion <= 0.0) return float3(0.0);
+    float3 direction = reflect(-surface.view_direction, surface.normal);
+    float3 radiance = sample_ibl_sky_radiance(direction, surface.roughness);
+    float2 brdf = sample_ibl_brdf(surface.normal_dot_view, surface.roughness);
+    return radiance * (surface.reflectance_zero * brdf.x + brdf.y) * surface.occlusion;
+}
+
+public float3 standard_pbr_indirect_lighting(StandardPbrLighting surface, float4 baked) {
+    if (surface.occlusion <= 0.0) return float3(0.0);
+    float3 bounced = standard_pbr_baked_diffuse(surface, baked.gba);
+    if (!has_environment_lighting()) {
+        return bounced + standard_pbr_scene_ambient(surface) * baked.r;
+    }
+    float3 weight = (1.0 - standard_pbr_fresnel_roughness(surface)) * (1.0 - surface.metallic);
+    float3 diffuse = sample_ibl_diffuse_irradiance(surface.normal) * surface.base_color / TERMIN_STANDARD_PBR_PI;
+    return bounced + weight * diffuse * baked.r * surface.occlusion + standard_pbr_environment_specular(surface);
+}
+
+public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos,
+                                           int cloud_sun, float cloud_visibility) {
     float3 direct = float3(0.0, 0.0, 0.0);
 
+#if TERMIN_SHADER_TARGET_VULKAN
+    uint2 mask = cluster_lights(world_pos);
+    while ((mask.x | mask.y) != 0u) {
+        int light_index;
+        if (mask.x != 0u) {
+            light_index = int(firstbitlow(mask.x));
+            mask.x &= mask.x - 1u;
+        } else {
+            light_index = 32 + int(firstbitlow(mask.y));
+            mask.y &= mask.y - 1u;
+        }
+        if (light_index >= get_light_count()) break;
+#else
     for (int light_index = 0; light_index < get_light_count(); ++light_index) {
+#endif
         int light_type = get_light_type(light_index);
         float3 light_direction;
         float attenuation = 1.0;
@@ -120,13 +140,18 @@ public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 w
         float3 diffuse = diffuse_weight * surface.base_color / TERMIN_STANDARD_PBR_PI;
 
         float shadow = 1.0;
-        if (light_type == LIGHT_TYPE_DIRECTIONAL) {
+        if (attenuation > 0.0 && normal_dot_light > 0.0) {
             shadow = compute_shadow_auto(light_index, world_pos);
         }
 
+        if (light_index == cloud_sun) shadow *= cloud_visibility;
         float3 radiance = get_light_color(light_index) * get_light_intensity(light_index) * attenuation;
         direct += (diffuse + specular) * radiance * normal_dot_light * shadow;
     }
 
     return direct;
+}
+
+public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
+    return standard_pbr_direct_lighting(surface, world_pos, -1, 1.0);
 }

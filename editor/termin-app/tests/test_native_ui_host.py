@@ -125,6 +125,43 @@ class _NativeWindowManagerProbe:
         self._handles.clear()
 
 
+@pytest.mark.parametrize("windowed", [True, False])
+def test_console_close_keeps_main_content_alive_until_platform_shutdown(windowed):
+    from termin.editor_native.editor_composition import EditorComposition, OffscreenEditorContent
+    from termin.editor_native.editor_session import EditorSessionStage
+    from termin.editor_native.ui_host import NativeWidgetContent
+
+    stage = EditorSessionStage("platform")
+    window = _WindowManagerTestWindow(1)
+    content_type = NativeWidgetContent if windowed else OffscreenEditorContent
+    host = content_type.__new__(content_type)
+    host._closed = False
+    host._pre_render_callbacks = []
+    host._image_previews = []
+    disposed = []
+    if windowed:
+        host._owns_document = False
+        host.adapter = SimpleNamespace(
+            set_before_frame_callback=lambda callback: None,
+            close=lambda: disposed.append("window"),
+        )
+    else:
+        host.composition = SimpleNamespace(close=lambda: disposed.append("offscreen"))
+    stage.add_cleanup("release main content", host.close)
+    composition = EditorComposition(host, None, window, None, windowed)
+    composition.bind_main_window_close(stage)
+
+    host.close()
+    host.close()
+    assert window.should_close()
+    assert not host._closed
+    assert disposed == []
+    stage.close()
+    host.close()
+    assert host._closed
+    assert disposed == ["window" if windowed else "offscreen"]
+
+
 def test_editor_window_registry_routes_renders_and_closes_secondary_windows():
     graphics = object()
     native_windows = _NativeWindowManagerProbe()
@@ -288,7 +325,17 @@ def test_native_ui_font_resolution_honors_explicit_path(tmp_path: Path):
         resolve_native_ui_font(tmp_path / "missing.ttf")
 
 
+def test_native_ui_font_resolution_honors_environment(monkeypatch, tmp_path: Path):
+    font = tmp_path / "override.ttf"
+    monkeypatch.setenv("TERMIN_UI_FONT", str(font))
+    with pytest.raises(FileNotFoundError, match="TERMIN_UI_FONT"):
+        resolve_native_ui_font()
+    font.write_bytes(b"test-font")
+    assert resolve_native_ui_font() == font
+
+
 def test_native_ui_font_is_installed_in_sdk(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
     monkeypatch.chdir(tmp_path)
     sdk_root = Path(os.environ["TERMIN_SDK"]).resolve()
     installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
@@ -298,6 +345,7 @@ def test_native_ui_font_is_installed_in_sdk(monkeypatch, tmp_path: Path):
 
 
 def test_native_ui_font_resolution_uses_runtime_sdk_root(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
     sdk_root = tmp_path / "runtime-sdk"
     installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
     installed_font.parent.mkdir(parents=True)

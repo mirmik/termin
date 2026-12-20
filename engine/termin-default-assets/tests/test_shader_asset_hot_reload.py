@@ -334,6 +334,12 @@ def test_shader_import_discards_all_phases_on_late_failure() -> None:
     assert live.version == old_shader.version
     assert live.source_hash == old_shader.source_hash
     assert live.contract == old_shader.contract
+    recovered = parse_shader_text(_shader_source("float4(0.75)", include_shadow_phase=True))
+    assert asset.publish_import_ir(recovered)
+    assert asset.program.version == previous.version + 1
+    assert asset.program.find_phase("shadow") is not None
+    assert "float4(0.0)" in old_shader.fragment_source
+    assert "float4(0.75)" in live.fragment_source
 
 
 def test_stale_shader_import_cannot_replace_newer_program_or_phase() -> None:
@@ -345,21 +351,47 @@ def test_stale_shader_import_cannot_replace_newer_program_or_phase() -> None:
         parse_shader_text(_shader_source("float4(0.0)")), uuid="shader-import-compare-version"
     )
     program = asset.program
-    draft = program._begin_payload(
-        name="Loser", language="slang", phases=[{"phase_mark": "opaque"}],
-        expected_version=program.version,
-    )
+    expected = program.version
+    candidate = parse_shader_text(_shader_source("float4(0.25)"))
     assert asset.publish_import_ir(parse_shader_text(_shader_source("float4(0.75)")))
     winner = program.pinned()
     with pytest.raises(RuntimeError):
-        configure_shader_from_parsed(draft, parse_shader_text(_shader_source("float4(0.25)")))
+        configure_shader_from_parsed(program, expected, candidate, name="Loser")
     assert program.version == winner.version
     assert program.name == winner.name
     live = TcShader.from_uuid(make_phase_uuid(asset.uuid, "opaque"))
     assert live.version == winner.phases[0]["shader"].version
     assert "float4(0.75)" in live.fragment_source
-    with pytest.raises(RuntimeError, match="Invalid shader program draft"):
-        configure_shader_from_parsed(draft, parse_shader_text(_shader_source("float4(0.5)")))
+
+    asset.unpublish()
+    replacement = ShaderAsset.from_program(candidate, uuid=program.uuid)
+    assert replacement.program.version == expected
+    with pytest.raises(RuntimeError):
+        configure_shader_from_parsed(program, program.version, candidate, name="Retired")
+    assert replacement.program.version == expected
+    assert replacement.program.name == "HotReload"
+    assert "float4(0.75)" in winner.phases[0]["shader"].fragment_source
+
+
+def test_shader_import_checks_version_from_before_file_read(tmp_path, monkeypatch):
+    from termin.default_assets.render.shader_asset import ShaderAsset
+    from termin.materials import parse_shader_text
+
+    path = tmp_path / "Racing.shader"
+    path.write_text(_shader_source("float4(0.25)"), encoding="utf-8")
+    asset = ShaderAsset.from_file(path)
+    previous = asset.program.pinned()
+    read = asset._read_file
+
+    def competing_read():
+        assert asset.publish_import_ir(parse_shader_text(_shader_source("float4(0.75)")))
+        return read()
+
+    monkeypatch.setattr(asset, "_read_file", competing_read)
+    assert not asset._load_from_file()
+    assert asset.program.version == previous.version + 1
+    assert "float4(0.75)" in asset.program.phases[0]["shader"].fragment_source
+    assert "float4(0.25)" in previous.phases[0]["shader"].fragment_source
 
 
 @pytest.mark.parametrize("standalone", [False, True])

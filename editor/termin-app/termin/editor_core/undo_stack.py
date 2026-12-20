@@ -89,32 +89,15 @@ class UndoStack:
         """
         Добавляет новую команду в стек и выполняет её.
 
-        merge == False:
-            обычное поведение — команда добавляется в историю.
-
-        merge == True:
-            пытаемся слить команду с последней выполненной:
-            - если последняя команда self._done[-1].merge_with(cmd) вернула True,
-              то:
-                * состояние объекта приводится к новому через cmd.do();
-                * сама команда cmd в историю не попадает;
-                * в истории остаётся старая команда, но с обновлённым
-                  внутренним состоянием (после merge_with);
-            - иначе работаем как при merge == False.
-
-        В любом случае ветка redo очищается.
+        Сначала выполняем команду. Если она завершится ошибкой, прежняя
+        команда и ветка redo должны остаться неизменными. При успешном
+        merge предыдущая команда хранит итоговое состояние обеих правок.
         """
-        if merge and self._done:
-            last = self._done[-1]
-            if last.merge_with(cmd):
-                # Команда "поглощена": применяем только новую часть,
-                # история redo всегда инвалидируется.
-                cmd.do()
-                self._undone.clear()
-                return
-
-        # Обычное добавление новой команды
         cmd.do()
+        if merge and self._done and self._done[-1].merge_with(cmd):
+            self._undone.clear()
+            return
+
         self._done.append(cmd)
 
         # Ограничение глубины истории
@@ -133,8 +116,9 @@ class UndoStack:
         """
         if not self._done:
             return None
-        cmd = self._done.pop()
+        cmd = self._done[-1]
         cmd.undo()
+        self._done.pop()
         self._undone.append(cmd)
         return cmd
 
@@ -145,8 +129,9 @@ class UndoStack:
         """
         if not self._undone:
             return None
-        cmd = self._undone.pop()
+        cmd = self._undone[-1]
         cmd.do()
+        self._undone.pop()
         self._done.append(cmd)
 
         if self._max_depth > 0 and len(self._done) > self._max_depth:

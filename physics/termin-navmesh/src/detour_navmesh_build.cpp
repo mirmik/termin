@@ -15,7 +15,7 @@ namespace termin {
                                                                 const DetourOffMeshLinkData* off_mesh_links,
                                                                 const DetourLinearPathData* linear_paths) {
         DetourNavMeshTileBuildResult result;
-        rcPolyMesh* pmesh = recast_result.poly_mesh;
+        const rcPolyMesh* pmesh = recast_result.poly_mesh.get();
         if (!recast_result.success || !pmesh) {
             result.error = "cannot build Detour tile without a successful Recast poly mesh";
             tc_log_error("[NavMesh] %s", result.error.c_str());

@@ -106,6 +106,37 @@ def test_preview_batch_uses_one_load_and_checks_output_mode(monkeypatch, tmp_pat
     run_preview.assert_not_called()
 
 
+@pytest.mark.parametrize("options, message", [
+    (["--frames", "2"], "require --play"),
+    (["--timeout", "1"], "require --play"),
+    (["--dt", "0"], "require --play"),
+    (["--play", "--view", "top"], "camera"),
+    (["--play", "--debug", "physics.colliders"], "pipeline"),
+    (["--play", "--eye", "0", "0", "1", "--target", "0", "0", "0"], "camera"),
+    (["--play", "--frames", "-1"], "--frames"),
+    (["--play", "--dt", "nan"], "--dt"),
+    (["--play", "--timeout", "-2"], "--timeout"),
+])
+def test_preview_rejects_bad_play_options(tmp_path, capsys, options, message):
+    assert preview_main([_SCENE, "--project", str(tmp_path), "-o", "shot.png", *options]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_preview_play_requires_project_scene_and_single_output(tmp_path, capsys):
+    assert preview_main([_SCENE, "--play", "--window"]) == 1
+    assert "--play requires" in capsys.readouterr().err
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "Game.terminproj").write_text("{}")
+    output = tmp_path / "shot.png"
+    args = ["--project", str(project), "--play", "-o", str(output)]
+    assert preview_main([str(tmp_path / "other.scene"), *args]) == 1
+    assert "outside project root" in capsys.readouterr().err
+    assert preview_main([_SCENE, *args]) == 1
+    assert "scene does not exist" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_preview_window_presents_cached_frame_and_redraws_after_resize():
     window = Mock()
     window.should_close.side_effect = [False, False, False, False, True]
@@ -203,6 +234,7 @@ def test_preview_series_captures_each_requested_camera_and_debug_state(preview_p
     assert not (preview_project / "stdlib").exists()
 
 
+@pytest.mark.full(reason="launch the installed preview CLI for output, debug listing and errors")
 def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project, tmp_path):
     cli = resolve_sdk_tool("termin", Path(__file__))
     assert cli is not None
@@ -236,6 +268,7 @@ def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project,
     assert not failed_output.exists()
 
 
+@pytest.mark.full(reason="render external scenes with project modules, materials and trial navmeshes")
 def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_project, tmp_path):
     project_file = preview_project / "Preview.terminproj"
     working_scene = preview_project / _SCENE

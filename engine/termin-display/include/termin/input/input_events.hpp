@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <tcbase/input_enums.hpp>
 
 extern "C" {
@@ -18,6 +19,24 @@ extern "C" {
 }
 
 namespace termin {
+
+    // The UTF-8 buffer belongs to the dispatcher. Python may retain the event.
+    struct TextEvent {
+        tc_viewport_handle viewport;
+        std::string text;
+        uint32_t source;
+        bool handled;
+
+        explicit TextEvent(const tc_text_event& e)
+            : viewport(e.viewport), text(e.text_utf8), source(e.source), handled(e.handled) {}
+    };
+
+    struct InputFocusEvent {
+        tc_viewport_handle viewport;
+        uint32_t source;
+
+        explicit InputFocusEvent(const tc_input_focus_event& e) : viewport(e.viewport), source(e.source) {}
+    };
 
     struct MouseButtonEventInit {
         tc_viewport_handle viewport = TC_VIEWPORT_HANDLE_INVALID;

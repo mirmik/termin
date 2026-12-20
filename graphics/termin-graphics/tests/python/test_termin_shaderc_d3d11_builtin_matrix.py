@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from shaderc_test_helpers import _resolve_slangc
+from shaderc_test_helpers import _resolve_slangc, _write_fake_fxc
 
 
 def _repo_root() -> Path:
@@ -38,11 +38,15 @@ def _termin_shaderc() -> Path:
 
 def _resolve_fxc() -> Path:
     explicit = os.environ.get("TERMIN_FXC")
-    if explicit and Path(explicit).exists():
+    if explicit:
+        if not Path(explicit).is_file():
+            pytest.fail(f"TERMIN_FXC points to a missing executable: {explicit}")
         return Path(explicit)
     found = shutil.which("fxc")
     if found:
         return Path(found)
+    if os.name != "nt":
+        pytest.skip("set TERMIN_FXC to a working FXC command to compile D3D11 artifacts")
     program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
     kit_bin = Path(program_files_x86) / "Windows Kits" / "10" / "bin"
     candidates = sorted(kit_bin.glob(r"*\x64\fxc.exe"))
@@ -67,7 +71,6 @@ def _builtin_shader_stage_jobs() -> list[tuple[Path, str, str]]:
     return jobs
 
 
-@pytest.mark.skipif(os.name != "nt", reason="D3D11 .cso artifact matrix is Windows-only")
 def test_builtin_slang_shaders_compile_to_d3d11_cso(tmp_path: Path) -> None:
     shaderc = _termin_shaderc()
     slangc = _resolve_slangc()
@@ -113,19 +116,21 @@ def test_builtin_slang_shaders_compile_to_d3d11_cso(tmp_path: Path) -> None:
             capture_output=True,
             check=False,
         )
-        if result.returncode != 0 or not output.exists() or not Path(str(output) + ".layout.json").exists():
+        if result.returncode != 0 or not output.is_file() or not Path(str(output) + ".layout.json").is_file():
             failures.append(
                 f"{source.name}:{stage}:{entry} rc={result.returncode}\n"
                 f"stdout:\n{result.stdout}\n"
                 f"stderr:\n{result.stderr}"
             )
+        elif not output.read_bytes().startswith(b"DXBC"):
+            failures.append(f"{source.name}:{stage}:{entry} did not produce FXC bytecode")
 
     assert not failures, "\n\n".join(failures)
 
 
-def _compile_stage(
+def _run_stage(
     stage: str, entry: str, source: Path, artifact: Path, program_sources: tuple[Path, ...] = ()
-) -> tuple[dict, str]:
+) -> subprocess.CompletedProcess[str]:
     args = [
         str(_termin_shaderc()), "compile",
         "--language", "slang",
@@ -140,14 +145,116 @@ def _compile_stage(
     ]
     for path in program_sources:
         args.extend(["--program-source", str(path)])
-    result = subprocess.run(args, text=True, capture_output=True, check=False)
+    return subprocess.run(args, text=True, capture_output=True, check=False)
+
+
+def _compile_stage(
+    stage: str, entry: str, source: Path, artifact: Path, program_sources: tuple[Path, ...] = ()
+) -> tuple[dict, str]:
+    result = _run_stage(stage, entry, source, artifact, program_sources)
     diagnostics = result.stdout + result.stderr
     assert result.returncode == 0, diagnostics
     assert artifact.is_file()
     return json.loads(Path(f"{artifact}.layout.json").read_text(encoding="utf-8")), diagnostics
 
 
-@pytest.mark.skipif(os.name != "nt", reason="D3D11 .cso artifact matrix is Windows-only")
+@pytest.fixture
+def d3d11_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Program placement and HLSL patching run before FXC, also on Linux.
+    # When a real SDK is available, also submit the generated HLSL to FXC.
+    if os.name != "nt" and not os.environ.get("TERMIN_FXC") and not shutil.which("fxc"):
+        monkeypatch.setenv("TERMIN_FXC", str(_write_fake_fxc(tmp_path / "fake_fxc.py")))
+    monkeypatch.setenv("TERMIN_SHADERC_KEEP_INTERMEDIATE", "1")
+    return _repo_root() / "graphics" / "termin-graphics" / "resources" / "builtin_shaders"
+
+
+@pytest.mark.parametrize("variant", ["", "-msaa4"], ids=["single", "msaa4"])
+def test_deferred_lighting_program_reflects_nested_includes(
+    tmp_path: Path, d3d11_sources: Path, variant: str,
+) -> None:
+    vertex = d3d11_sources / "termin-engine-fsq.vert.slang"
+    source = d3d11_sources / f"termin-engine-standard-deferred-lighting{variant}.frag.slang"
+    output = tmp_path / "deferred.ps.cso"
+    # The catalog builds the fullscreen vertex and both lighting fragments
+    # as independent programs. Check the linked pair's vertex view as well.
+    vertex_layout, _ = _compile_stage("vertex", "vs_main", vertex, tmp_path / "fsq.vs.cso", (vertex, source))
+    assert vertex_layout["resources"] == []
+    layout, diagnostics = _compile_stage("fragment", "fs_main", source, output, (source,))
+    assert "warning X4000" not in diagnostics
+    resources = {resource["name"]: resource for resource in layout["resources"]}
+    params = resources["u_deferred_params"]
+    assert params["scope"] == "transient"
+    assert params["size"] == 64
+    assert params["d3d11"]["register_class"] == "b"
+    assert {"u_base_ao", "u_normal_rough", "u_metal_emit", "u_scene_depth", "u_background"} <= resources.keys()
+    assert "cloud_projection" not in resources
+    assert "cloud_shadow" not in resources
+    shadow = resources["shadow_maps"]["d3d11"]
+    assert shadow["scalar_sampler_for_texture_array"] is True
+    hlsl = Path(f"{output}.hlsl").read_text(encoding="utf-8")
+    register = params["d3d11"]["register_index"]
+    assert re.search(rf"cbuffer\s+u_deferred_params_0\s*:\s*register\(b{register}\)", hlsl)
+    assert "sky_visibility_texture_0.Load(int3(" in hlsl
+    assert "sky_visibility_texture_0.SampleLevel(sky_visibility_sampler_0," in hlsl
+    if variant:
+        assert "u_background_texture_0.GetDimensions(" in hlsl
+        assert "u_scene_depth_texture_0.Load(" in hlsl
+    assert not re.search(r"\.(Load|GetDimensions)\(\s*\w+_sampler_0\s*,", hlsl)
+    samplers = [int(slot) for slot in re.findall(r"register\(s(\d+)\)", hlsl)]
+    assert samplers and len(samplers) == len(set(samplers))
+    assert max(samplers) < 16
+
+
+def test_d3d11_shared_ibl_registers_account_for_shadow_array_in_other_stage(
+    tmp_path: Path, d3d11_sources: Path,
+) -> None:
+    vertex = tmp_path / "ibl.vert.slang"
+    vertex.write_text(
+        "import termin_prelude;\n"
+        "import termin_ibl;\n"
+        '[shader("vertex")] float4 vs_main(uint id : SV_VertexID) : SV_Position {\n'
+        "    return float4(sample_ibl_brdf(0.5, 0.1), 0.0, 1.0);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fragment = d3d11_sources / "termin-engine-standard-deferred-lighting-msaa4.frag.slang"
+    program = (vertex, fragment)
+    vs, _ = _compile_stage("vertex", "vs_main", vertex, tmp_path / "ibl.vs.cso", program)
+    fs, _ = _compile_stage("fragment", "fs_main", fragment, tmp_path / "ibl.ps.cso", program)
+    shared = {
+        stage: next(r["d3d11"] for r in layout["resources"] if r["name"] == "ibl_brdf_lut")
+        for stage, layout in (("vs", vs), ("fs", fs))
+    }
+    assert shared["vs"] == shared["fs"]
+    assert shared["vs"]["sampler_register_index"] < 16
+    assert not list(tmp_path.glob("*.program.hlsl"))
+
+
+def test_d3d11_program_excludes_disabled_resources_and_rejects_an_unrelated_program(
+    tmp_path: Path, d3d11_sources: Path,
+) -> None:
+    source = tmp_path / "conditional.frag.slang"
+    source.write_text(
+        "import termin_prelude;\n"
+        "struct Params { float4 value; };\n"
+        "#ifdef ENABLE_UNUSED_COLOR\n"
+        '[[TerminScope("draw")]] ConstantBuffer<Params> unused_color;\n'
+        "#endif\n"
+        '// #include "nonexistent.slang"\n'
+        '[[TerminScope("draw")]] ConstantBuffer<Params> selected_color;\n'
+        '[shader("fragment")] float4 fs_main() : SV_Target { return selected_color.value; }\n',
+        encoding="utf-8",
+    )
+    layout, _ = _compile_stage("fragment", "fs_main", source, tmp_path / "conditional.ps.cso", (source,))
+    assert [r["name"] for r in layout["resources"]] == ["selected_color"]
+    wrong = tmp_path / "wrong.ps.cso"
+    result = _run_stage("fragment", "fs_main", source, wrong, (d3d11_sources / "termin-engine-fsq.vert.slang",))
+    assert result.returncode == 1
+    assert "stage resource 'selected_color'" in result.stderr
+    assert "is absent from the program resource universe" in result.stderr
+    assert not wrong.exists()
+
+
 @pytest.mark.parametrize("program_layout", [False, True], ids=["stage", "program"])
 def test_shadow_helper_with_material_and_ibl_textures(tmp_path: Path, program_layout: bool) -> None:
     shader = tmp_path / "shadow-warning-smoke.slang"
@@ -196,9 +303,8 @@ def test_shadow_helper_with_material_and_ibl_textures(tmp_path: Path, program_la
     shadow_slots = range(shadow["register_index"], shadow["register_index"] + 16)
     assert textures.keys() == {
         "u_albedo_texture",
-        "ibl_diffuse_irradiance",
-        "ibl_prefiltered_specular",
         "ibl_brdf_lut",
+        "ibl_prefiltered_specular",
     }
     slots = {tex["register_index"] for tex in textures.values()}
     assert len(slots) == len(textures)
@@ -218,7 +324,6 @@ def test_shadow_helper_with_material_and_ibl_textures(tmp_path: Path, program_la
         assert bindings["positions"]["register_index"] not in shadow_slots
 
 
-@pytest.mark.skipif(os.name != "nt", reason="D3D11 .cso artifact matrix is Windows-only")
 def test_split_texture_array_uses_only_its_explicit_sampler(tmp_path: Path) -> None:
     source = tmp_path / "tiles.slang"
     source.write_text(

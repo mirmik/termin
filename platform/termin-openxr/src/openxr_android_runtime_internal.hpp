@@ -7,8 +7,7 @@
 #include <vector>
 
 #include <tcbase/trent/json.h>
-#include <termin/entity/entity.hpp>
-#include <termin/geom/mat44.hpp>
+#include <termin/geom/pose3.hpp>
 #include <termin/input/xr_input.hpp>
 #include <termin/openxr/openxr_runtime.hpp>
 #include <tgfx2/descriptors.hpp>
@@ -117,13 +116,10 @@ namespace termin::openxr::detail {
 
         bool init(OpenXRDispatch& dispatch, XrInstance xr_instance);
         bool attach(XrSession session);
-        void update_head_axes(const XrView& head_view,
-                              const termin::Mat44& origin_from_xr_reference,
-                              bool orientation_valid);
         void sync(XrSession session,
                   XrSpace reference_space,
                   XrTime predicted_display_time,
-                  const termin::Mat44& origin_from_xr_reference,
+                  const termin::Pose3& origin_from_xr_reference,
                   uint64_t frame_index);
         void destroy();
 
@@ -136,7 +132,7 @@ namespace termin::openxr::detail {
                          XrSpace action_space,
                          XrSpace reference_space,
                          XrTime display_time,
-                         const termin::Mat44& origin_from_xr_reference,
+                         const termin::Pose3& origin_from_xr_reference,
                          termin::xr::XrPoseState& out);
     };
 
@@ -155,7 +151,6 @@ namespace termin::openxr::detail {
     std::string trent_string_field(const nos::trent& t, const char* key);
     std::filesystem::path runtime_package_path(const std::filesystem::path& root, const std::string& rel);
     std::string normalized_pipeline_name(const char* value);
-    std::array<float, 16> make_scene_primitive_model_matrix(const termin::Entity& primitive, uint64_t frame_index);
 
 #endif
 

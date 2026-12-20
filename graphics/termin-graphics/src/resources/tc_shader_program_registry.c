@@ -498,8 +498,10 @@ bool tc_shader_program_edit_take_phase(tc_shader_program_edit* edit, uint32_t in
 void tc_shader_program_edit_discard(tc_shader_program_edit* edit) {
     if (!edit)
         return;
-    for (uint32_t i = 0; i < edit->data->phase_count; ++i)
-        tc_shader_edit_discard(edit->inputs[i].edit);
+    if (edit->inputs) {
+        for (uint32_t i = 0; i < edit->data->phase_count; ++i)
+            tc_shader_edit_discard(edit->inputs[i].edit);
+    }
     dispose_program(edit->data);
     free(edit->inputs);
     free(edit);

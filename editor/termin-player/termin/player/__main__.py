@@ -12,48 +12,11 @@ import sys
 from pathlib import Path
 
 from termin.player.monitor_preference import (
-    is_monitor_index,
-    monitor_preference_path,
-    read_monitor_preference,
-    write_monitor_preference,
+    add_monitor_arguments,
+    game_monitor_path,
+    manage_monitor,
+    select_monitor,
 )
-
-
-def _resolve_monitor(selector: str, names: list[str]) -> int:
-    if is_monitor_index(selector):
-        index = int(selector)
-        if index < len(names):
-            return index
-    else:
-        matches = [i for i, name in enumerate(names) if name == selector]
-        if len(matches) == 1:
-            return matches[0]
-        if matches:
-            raise ValueError(f"Ambiguous monitor {selector!r}; use an index from --list-monitors")
-    raise ValueError(f"Unknown monitor {selector!r}; see --list-monitors")
-
-
-def _manage_monitor_preference(args) -> None:
-    path = monitor_preference_path()
-    if args.set_monitor is not None:
-        name = args.set_monitor
-        if is_monitor_index(name):
-            from termin.window import list_monitors
-
-            names = [monitor.name for monitor in list_monitors()]
-            name = names[_resolve_monitor(name, names)]
-            if names.count(name) != 1:
-                raise ValueError(
-                    f"Multiple monitors named {name!r}. Use --monitor {args.set_monitor} for this run"
-                )
-        write_monitor_preference(path, name)
-        print(f"Saved play monitor: {name}")
-    elif args.clear_monitor:
-        path.unlink(missing_ok=True)
-        print("Play monitor: automatic")
-    else:
-        selector = read_monitor_preference(path)
-        print(f"Saved play monitor: {selector}" if selector is not None else "Play monitor: automatic")
 
 
 def main():
@@ -91,14 +54,7 @@ def main():
         help="Window title",
     )
     window_mode = parser.add_mutually_exclusive_group()
-    monitor_commands = parser.add_mutually_exclusive_group()
-    monitor_commands.add_argument(
-        "--list-monitors", action="store_true", help="List monitor indices, names and bounds and exit"
-    )
-    monitor_commands.add_argument("--set-monitor", metavar="INDEX|NAME", help="Save a monitor by name (index requires a connected display)")
-    monitor_commands.add_argument("--show-monitor", action="store_true", help="Show the saved monitor")
-    monitor_commands.add_argument("--clear-monitor", action="store_true", help="Restore automatic monitor selection")
-    parser.add_argument("--monitor", metavar="INDEX|NAME", help="Request a monitor from --list-monitors")
+    add_monitor_arguments(parser)
     parser.add_argument("--use-saved-monitor", action="store_true", help=argparse.SUPPRESS)
     window_mode.add_argument(
         "--fullscreen",
@@ -179,52 +135,43 @@ def main():
     )
 
     args = parser.parse_args()
-    if args.set_monitor is not None or args.show_monitor or args.clear_monitor:
-        try:
-            _manage_monitor_preference(args)
-        except (OSError, RuntimeError, ValueError) as error:
-            parser.error(f"Cannot manage saved play monitor: {error}")
-        return
     if args.monitor is not None and args.headless:
         parser.error("--monitor requires a window")
-    selector = args.monitor
-    if args.use_saved_monitor and selector is None and not args.headless and not args.list_monitors:
-        try:
-            selector = read_monitor_preference(monitor_preference_path())
-        except (OSError, ValueError) as error:
-            print(f"Warning: Cannot read saved play monitor: {error}", file=sys.stderr)
-
-    monitor_index = None
-    if args.list_monitors or selector is not None:
-        from termin.window import list_monitors
-
-        try:
-            monitors = list_monitors()
-            if args.list_monitors:
-                for i, monitor in enumerate(monitors):
-                    print(f"{i}\t{monitor.name}\t{monitor.width}x{monitor.height} at ({monitor.x}, {monitor.y})")
-                return
-            monitor_index = _resolve_monitor(selector, [monitor.name for monitor in monitors])
-        except (RuntimeError, ValueError) as error:
-            if args.list_monitors or args.monitor is not None:
-                parser.error(str(error))
-            print(f"Warning: {error}. Using automatic monitor selection.", file=sys.stderr)
-    mcp_options = _mcp_options_from_args(args)
-    if args.headless and (args.mcp or mcp_options):
-        parser.error("Player MCP options require a window and cannot be used with --headless")
-
     if args.frames is not None and args.frames < 0:
         parser.error("--frames must be non-negative")
     if not math.isfinite(args.dt) or args.dt < 0.0:
         parser.error("--dt must be finite and non-negative")
+    if args.project is not None and not Path(args.project).is_dir():
+        print(f"Error: Project path does not exist: {args.project}", file=sys.stderr)
+        sys.exit(1)
+    monitor_index = None
+    managing = args.set_monitor is not None or args.show_monitor or args.clear_monitor
+    try:
+        # Project-free management commands belong to the developer's workstation.
+        if args.list_monitors or args.project is None:
+            if manage_monitor(args, None):
+                return
+        elif managing or not args.headless:
+            from termin.project.settings import load_project_settings
+
+            identity = load_project_settings(args.project).application
+            path = game_monitor_path(identity.application_id)
+            if manage_monitor(args, path):
+                return
+            monitor_index = select_monitor(args.monitor, path, use_play_default=args.use_saved_monitor)
+    except (OSError, RuntimeError, ValueError) as error:
+        if managing:
+            scope = "play" if args.project is None else "game"
+            parser.error(f"Cannot manage saved {scope} monitor: {error}")
+        parser.error(str(error))
+    mcp_options = _mcp_options_from_args(args)
+    if args.headless and (args.mcp or mcp_options):
+        parser.error("Player MCP options require a window and cannot be used with --headless")
 
     if args.project is None:
         parser.error("project is required")
 
     project_path = Path(args.project)
-    if not project_path.exists():
-        print(f"Error: Project path does not exist: {project_path}")
-        sys.exit(1)
 
     if not args.no_stdlib_sync:
         try:

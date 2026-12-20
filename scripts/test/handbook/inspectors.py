@@ -32,17 +32,22 @@ def reports(reader: Reader, folder: Path) -> None:
     reader.probe("reports", side="А")
 
 
-def shader(reader: Reader) -> None:
+def shader(reader: Reader) -> int:
     reader.open("render/layout/index.html")
     result = reader.probe("shader")
     data = bytes.fromhex(result["shadow"])
-    check(len(data) == 2336 and len(result["words"]) == 146, "Incomplete shadow block")
+    check(len(data) == 14624 and len(result["words"]) * 16 == len(data), "Incomplete shadow block")
+    # ShadowBlock stores 128 float4 metadata rows. The last 16 rows are
+    # int4 indices into that table. Check the UI independently of its JS.
     for row, values in enumerate(result["words"]):
         offset = row * 16
-        fmt = "<4i" if offset < 16 or 1040 <= offset < 1552 else "<4f"
+        fmt = "<4i" if offset < 16 or offset >= 14368 else "<4f"
         expected = struct.unpack_from(fmt, data, offset)
         check(tuple(values) == expected, f"shadow_block at {offset}: expected {expected}, read {values}")
-    check(result["words"][2064 // 16] == [0, 1, 0, 5], "Wrong camera plane at offset 2064")
+    check(result["cameraOffset"] == 10256 and result["words"][10256 // 16] == [0, 1, 0, 5],
+          "Wrong camera plane at offset 10256")
+    check(result["words"][14368 // 16] == [0, 0, 0, 1], "Wrong first shadow indices")
+    return len(data) // 4
 
 
 def packet(reader: Reader, folder: Path) -> int:
@@ -83,8 +88,8 @@ def inspectors(reader: Reader) -> None:
             check(reader.js("document.querySelector('.em-read b').textContent") == "Checkbox",
                   "Expected a checkbox at the centre of the dialog")
             reports(reader, Path(temp))
-            shader(reader)
+            word_count = shader(reader)
             total = packet(reader, Path(temp))
             reader.verify()
             print(f"  {width}px: {states} styles, {points} widget corners, CTest comparison, "
-                  f"584 shader words and {total} TPLT bytes", flush=True)
+                  f"{word_count} shader words and {total} TPLT bytes", flush=True)

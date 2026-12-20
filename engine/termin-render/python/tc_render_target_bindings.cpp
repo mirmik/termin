@@ -36,6 +36,10 @@ void bind_tc_render_target(nb::module_& m) {
         .def_prop_ro("valid", [](const tc_render_target_handle& h) { return tc_render_target_handle_valid(h); })
         .def_prop_ro("alive", [](const tc_render_target_handle& h) { return tc_render_target_alive(h); })
         .def("request_render", &tc_render_target_request_render)
+        .def("request_snapshot", &tc_render_target_request_snapshot,
+             "Render this managed target once in the next frame, without a viewport. Returns false if disabled or expired.")
+        .def_prop_ro("snapshot_pending", &tc_render_target_snapshot_pending,
+                     "True until the render planner picks up the request or the target is disabled.")
         .def_prop_rw(
             "name",
             [](const tc_render_target_handle& h) -> std::string {
@@ -295,8 +299,7 @@ void bind_tc_render_target(nb::module_& m) {
         .def(
             "output_resource_info",
             [](tc_render_target_handle& h, const std::string& resource_name) -> nb::object {
-                const bool fbo_resource =
-                    resource_name == "OUTPUT" || resource_name == "DISPLAY" || resource_name == "RT_COLOR";
+                const bool fbo_resource = resource_name == "DISPLAY" || resource_name == "RT_COLOR";
                 const bool color_texture_resource = resource_name == "RT_COLOR.color";
                 const bool depth_texture_resource = resource_name == "RT_DEPTH" || resource_name == "RT_COLOR.depth";
                 if (!fbo_resource && !color_texture_resource && !depth_texture_resource) {

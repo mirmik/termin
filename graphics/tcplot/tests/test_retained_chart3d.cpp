@@ -35,8 +35,8 @@
 #include <termin/render/render_task.hpp>
 
 #include "tcplot/gpu_host.hpp"
-#include "tcplot/plot_scene3d_render_item_source.hpp"
-#include "tcplot/retained_chart3d.h"
+#include "c_enum_inputs.h"
+#include "retained_chart3d_test_helpers.hpp"
 
 #include "../src/plot_scene3d_chart_chrome.hpp"
 #include "../src/orbit_camera_state.hpp"
@@ -53,7 +53,11 @@ namespace tcplot::tests {
 
 namespace {
 
-    void require(bool condition, const char* message);
+    using tcplot::tests::find_plot_payload;
+    using tcplot::tests::find_render_item;
+    using tcplot::tests::require;
+    using tcplot::tests::same_snapshot;
+    using tcplot::tests::snapshot;
 
     void test_termin_clip_canvas_projection() {
         const auto top_left = tcplot::detail::termin_clip_ndc_to_canvas(-1.0f, -1.0f, 320, 240);
@@ -76,11 +80,6 @@ namespace {
             std::filesystem::remove_all(path, error);
         }
     };
-
-    void require(bool condition, const char* message) {
-        if (!condition)
-            throw std::runtime_error(message);
-    }
 
     uint32_t test_texture_sample_support(tcplot::GpuHost& host) {
 #ifdef TGFX2_HAS_VULKAN
@@ -114,7 +113,7 @@ namespace {
                 supported_samples |= samples;
         }
         require((supported_samples & 1) != 0, "chart attachments require single-sample support");
-        for (uint32_t samples : {2u, 4u, 8u, 16u}) {
+        for (uint32_t samples : {4u, 2u, 8u, 16u}) {
             if ((supported_samples & samples) != 0)
                 return samples;
         }
@@ -123,17 +122,6 @@ namespace {
         (void)host;
         throw std::runtime_error("Vulkan backend is unavailable");
 #endif
-    }
-
-    tc_plot_item3d_snapshot snapshot(tc_retained_chart3d* chart, tc_plot_item3d_handle item) {
-        tc_plot_item3d_snapshot result{};
-        require(tc_retained_chart3d_item_snapshot(chart, item, &result) != 0, "failed to snapshot retained item");
-        return result;
-    }
-
-    bool same_snapshot(const tc_plot_item3d_snapshot& left, const tc_plot_item3d_snapshot& right) {
-        return left.kind == right.kind && left.geometry_revision == right.geometry_revision &&
-               left.style_revision == right.style_revision && left.gpu_revision == right.gpu_revision;
     }
 
     termin::Vec2 project_camera_point(const tc_orbit_camera3d_state& state,
@@ -242,7 +230,7 @@ namespace {
         }
     }
 
-    void test_background_color_d3d11(tcplot::GpuHost& host) {
+    void test_color_export(tcplot::GpuHost& host, int multisample_count) {
         using ChartOwner = std::unique_ptr<tc_retained_chart3d, decltype(&tc_retained_chart3d_destroy)>;
         constexpr uint32_t width = 96, height = 72;
         for (bool spherical : {false, true}) {
@@ -250,14 +238,14 @@ namespace {
                                        : tc_retained_chart3d_create(&host), tc_retained_chart3d_destroy);
             require(chart && tc_retained_chart3d_destroy_item(chart.get(), tc_retained_chart3d_grid_part(chart.get())),
                     "failed to create empty background render chart");
-            for (int samples : {1, 4}) {
+            for (int samples : {1, multisample_count}) {
                 require(tc_retained_chart3d_set_msaa_samples(chart.get(), samples), "failed to configure background MSAA");
                 uint32_t output_texture = 0;
                 for (tc_visual_color4f color : {tc_visual_color4f{0.08f, 0.09f, 0.11f, 1},
                                                 tc_visual_color4f{0.8f, 0.3f, 0.2f, 0.35f},
                                                 tc_visual_color4f{0.2f, 0.7f, 0.5f, 0.8f},
                                                 tc_visual_color4f{0.08f, 0.09f, 0.11f, 1}}) {
-                    require(tc_retained_chart3d_set_background_color(chart.get(), color), "failed to set D3D11 background");
+                    require(tc_retained_chart3d_set_background_color(chart.get(), color), "failed to set background");
                     const auto texture = tc_retained_chart3d_render(chart.get(), width, height);
                     require(texture != 0 && (output_texture == 0 || output_texture == texture),
                             "background changes must render into the existing chart output");
@@ -269,9 +257,45 @@ namespace {
                                     std::abs(pixels[pixel + 1] - linear.g) < 1.5f / 255 &&
                                     std::abs(pixels[pixel + 2] - linear.b) < 1.5f / 255 &&
                                     std::abs(pixels[pixel + 3] - linear.a) < 1.5f / 255,
-                                "live D3D11 background must match linearized RGB and preserve alpha for every pixel");
+                                "chart output must match linearized RGB and preserve alpha for every pixel");
                     }
                 }
+                tgfx::TextureHandle target{};
+                target.id = output_texture;
+                const auto desc = host.device().texture_desc(target);
+                require(desc.format == tgfx::PixelFormat::RGBA8_UNorm && desc.sample_count == 1,
+                        "chart must export a single-sample RGBA8_UNorm texture");
+                if (spherical)
+                    continue;
+
+                const double x[] = {-1, 1, -1, 1}, y[] = {-1, -1, 1, 1}, z[] = {0, 0.5, 1, 0};
+                const auto surface = tc_retained_chart3d_add_surface(chart.get(), x, y, z, 2, 2, nullptr);
+                require(tc_retained_chart3d_item_is_valid(chart.get(), surface), "failed to add export test surface");
+                tc_retained_chart3d_fit_camera(chart.get());
+
+                // RenderEngine rejects nested execution before touching the caller's pass.
+                auto& context = host.ctx();
+                context.begin_frame();
+                context.begin_pass(target);
+                const auto rejected = tc_retained_chart3d_render(chart.get(), width, height);
+                const bool pass_preserved = context.in_pass();
+                context.end_pass();
+                context.end_frame();
+                require(!rejected && pass_preserved && !snapshot(chart.get(), surface).gpu_revision,
+                        "failed pipeline execution must preserve the host pass and leave the surface dirty");
+
+                constexpr uint32_t resized_width = 320, resized_height = 240;
+                const auto resized = tc_retained_chart3d_render(chart.get(), resized_width, resized_height);
+                require(resized && snapshot(chart.get(), surface).gpu_revision &&
+                            count_non_clear_pixels(host, resized, resized_width, resized_height) > 100,
+                        "resized color export lost the surface after a rejected frame");
+                const auto geometry = read_pixels(host, resized, resized_width, resized_height);
+                require(tc_retained_chart3d_set_colorbar(chart.get(), surface, "height", nullptr) &&
+                            tc_retained_chart3d_render(chart.get(), resized_width, resized_height) == resized &&
+                            count_changed_pixels(geometry, read_pixels(host, resized, resized_width, resized_height)) > 20,
+                        "post-resolve colorbar must update the existing export");
+                tc_retained_chart3d_clear_colorbar(chart.get());
+                require(tc_retained_chart3d_destroy_item(chart.get(), surface), "failed to reset export fixture");
             }
         }
     }
@@ -517,22 +541,6 @@ namespace {
                 "failed to reset constant colorbar offset");
         require(count_changed_pixels(constant_colorbar, render()) > 10,
                 "constant colorbar must render the changed display label");
-    }
-
-    const tc_render_item* find_render_item(const termin::RenderItemSnapshot& snapshot, tc_plot_item3d_handle handle) {
-        for (const tc_render_item& item : snapshot.items()) {
-            if (item.source.namespace_id == handle.scene_id && item.source.object_id == handle.index &&
-                item.source.generation == handle.generation) {
-                return &item;
-            }
-        }
-        return nullptr;
-    }
-
-    const tcplot::PlotScene3DRenderItemPayload* find_plot_payload(const termin::RenderItemSnapshot& snapshot,
-                                                                  tc_plot_item3d_handle handle) {
-        const tc_render_item* item = find_render_item(snapshot, handle);
-        return item ? tcplot::plot_scene3d_render_item_payload(*item) : nullptr;
     }
 
     void test_cartesian_grid_faces_cpu() {
@@ -879,7 +887,7 @@ namespace {
         state.ortho_size = 0;
         require(!tc_retained_chart3d_set_camera(chart.get(), &state), "zero orthographic size must be rejected");
         state.ortho_size = 7.25;
-        state.projection_type = static_cast<tc_camera_projection3d>(99);
+        tcplot_test_projection(&state, 99);
         require(!tc_retained_chart3d_set_camera(chart.get(), &state), "unknown projection must be rejected");
         tc_retained_chart3d_reset_camera(chart.get());
         require(tc_retained_chart3d_get_camera(chart.get(), &state) &&
@@ -927,7 +935,7 @@ namespace {
                     cartesian_grid->frame.axis_display[2].offset == 14.5,
                 "Cartesian display settings must remain independent in the rendered frame");
         require(!tc_retained_chart3d_set_axis_display_offset(cartesian.get(), radius_axis, 1) &&
-                    !tc_retained_chart3d_set_axis_display_offset(chart, static_cast<tc_plot_axis3d>(-1), 1) &&
+                    !tcplot_test_axis_offset(chart, -1, 1) &&
                     !tc_retained_chart3d_get_axis_display_offset(chart, TC_PLOT_AXIS3D_Z, &offset) &&
                     !tc_retained_chart3d_get_axis_display_offset(chart, radius_axis, nullptr),
                 "invalid display axis calls must fail safely");
@@ -1037,209 +1045,6 @@ namespace {
                 "snapshots must retain display values after chart destruction");
     }
 
-    void test_oriented_spherical_chart_cpu() {
-        constexpr double pi = 3.14159265358979323846;
-        const tc_spherical_coordinate_frame3d frame{
-            0.0, -1.0, 0.0,
-            1.0, 0.0, 0.0,
-        };
-        using ChartOwner = std::unique_ptr<tc_retained_chart3d, decltype(&tc_retained_chart3d_destroy)>;
-        ChartOwner owner(
-            tc_retained_chart3d_create_spherical_with_frame(nullptr, &frame),
-            tc_retained_chart3d_destroy);
-        require(owner != nullptr, "failed to create oriented spherical chart");
-
-        const double longitudes[] = {0.0, pi / 2, pi};
-        const double polar[] = {0.0, pi / 2, pi};
-        const double radii[] = {2, 2, 2, 3, 4, 5, 2, 2, 2};
-        const auto surface = tc_retained_chart3d_add_spherical_surface(
-            owner.get(), longitudes, 3, polar, 3, radii, 0, nullptr);
-        require(tc_retained_chart3d_item_is_valid(owner.get(), surface),
-                "oriented spherical surface creation failed");
-
-        termin::RenderItemSnapshot snapshot;
-        auto& source = tcplot::plot_scene3d_render_item_source(*owner);
-        require(source.publish(snapshot, {}), "oriented spherical snapshot publication failed");
-        const auto* payload = find_plot_payload(snapshot, surface);
-        require(payload && payload->item, "oriented spherical payload is missing");
-        const auto& data = *payload->item;
-        const auto point_is = [&](size_t index, double x, double y, double z) {
-            return std::abs(data.x[index] - x) < 1e-12 && std::abs(data.y[index] - y) < 1e-12 &&
-                   std::abs(data.z[index] - z) < 1e-12;
-        };
-        require(point_is(0, 0, -2, 0) && point_is(3, 3, 0, 0) && point_is(4, 0, 0, 4) &&
-                    point_is(6, 0, 2, 0),
-                "oriented spherical frame must rotate cardinal directions consistently");
-        require(payload->frame.spherical_polar_axis == std::array<double, 3>{0.0, -1.0, 0.0} &&
-                    payload->frame.spherical_zero_longitude == std::array<double, 3>{1.0, 0.0, 0.0} &&
-                    payload->frame.spherical_quarter_longitude == std::array<double, 3>{0.0, 0.0, 1.0},
-                "oriented spherical frame must be published for grid and label generation");
-
-        const tc_spherical_coordinate_frame3d parallel{
-            0.0, 1.0, 0.0,
-            0.0, 2.0, 0.0,
-        };
-        ChartOwner rejected(
-            tc_retained_chart3d_create_spherical_with_frame(nullptr, &parallel),
-            tc_retained_chart3d_destroy);
-        require(rejected == nullptr, "parallel spherical frame directions must be rejected");
-    }
-
-    void test_spherical_chart_cpu() {
-        constexpr double pi = 3.14159265358979323846;
-        const double azimuths[] = {0.0, pi / 2, pi, 3 * pi / 2};
-        const double polar[] = {0.0, pi / 2, pi};
-        const double radii[] = {2, 2, 2, 2, 3, 4, 5, 6, 2, 2, 2, 2};
-        using ChartOwner = std::unique_ptr<tc_retained_chart3d, decltype(&tc_retained_chart3d_destroy)>;
-        ChartOwner owner(tc_retained_chart3d_create_spherical(nullptr), tc_retained_chart3d_destroy);
-        ChartOwner cartesian(tc_retained_chart3d_create(nullptr), tc_retained_chart3d_destroy);
-        auto* chart = owner.get();
-        require(chart && cartesian, "failed to create detached spherical test charts");
-        tc_surface_item3d_style style{};
-        style.color_r = style.color_g = style.color_b = style.color_a = 1.0f;
-        style.colormap = TC_PLOT_COLORMAP3D_VIRIDIS;
-        style.surface_grid_row_step = style.surface_grid_col_step = 1;
-        style.surface_grid_width_px = 1.0f;
-        const auto surface = tc_retained_chart3d_add_spherical_surface(
-            chart, azimuths, 4, polar, 3, radii, 1, &style);
-        require(tc_retained_chart3d_item_is_valid(chart, surface), "spherical surface creation failed");
-        const auto grid = tc_retained_chart3d_grid_part(chart);
-        termin::RenderItemSnapshot first;
-        auto& source = tcplot::plot_scene3d_render_item_source(*chart);
-        require(source.publish(first, {}), "spherical snapshot publication failed");
-        const auto* payload = find_plot_payload(first, surface);
-        const auto* grid_payload = find_plot_payload(first, grid);
-        require(payload && payload->item && grid_payload && grid_payload->item &&
-                    payload->item->spherical_surface && payload->frame.spherical_coordinates &&
-                    grid_payload->frame.spherical_coordinates,
-                "spherical mode must apply to both surface and coordinate grid");
-        const auto& data = *payload->item;
-        require(data.rows == 3 && data.columns == 5 && data.x.size() == 15,
-                "closed azimuth must add one seam column");
-        for (size_t row = 0; row < data.rows; ++row) {
-            const size_t start = row * data.columns;
-            const size_t end = start + data.columns - 1;
-            require(data.x[start] == data.x[end] && data.y[start] == data.y[end] && data.z[start] == data.z[end],
-                    "closed spherical seam must exactly match its first column");
-        }
-        const auto point_is = [&](size_t index, double x, double y, double z) {
-            return std::abs(data.x[index] - x) < 1e-12 && std::abs(data.y[index] - y) < 1e-12 &&
-                   std::abs(data.z[index] - z) < 1e-12;
-        };
-        require(point_is(0, 0, 0, 2) && point_is(5, 3, 0, 0) && point_is(6, 0, 4, 0) &&
-                    point_is(7, -5, 0, 0) && point_is(8, 0, -6, 0) && point_is(10, 0, 0, -2),
-                "spherical angles must map to the documented cardinal directions");
-        require(data.draw_vertex_count == 24, "pole fans must contain exactly eight nondegenerate triangles");
-        for (size_t vertex = 0; vertex < data.draw_vertex_count; vertex += 3) {
-            const auto* a = &data.draw_vertices[vertex * 19];
-            const auto* b = a + 19;
-            const auto* c = b + 19;
-            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
-            const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-            const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
-            require(cx * cx + cy * cy + cz * cz > 1e-10, "spherical draw stream contains a degenerate pole triangle");
-        }
-        const auto color_range = tcplot::plot_scene3d_surface_color_range(data, payload->frame);
-        require(color_range[0] == 2 && color_range[1] == 6 && payload->frame.bounds_min[2] == -6 &&
-                    payload->frame.bounds_max[2] == 6 && payload->frame.grid_radius == 6,
-                "spherical color range must use radius while grid bounds include complete reference circles");
-        bool curved_grid_segment = false;
-        const auto& grid_data = *grid_payload->item;
-        for (size_t vertex = 0; vertex + 1 < grid_data.draw_vertex_count; vertex += 2) {
-            const auto* a = &grid_data.draw_vertices[vertex * 19];
-            const auto* b = a + 19;
-            int varying_axes = 0;
-            for (size_t axis = 0; axis < 3; ++axis)
-                varying_axes += std::abs(a[axis] - b[axis]) > 1e-6;
-            curved_grid_segment |= varying_axes >= 2;
-        }
-        require(curved_grid_segment, "spherical grid must contain coordinate circles instead of only Cartesian lines");
-
-        tc_orbit_camera3d_state camera{};
-        tc_retained_chart3d_fit_camera(chart);
-        require(tc_retained_chart3d_get_camera(chart, &camera) && camera.target_x == 0 && camera.target_y == 0 &&
-                    camera.target_z == 0 && camera.distance > 6,
-                "spherical camera fit must include the origin and full coordinate grid");
-        camera.azimuth = 0.731;
-        camera.elevation = 0.413;
-        require(tc_retained_chart3d_set_camera(chart, &camera), "failed to set spherical camera");
-        const auto before = snapshot(chart, surface);
-        double updated[] = {4, 4, 4, 4, 6, 8, 10, 12, 4, 4, 4, 4};
-        require(tc_retained_chart3d_spherical_surface_set_radii(chart, surface, updated, 12), "radius update failed");
-        const auto after = snapshot(chart, surface);
-        tc_orbit_camera3d_state after_camera{};
-        require(tc_retained_chart3d_get_camera(chart, &after_camera) && after_camera.azimuth == camera.azimuth &&
-                    after_camera.elevation == camera.elevation && after_camera.distance == camera.distance &&
-                    after.geometry_revision != before.geometry_revision && after.style_revision == before.style_revision,
-                "radius update must preserve handle, style and camera");
-        termin::RenderItemSnapshot second;
-        require(source.publish(second, {}), "updated spherical snapshot publication failed");
-        const auto* updated_payload = find_plot_payload(second, surface);
-        require(updated_payload && updated_payload->item != payload->item && updated_payload->item->radius_max == 12 &&
-                    data.radius_max == 6 && data.x[5] == 3 && payload->frame.grid_radius == 6,
-                "radius update must preserve published snapshot values");
-
-        const auto invalid_update = [&](const double* values, size_t count) {
-            require(!tc_retained_chart3d_spherical_surface_set_radii(chart, surface, values, count) &&
-                        same_snapshot(after, snapshot(chart, surface)),
-                    "invalid radius update must fail without mutating item revisions");
-        };
-        invalid_update(updated, 11);
-        updated[4] = -1;
-        invalid_update(updated, 12);
-        updated[4] = std::numeric_limits<double>::quiet_NaN();
-        invalid_update(updated, 12);
-        updated[4] = std::numeric_limits<double>::infinity();
-        invalid_update(updated, 12);
-        updated[4] = 6;
-        updated[0] = 3;
-        invalid_update(updated, 12);
-        const auto count = tc_retained_chart3d_item_count(chart);
-        const double repeated_azimuths[] = {0, pi / 2, pi, 2 * pi};
-        const double unordered_azimuths[] = {0, pi, pi / 2, 3 * pi / 2};
-        const double invalid_polar[] = {-0.1, pi / 2, pi};
-        for (const double* invalid_angles : {repeated_azimuths, unordered_azimuths}) {
-            const auto rejected = tc_retained_chart3d_add_spherical_surface(
-                chart, invalid_angles, 4, polar, 3, radii, 1, &style);
-            require(!tc_retained_chart3d_item_is_valid(chart, rejected), "invalid azimuth axis was accepted");
-        }
-        const auto rejected_polar = tc_retained_chart3d_add_spherical_surface(
-            chart, azimuths, 4, invalid_polar, 3, radii, 1, &style);
-        require(!tc_retained_chart3d_item_is_valid(chart, rejected_polar) && tc_retained_chart3d_item_count(chart) == count,
-                "invalid axes must not add retained items");
-        const double xyz[] = {0, 1, 2, 3};
-        const auto wrong_cartesian = tc_retained_chart3d_add_surface(chart, xyz, xyz, xyz, 2, 2, &style);
-        const auto wrong_spherical = tc_retained_chart3d_add_spherical_surface(
-            cartesian.get(), azimuths, 4, polar, 3, radii, 1, &style);
-        require(!tc_retained_chart3d_item_is_valid(chart, wrong_cartesian) &&
-                    !tc_retained_chart3d_item_is_valid(cartesian.get(), wrong_spherical) &&
-                    !tc_retained_chart3d_surface_set_data(chart, surface, xyz, xyz, xyz, 2, 2),
-                "surface APIs must not mix incompatible coordinate modes");
-        const auto sector = tc_retained_chart3d_add_spherical_surface(
-            chart, azimuths, 4, polar, 3, radii, 0, &style);
-        termin::RenderItemSnapshot open_snapshot;
-        require(source.publish(open_snapshot, {}), "open sector publication failed");
-        const auto* sector_payload = find_plot_payload(open_snapshot, sector);
-        require(sector_payload && sector_payload->item->columns == 4 && sector_payload->item->draw_vertex_count == 18,
-                "open sectors must not gain an azimuth seam");
-        const double collapsed_radii[12]{};
-        require(tc_retained_chart3d_spherical_surface_set_radii(chart, surface, collapsed_radii, 12),
-                "zero radii must remain valid spherical data");
-        termin::RenderItemSnapshot collapsed_snapshot;
-        require(source.publish(collapsed_snapshot, {}), "collapsed spherical publication failed");
-        const auto* collapsed = find_plot_payload(collapsed_snapshot, surface);
-        require(collapsed && collapsed->item->draw_vertex_count == 0 &&
-                    tcplot::plot_scene3d_surface_color_range(*collapsed->item, collapsed->frame) ==
-                        std::array<double, 2>{0, 0},
-                "collapsed spherical surfaces must omit degenerate geometry and retain a finite color range");
-        tc_retained_chart3d_clear_data(chart);
-        require(tc_retained_chart3d_item_count(chart) == 1 && tc_retained_chart3d_item_is_valid(chart, grid),
-                "clearing spherical data must preserve coordinate grid");
-        owner.reset();
-        require(data.x[5] == 3 && payload->frame.spherical_coordinates,
-                "spherical snapshot must remain readable after chart destruction");
-    }
-
     constexpr const char* kPlotSnapshotProbeType = "PlotScene3DSnapshotProbe";
     const termin::RenderItemSnapshot* g_probe_snapshot = nullptr;
     std::size_t g_probe_item_count = 0;
@@ -1315,8 +1120,8 @@ int main(int argc, char** argv) {
         test_cartesian_grid_tick_lines_cpu();
         test_cartesian_grid_labels_cpu();
         test_orthographic_camera_cpu();
-        test_spherical_chart_cpu();
-        test_oriented_spherical_chart_cpu();
+        tcplot::tests::test_spherical_chart_cpu();
+        tcplot::tests::test_oriented_spherical_chart_cpu();
         test_axis_display_cpu();
         test_background_color_cpu();
         if (cpu_only) {
@@ -1342,7 +1147,7 @@ int main(int argc, char** argv) {
             require(tgfx::backend_is_compiled(tgfx::BackendType::D3D11), "D3D11 backend is unavailable");
             tcplot::GpuHost d3d_host(TCPLOT_TEST_FONT, tgfx::BackendType::D3D11);
             test_spherical_chart_d3d11(d3d_host);
-            test_background_color_d3d11(d3d_host);
+            test_color_export(d3d_host, 4);
             tcplot::tests::test_retained_chart2d_colors_d3d11(d3d_host);
             std::printf("spherical Chart3D D3D11 pixels and retained updates test passed\n");
             return 0;
@@ -1355,6 +1160,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const uint32_t supported_msaa_samples = test_texture_sample_support(host);
+        test_color_export(host, static_cast<int>(supported_msaa_samples));
         tc_retained_chart3d* detached = tc_retained_chart3d_create(nullptr);
         require(detached != nullptr, "failed to create detached chart");
         const double line_x[] = {-1.0, 0.0, 1.0};

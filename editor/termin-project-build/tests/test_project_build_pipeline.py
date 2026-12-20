@@ -188,6 +188,73 @@ def test_project_build_pipeline_cleans_runtime_state_after_target_packaging(tmp_
     ]
 
 
+def test_editor_build_borrows_project_materials_across_reload_and_failed_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials import TcMaterial
+    from termin.project_build import pipeline
+    from termin.project_build.common import initialize_project_build_runtime_state
+    from termin.project_build.runtime_package.materials import prepare_project_material_resources
+
+    project, scene = _write_project(tmp_path)
+    context = create_build_context(
+        project_root=project, entry_scene=scene, target="android", output_dir=project / "dist",
+    )
+    uuid = "editor-build-material"
+    path = project / "Hull.material"
+    path.write_text(json.dumps({"uuid": uuid, "shader": "BlinnPhong"}), encoding="utf-8")
+    importer = MaterialImportPlugin()
+    DefaultResourceManager.shutdown_instance()
+    initialize_project_build_runtime_state("[EditorTest]")
+    manager = DefaultResourceManager.instance()
+
+    def unexpected(*_args):
+        pytest.fail("the build must not reinitialize or reimport the editor project")
+
+    def export_package(**kwargs):
+        diagnostics = []
+        prepare_project_material_resources(project, {uuid: "Hull"}, diagnostics)
+        assert not diagnostics
+        out = kwargs["output_dir"]
+        return RuntimePackageExportResult(
+            package_dir=out, manifest_path=out / "manifest.json", scene_path=out / "scene.json",
+        )
+
+    def build(validate):
+        run_project_build_pipeline(
+            context=context, target_name="Android", preload_log_tag="[EditorTest]",
+            use_editor_resources=True, prepare_output=lambda _context: None,
+            run_target_preflight=lambda: TargetPreflightStepResult(payload=None),
+            package_target=lambda *_args: TargetPackageStepResult(payload=None),
+            export_package=export_package, validate_package=validate,
+            initialize_runtime_state=unexpected,
+        )
+
+    monkeypatch.setattr(pipeline, "preload_project_resources", unexpected)
+    try:
+        registration = manager.register_file(importer.preload(str(path)))
+        asset = manager.get_material_asset_by_uuid(uuid)
+        held = asset.cached_data
+        assert held.is_valid and not held.is_loaded
+        build(lambda _path: [])
+        assert asset.material.phase_count > 0
+        assert manager.reload_file(importer.preload(str(path)), registration)
+        with pytest.raises(ProjectBuildPipelineError):
+            build(lambda _path: [build_error("test", "validation failed")])
+        build(lambda _path: [])
+        assert DefaultResourceManager.instance() is manager
+        assert manager.get_material_asset_by_uuid(uuid) is asset
+        assert TcMaterial.from_uuid(uuid)._same_record(held)
+        assert asset.material._same_record(held)
+    finally:
+        DefaultResourceManager.shutdown_instance()
+    assert held.is_valid and not TcMaterial.from_uuid(uuid).is_valid
+
+
 def test_project_build_pipeline_stops_before_output_prepare_when_project_preflight_fails(
     tmp_path: Path,
 ) -> None:

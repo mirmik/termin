@@ -9,6 +9,7 @@
 #include "tgfx2/internal/process_runner.hpp"
 #include "tgfx2/internal/shader_logging.hpp"
 #include "tgfx2/shader_artifact_resolver.hpp"
+#include <tcbase/file_lock.hpp>
 #include <tcbase/tc_string.h>
 #include <tcbase/trent/json.h>
 
@@ -349,51 +350,83 @@ namespace termin {
                                               const std::vector<std::filesystem::path>& include_roots,
                                               std::unordered_set<std::string>& visited,
                                               uint64_t& hash,
-                                              std::string& error) {
-        static const std::regex import_re(R"(\bimport\s+([A-Za-z_][A-Za-z0-9_\.]*)\s*;)");
-        const std::string source_text(source);
-        for (std::sregex_iterator it(source_text.begin(), source_text.end(), import_re), end; it != end; ++it) {
-            const std::string module_name = (*it)[1].str();
-            std::string module_path = module_name;
-            std::replace(module_path.begin(), module_path.end(), '.', '/');
+                                              std::string& error,
+                                              const std::filesystem::path& directory = {}) {
+        // Scan literal dependencies, including inactive platform branches. A
+        // change to an included file may introduce further imports or includes.
+        static const std::regex directive(
+            R"slang(//|/\*|#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)|\bimport\s+([A-Za-z_][A-Za-z0-9_\.]*)\s*;|")slang");
+        const std::string text(source);
+        size_t skip_until = 0;
+        for (std::sregex_iterator it(text.begin(), text.end(), directive), end; it != end; ++it) {
+            const size_t pos = size_t(it->position());
+            if (pos < skip_until)
+                continue;
+            const auto token = it->str();
+            if (token == "//" || token == "/*") {
+                skip_until = text.find(token == "//" ? "\n" : "*/", pos + 2);
+                continue;
+            }
+            if (token == "\"") {
+                skip_until = pos + 1;
+                while (skip_until < text.size()) {
+                    const char c = text[skip_until++];
+                    if (c == '"' || c == '\n')
+                        break;
+                    if (c == '\\')
+                        ++skip_until;
+                }
+                continue;
+            }
+            const bool quoted = (*it)[1].matched;
+            const bool module = (*it)[3].matched;
+            const std::string name = (*it)[module ? 3 : quoted ? 1 : 2].str();
+            const auto literal = module ? name + ".slang" : name;
+            std::string module_path = name;
+            if (module) {
+                std::replace(module_path.begin(), module_path.end(), '.', '/');
+                module_path += ".slang";
+            }
 
             std::filesystem::path resolved;
+            auto try_file = [&](const std::filesystem::path& candidate) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(candidate, ec))
+                    resolved = candidate;
+            };
+            // Quoted includes first search relative to the including file.
+            if (quoted && !directory.empty())
+                try_file(directory / literal);
             for (const auto& root : include_roots) {
-                for (const std::string& candidate_name : {module_name + ".slang", module_path + ".slang"}) {
-                    std::error_code ec;
-                    const std::filesystem::path candidate = root / candidate_name;
-                    if (std::filesystem::is_regular_file(candidate, ec)) {
-                        resolved = candidate;
-                        break;
-                    }
-                }
                 if (!resolved.empty())
                     break;
+                try_file(root / literal);
+                if (resolved.empty() && module && module_path != literal)
+                    try_file(root / module_path);
             }
             if (resolved.empty()) {
-                error = "unresolved Slang import '" + module_name + "'";
+                error = "unresolved Slang " + token;
                 return false;
             }
 
             std::error_code ec;
-            const std::filesystem::path canonical = std::filesystem::weakly_canonical(resolved, ec);
+            const auto canonical = std::filesystem::weakly_canonical(resolved, ec);
             const std::string key = (ec ? resolved.lexically_normal() : canonical).string();
             if (!visited.insert(key).second)
                 continue;
 
             std::ifstream in(resolved, std::ios::binary);
             if (!in) {
-                error = "failed to read Slang import '" + module_name + "' at '" + resolved.string() + "'";
+                error = "failed to read Slang dependency '" + name + "' at '" + resolved.string() + "'";
                 return false;
             }
             const std::string dependency{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-            fnv1a_update(hash, module_name);
-            fnv1a_update(hash, "\0");
+            fnv1a_update(hash, name);
+            fnv1a_update(hash, std::string_view("\0", 1));
             fnv1a_update(hash, dependency);
-            fnv1a_update(hash, "\0");
-            if (!collect_slang_dependency_hash(dependency, include_roots, visited, hash, error)) {
+            fnv1a_update(hash, std::string_view("\0", 1));
+            if (!collect_slang_dependency_hash(dependency, include_roots, visited, hash, error, resolved.parent_path()))
                 return false;
-            }
         }
         return true;
     }
@@ -452,17 +485,15 @@ namespace termin {
         return true;
     }
 
+    static std::filesystem::path shader_cache_root(const ShaderArtifactResolver& resolver) {
+        const auto cache = resolver.cache_root();
+        return cache.empty() ? std::filesystem::path(resolver.artifact_root()) / ".build" / "shaders"
+                             : std::filesystem::path(cache);
+    }
+
     static std::filesystem::path
     shader_cache_source_path(const ShaderArtifactResolver& resolver, const tc_shader* shader, tgfx::ShaderStage stage) {
-        const std::string& cache_root = resolver.cache_root();
-        if (!cache_root.empty()) {
-            return std::filesystem::path(cache_root) / "source" /
-                   (std::string(shader->uuid) + "." + stage_extension(stage) + "." +
-                    shader_source_extension((tc_shader_language)shader->language));
-        }
-
-        const std::string& artifact_root = resolver.artifact_root();
-        return std::filesystem::path(artifact_root) / ".build" / "shaders" / "source" /
+        return shader_cache_root(resolver) / "source" /
                (std::string(shader->uuid) + "." + stage_extension(stage) + "." +
                 shader_source_extension((tc_shader_language)shader->language));
     }
@@ -1130,6 +1161,17 @@ namespace termin {
         return std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec);
     }
 
+    // A build/SDK tree is an offline product, even when a legacy dev host
+    // points its writable resolver at it. Keep the whole dev triplet together.
+    static std::string primary_shader_artifact_root(const ShaderArtifactResolver& resolver) {
+        const auto root = resolver.artifact_root();
+        if (root.empty() || !resolver.dev_compile_enabled())
+            return root;
+        if (is_existing_file(std::filesystem::path(root) / "builtin-shader-artifacts.json"))
+            return (shader_cache_root(resolver) / "artifacts").string();
+        return root;
+    }
+
     static std::optional<std::filesystem::path> resolve_shader_compiler(const ShaderArtifactResolver& resolver) {
         const std::string& configured = resolver.compiler_path();
         if (!configured.empty()) {
@@ -1285,7 +1327,22 @@ namespace termin {
                                                   std::vector<uint8_t>& out,
                                                   ShaderCompileDiagnostics& diagnostics,
                                                   ShaderLayoutSnapshot* layout = nullptr) {
-            std::scoped_lock lock(resolver.compile_mutex_, shader_file_mutex(std::get<1>(key)));
+            const auto& uuid = std::get<1>(key);
+#ifndef __EMSCRIPTEN__
+            // Separate players can share both the writable artifacts and the
+            // source of every stage in a program. Wait before the recheck and
+            // hold through compiler scratch files, layout and stamp publication.
+            const auto lock_path = std::filesystem::path(primary_shader_artifact_root(resolver)) /
+                                   ".locks" / (uuid + ".lock");
+            tc::FileLock writer;
+            if (const auto ec = writer.acquire(lock_path, tc::FileLock::Mode::Wait)) {
+                diagnostics.log(TC_LOG_ERROR, "%s: cannot lock shader '%s': %s", request.log_prefix.c_str(),
+                                lock_path.string().c_str(), ec.message().c_str());
+                out.clear();
+                return ShaderArtifactLoadStatus::Failure;
+            }
+#endif
+            std::scoped_lock lock(resolver.compile_mutex_, shader_file_mutex(uuid));
             // A concurrent caller may have published an artifact since the
             // ordinary resolution check. Recheck only physical compiler output;
             // never invoke ReadCallback or layout processing under this lock.
@@ -1334,18 +1391,11 @@ namespace termin {
     static std::filesystem::path engine_shader_cache_source_path(const ShaderArtifactResolver& resolver,
                                                                  const tgfx::EngineShaderStageSource& shader,
                                                                  tc_shader_language language) {
-        const std::string& cache_root = resolver.cache_root();
-        if (!cache_root.empty()) {
-            return std::filesystem::path(cache_root) / "source" /
-                   (std::string(shader.uuid) + "." + stage_extension(shader.stage) + "." +
-                    shader_source_extension(language));
-        }
-
-        const std::string& artifact_root = resolver.artifact_root();
-        return std::filesystem::path(artifact_root) / ".build" / "shaders" / "source" /
+        return shader_cache_root(resolver) / "source" /
                (std::string(shader.uuid) + "." + stage_extension(shader.stage) + "." +
                 shader_source_extension(language));
     }
+
     static bool shader_artifact_relative_path(const char* shader_uuid,
                                               tgfx::ShaderArtifactTarget target,
                                               tgfx::ShaderStage stage,
@@ -1382,7 +1432,7 @@ namespace termin {
             return false;
         }
 
-        const std::string& root = resolver.artifact_root();
+        const auto root = primary_shader_artifact_root(resolver);
         if (root.empty() && !resolver.has_read_callback()) {
             return false;
         }
@@ -1430,7 +1480,7 @@ namespace termin {
                 candidates.push_back(std::move(candidate));
             }
         };
-        if (const auto root = resolver.artifact_root(); !root.empty()) {
+        if (const auto root = primary_shader_artifact_root(resolver); !root.empty()) {
             append_unique(std::filesystem::path(root) / relative_path);
         } else if (resolver.has_read_callback()) {
             append_unique(relative_path);
@@ -1799,7 +1849,8 @@ namespace termin {
 
     bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                  tgfx::IRenderDevice* device,
-                                 Tgfx2ShaderView* out_view) {
+                                 Tgfx2ShaderView* out_view,
+                                 const tgfx::PreparedShader* prepared) {
         if (!out_view) {
             tc_log(TC_LOG_ERROR, "tc_shader_resolve_tgfx2: out_view is NULL");
             return false;
@@ -1818,7 +1869,7 @@ namespace termin {
         }
         if (!tc_shader_require_executable(shader, "tc_shader_resolve_tgfx2") ||
             !device->ensure_tc_shader(shader, &resolved.vertex_shader, &resolved.fragment_shader,
-                                      &resolved.resolved_shader)) {
+                                      &resolved.resolved_shader, prepared)) {
             return false;
         }
         if (!resolved.resolved_shader) {

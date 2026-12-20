@@ -40,7 +40,7 @@ def plane(side, matrix):
 
 class Probe(PlayerRuntime):
     def frame(self):
-        super()._tick()
+        self.render()
         width, height = self.display.framebuffer_size()
         data = np.empty(width * height * 4, np.float32)
         device = self.rendering_manager.render_engine.tgfx2_device
@@ -50,10 +50,10 @@ class Probe(PlayerRuntime):
         assert np.isfinite(rgb).all()
         return rgb
 
-    def _tick(self):
-        for _ in range(3):
-            super()._tick()
+    def verify(self):
         scene = self.scene
+        self.wait_for_resources()
+
         halves = [scene.find_entity_by_name(name) for name in ("Deferred Cube", "Forward Cube")]
         renderers = [entity.get_component(MeshRenderer) for entity in halves]
         materials = [TcMaterial.from_uuid(renderer.material.uuid) for renderer in renderers]
@@ -115,7 +115,6 @@ class Probe(PlayerRuntime):
             actual = capture(local, uniform, rotation)
             compare(f"Uniform scale {uniform}", actual, reference)
         assert not failures, failures
-        self.request_quit()
 
 
 def main():
@@ -124,7 +123,9 @@ def main():
         project = Path(tmp) / "showcase"
         shutil.copytree(source, project, ignore=shutil.ignore_patterns("dist", "build", ".*"))
         sync_stdlib(project)
-        return Probe(project, "Scenes/Main.scene", width=640, height=400, fullscreen=False).run()
+        with Probe.controlled(project, "Scenes/Main.scene", size=(640, 400)) as probe:
+            probe.verify()
+        return probe.exit_code
 
 
 if __name__ == "__main__":

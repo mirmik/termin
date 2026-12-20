@@ -15,5 +15,7 @@ namespace termin_shaderc::internal {
     std::optional<std::string> resolve_wgsl_validator(const CompileOptions& options, const char* argv0);
     std::vector<std::string> slang_include_dirs(const CompileOptions& options, const char* argv0);
     int run_command(const std::vector<std::string>& args);
+    int run_slang_with_reflection(std::vector<std::string> args, const std::string& reflection_path,
+                                  const std::string& output_path = {});
 
 } // namespace termin_shaderc::internal

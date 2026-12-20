@@ -1,4 +1,4 @@
-#include "lightmap.hpp"
+#include "lightmap_internal.hpp"
 #include "parallel_probes.hpp"
 
 #include <algorithm>
@@ -11,19 +11,10 @@
 namespace termin::bake {
     namespace {
 
-        struct Sample {
-            uint32_t face = UINT32_MAX;
-            float u = 0, v = 0;
-        };
-
         // Rotated grid. One position in each row and column of a 4x4 grid.
         constexpr std::array<Vec3, LightmapStats::positions> offsets{
             {{-0.375, -0.125, 0}, {0.125, -0.375, 0}, {0.375, 0.125, 0}, {-0.125, 0.375, 0}}};
         using Footprint = std::array<Sample, offsets.size()>;
-
-        struct Texel : Sample {
-            float distance2 = std::numeric_limits<float>::infinity();
-        };
 
         // Work in pixel coordinates with centres at integer values. Retain the
         // nearest point of the chart out to the full 2x2 bilinear footprint.
@@ -111,22 +102,24 @@ namespace termin::bake {
         using Receiver = StaticVisibility::Receiver;
         using Settings = StaticVisibility::TransportSettings;
 
-        Receiver receiver(const float* vertices, const Settings& settings, Sample sample) {
-            const float* p = vertices + 9 * size_t(sample.face);
-            const Vec3 a{p[0], p[1], p[2]}, b{p[3], p[4], p[5]}, c{p[6], p[7], p[8]};
-            Vec3 face = (b - a).cross(c - a).normalized_or(Vec3::zero(), 0);
-            // Keep exact edge hits on their own face before applying the ray offset.
-            constexpr double inset = 1e-5;
-            const double u = sample.u * (1 - 3 * inset) + inset, v = sample.v * (1 - 3 * inset) + inset;
-            const size_t stride = settings.resolution * settings.resolution * StaticVisibility::surface_channels;
-            const auto* patch = settings.surfaces + stride * sample.face;
-            const Vec3 normal =
-                StaticVisibility::surface_normal(patch, settings.resolution, u, v).normalized_or(face, 0);
-            if (face.dot(normal) < 0)
-                face = -face;
-            return {a + (b - a) * u + (c - a) * v, normal, face};
-        }
+    } // namespace
 
+    Receiver lightmap_receiver(const float* vertices, const Settings& settings, Sample sample) {
+        const float* p = vertices + 9 * size_t(sample.face);
+        const Vec3 a{p[0], p[1], p[2]}, b{p[3], p[4], p[5]}, c{p[6], p[7], p[8]};
+        Vec3 face = (b - a).cross(c - a).normalized_or(Vec3::zero(), 0);
+        // Keep exact edge hits on their own face before applying the ray offset.
+        constexpr double inset = 1e-5;
+        const double u = sample.u * (1 - 3 * inset) + inset, v = sample.v * (1 - 3 * inset) + inset;
+        const size_t stride = settings.resolution * settings.resolution * StaticVisibility::surface_channels;
+        const auto* patch = settings.surfaces + stride * sample.face;
+        const Vec3 normal = StaticVisibility::surface_normal(patch, settings.resolution, u, v).normalized_or(face, 0);
+        if (face.dot(normal) < 0)
+            face = -face;
+        return {a + (b - a) * u + (c - a) * v, normal, face};
+    }
+
+    namespace {
         enum class Selection : uint8_t {
             Open,
             Guarded,
@@ -152,7 +145,7 @@ namespace termin::bake {
             for (const Sample& tap : taps) {
                 if (tap.face == UINT32_MAX)
                     continue;
-                const Receiver candidate = receiver(vertices, settings, tap);
+                const Receiver candidate = lightmap_receiver(vertices, settings, tap);
                 const Vec3 end = candidate.point + candidate.face * settings.bias;
                 if (!visibility.blocked(start, end)) {
                     out[count++] = candidate;
@@ -181,20 +174,32 @@ namespace termin::bake {
     LightmapStats trace_lightmap(const StaticVisibility& visibility,
                                  const float* vertices,
                                  const float* uv,
+                                 size_t receiver_count,
                                  size_t width,
                                  size_t height,
                                  const Settings& settings,
-                                 float* pixels) {
+                                 float* pixels,
+                                 std::span<const size_t> section_counts) {
         if (!width || !height || width > lightmap_limit || height > lightmap_limit ||
-            visibility.triangle_count() >= UINT32_MAX)
+            !receiver_count || receiver_count > visibility.triangle_count() || visibility.triangle_count() >= UINT32_MAX)
             throw std::invalid_argument("invalid lightmap dimensions or triangle count");
+        // Receivers are the prefix of the BVH input. The integrator still
+        // traces against all geometry and uses the original surface indices.
+        size_t remaining = receiver_count;
+        for (size_t count : section_counts) {
+            if (!count || count > remaining)
+                throw std::invalid_argument("invalid lightmap section size");
+            remaining -= count;
+        }
+        if (!section_counts.empty() && remaining)
+            throw std::invalid_argument("lightmap sections do not cover all triangles");
         const StaticVisibility::SurfaceIntegrator integrator(visibility, settings);
 
         // Only the centre coverage is atlas-sized. Bin triangles in horizontal
         // strips so the four extra raster layers stay below 13 MiB at 4096².
         constexpr size_t rows = 64;
         std::vector<std::vector<uint32_t>> strips((height + rows - 1) / rows);
-        for (size_t i = 0; i < visibility.triangle_count(); ++i) {
+        for (size_t i = 0; i < receiver_count; ++i) {
             const float* t = uv + 6 * i;
             for (int j = 0; j < 6; ++j)
                 if (!(t[j] >= 0 && t[j] <= 1))
@@ -232,7 +237,7 @@ namespace termin::bake {
                 const size_t i = first * width + j;
                 if (cover[i].distance2 != 0)
                     return;
-                const auto center = receiver(vertices, settings, cover[i]);
+                const auto center = lightmap_receiver(vertices, settings, cover[i]);
                 std::array<Receiver, offsets.size()> origins;
                 size_t count = 0;
                 selections[j] = select_origins(visibility, settings, vertices, center, footprints[j], origins, count);
@@ -251,8 +256,11 @@ namespace termin::bake {
                     ++stats.recovered;
                     auto& example = recoveries[cover[i].face];
                     if (!example.texels)
-                        example = {
-                            cover[i].face, 0, i % width, i / width, receiver(vertices, settings, cover[i]).point};
+                        example = {cover[i].face,
+                                   0,
+                                   i % width,
+                                   i / width,
+                                   lightmap_receiver(vertices, settings, cover[i]).point};
                     ++example.texels;
                 }
             }
@@ -265,10 +273,13 @@ namespace termin::bake {
                 return;
             const auto src = padding_source(cover, i, width, height);
             if (src != i) {
+                // Keep the actual donor for seam visibility checks. Its
+                // distance stays nonzero so it cannot become a donor itself.
+                static_cast<Sample&>(cover[i]) = cover[src];
                 std::copy_n(pixels + 4 * src, 4, pixels + 4 * i);
                 return;
             }
-            const auto sample = receiver(vertices, settings, cover[i]);
+            const auto sample = lightmap_receiver(vertices, settings, cover[i]);
             if (!integrator.evaluate({&sample, 1}, pixels + 4 * i))
                 overflow.store(true, std::memory_order_relaxed);
             projected.fetch_add(1, std::memory_order_relaxed);
@@ -287,6 +298,9 @@ namespace termin::bake {
             stats.examples.end(),
             [](const auto& a, const auto& b) { return a.texels != b.texels ? a.texels > b.texels : a.face < b.face; });
         stats.examples.resize(limit);
+        if (!section_counts.empty())
+            stats.seam_samples =
+                stitch_lightmap(visibility, vertices, uv, width, height, settings, cover, section_counts, pixels);
         return stats;
     }
 

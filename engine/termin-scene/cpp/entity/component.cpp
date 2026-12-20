@@ -6,25 +6,6 @@
 namespace termin {
 
     void stage_component_base_inspect_fields(tc::InspectFacetBuilder& builder) {
-        tc::InspectFieldInfo display_name_field;
-        display_name_field.type_name = "Component";
-        display_name_field.path = "display_name";
-        display_name_field.label = "Name";
-        display_name_field.kind = "string";
-        display_name_field.is_serializable = false;
-        display_name_field.is_inspectable = true;
-        display_name_field.getter = [](void* obj) -> tc_value {
-            return tc_value_string(static_cast<CxxComponent*>(obj)->display_name().c_str());
-        };
-        display_name_field.setter = [](void* obj, tc_value value, void*) -> bool {
-            if (value.type == TC_VALUE_STRING) {
-                static_cast<CxxComponent*>(obj)->set_display_name(value.data.s ? value.data.s : "");
-                return true;
-            }
-            return false;
-        };
-        (void)builder.add_field(std::move(display_name_field));
-
         tc::InspectFieldInfo enabled_field;
         enabled_field.path = "enabled";
         enabled_field.label = "Enabled";
@@ -163,12 +144,7 @@ namespace termin {
             return tc_value_nil();
         }
 
-        tc_value data = tc_inspect_serialize(component->body, type_name);
-        const char* name = tc_component_get_display_name(component);
-        if (data.type == TC_VALUE_DICT && name && name[0] && !tc_value_dict_has(&data, "display_name")) {
-            tc_value_dict_set(&data, "display_name", tc_value_string(name));
-        }
-        return data;
+        return tc_inspect_serialize(component->body, type_name);
     }
 
     // Static callbacks that dispatch to C++ virtual methods

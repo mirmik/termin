@@ -268,6 +268,7 @@ namespace termin {
 
             const char* debug_context =
                 request.contract->debug_pass_name ? request.contract->debug_pass_name : "MeshRenderItemPlanner";
+            const bool vertex_color = tc_vertex_layout_find(&mesh->layout, "color") != nullptr;
             TcShader planned;
             if (request.contract->shader_variants) {
                 MaterialShaderVariantBatch& batch = *request.contract->shader_variants;
@@ -275,13 +276,15 @@ namespace termin {
                     out_detail = "shader variant batch does not own the requested pass contract";
                     return RenderItemTaskRejection::ShaderPlanningRejected;
                 }
-                planned = batch.resolve(request.selected_shader(), out_plan.vertex_transform_kind, debug_context);
+                planned = batch.resolve(
+                    request.selected_shader(), out_plan.vertex_transform_kind, debug_context, vertex_color);
             } else {
                 MaterialShaderOverrideRequest override_request{};
                 override_request.original_shader = request.selected_shader();
                 override_request.vertex_transform_kind = out_plan.vertex_transform_kind;
                 override_request.pass_contract = *request.contract->shader_contract;
                 override_request.debug_context = debug_context;
+                override_request.vertex_color = vertex_color;
                 planned = assemble_material_shader_override(override_request);
             }
 

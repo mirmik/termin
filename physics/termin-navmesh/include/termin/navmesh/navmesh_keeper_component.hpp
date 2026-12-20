@@ -1,10 +1,9 @@
 #pragma once
 
-#include <set>
 #include <string>
-#include <vector>
 
 #include <termin/entity/component.hpp>
+#include <termin/navmesh/tc_navmesh.h>
 #include <termin/navmesh/termin_navmesh_components_api.hpp>
 #include <termin/render/drawable.hpp>
 #include <termin/render/render_lifecycle.hpp>
@@ -19,11 +18,17 @@ namespace termin {
         friend class RecastNavMeshBuilderComponent;
 
     private:
-        mutable std::string _loaded_navmesh_uuid;
-        mutable std::string _loaded_asset_path;
-        mutable TcMesh _navmesh_debug_mesh;
-        mutable TcMaterial _navmesh_debug_material;
-        mutable bool _load_failed = false;
+        // An empty mesh records a failed attempt for exactly this resource.
+        struct DebugMeshCache {
+            std::string uuid;
+            tc_navmesh_handle handle = tc_navmesh_handle_invalid();
+            uint32_t tile_version = 0;
+            TcMesh mesh;
+
+            bool matches(const std::string& requested_uuid) const;
+        };
+        DebugMeshCache _debug;
+        TcMaterial _navmesh_debug_material;
 
     public:
         std::string navmesh_uuid;
@@ -42,8 +47,8 @@ namespace termin {
     private:
         template <typename Visit>
         bool visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit);
-        bool ensure_debug_mesh_loaded() const;
-        void invalidate_debug_mesh() const;
+        bool ensure_debug_mesh_loaded();
+        void retry_failed_debug_mesh_load();
     };
 
 } // namespace termin

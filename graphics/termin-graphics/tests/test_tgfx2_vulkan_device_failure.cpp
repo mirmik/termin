@@ -1,10 +1,12 @@
+#include "tgfx2/pipeline_cache.hpp"
+#include "tgfx2/render_context.hpp"
 #include "tgfx2/vulkan/internal/device_failure.hpp"
 #include "tgfx2/vulkan/vulkan_render_device.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
-#include <memory>
+#include <string>
+#include <string_view>
 
 namespace {
     struct Trace {
@@ -119,37 +121,73 @@ namespace {
     }
 
     bool test_render_device_integration() {
-        const char* validation_required = std::getenv("TGFX2_GPU_VALIDATION_REQUIRED");
-        if (validation_required && validation_required[0] == '1') {
-            std::puts("Native failure integration skipped because required validation layer is unavailable");
-            return true;
-        }
         trace = {};
         trace.submit_result = VK_ERROR_DEVICE_LOST;
-        tgfx::VulkanDeviceCreateInfo info;
-        info.enable_validation = false;
         tgfx::vulkan_detail::DeviceOps ops;
         ops.queue_submit = queue_submit;
-        std::unique_ptr<tgfx::VulkanRenderDevice> device;
-        try {
-            device = std::make_unique<tgfx::VulkanRenderDevice>(info, ops);
-        } catch (const std::exception& error) {
-            std::printf("Vulkan device unavailable; native failure integration skipped: %s\n", error.what());
-            return true;
-        }
+        tgfx::VulkanRenderDevice device({}, ops);
 
-        auto commands = device->create_command_list();
+        auto commands = device.create_command_list();
         commands->begin();
         commands->end();
-        bool ok = throws([&] { device->submit(*commands); });
-        ok &= device->has_terminal_error() && trace.submits == 1;
-        ok &= throws([&] { device->submit(*commands); });
-        ok &= throws([&] { (void)device->create_command_list(); });
+        bool ok = throws([&] { device.submit(*commands); });
+        ok &= device.has_terminal_error() && trace.submits == 1;
+        ok &= throws([&] { device.submit(*commands); });
+        ok &= throws([&] { (void)device.create_command_list(); });
         ok &= trace.submits == 1;
         // Cleanup remains allowed, but it cannot recover the fail-stop state.
-        device->wait_idle();
-        ok &= device->has_terminal_error();
+        device.wait_idle();
+        ok &= device.has_terminal_error();
         return ok;
+    }
+
+    constexpr VkResult injected_error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+
+    VKAPI_ATTR VkResult VKAPI_CALL
+    fail_allocate(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* out) {
+        *out = VK_NULL_HANDLE;
+        return injected_error;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL fail_reset(VkCommandBuffer, VkCommandBufferResetFlags) {
+        return injected_error;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL fail_begin(VkCommandBuffer, const VkCommandBufferBeginInfo*) {
+        return injected_error;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL fail_end(VkCommandBuffer) {
+        return injected_error;
+    }
+
+    bool test_recording_failure(tgfx::vulkan_detail::DeviceOps ops, std::string_view operation) {
+        trace = {};
+        trace.submit_result = VK_ERROR_DEVICE_LOST;
+        ops.queue_submit = queue_submit;
+        tgfx::VulkanRenderDevice device({}, ops);
+        tgfx::PipelineCache cache(device);
+        tgfx::RenderContext2 context(device, cache);
+        if (!tc_log_capture_start(8))
+            return false;
+        const bool failed = throws([&] {
+            context.begin_frame();
+            context.end_frame();
+        });
+        tc_log_record records[8];
+        uint64_t dropped = 0;
+        const auto count = tc_log_capture_drain(records, 8, &dropped);
+        tc_log_capture_stop();
+        const auto result = "VkResult=" + std::to_string(static_cast<int>(injected_error));
+        bool diagnosed = false;
+        for (size_t i = 0; i < count; ++i) {
+            const std::string_view message(records[i].message);
+            diagnosed |= records[i].level == TC_LOG_ERROR &&
+                         message.find(operation) != std::string_view::npos &&
+                         message.find(result) != std::string_view::npos;
+        }
+        return failed && diagnosed && dropped == 0 && !context.in_frame() && device.has_terminal_error() &&
+               throws([&] { context.begin_frame(); }) && trace.submits == 0;
     }
 }
 
@@ -158,11 +196,15 @@ int main() {
                     test_prepare_failure(VK_TIMEOUT, VK_SUCCESS) &&
                     test_prepare_failure(VK_SUCCESS, VK_ERROR_DEVICE_LOST) &&
                     test_prepare_success() &&
-                    test_render_device_integration();
+                    test_render_device_integration() &&
+                    test_recording_failure({.allocate_command_buffers = fail_allocate}, "vkAllocateCommandBuffers") &&
+                    test_recording_failure({.reset_command_buffer = fail_reset}, "vkResetCommandBuffer") &&
+                    test_recording_failure({.begin_command_buffer = fail_begin}, "vkBeginCommandBuffer") &&
+                    test_recording_failure({.end_command_buffer = fail_end}, "vkEndCommandBuffer");
     if (!ok) {
         std::fprintf(stderr, "Vulkan terminal device failure contract failed\n");
         return 1;
     }
-    std::puts("Vulkan terminal submit/fence failure contract passed");
+    std::puts("Vulkan terminal recording/submit/fence failure contract passed");
     return 0;
 }

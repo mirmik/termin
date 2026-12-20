@@ -1,5 +1,6 @@
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <termin/render/render_item_culling.hpp>
+#include "static_surface_usages.hpp"
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,7 @@ namespace termin {
         constexpr const char* STANDARD_GBUFFER_CONSUMER = R"slang(
 #ifdef TERMIN_LIGHTMAPPED
 import termin_lightmap;
+import termin_lighting;
 #endif
 
 struct TerminStandardGBufferOutput {
@@ -50,24 +52,38 @@ struct TerminStandardGBufferOutput {
     float4 metal_emit : SV_Target2;
 };
 
+// A covered MSAA sample can belong to a triangle that misses the pixel
+// centre. Extrapolating its colour or normal there creates bright outliers.
 [shader("fragment")]
-TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
+TerminStandardGBufferOutput termin_standard_gbuffer_fs(centroid FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
-    , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+    , [[vk::location(6)]] centroid float2 lightmap_uv : TEXCOORD6
+#endif
+#ifdef TERMIN_VERTEX_COLOR
+#ifdef TERMIN_LIGHTMAPPED
+    , [[vk::location(7)]] centroid float4 vertex_color : TEXCOORD7
+#else
+    , [[vk::location(6)]] centroid float4 vertex_color : TEXCOORD6
+#endif
 #endif
 ) {
     TerminStandardSurfaceV1 surface = evaluate_standard_surface(input);
+#ifdef TERMIN_VERTEX_COLOR
+    surface.base_color *= vertex_color.rgb;
+    surface.opacity *= vertex_color.a;
+#endif
     TerminStandardGBufferOutput output;
+    float roughness = saturate(surface.perceptual_roughness);
 #ifdef TERMIN_LIGHTMAPPED
-    // Lighting resolves the lightmapped diffuse contribution exactly once
-    // through metal_emit. Zero AO suppresses only scene ambient and probes.
-    surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion);
-    surface.occlusion = 0.0;
+    // Use the sign of the signed floating-point roughness channel to flag
+    // lightmapped diffuse. The PBR floor avoids negative zero on mirrors.
+    // Contact darkens baked light here, never the material's own emission.
+    roughness = -max(roughness, 0.04);
+    surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion)
+        * contact_visibility(input.world_pos, normalize(surface.normal_world));
 #endif
     output.base_ao = float4(surface.base_color, saturate(surface.occlusion));
-    output.normal_rough = float4(
-        normalize(surface.normal_world),
-        saturate(surface.perceptual_roughness));
+    output.normal_rough = float4(normalize(surface.normal_world), roughness);
     output.metal_emit = float4(saturate(surface.metallic), surface.emission);
     return output;
 }
@@ -122,8 +138,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
 
         struct UsageCollectionData {
             tc_phase_mask phase = TC_PHASE_NONE;
-            MaterialPipelinePassContract pass_contract;
-            std::optional<MaterialPipelinePassContract> lightmapped_contract;
+            MaterialShaderVariantBatch variants{standard_gbuffer_material_pass_contract()};
+            std::optional<MaterialShaderVariantBatch> lightmapped;
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
@@ -133,6 +149,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 tc::Log::error("[StandardGBufferPass] shader usage callback received invalid data");
                 return true;
             }
+            detail::collect_static_surface_variants(
+                component, OPAQUE_PHASE, data->variants, data->lightmapped, "StandardGBufferPass/ShaderUsage",
+                [&](const TcShader& shader, const tc_material_phase&, bool) { (*data->emit)(shader); });
             if (!tc_phase_mask_contains(tc_component_phase_mask(component), data->phase)) {
                 return true;
             }
@@ -142,7 +161,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             collect_context.layer_mask = UINT64_MAX;
             collect_context.render_category_mask = UINT64_MAX;
             collect_context.debug_pass_name = "StandardGBufferPass/ShaderUsage";
-            collect_context.pass_contract = &data->pass_contract;
+            collect_context.pass_contract = &data->variants.contract();
 
             RenderItemCollection items;
             if (!collect_drawable_render_items(component, collect_context, items)) {
@@ -150,10 +169,10 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             }
 
             const RenderItemTaskPlanningContract task_contract =
-                gbuffer_task_contract(data->phase, data->pass_contract, "StandardGBufferPass/ShaderUsage");
+                gbuffer_task_contract(data->phase, data->variants.contract(), "StandardGBufferPass/ShaderUsage");
             for (const tc_render_item& item : items.items) {
                 const tc_material_phase* phase = item.material_phase;
-                if (!phase || !standard_gbuffer_routes_shader(data->pass_contract, item.material_shader)) {
+                if (!phase || !standard_gbuffer_routes_shader(data->variants.contract(), item.material_shader)) {
                     continue;
                 }
                 RenderTaskList tasks;
@@ -163,8 +182,10 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 request.candidate_shader = phase->shader;
                 request.candidate_shader_version = item.material_shader;
                 auto selected = task_contract;
-                if (data->lightmapped_contract && (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED))
-                    selected.shader_contract = &*data->lightmapped_contract;
+                auto& variants = data->lightmapped && (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED)
+                                     ? *data->lightmapped : data->variants;
+                selected.shader_contract = &variants.contract();
+                selected.shader_variants = &variants;
                 request.contract = &selected;
                 if (!plan_render_item_task(request, tasks).accepted()) {
                     continue;
@@ -207,7 +228,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         };
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v2";
+        consumer.supports_vertex_color = true;
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v5";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }
@@ -278,10 +300,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         }
         UsageCollectionData data;
         data.phase = phase;
-        data.pass_contract = standard_gbuffer_material_pass_contract();
         const auto* sky = tc_scene_get_sky_visibility(scene);
         if (sky && sky->lightmap)
-            data.lightmapped_contract = lightmapped_surface_contract(data.pass_contract);
+            data.lightmapped.emplace(lightmapped_surface_contract(data.variants.contract()));
         data.emit = &emit;
         tc_scene_foreach_drawable(scene, collect_gbuffer_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
     }
@@ -364,7 +385,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         const std::string pass_name = get_pass_name();
         const RenderItemTaskPlanningContract task_contract =
             gbuffer_task_contract(opaque_phase, shader_contract, pass_name.c_str());
-        const auto* sky = render_scene_sky_visibility(scene, snapshot);
+        const auto* bake = render_scene_baked_lighting(scene, snapshot);
+        const auto* sky = tc_baked_lighting_field(bake);
         const bool has_lightmap = sky && sky->lightmap;
         if (!has_lightmap)
             lightmap_.destroy();
@@ -450,8 +472,13 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             task.debug_name = entity_name ? entity_name : "";
         }
 
-        if (lightmapped_variants && !lightmap_.prepare(ctx.ctx2->device(), sky))
-            return;
+        if (lightmapped_variants) {
+            if (!lightmap_.prepare(ctx.ctx2->device(), sky, bake)) return;
+            contact_lighting_.create(ctx.ctx2->device());
+            contact_lighting_.data.contacts =
+                services->view_lighting ? services->view_lighting->contacts : ContactShadows{};
+            contact_lighting_.upload();
+        }
 
         std::array<FrameGraphColorAttachment, 3> colors{{
             {base_ao_res.c_str(), tgfx::LoadOp::Clear, tgfx::StoreOp::Store, {0, 0, 0, 0}},
@@ -476,6 +503,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         ctx.ctx2->set_polygon_mode(tgfx::PolygonMode::Fill);
 
         MaterialPipelineResourceView material_resources{};
+        if (lightmapped_variants) material_resources.lighting_ubo = contact_lighting_.buffer;
         material_resources.per_frame = &per_frame;
         material_resources.per_frame_size = static_cast<uint32_t>(sizeof(per_frame));
         material_resources.material_texture_sources = ctx.material_texture_sources;

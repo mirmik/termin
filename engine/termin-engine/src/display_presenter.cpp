@@ -120,6 +120,7 @@ namespace termin::rendering_manager_detail {
 
         if (profile)
             tc_profiler_begin_section("Present Blit Viewports");
+        bool complete = true;
         for (tc_viewport_handle viewport : viewports) {
             tc_viewport_update_pixel_rect(viewport, width, height);
 
@@ -130,11 +131,12 @@ namespace termin::rendering_manager_detail {
                 continue;
 
             const auto source_image = TcTextureRead::read(tc_render_target_get_color_texture(rt));
-            if (!source_image)
+            const auto src_color = source_image ? dev->ensure_tc_texture(source_image.get()) : tgfx::TextureHandle{};
+            if (!src_color) {
+                tc_log_error("[RenderingManager] missing color output for viewport '%s'", tc_viewport_get_name(viewport));
+                complete = false;
                 continue;
-            const auto src_color = dev->ensure_tc_texture(source_image.get());
-            if (!src_color)
-                continue;
+            }
 
             int px, py, pw, ph;
             tc_viewport_get_pixel_rect(viewport, &px, &py, &pw, &ph);
@@ -152,7 +154,7 @@ namespace termin::rendering_manager_detail {
 
         if (profile)
             tc_profiler_end_section();
-        return true;
+        return complete;
     }
 
     namespace {
@@ -220,6 +222,13 @@ namespace termin::rendering_manager_detail {
                                                    tc_display_handle display,
                                                    tgfx::RenderContextFrameScope& frame) {
         if (!describe(planner, display, current_)) {
+            invalidate(display);
+            return;
+        }
+        // A failed producer can leave its previous texture alive. Never publish
+        // that texture as a successful composition of the requested frame.
+        if (std::any_of(current_.viewports.begin(), current_.viewports.end(),
+                        [](const auto& view) { return view.output_revision == 0; })) {
             invalidate(display);
             return;
         }

@@ -187,6 +187,7 @@ def build_profile_result(
     user_settings: ToolchainContext | None = None,
     toolchain: ToolchainContext | None = None,
     log_callback=None,
+    use_editor_resources: bool = False,
 ) -> Any:
     """Build one profile and return its target result to interactive frontends."""
 
@@ -195,7 +196,9 @@ def build_profile_result(
         user_settings=user_settings,
         toolchain=toolchain,
     )
-    return execute_profile_build_request_result(request, log_callback=log_callback)
+    return execute_profile_build_request_result(
+        request, log_callback=log_callback, use_editor_resources=use_editor_resources,
+    )
 
 
 def execute_profile_build_request(request: ProfileBuildRequest) -> int:
@@ -221,11 +224,13 @@ def execute_profile_build_request_result(
     request: ProfileBuildRequest,
     *,
     log_callback=None,
+    use_editor_resources: bool = False,
 ) -> Any:
     """Execute a validated request and preserve the target-specific result."""
 
     if request.target == "desktop":
         return build_desktop_project(
+            use_editor_resources=use_editor_resources,
             project_root=request.context.project_root,
             entry_scene=request.context.entry_scene,
             scenes=request.scenes,
@@ -242,11 +247,13 @@ def execute_profile_build_request_result(
             python_package_policy=request.python_package_policy,
             python_requirements=request.python_requirements,
             modules=request.modules,
+            resource_includes=request.resource_includes,
         )
     if request.target == "android":
         if request.abi is None or request.platform is None:
             raise AssertionError("typed Android request must contain ABI and NDK platform")
         return build_android_project(
+            use_editor_resources=use_editor_resources,
             project_root=request.context.project_root,
             entry_scene=request.context.entry_scene,
             scenes=request.scenes,
@@ -271,6 +278,7 @@ def execute_profile_build_request_result(
         if request.abi is None or request.platform is None:
             raise AssertionError("typed Quest request must contain ABI and NDK platform")
         return build_quest_openxr_project(
+            use_editor_resources=use_editor_resources,
             project_root=request.context.project_root,
             entry_scene=request.context.entry_scene,
             scenes=request.scenes,

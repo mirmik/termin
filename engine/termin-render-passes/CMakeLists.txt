@@ -84,6 +84,12 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/gizmo_types.cpp
     src/grayscale_pass.cpp
     src/ground_grid_pass.cpp
+    src/fog_composition_pass.cpp
+    src/homogeneous_fog_pass.cpp
+    src/atmosphere_field.cpp
+    src/atmosphere_pass.cpp
+    src/cloud_shadow_pass.cpp
+    src/sunlit_atmosphere_pass.cpp
     src/id_pass.cpp
     src/lighting_ubo.cpp
     src/present_pass.cpp
@@ -100,6 +106,8 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/surface_bake_pass.cpp
     src/tc_picking.c
     src/tonemap_pass.cpp
+    src/color_grading_pass.cpp
+    src/color_grading_component.cpp
     src/transform_gizmo.cpp
     src/ui_widget_pass.cpp
     src/world2d_pass.cpp
@@ -113,10 +121,18 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/bloom_pass.cpp
         src/color_pass.cpp
         src/environment_lighting.cpp
+        src/fog_composition_pass.cpp
+        src/homogeneous_fog_pass.cpp
+        src/atmosphere_field.cpp
+        src/atmosphere_pass.cpp
+        src/cloud_shadow_pass.cpp
+        src/sunlit_atmosphere_pass.cpp
         src/present_pass.cpp
         src/resolve_pass.cpp
         src/skybox_pass.cpp
         src/tonemap_pass.cpp
+        src/color_grading_pass.cpp
+        src/color_grading_component.cpp
         src/lighting_ubo.cpp
         src/shadow_camera.cpp
         src/shadow_pass.cpp
@@ -147,6 +163,12 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/debug_geometry_pass.hpp
     include/termin/render/grayscale_pass.hpp
     include/termin/render/ground_grid_pass.hpp
+    include/termin/render/fog_composition_pass.hpp
+    include/termin/render/homogeneous_fog_pass.hpp
+    include/termin/render/atmosphere_gpu.hpp
+    include/termin/render/atmosphere_pass.hpp
+    include/termin/render/cloud_shadow_pass.hpp
+    include/termin/render/sunlit_atmosphere_pass.hpp
     include/termin/render/id_pass.hpp
     include/termin/render/present_pass.hpp
     include/termin/render/resolve_pass.hpp
@@ -157,6 +179,9 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/standard_gbuffer_pass.hpp
     include/termin/render/surface_bake_pass.hpp
     include/termin/render/tonemap_pass.hpp
+    include/termin/render/color_grading_pass.hpp
+    include/termin/render/color_grading_component.hpp
+    include/termin/render/color_grading_settings.hpp
     include/termin/render/ui_widget_pass.hpp
     include/termin/render/world2d_pass.hpp
     include/tc_picking.h
@@ -509,13 +534,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         NAME termin_render_passes_color_pass_pixel_smoke
         COMMAND termin_render_passes_color_pass_pixel_smoke
     )
-    set_tests_properties(termin_render_passes_color_pass_pixel_smoke PROPERTIES
-        TIMEOUT 20
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found"
-    )
-    termin_add_test_labels(termin_render_passes_color_pass_pixel_smoke
-        "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_color_pass_pixel_smoke)
 
     add_executable(termin_render_passes_standard_surface_forward_test
         tests/test_standard_surface_forward.cpp
@@ -566,15 +585,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         NAME termin_render_passes_standard_gbuffer_pass_pixel_smoke
         COMMAND termin_render_passes_standard_gbuffer_pass_pixel_smoke
     )
-    set_tests_properties(
-        termin_render_passes_standard_gbuffer_pass_pixel_smoke PROPERTIES
-        TIMEOUT 30
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found"
-    )
-    termin_add_test_labels(
-        termin_render_passes_standard_gbuffer_pass_pixel_smoke
-        "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_standard_gbuffer_pass_pixel_smoke)
 
     if(NOT TERMIN_RENDER_PASSES_CORE_ONLY AND TARGET termin_shaderc)
         add_executable(termin_render_passes_surface_bake_pixel_smoke tests/test_surface_bake_pass_pixel_smoke.cpp)
@@ -605,11 +616,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME termin_render_passes_standard_deferred_lighting_pass_pixel_smoke
         COMMAND termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
-    set_tests_properties(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke PROPERTIES
-        TIMEOUT 30
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
-    termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
     if(TGFX2_ENABLE_OPENGL AND TERMIN_ENABLE_SDL)
         include(TerminSDL2)
         termin_configure_sdl2()
@@ -642,6 +649,36 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
             TIMEOUT 30)
         termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke
             "termin:capability:d3d11")
+    endif()
+
+    if(TARGET termin_shaderc)
+        add_executable(termin_render_passes_atmosphere_pixel_smoke tests/test_atmosphere_pixel_smoke.cpp)
+        target_link_libraries(termin_render_passes_atmosphere_pixel_smoke PRIVATE termin_render_passes)
+        add_dependencies(termin_render_passes_atmosphere_pixel_smoke termin_shaderc)
+        target_compile_definitions(termin_render_passes_atmosphere_pixel_smoke PRIVATE
+            TERMIN_ATMOSPHERE_SHADERC="$<TARGET_FILE:termin_shaderc>")
+        set_target_properties(termin_render_passes_atmosphere_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_render_passes_atmosphere_pixel_smoke COMMAND termin_render_passes_atmosphere_pixel_smoke)
+        set_tests_properties(termin_render_passes_atmosphere_pixel_smoke PROPERTIES
+            TIMEOUT 30
+            SKIP_REGULAR_EXPRESSION
+                "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found")
+        termin_add_test_labels(termin_render_passes_atmosphere_pixel_smoke "termin:capability:vulkan")
+
+        add_executable(termin_render_passes_color_grading_pixel_smoke tests/test_color_grading_pixel_smoke.cpp)
+        target_link_libraries(termin_render_passes_color_grading_pixel_smoke PRIVATE termin_render_passes)
+        add_dependencies(termin_render_passes_color_grading_pixel_smoke termin_shaderc)
+        target_compile_definitions(termin_render_passes_color_grading_pixel_smoke PRIVATE
+            TERMIN_COLOR_GRADING_SHADERC="$<TARGET_FILE:termin_shaderc>")
+        set_target_properties(termin_render_passes_color_grading_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_render_passes_color_grading_pixel_smoke COMMAND termin_render_passes_color_grading_pixel_smoke)
+        set_tests_properties(termin_render_passes_color_grading_pixel_smoke PROPERTIES
+            TIMEOUT 30
+            SKIP_REGULAR_EXPRESSION
+                "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found")
+        termin_add_test_labels(termin_render_passes_color_grading_pixel_smoke "termin:capability:vulkan")
     endif()
 
     add_executable(termin_render_passes_bloom_pass_pixel_smoke

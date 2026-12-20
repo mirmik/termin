@@ -1,0 +1,70 @@
+{
+  "version": "3.0",
+  "uuid": "160ecff4-46ce-43ab-97f6-06a817379272",
+  "root": {
+    "uuid": "eb06d697-b46b-5286-ac90-352aad8719a7",
+    "name": "shop-light",
+    "priority": 0,
+    "visible": true,
+    "enabled": true,
+    "pickable": true,
+    "selectable": true,
+    "layer": 0,
+    "flags": "0x0000000000000000",
+    "pose": {
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "scale": [
+      1,
+      1,
+      1
+    ],
+    "components": [
+      {
+        "type": "LightComponent",
+        "data": {
+          "enabled": true,
+          "update_priority": 0,
+          "fixed_update_priority": 0,
+          "late_update_priority": 0,
+          "light_type": "point",
+          "bake_mode": "dynamic",
+          "color": [
+            1,
+            0.68999999999999995,
+            0.34000000000000002
+          ],
+          "intensity": 1.0,
+          "range": 2.2000000000000002,
+          "inner_angle": 0.26179938779914941,
+          "outer_angle": 0.52359877559829882,
+          "attenuation": [
+            1,
+            0,
+            2
+          ],
+          "shadows_enabled": false,
+          "shadows_bias": 0.001,
+          "shadows_normal_bias": 0,
+          "shadows_map_resolution": 1024,
+          "cascade_count": 1,
+          "max_distance": 100,
+          "split_lambda": 0.5,
+          "cascade_blend": true
+        },
+        "source_id": "11fcf1c7-6389-5b29-9316-bddbe522cd3a"
+      }
+    ],
+    "children": []
+  }
+}

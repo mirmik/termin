@@ -38,12 +38,7 @@ public float sample_shadow_filtered(int sm, float2 uv, float depth) {
     return result;
 }
 
-public float compute_shadow_candidate(int sm, int light_index, float3 world_pos) {
-    if (shadow_block.u_shadow_map_count <= sm ||
-        shadow_block.u_shadow_light_index[sm] != light_index) {
-        return -1.0;
-    }
-
+float project_shadow(int sm, int light_index, float3 world_pos) {
     float4 world = float4(world_pos, 1.0);
     int row = sm * 4;
     float4 light_space_pos = float4(
@@ -51,6 +46,7 @@ public float compute_shadow_candidate(int sm, int light_index, float3 world_pos)
         dot(shadow_block.u_light_space_matrix[row + 1], world),
         dot(shadow_block.u_light_space_matrix[row + 2], world),
         dot(shadow_block.u_light_space_matrix[row + 3], world));
+    if (light_space_pos.w <= 0.0) return -1.0;
     float3 proj_coords = light_space_pos.xyz / light_space_pos.w;
     proj_coords.xy = proj_coords.xy * 0.5 + 0.5;
 
@@ -63,5 +59,16 @@ public float compute_shadow_candidate(int sm, int light_index, float3 world_pos)
     return sample_shadow_filtered(
         sm,
         proj_coords.xy,
-        proj_coords.z - shadow_bias_depth(sm));
+        proj_coords.z - shadow_bias_depth(sm, light_index, light_space_pos.w));
+}
+
+public float compute_shadow_candidate(int sm, int light_index, float3 world_pos) {
+    // Keep an explicit result for rejected maps. FXC loses track of the
+    // return value when early exits surround the nested filter loops.
+    float result = -1.0;
+    if (sm >= 0 && sm < shadow_block.u_shadow_map_count) {
+        if (shadow_light(sm) == light_index)
+            result = project_shadow(sm, light_index, world_pos);
+    }
+    return result;
 }

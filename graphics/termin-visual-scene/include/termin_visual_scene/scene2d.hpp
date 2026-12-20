@@ -22,6 +22,10 @@ namespace tgfx {
 
 namespace termin::visual {
 
+    namespace detail {
+        struct Traversal2D;
+    }
+
     class GraphicItem2D;
     class SceneRenderResourceResolver2D;
     class ScenePaintLayerSink2D;
@@ -63,8 +67,17 @@ namespace termin::visual {
             : handle_(scene) {}
         ~TcVisualScene() = default;
 
-        TcVisualScene(const TcVisualScene&) = default;
-        TcVisualScene& operator=(const TcVisualScene&) = default;
+        // Item references copy the facade. Copying an entire cached tree for
+        // each reference would make enumerating a prepared scene quadratic.
+        TcVisualScene(const TcVisualScene& other) : handle_(other.handle_) {}
+        TcVisualScene& operator=(const TcVisualScene& other) {
+            if (this != &other) {
+                handle_ = other.handle_;
+                cached_order_revision_ = 0;
+                ordered_roots_.clear();
+            }
+            return *this;
+        }
 
         std::optional<GraphicItemHandle>
         adopt(tc_graphic_item* item, tc_graphic_item_deleter deleter, tc_graphic_item* parent = nullptr);
@@ -119,13 +132,15 @@ namespace termin::visual {
         bool owns_(const tc_graphic_item& item) const;
         std::vector<tc_graphic_item*> sorted_children_(const tc_graphic_item* parent) const;
         std::vector<tc_graphic_item*> sorted_roots_() const;
-        void rebuild_order_cache_() const;
+        bool prepare_order_(const detail::Traversal2D& traversal) const;
         OrderedItem build_ordered_item_(tc_graphic_item* item) const;
         bool paint_item_(const OrderedItem& ordered,
+                         const detail::Traversal2D& traversal,
                          tgfx::CompositionEvaluator2D& composition,
                          tgfx::DrawList2DBuilder& builder,
                          SceneRenderResourceResolver2D& resolver) const;
         bool paint_layer_item_(const tc_graphic_item& item,
+                               const detail::Traversal2D& traversal,
                                ScenePaintLayerSink2D& sink,
                                SceneRenderResourceResolver2D& resolver) const;
         bool subtree_bounds_(const tc_graphic_item& item,

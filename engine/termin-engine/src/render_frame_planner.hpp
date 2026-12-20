@@ -2,6 +2,7 @@
 
 #include "termin/render/render_topology.hpp"
 #include "termin/render/frame_graph_schedule.hpp"
+#include "termin/render/scene_render_execution.hpp"
 #include "core/tc_drawable_protocol.h"
 
 #include <cstddef>
@@ -55,6 +56,7 @@ namespace termin::rendering_manager_detail {
     struct OffscreenRenderExecution {
         FrameGraphSchedule schedule;
         std::vector<FrameGraphCaptureRequest*> captures;
+        SceneMaterialPlan materials;
     };
 
     using OffscreenRenderJobCallback = bool (*)(void* user_data, const OffscreenRenderJob* job,

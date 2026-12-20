@@ -36,7 +36,12 @@ def clip_from_glb(glb_clip, uuid_hint: str = "") -> TcAnimationClip:
     Returns:
         TcAnimationClip
     """
-    tracks = [
+    return TcAnimationClip.publish_tracks(glb_clip.name, uuid_hint, 1.0, True, glb_track_data(glb_clip))
+
+
+def glb_track_data(glb_clip) -> list[dict]:
+    """Return publication inputs without touching the clip registry."""
+    return [
         {
             "target_node_index": track.node_index,
             "path": track.path,
@@ -48,9 +53,6 @@ def clip_from_glb(glb_clip, uuid_hint: str = "") -> TcAnimationClip:
         for track in glb_clip.tracks
     ]
 
-    # GLB uses seconds directly. Publish metadata and tracks together so a bad
-    # import cannot partially change an existing resource or lazy declaration.
-    return TcAnimationClip.publish_tracks(glb_clip.name, uuid_hint, 1.0, True, tracks)
 
 
 __all__ = ["TcAnimationClip", "clip_from_fbx", "clip_from_glb"]

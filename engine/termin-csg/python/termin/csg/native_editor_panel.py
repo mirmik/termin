@@ -434,15 +434,20 @@ class NativeCsgEditorPanel:
             self.param_host.add_fixed_child(row, self.metrics.compact_row)
 
         def changed(_value: float) -> None:
-            values = lambda key: tuple(float(box.value) for box in groups[key])
-            self.model.set_sketch_plane(
-                sketch.id,
-                ProceduralPlane(
+            def values(key):
+                return tuple(float(box.value) for box in groups[key])
+
+            try:
+                plane = ProceduralPlane(
                     origin=values("origin"),
                     x_axis=values("x-axis"),
                     y_axis=values("y-axis"),
-                ),
-            )
+                )
+            except ValueError:
+                # The constructor logged the rejected frame. Keep the fields
+                # editable while the user is still entering a pair of axes.
+                return
+            self.model.set_sketch_plane(sketch.id, plane)
 
         for controls in groups.values():
             for box in controls:

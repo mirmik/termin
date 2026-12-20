@@ -2,6 +2,7 @@
 #include "core/tc_scene_render_state.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_extension.h"
+#include "tc_atmosphere_io.h"
 #include "tc_scene_lightmaps.h"
 #include "tc_value.h"
 #include <math.h>
@@ -199,6 +200,8 @@ static bool render_state_serialize(void* ext, tc_value* out_data, void* type_use
     tc_value_dict_set(&skybox, "top_exponent", tc_value_double((double)state->skybox.top_exponent));
     tc_value_dict_set(&skybox, "bottom_exponent", tc_value_double((double)state->skybox.bottom_exponent));
     tc_value_dict_set(out_data, "skybox", skybox);
+    if (state->has_atmosphere)
+        tc_value_dict_set(out_data, "atmosphere", tc_atmosphere_serialize(&state->atmosphere));
 
     return true;
 }
@@ -315,6 +318,12 @@ static bool render_state_deserialize(void* ext, const tc_value* in_data, void* t
         }
     }
 
+    // The scene loader keeps the extension on an invalid field. Load the
+    // independent lighting and skybox first, then replace the complete medium.
+    tc_value* atmosphere = tc_value_dict_get((tc_value*)in_data, "atmosphere");
+    if (atmosphere && !tc_atmosphere_deserialize(atmosphere, &state->atmosphere))
+        return false;
+    state->has_atmosphere = atmosphere != NULL;
     return true;
 }
 
@@ -342,6 +351,41 @@ bool tc_scene_render_state_ensure(tc_scene_handle scene) {
     if (tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_RENDER_STATE))
         return true;
     return tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_RENDER_STATE);
+}
+
+const tc_atmosphere* tc_scene_get_atmosphere(tc_scene_handle scene) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    return state && state->has_atmosphere ? &state->atmosphere : NULL;
+}
+
+bool tc_scene_set_atmosphere(tc_scene_handle scene, const tc_atmosphere* atmosphere) {
+    if (atmosphere && !tc_atmosphere_validate(atmosphere))
+        return false;
+    if (!tc_scene_render_state_ensure(scene)) {
+        tc_log_error("tc_scene_set_atmosphere: render state unavailable");
+        return false;
+    }
+    tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    if (atmosphere)
+        state->atmosphere = *atmosphere;
+    state->has_atmosphere = atmosphere != NULL;
+    return true;
+}
+
+bool tc_scene_set_atmosphere_time(tc_scene_handle scene, double seconds) {
+    tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    if (!state || !state->has_atmosphere || !isfinite(seconds)) {
+        tc_log_error("tc_scene_set_atmosphere_time: expected an attached atmosphere and finite time in seconds");
+        return false;
+    }
+    if (state->atmosphere.volume_count) {
+        tc_atmosphere candidate = state->atmosphere;
+        candidate.time_seconds = seconds;
+        if (!tc_atmosphere_validate(&candidate))
+            return false;
+    }
+    state->atmosphere.time_seconds = seconds;
+    return true;
 }
 
 tc_baked_lighting_handle tc_scene_get_baked_lighting(tc_scene_handle h) {

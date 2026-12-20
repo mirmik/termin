@@ -525,11 +525,16 @@ namespace tgfx {
             return sampling;
         }
 
+        void set_canvas_blend(RenderContext2& ctx, BlendFactor src_color) {
+            ctx.set_blend_func_separate(src_color, BlendFactor::OneMinusSrcAlpha,
+                                        BlendFactor::One, BlendFactor::OneMinusSrcAlpha);
+        }
+
         void apply_canvas_pipeline_state(RenderContext2& ctx) {
             ctx.set_depth_test(false);
             ctx.set_depth_write(false);
             ctx.set_blend(true);
-            ctx.set_blend_func(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
+            set_canvas_blend(ctx, BlendFactor::SrcAlpha);
             // Canvas batches are filled triangles and support reflected transforms.
             ctx.set_cull(CullMode::None);
             ctx.set_polygon_mode(PolygonMode::Fill);
@@ -613,9 +618,10 @@ namespace tgfx {
         const auto emit = [this, &clips, &native_clips](std::span<const DrawTriangle2D> triangles,
                                          termin::LinearColor color,
                                          TextureHandle texture = {},
-                                         CanvasTextureSampling sampling = CanvasTextureSampling::Linear) {
+                                         CanvasTextureSampling sampling = CanvasTextureSampling::Linear,
+                                         DrawTextureAlpha2D alpha = DrawTextureAlpha2D::Straight) {
             const auto vertices = flatten_and_clip(triangles, clips, native_clips.back());
-            append_mesh_(vertices, color, texture, sampling);
+            append_mesh_(vertices, color, texture, sampling, alpha);
         };
 
         for (const auto& command : list.commands()) {
@@ -714,7 +720,8 @@ namespace tgfx {
                         emit(triangles,
                              with_opacity(value.tint, opacities.back()),
                              value.texture,
-                             sampling_from(value.sampling));
+                             sampling_from(value.sampling),
+                             value.alpha);
                         return true;
                     } else if constexpr (std::is_same_v<T, DrawMaterial2D>) {
                         const auto triangles = textured_rect(value.rect, value.uv, transforms.back());
@@ -810,13 +817,13 @@ namespace tgfx {
                             vertex.position.x -= static_cast<float>(viewport_x_);
                             vertex.position.y -= static_cast<float>(viewport_y_);
                         }
-                        flush_();
-                        text2d_.draw_mesh_linear(text_vertices,
-                                                 with_opacity(value.color, opacities.back()),
-                                                 size.line_px,
-                                                 font,
-                                                 value.coverage_gamma);
-                        return true;
+                        if (!flush_())
+                            return false;
+                        return text2d_.draw_mesh_linear(text_vertices,
+                                                        with_opacity(value.color, opacities.back()),
+                                                        size.line_px,
+                                                        font,
+                                                        value.coverage_gamma);
                     }
                     return false;
                 },
@@ -1080,16 +1087,14 @@ namespace tgfx {
                                         float h,
                                         CanvasSrgbColor tint,
                                         bool flip_v,
-                                        CanvasTextureSampling sampling) {
+                                        CanvasTextureSampling sampling,
+                                        DrawTextureAlpha2D alpha) {
         if (ctx_ == nullptr || !texture || w <= 0.0f || h <= 0.0f)
             return;
         const float v0 = flip_v ? 1.0f : 0.0f;
         const float v1 = flip_v ? 0.0f : 1.0f;
-        append_textured_quad_(termin::Rect2f{x, y, w, h}.bounds(),
-                              termin::Bounds2f{0.0f, v0, 1.0f, v1},
-                              termin::srgb_to_linear(tint),
-                              texture,
-                              sampling);
+        select_texture_batch_(termin::srgb_to_linear(tint), texture, sampling, alpha);
+        push_quad_(termin::Rect2f{x, y, w, h}.bounds(), termin::Bounds2f{0.0f, v0, 1.0f, v1});
     }
 
     void Canvas2DRenderer::draw_text(std::string_view text,
@@ -1211,10 +1216,11 @@ namespace tgfx {
             return true;
         ensure_shaders_(ctx_->device());
 
+        const bool premultiplied = batch_mode_ == BatchMode::PremultipliedTexture;
         bool bound = false;
         if (batch_mode_ == BatchMode::Solid) {
             bound = bind_solid_(batch_color_);
-        } else if (batch_mode_ == BatchMode::Texture) {
+        } else if (batch_mode_ == BatchMode::Texture || premultiplied) {
             bound = bind_texture_(batch_color_, batch_texture_, batch_texture_sampling_);
         } else {
             batch_vertices_.clear();
@@ -1227,7 +1233,11 @@ namespace tgfx {
         }
 
         const uint32_t vertex_count = static_cast<uint32_t>(batch_vertices_.size() / 7);
+        if (premultiplied)
+            set_canvas_blend(*ctx_, BlendFactor::One);
         ctx_->draw_immediate_triangles(batch_vertices_.data(), vertex_count);
+        if (premultiplied)
+            set_canvas_blend(*ctx_, BlendFactor::SrcAlpha);
         batch_vertices_.clear();
         return true;
     }
@@ -1352,37 +1362,36 @@ namespace tgfx {
         batch_vertices_.insert(batch_vertices_.end(), std::begin(triangle), std::end(triangle));
     }
 
-    void Canvas2DRenderer::append_textured_quad_(termin::Bounds2f bounds,
-                                                 termin::Bounds2f uv,
-                                                 termin::LinearColor tint,
-                                                 TextureHandle texture,
-                                                 CanvasTextureSampling sampling) {
-        if (batch_mode_ != BatchMode::Texture || !same_color(batch_color_, tint) || batch_texture_.id != texture.id ||
+    void Canvas2DRenderer::select_texture_batch_(termin::LinearColor tint, TextureHandle texture,
+                                                 CanvasTextureSampling sampling, DrawTextureAlpha2D alpha) {
+        const bool premultiplied = alpha == DrawTextureAlpha2D::Premultiplied;
+        const auto mode = premultiplied ? BatchMode::PremultipliedTexture : BatchMode::Texture;
+        if (premultiplied) {
+            // The texture already contains coverage. Apply only the extra
+            // opacity from the tint and enclosing DrawList scopes to RGB.
+            tint.r *= tint.a;
+            tint.g *= tint.a;
+            tint.b *= tint.a;
+        }
+        if (batch_mode_ != mode || !same_color(batch_color_, tint) || batch_texture_ != texture ||
             batch_texture_sampling_ != sampling) {
             flush_();
-            batch_mode_ = BatchMode::Texture;
+            batch_mode_ = mode;
             batch_color_ = tint;
             batch_texture_ = texture;
             batch_texture_sampling_ = sampling;
         }
-        push_quad_(bounds, uv);
     }
 
     void Canvas2DRenderer::append_mesh_(std::span<const DrawVertex2D> vertices,
                                         termin::LinearColor color,
                                         TextureHandle texture,
-                                        CanvasTextureSampling sampling) {
+                                        CanvasTextureSampling sampling,
+                                        DrawTextureAlpha2D alpha) {
         if (vertices.empty())
             return;
         if (texture) {
-            if (batch_mode_ != BatchMode::Texture || !same_color(batch_color_, color) || batch_texture_ != texture ||
-                batch_texture_sampling_ != sampling) {
-                flush_();
-                batch_mode_ = BatchMode::Texture;
-                batch_color_ = color;
-                batch_texture_ = texture;
-                batch_texture_sampling_ = sampling;
-            }
+            select_texture_batch_(color, texture, sampling, alpha);
         } else if (batch_mode_ != BatchMode::Solid || !same_color(batch_color_, color)) {
             flush_();
             batch_mode_ = BatchMode::Solid;

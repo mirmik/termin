@@ -1047,6 +1047,7 @@ def _parse_materials(gltf: dict, scene_data: GLBSceneData):
             emissive_texture=emissive_texture,
             emissive_texcoord=emissive_texcoord,
             emissive_factor=emissive_factor,
+            double_sided=mat.get("doubleSided", False),
         ))
 
 

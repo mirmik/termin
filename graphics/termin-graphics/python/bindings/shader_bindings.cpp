@@ -399,7 +399,7 @@ namespace tgfx_bindings {
             desc.property_count = static_cast<uint32_t>(properties.size());
             desc.phases = phases.empty() ? nullptr : phases.data();
             desc.phase_count = static_cast<uint32_t>(phases.size());
-            TcShaderProgramEdit draft(value, expected, desc, std::move(phase_marks));
+            TcShaderProgramEdit draft(value, expected, desc);
             if (!draft) {
                 tc_log_error("TcShaderProgram: cannot prepare '%s' at version %u", value.uuid(), expected);
                 throw std::runtime_error("Cannot prepare shader program edit");
@@ -806,7 +806,6 @@ namespace tgfx_bindings {
                 return "<TcShader " + name + " v" + std::to_string(s.version()) + ">";
             });
 
-        nb::class_<TcShaderProgramEdit>(m, "_ShaderProgramDraft");
         nb::class_<TcShaderProgram>(m, "TcShaderProgram")
             .def(nb::init<>())
             .def_static("declare", &TcShaderProgram::declare, nb::arg("uuid"), nb::arg("name"))
@@ -932,15 +931,6 @@ namespace tgfx_bindings {
                              }
                              return result;
                          })
-            .def(
-                "_begin_payload", &begin_program_payload,
-                nb::arg("name"),
-                nb::arg("source_path") = "",
-                nb::arg("language") = "",
-                nb::arg("features") = 0,
-                nb::arg("properties") = nb::list(),
-                nb::arg("phases") = nb::list(),
-                nb::arg("expected_version") = nb::none())
             .def(
                 "set_payload",
                 [](const TcShaderProgram& value, const std::string& name, const std::string& source_path,

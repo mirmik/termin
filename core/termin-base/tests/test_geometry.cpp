@@ -1078,6 +1078,21 @@ TEST_CASE("tc_mat44 C helpers construct identity and classify finite values") {
     CHECK(!tc_mat44_is_finite(c_non_finite));
 }
 
+TEST_CASE("Mat44 products cancel equal and opposite terms in storage precision") {
+    const auto check_cancellation = []<typename Matrix, typename Scalar>(Matrix left, Matrix right, Scalar value) {
+        // Keep both products at run time, including on FMA-capable targets.
+        const volatile Scalar x = value;
+        const volatile Scalar y = value + Scalar{1};
+        left(0, 0) = x;
+        left(1, 0) = y;
+        right(0, 0) = y;
+        right(0, 1) = -x;
+        CHECK((left * right)(0, 0) == Scalar{0});
+    };
+    check_cancellation(termin::Mat44::zero(), termin::Mat44::zero(), 1.1);
+    check_cancellation(termin::Mat44f::zero(), termin::Mat44f::zero(), 1.1f);
+}
+
 TEST_CASE("Mat44 checked inverse uses relative scale and raw bridges stay explicit") {
     termin::Mat44 uniformly_small = termin::Mat44::zero();
     uniformly_small(0, 0) = 1.0e-20;

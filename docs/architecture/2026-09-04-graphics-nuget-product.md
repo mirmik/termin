@@ -73,8 +73,10 @@ scene, display, render-pipeline, and component libraries remain forbidden.
    The temporary consumer workspace selects a stable .NET SDK starting at
    8.0.100 with the `major` roll-forward policy and records the selected
    version in `dotnet-sdk.log`. Offline restore requires the targeting and
-   apphost packs expected by that SDK. Running the smokes requires the x64
-   Windows Desktop runtimes for .NET Core 3.1 and .NET 8.
+   apphost packs expected by that SDK. On Windows x64, install SDK 3.1.426
+   alongside SDK 8.0.x as in the `graphics-nuget-windows` job. This supplies
+   the .NET Core 3.1 reference packs and both Windows Desktop runtimes
+   without adding another package source to the isolated restore.
    The gate preserves its report, logs,
    and exact candidate manifest under `build/graphics-nuget-consumer-gate`.
 3. `task publish:graphics:nuget` validates the candidate and its passed consumer

@@ -8,6 +8,11 @@ import uuid
 import numpy as np
 import pytest
 
+from glb_mesh_fixtures import (
+    write_animated_color_glb as _write_animated_color_glb,
+    write_directional_triangle_glb as _write_directional_triangle_glb,
+    write_glb as _write_glb,
+)
 from termin.geombase import Mat44
 from termin.base import log
 from termin.mesh import tc_mesh_get
@@ -20,22 +25,6 @@ from termin.default_assets.resource_manager import DefaultResourceManager
 
 
 _FIXTURES = Path(__file__).parents[3] / "termin-thirdparty" / "cgltf" / "fuzz" / "data"
-
-
-def _write_glb(path: Path, document: dict, binary: bytes, *, ensure_ascii: bool = True) -> Path:
-    document["buffers"] = [{"byteLength": len(binary)}]
-    json_data = json.dumps(document, separators=(",", ":"), ensure_ascii=ensure_ascii).encode("utf-8")
-    json_data += b" " * (-len(json_data) % 4)
-    binary_data = binary + b"\0" * (-len(binary) % 4)
-    total_size = 12 + 8 + len(json_data) + 8 + len(binary_data)
-    path.write_bytes(
-        struct.pack("<4sII", b"glTF", 2, total_size)
-        + struct.pack("<II", len(json_data), 0x4E4F534A)
-        + json_data
-        + struct.pack("<II", len(binary_data), 0x004E4942)
-        + binary_data
-    )
-    return path
 
 
 def _write_bulk_animation_glb(path: Path) -> Path:
@@ -111,7 +100,7 @@ def _write_column_major_skin_glb(path: Path) -> Path:
 
 def _write_production_native_glb(
     path: Path, *, duplicate_animation_name: bool = False, mesh_name: str = "Body", ensure_ascii: bool = True,
-    width: float = 1.0, with_skin: bool = False,
+    width: float = 1.0, with_skin: bool = False, extra_meshes: tuple[str, ...] = (),
 ) -> Path:
     positions = struct.pack(
         "<9f", 0.0, 0.0, 0.0, width, 0.0, 0.0, 0.0, 1.0, 0.0
@@ -180,7 +169,7 @@ def _write_production_native_glb(
             ],
             "meshes": [
                 {
-                    "name": mesh_name,
+                    "name": name,
                     "primitives": [
                         {
                             "attributes": {"POSITION": 0},
@@ -189,11 +178,13 @@ def _write_production_native_glb(
                         }
                     ],
                 }
+                for name in (mesh_name, *extra_meshes)
             ],
             "nodes": [
                 {"name": "Root", "scale": [2.0, 2.0, 2.0], "children": [1]},
                 {"name": "Animated", "translation": [1.0, 0.0, 0.0]},
                 {"name": "MeshResource", "mesh": 0},
+                *({"name": name, "mesh": i} for i, name in enumerate(extra_meshes, 1)),
             ],
             "animations": animations,
             "skins": [{"name": "Skin", "joints": [1]}] if with_skin else [],
@@ -349,83 +340,6 @@ def _write_normalized_tangent_glb(
         },
         binary,
     )
-
-
-def _write_directional_triangle_glb(
-    path: Path,
-    *,
-    positions=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
-    normals=((0.0, 0.0, 1.0),) * 3,
-    uvs=((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)),
-    tangents=None,
-    indices=(0, 1, 2),
-    skinned=False,
-    secondary_primitive_uvs=None,
-    normal_map=False,
-    image_uri=None,
-) -> Path:
-    binary = bytearray()
-    views = []
-    accessors = []
-    attributes = {}
-
-    def append_accessor(rows, component_type=5126, format_code="f"):
-        components = len(rows[0])
-        values = [value for row in rows for value in row]
-        payload = struct.pack("<" + str(len(values)) + format_code, *values)
-        binary.extend(b"\0" * (-len(binary) % 4))
-        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(payload)})
-        binary.extend(payload)
-        accessors.append(
-            {
-                "bufferView": len(views) - 1,
-                "componentType": component_type,
-                "count": len(rows),
-                "type": "SCALAR" if components == 1 else f"VEC{components}",
-            }
-        )
-        return len(accessors) - 1
-
-    for semantic, rows in (
-        ("POSITION", positions), ("NORMAL", normals),
-        ("TEXCOORD_0", uvs), ("TANGENT", tangents),
-    ):
-        if rows is not None:
-            attributes[semantic] = append_accessor(rows)
-    if skinned:
-        attributes["JOINTS_0"] = append_accessor(((0, 0, 0, 0),) * len(positions), 5123, "H")
-        attributes["WEIGHTS_0"] = append_accessor(((1.0, 0.0, 0.0, 0.0),) * len(positions))
-    index_accessor = append_accessor(tuple((index,) for index in indices), 5123, "H")
-    primitives = [{"attributes": attributes, "indices": index_accessor, "mode": 4}]
-    if secondary_primitive_uvs is not None:
-        secondary_attributes = {**attributes, "TEXCOORD_0": append_accessor(secondary_primitive_uvs)}
-        primitives.append({"attributes": secondary_attributes, "indices": index_accessor, "mode": 4})
-    document = {
-        "asset": {"version": "2.0"},
-        "bufferViews": views,
-        "accessors": accessors,
-        "meshes": [{"name": "Directions", "primitives": primitives}],
-    }
-    if normal_map:
-        document["images"] = [{
-            "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNoaPj/HwAGggL/s75RMwAAAABJRU5ErkJggg==",
-        }]
-        document["textures"] = [{"source": 0}]
-        document["materials"] = [{"normalTexture": {"index": 0}}]
-        for primitive in primitives:
-            primitive["material"] = 0
-    if skinned:
-        document["nodes"] = [{"mesh": 0, "skin": 0}, {"name": "Joint"}]
-        document["skins"] = [{"joints": [1]}]
-    if image_uri is not None:
-        document["images"] = [{"uri": image_uri}]
-        document["textures"] = [{"source": 0}]
-        document["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
-        document["nodes"] = [{"name": "Triangle", "mesh": 0}]
-        document["scenes"] = [{"nodes": [0]}]
-        document["scene"] = 0
-        primitives[0]["material"] = 0
-    return _write_glb(path, document, bytes(binary))
 
 
 def _mesh_snapshot(mesh):
@@ -814,6 +728,122 @@ def test_native_static_mesh_keeps_uvs_but_omits_incomplete_optional_tangent_fram
     np.testing.assert_array_equal(vertices[:, 6:8], uv_triangle * 2 + incomplete_uvs)
     np.testing.assert_array_equal(vertices[:6, 8:12], [(1.0, 0.0, 0.0, 1.0)] * 6)
     np.testing.assert_array_equal(vertices[6:, 8:12], np.zeros((6, 4)))
+
+
+@pytest.mark.parametrize("skinned", [False, True])
+@pytest.mark.parametrize("kind,rgba,denominator", [
+    (5126, (0.25, 0.125, 0.75), 1.0),
+    (5126, (0.25, 0.125, 0.75, 0.5), 1.0),
+    (5121, (64, 32, 192), 255.0),
+    (5121, (64, 32, 192, 128), 255.0),
+    (5123, (65535, 32768, 0), 65535.0),
+    (5123, (65535, 32768, 0, 16384), 65535.0),
+])
+def test_native_mesh_color_and_neutral_primitive(tmp_path, skinned, kind, rgba, denominator):
+    path = _write_directional_triangle_glb(
+        tmp_path / "color.glb", skinned=skinned, colors=(rgba,) * 3, color_type=kind,
+        secondary_primitive_uvs=((0., 0.), (1., 0.), (0., 1.)),
+    )
+    mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+    assert mesh.stride == (96 if skinned else 64)
+    assert mesh.mesh.layout.find("color")["offset"] == mesh.stride - 16
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(6, -1)
+    expected = np.ones((6, 4))
+    expected[:3, :len(rgba)] = np.asarray(rgba) / denominator
+    np.testing.assert_allclose(vertices[:, -4:], expected)
+
+
+@pytest.mark.parametrize("skinned", [False, True])
+@pytest.mark.parametrize("rgba", [(0., float("nan"), 1.), (1., 0.)])
+def test_native_mesh_rejects_invalid_color(tmp_path, skinned, rgba):
+    path = _write_directional_triangle_glb(
+        tmp_path / "bad-color.glb", skinned=skinned, colors=(rgba,) * 3,
+    )
+    document = NativeStaticMeshDocument(path)
+    with pytest.raises(RuntimeError, match="COLOR_0"):
+        document.build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+
+
+def test_native_untextured_color_does_not_create_uv_or_tangents(tmp_path):
+    colors = ((.75, .5, .25), (1., .25, .75), (.5, .25, .125))
+    path = _write_directional_triangle_glb(tmp_path / "solid.glb", uvs=None, colors=colors)
+    mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+    assert mesh.stride == 40
+    assert mesh.mesh.layout.find("uv") is None
+    assert mesh.mesh.layout.find("tangent") is None
+    assert mesh.mesh.layout.find("color")["offset"] == 24
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(3, 10)
+    np.testing.assert_allclose(vertices[:, 6:9], colors)
+    np.testing.assert_array_equal(vertices[:, 9], 1)
+
+
+def test_native_material_with_missing_uv_rejected_even_with_textured_neighbour(tmp_path):
+    path = _write_directional_triangle_glb(
+        tmp_path / "missing-uv.glb", normal_map=True, uvs=None,
+        secondary_primitive_uvs=((0., 0.), (1., 0.), (0., 1.)),
+    )
+    _assert_direction_build_rejected_without_publication(path, "TEXCOORD_0", "textured PBR")
+
+
+@pytest.mark.parametrize("scene_script", ["static_color_scene.py", "double_sided_scene.py"])
+def test_static_pbr_color_depth_and_shadow_in_sdk(tmp_path, scene_script):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-I", Path(__file__).with_name(scene_script), tmp_path],
+        capture_output=True, text=True, timeout=180, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+    )
+    if result.returncode == 77:
+        pytest.skip("Vulkan backend not compiled")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for diagnostic in ("[ERROR]", "Validation Error:"):
+        assert diagnostic not in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+def test_glb_material_slots_reopen_scene_and_prefab_in_fresh_processes(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = Path(__file__).with_name("material_slot_persistence.py")
+    for mode in ("save", "scene", "package", "prefab"):
+        result = subprocess.run(
+            [sys.executable, "-I", script, tmp_path, mode],
+            capture_output=True, text=True, timeout=90, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+        )
+        log_output = result.stdout + result.stderr
+        assert result.returncode == 0, log_output
+        assert "[ERROR]" not in log_output and "Texture not found" not in log_output, log_output
+
+
+def test_skinned_color_in_player(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("Windowed GLB pixel test requires a desktop or xvfb-run")
+    _write_animated_color_glb(tmp_path / "colors.glb")
+    subprocess.run([sys.executable, Path(__file__).with_name("skinned_color_player.py"), tmp_path],
+                   check=True, timeout=90)
+    centers = []
+    for index in range(2):
+        rgb = np.load(tmp_path / f"frame{index}.npy")
+        samples = []
+        heights = []
+        for strip in np.split(rgb, 3, axis=1):
+            mask = strip.max(axis=2) > 0.05
+            assert mask.sum() > 200
+            heights.append(np.nonzero(mask)[0].mean())
+            samples.append(np.median(strip[mask], axis=0))
+        left, neutral, expected = samples
+        np.testing.assert_allclose(left, expected, atol=.02)
+        assert neutral[1] > neutral[0] * 1.25 and neutral[2] > .1
+        assert left[0] > .05 and left[2] < .02
+        centers.append(np.array(heights))
+    assert np.all(np.abs(centers[1] - centers[0]) > 15)
 
 
 def test_native_skinned_mesh_keeps_missing_tangent_generation_policy(tmp_path):
@@ -1536,6 +1566,70 @@ def _model_children(asset):
             asset.get_animation_assets()["Move"])
 
 
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_scene_rig_preparation_preserves_records_and_matches_full_import(tmp_path, backend):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from termin.glb_adapters.scene_rigs import plan_scene_rigs
+    from termin_assets import set_resource_manager_factory
+
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    try:
+        path = _write_production_native_glb(tmp_path / "pose.glb", with_skin=True)
+        parent = GLBAsset(name="pose", source_path=path)
+        parent.set_resource_manager(manager)
+        parent.parse_spec({"import_backend": backend, "resources": {
+            "meshes": {"Body": str(uuid.uuid4())},
+            "animations": {"Move": str(uuid.uuid4())},
+            "skeletons": {"skeleton": str(uuid.uuid4())},
+        }})
+        mesh, rig, clip = _model_children(parent)
+        skeleton, animation = rig.cached_data, clip.cached_data
+        components = {
+            "AnimationPlayer": [SimpleNamespace(clips=[animation, animation])],
+            "SkeletonController": [SimpleNamespace(skeleton=skeleton)],
+        }
+        scene = SimpleNamespace(get_components_of_type=components.__getitem__)
+        work = plan_scene_rigs(scene, manager)
+        assert work(lambda: True) is None
+        with ThreadPoolExecutor(1) as pool:
+            publish = pool.submit(work, lambda: False).result()
+        assert not clip.is_loaded and not rig.is_loaded
+        set_resource_manager_factory(None)
+        with pytest.raises(RuntimeError, match="catalog changed"):
+            publish()
+        assert not clip.is_loaded and not rig.is_loaded
+        set_resource_manager_factory(lambda: manager)
+        # A reimport can retire a record and reuse its UUID without changing
+        # the logical parent, catalog or key while preparation is in flight.
+        from termin.skeleton._skeleton_native import tc_skeleton_declare
+
+        assert skeleton._unpublish()
+        skeleton = tc_skeleton_declare(rig.uuid, "replacement")
+        rig.set_runtime_data(skeleton, loaded=False)
+        with pytest.raises(RuntimeError, match="no longer published"):
+            publish()
+        assert not clip.is_loaded and not rig.is_loaded
+        components["SkeletonController"][0].skeleton = skeleton
+        with ThreadPoolExecutor(1) as pool:
+            publish = pool.submit(plan_scene_rigs(scene, manager), lambda: False).result()
+        publish()
+        assert clip.is_loaded and rig.is_loaded
+        assert not mesh.is_loaded and not parent.is_loaded
+        assert animation._same_record(clip.cached_data) and skeleton._same_record(rig.cached_data)
+        assert plan_scene_rigs(scene, manager) is None
+        assert skeleton.bone_count == 1
+        poses = [tuple(animation.sample_track(0, t)) for t in (0., .5, 1.)]
+        assert parent.ensure_loaded()
+        for t, pose in zip((0., .5, 1.), poses, strict=True):
+            assert tuple(clip.data.sample_track(0, t)) == pytest.approx(pose)
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
 def _mesh_width(asset):
     return np.asarray(asset.data.mesh.get_vertices_buffer()).reshape(3, -1)[1, 0]
 
@@ -1676,6 +1770,73 @@ def test_native_prepared_mesh_rejects_stale_publication(tmp_path):
     gc.collect()
     assert held.ref_count == 0
     assert held.vertices[1, 0] == 2.
+
+
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_glb_reimport_rejects_all_meshes_on_second_version_conflict(tmp_path, monkeypatch, backend):
+    from termin.glb.native import NativeGLBDocument
+    from termin.glb_adapters import instantiator
+    from termin_assets import read_spec_file, write_spec_file
+
+    manager, loader = _glb_project()
+    path = _write_production_native_glb(tmp_path / "Ship.glb", with_skin=True, extra_meshes=("Tail",))
+    alias, canonical = str(uuid.uuid4()), str(uuid.uuid4())
+    assert write_spec_file(str(path), {
+        "uuid": str(uuid.uuid4()), "import_backend": backend,
+        "resources": {"meshes": {"Body": canonical}, "mesh_aliases": {alias: canonical}},
+    })
+    asset = _register_model(manager, loader, path)
+    spec = read_spec_file(str(path))
+    body, rig, clip = _model_children(asset)
+    tail = asset.get_mesh_assets()["Tail"]
+    held = [body.data.mesh, tail.data.mesh]
+    refs = [mesh.ref_count for mesh in held]
+    _write_production_native_glb(path, width=7., extra_meshes=("Tail", "Wing"))
+
+    def competing_writer():
+        existing = tail.cached_data
+        existing._replace_content(existing, existing.version)
+
+    with monkeypatch.context() as patch:
+        if backend == "cgltf":
+            prepare = NativeGLBDocument.prepare_mesh
+
+            def prepare_mesh(document, index, *args, **kwargs):
+                prepared = prepare(document, index, *args, **kwargs)
+                if index == 1:
+                    competing_writer()
+                return prepared
+
+            patch.setattr(NativeGLBDocument, "prepare_mesh", prepare_mesh)
+        else:
+            geometry = instantiator._glb_mesh_geometry
+
+            def prepare_geometry(mesh):
+                result = geometry(mesh)
+                if mesh.name == "Tail":
+                    competing_writer()
+                return result
+
+            patch.setattr(instantiator, "_glb_mesh_geometry", prepare_geometry)
+        assert not manager.reload_file(loader.preload(str(path)))
+
+    gc.collect()
+    assert [mesh.ref_count for mesh in held] == refs
+    assert body.data.version == held[0].version
+    assert tail.data.version == held[1].version + 1
+    assert [_mesh_width(body), _mesh_width(tail)] == [1., 1.]
+    assert asset.get_mesh_assets() == {"Body": body, "Tail": tail}
+    assert _model_children(asset) == (body, rig, clip)
+    assert read_spec_file(str(path)) == spec
+    assert manager.get_asset_by_uuid(alias) is body and tc_mesh_get(alias).uuid == canonical
+
+    assert manager.reload_file(loader.preload(str(path)))
+    assert [_mesh_width(body), _mesh_width(tail), _mesh_width(asset.get_mesh_assets()["Wing"])] == [7., 7., 7.]
+    assert body.data.version == held[0].version + 1
+    assert tail.data.version == held[1].version + 2
+    assert [mesh.vertices[1, 0] for mesh in held] == [1., 1.]
+    assert manager.get_asset_by_uuid(rig.uuid) is None
+    assert manager.get_asset_by_uuid(alias) is body and tc_mesh_get(alias).uuid == canonical
 
 
 def test_failed_glb_reimport_keeps_previous_children_and_payloads(tmp_path, monkeypatch):

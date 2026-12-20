@@ -121,6 +121,12 @@
 | 13.08 | [Вынос Core в отдельный репозиторий](2026-08-13-termin-core-repository-extraction.md) | [Что установлено в Core SDK](../districts/core/sdk.md) |
 | 13.08 | [Вынос Graphics в отдельный репозиторий](2026-08-13-termin-graphics-repository-extraction.md) | [Что установлено в Graphics SDK](../districts/graphics/sdk.md) |
 
+## Декабрь {#2026-12}
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 19.12 | [Общий хост для termin play и настольной сборки](2026-12-19-shared-player-host.md) | [Цикл движка](../engine/loop.md) |
+
 [Архитектурные решения](../architecture/index.md) ·
 [Протоколы обсуждений](../architecture-council/index.md) ·
 [Отчёты и измерения](../analysis/index.md)

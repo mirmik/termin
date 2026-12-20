@@ -18,33 +18,22 @@ from termin_build.setup_helpers import native_extensions_for_source
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_installed_core_environment_is_ignored_for_repository_owned_profile(
+@pytest.mark.parametrize("profile", ["core", "graphics", "full"])
+def test_repository_profiles_build_core_from_checkout(
     tmp_path,
     monkeypatch,
+    profile,
 ):
-    external_core = tmp_path / "external-core"
-    monkeypatch.setenv(sdk_product_inputs.CORE_SDK_ENV, str(external_core))
+    monkeypatch.setenv("TERMIN_SDK_PROFILE", profile)
+    monkeypatch.setenv(sdk_product_inputs.CORE_SDK_ENV, str(tmp_path / "missing-core"))
     monkeypatch.setenv(sdk_product_inputs.CORE_BUILD_ID_ENV, "stale-build-id")
 
-    def unexpected_load(*args, **kwargs):
-        pytest.fail("repository-owned profiles must not load an installed Core SDK")
-
-    monkeypatch.setattr(sdk_product_inputs, "load_installed_sdk_input", unexpected_load)
-
-    result = sdk_product_inputs._installed_core_input(
-        tmp_path,
+    packages = sdk_product_inputs._source_built_sdk_packages(
+        REPO_ROOT,
         expected_python_abi=artifact_manifest.PythonAbiIdentity.current(),
-        packages=(
-            PackageEntry(
-                path="core/termin-base",
-                distribution="termin-base",
-                features=(),
-                native_extensions=(),
-            ),
-        ),
     )
-
-    assert result is None
+    core_paths = sdk.load_sdk_profiles(REPO_ROOT).profile("core").python_package_paths
+    assert core_paths <= {package.path for package in packages}
 
 
 def test_installed_core_environment_is_used_for_external_core_profile(

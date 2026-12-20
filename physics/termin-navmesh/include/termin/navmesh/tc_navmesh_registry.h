@@ -1,6 +1,8 @@
 // tc_navmesh_registry.h - Global navmesh storage with pool + hash table
 #pragma once
 
+#include <tcbase/tc_resource.h>
+
 #include "termin/navmesh/tc_navmesh.h"
 
 #ifdef __cplusplus
@@ -15,6 +17,12 @@ TERMIN_NAVMESH_API tc_navmesh_handle tc_navmesh_find(const char* uuid);
 TERMIN_NAVMESH_API tc_navmesh_handle tc_navmesh_find_by_name(const char* name);
 TERMIN_NAVMESH_API tc_navmesh_handle tc_navmesh_get_or_create(const char* uuid);
 TERMIN_NAVMESH_API tc_navmesh_handle tc_navmesh_declare(const char* uuid, const char* name);
+
+// Declare a new UUID with a dedicated loader, bypassing the process-wide bridge.
+// The caller owns user_data until the resource is destroyed.
+// An existing UUID is never rebound.
+TERMIN_NAVMESH_API tc_navmesh_handle tc_navmesh_declare_with_loader(
+    const char* uuid, const char* name, tc_resource_loader_fn loader, void* user_data);
 TERMIN_NAVMESH_API tc_navmesh* tc_navmesh_get(tc_navmesh_handle h);
 TERMIN_NAVMESH_API bool tc_navmesh_is_valid(tc_navmesh_handle h);
 TERMIN_NAVMESH_API bool tc_navmesh_destroy(tc_navmesh_handle h);

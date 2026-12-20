@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from termin_assets import Asset
     from termin.glb.loader import GLBSceneData
     from termin.default_assets.mesh.asset import MeshAsset
+    from termin.default_assets.render.texture_asset import TextureAsset
     from termin.default_assets.animation.asset import AnimationClipAsset
     from termin.default_assets.skeleton.asset import SkeletonAsset
 
@@ -47,6 +48,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
     GLBAsset is a container that holds:
     - GLBSceneData (raw loaded data)
     - Child MeshAssets for each mesh in the GLB
+    - Texture variants for embedded images and incompatible file samplers
     - Child SkeletonAssets for each skin
     - Child AnimationClipAssets for each animation
 
@@ -77,13 +79,14 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
         # Child assets (created during spec parsing)
         self._mesh_assets: Dict[str, "MeshAsset"] = {}
+        self._texture_assets: dict[str, "TextureAsset"] = {}
         self._mesh_aliases: dict[str, str] = {}
         self._mesh_spec_changed = False
         # A geometry request opens the source without marking the whole
         # model ready or publishing other children from a provider callback.
-        self._mesh_source_lock = threading.Lock()
-        self._mesh_source = None
-        self._mesh_source_stamp = None
+        self._child_source_lock = threading.Lock()
+        self._child_source = None
+        self._child_source_stamp = None
         self._skeleton_assets: Dict[str, "SkeletonAsset"] = {}
         self._animation_assets: Dict[str, "AnimationClipAsset"] = {}
         self._resource_manager: GLBResourceManager | None = None
@@ -197,6 +200,28 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             self._create_skeleton_assets(skeleton_uuids)
         if animation_uuids:
             self._create_animation_assets(animation_uuids)
+        for key, uuid in resources.get("textures", {}).items():
+            index, encoding = key.split(":")
+            self.texture_variant(int(index), encoding, uuid)
+
+    def texture_variant(self, index: int, encoding: str, uuid: str | None = None) -> tuple["TextureAsset", bool]:
+        """One child per glTF texture (image + sampler) and channel interpretation."""
+        if index < 0 or encoding not in ("srgb", "linear"):
+            raise ValueError(f"Invalid texture variant {index}:{encoding} in '{self.name}'")
+        key = f"{index}:{encoding}"
+        asset = self._texture_assets.get(key)
+        if asset is not None:
+            if uuid is not None and asset.uuid != uuid:
+                raise ValueError(f"Conflicting UUID for texture '{key}' in '{self.name}'")
+            return asset, False
+        name = f"{self.name}_texture_{index}_{encoding}"
+        asset = cast("TextureAsset", self._get_or_create_child_asset("texture", name, key, uuid))
+        asset.parse_spec({"encoding": encoding})
+        self._texture_assets[key] = asset
+        return asset, True
+
+    def save_texture_variants(self) -> None:
+        self._save_spec_after_load()
 
     def _migrate_mesh_keys(self, mesh_uuids: dict[str, str]) -> dict[str, str]:
         if (self._source_path is None or self._effective_import_backend() != "cgltf"
@@ -342,6 +367,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             }
         if self._mesh_aliases:
             resources["mesh_aliases"] = dict(self._mesh_aliases)
+        if self._texture_assets:
+            resources["textures"] = {key: asset.uuid for key, asset in self._texture_assets.items()}
         if self._skeleton_assets:
             resources["skeletons"] = {
                 key: asset.uuid for key, asset in self._skeleton_assets.items()
@@ -407,24 +434,30 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             blender_z_up_fix=self._blender_z_up_fix,
         )
 
+    def child_source(self, *, refresh: bool = False):
+        """Share a read-only container across mesh, texture and rig builders."""
+        if self._source_path is None:
+            raise ValueError(f"No source path for '{self.name}'")
+        # Only the first reader opens the container. Builders use independent
+        # buffers. Never enter ensure_loaded or run a publication under this lock.
+        with self._child_source_lock:
+            stat = self._source_path.stat()
+            stamp = (self._source_path, stat.st_mtime_ns, stat.st_size, self._effective_import_backend(),
+                     self._normalize_scale, self._convert_to_z_up, self._blender_z_up_fix)
+            if self._child_source_stamp != stamp or refresh:
+                # Both path-based backends open the file themselves.
+                scene = self._parse_content(b"")
+                if scene is None:
+                    raise ValueError(f"Cannot open '{self._source_path}'")
+                self._child_source, self._child_source_stamp = scene, stamp
+            return self._child_source
+
     def prepare_child_mesh(self, key: str, child: "MeshAsset", context):
         from termin.glb.native import NativeGLBSceneData
 
         if self._mesh_assets.get(key) is not child or self._source_path is None:
             raise ValueError(f"Unknown mesh '{key}' in '{self.name}'")
-        # Only the first reader opens the container. Builders use independent
-        # buffers. Never enter ensure_loaded or run a publication under this lock.
-        with self._mesh_source_lock:
-            stat = self._source_path.stat()
-            stamp = (self._source_path, stat.st_mtime_ns, stat.st_size, self._effective_import_backend(),
-                     self._normalize_scale, self._convert_to_z_up, self._blender_z_up_fix)
-            if self._mesh_source_stamp != stamp or context.expected_version:
-                # Both path-based backends open the file themselves.
-                scene = self._parse_content(b"")
-                if scene is None:
-                    raise ValueError(f"Cannot open '{self._source_path}'")
-                self._mesh_source, self._mesh_source_stamp = scene, stamp
-            scene = self._mesh_source
+        scene = self.child_source(refresh=bool(context.expected_version))
         if isinstance(scene, NativeGLBSceneData):
             document = scene.native_document
             return document.prepare_geometry(document.mesh_keys.index(key), convert_to_z_up=self._convert_to_z_up)
@@ -437,20 +470,40 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
         return TcMeshDraft.from_interleaved(*_glb_mesh_geometry(mesh))
 
+    def prepare_child_texture(self, key: str, child: "TextureAsset", context):
+        if self._texture_assets.get(key) is not child:
+            raise ValueError(f"Unknown texture '{key}' in '{self.name}'")
+        scene = self.cached_data if self.is_loaded and not context.reload else self.child_source(refresh=context.reload)
+        return self._texture_draft(scene, key, child, context.expected_version)
+
+    def _texture_draft(self, scene, key: str, child: "TextureAsset", revision: int):
+        from termin.glb_adapters.instantiator import _native_sampler, prepare_glb_texture
+
+        index = int(key.split(":")[0])
+        texture = next((item for item in scene.textures if item.index == index), None)
+        if texture is None:
+            raise ValueError(f"No texture '{key}' in '{self.name}'")
+        return prepare_glb_texture(child.cached_data, revision, texture, child.name,
+                                   child.encoding, _native_sampler(texture))
+
     def unload(self) -> None:
-        with self._mesh_source_lock:
-            self._mesh_source = self._mesh_source_stamp = None
+        with self._child_source_lock:
+            self._child_source = self._child_source_stamp = None
         super().unload()
 
     def _child_groups(self):
         return {
             "mesh": self._mesh_assets,
+            "texture": self._texture_assets,
             "skeleton": self._skeleton_assets,
             "animation_clip": self._animation_assets,
         }
 
     def _child_keys(self) -> dict[str, set[str]]:
         return {kind: set(group) for kind, group in self._child_groups().items()}
+
+    def has_loaded_children(self) -> bool:
+        return any(asset.is_loaded for group in self._child_groups().values() for asset in group.values())
 
     def _retire_except(self, keep: dict[str, set[str]]) -> None:
         for kind, group in self._child_groups().items():
@@ -460,7 +513,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 if manager.get_asset_by_uuid(child.uuid) is not child:
                     raise RuntimeError(f"Stale {kind} registration for {child.uuid}")
                 handle = child.cached_data
-                if handle is not None and handle.is_valid:
+                # The texture registry unpublishes its own declarations.
+                if kind != "texture" and handle is not None and handle.is_valid:
                     # An open scene keeps its last payload, but future lookups must miss.
                     if not handle._unpublish():
                         log.warn(f"[GLBAsset] Already unpublished {kind} '{child.uuid}'")
@@ -477,6 +531,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         """Keep the previous declarations and import settings on a failed reload."""
         previous = self._build_spec_data()
         previous_keys = self._child_keys()
+        previous_spec_changed = self._mesh_spec_changed
         success = False
         try:
             spec_data = spec_data or {}
@@ -493,16 +548,20 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 self._retire_except(previous_keys)
                 self._parse_settings(previous)
                 self._mesh_aliases = previous.get("resources", {}).get("mesh_aliases", {})
+                self._mesh_spec_changed = previous_spec_changed
 
     def _on_loaded(self) -> None:
         """Prepare the entire model before changing any existing scene payload."""
-        from termin.glb.native import NativeGLBSceneData
+        from termin.glb.native import NativeGLBSceneData, PreparedMesh
 
         scene = self._data
         native = isinstance(scene, NativeGLBSceneData)
         previous = self._child_keys()
         active = {kind: set() for kind in previous}
-        prepared = []
+        mesh_assets = []
+        mesh_candidates = []
+        texture_candidates = []
+        rigs = []
 
         def prepare(kind, key, asset, build, *args, **kwargs):
             if key in active[kind]:
@@ -510,29 +569,44 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             active[kind].add(key)
             current = asset.cached_data
             with self._load_stage(f"prepare-{kind}", child=key):
-                if kind == "mesh" and native:
-                    candidate = build(*args, asset.uuid, existing=current, **kwargs)
-                    prepared.append((asset, candidate.publish))
+                if kind == "mesh":
+                    if native:
+                        candidate = build(*args, asset.uuid, existing=current, **kwargs)
+                    else:
+                        from termin.mesh import TcMesh, TcMeshDraft
+
+                        target = current if current is not None else TcMesh.get_or_create(asset.uuid)
+                        if not target.is_valid or target.uuid != asset.uuid:
+                            raise RuntimeError(f"Invalid mesh target for '{key}' in '{self.name}'")
+                        expected = target.version
+                        draft = TcMeshDraft.from_interleaved(*build(*args))
+                        candidate = PreparedMesh(target, expected, draft, key)
+                    mesh_assets.append(asset)
+                    mesh_candidates.append(candidate)
                     return
 
                 target = str(uuid4()) if current is not None else asset.uuid
-                expected = current.version if kind == "mesh" and current is not None else None
                 handle = build(*args, target, **kwargs)
                 if handle is None or not handle.is_valid or handle.uuid != target:
                     raise RuntimeError(f"Failed to build {kind} '{key}' in '{self.name}'")
 
-                def publish():
-                    if current is None:
-                        return handle
-                    if kind == "mesh":
-                        current._replace_content(handle, expected)
-                    else:
-                        current._exchange_payload(handle)
-                    return current
-
-                prepared.append((asset, publish))
+                rigs.append((asset, current, handle))
 
         try:
+            if self._texture_assets:
+                from termin.glb_adapters.instantiator import _plan_texture_imports
+
+                active["texture"] = self._texture_assets.keys() & {
+                    f"{index}:{plan.encoding}" for plan in _plan_texture_imports(scene)
+                    for index in plan.texture_indices
+                }
+                # Previously decoded variants keep their records across reimport.
+                # Unused declarations stay lazy.
+                for key in sorted(active["texture"]):
+                    child = self._texture_assets[key]
+                    if child.is_loaded:
+                        draft = self._texture_draft(scene, key, child, child.cached_data.revision)
+                        texture_candidates.append((child, draft))
             if native:
                 document = scene.native_document
                 rig_options = dict(
@@ -542,7 +616,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 )
             else:
                 from termin.animation import clip_from_glb
-                from termin.glb_adapters.instantiator import _glb_mesh_to_tc_mesh, _glb_skin_to_tc_skeleton
+                from termin.glb_adapters.instantiator import _glb_mesh_geometry, _glb_skin_to_tc_skeleton
 
             for mesh in scene.meshes:
                 key = mesh.resource_key if native else mesh.name
@@ -551,7 +625,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                     prepare("mesh", key, asset, document.prepare_mesh, mesh.native_index,
                             name=asset.name, convert_to_z_up=self._convert_to_z_up)
                 else:
-                    prepare("mesh", key, asset, _glb_mesh_to_tc_mesh, mesh)
+                    prepare("mesh", key, asset, _glb_mesh_geometry, mesh)
 
             for index, skin in enumerate(scene.skins):
                 key = "skeleton" if index == 0 else f"skeleton_{index}"
@@ -569,16 +643,29 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                             clip.native_index, name=clip.name, **rig_options)
                 else:
                     prepare("animation_clip", key, asset, clip_from_glb, clip)
+
+            with self._load_stage("publish-children"):
+                # Check all mesh versions in the same store transaction. Rig
+                # exchange and catalog callbacks run only after it succeeds.
+                meshes = PreparedMesh.publish_batch(mesh_candidates)
+                for asset, handle in zip(mesh_assets, meshes, strict=True):
+                    asset.set_runtime_data(handle, loaded=True)
+                for child, draft in texture_candidates:
+                    if not draft.commit():
+                        raise RuntimeError(f"Rejected stale GLB texture '{child.uuid}'")
+                    child.set_runtime_data(child.cached_data, loaded=True)
+                for asset, current, handle in rigs:
+                    if current is not None:
+                        current._exchange_payload(handle)
+                        handle = current
+                    asset.set_runtime_data(handle, loaded=True)
+                self._retire_except(active)
         except Exception:
             self._retire_except(previous)
             raise
 
-        with self._load_stage("publish-children"):
-            for asset, publish in prepared:
-                asset.set_runtime_data(publish(), loaded=True)
-            self._retire_except(active)
-        with self._mesh_source_lock:
-            self._mesh_source = self._mesh_source_stamp = None
+        with self._child_source_lock:
+            self._child_source = self._child_source_stamp = None
 
         if (previous != active or self._mesh_spec_changed) and self._source_path:
             with self._load_stage("save-spec"):

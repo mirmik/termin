@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 import pytest
@@ -24,12 +23,8 @@ def inspect(cwd, *args, expected=0):
 
 
 @pytest.fixture
-def project(tmp_path):
-    project = tmp_path / "source project"
-    shutil.copytree(
-        ROOT / "test-projects" / "kinematic-point-tracking", project,
-        ignore=shutil.ignore_patterns(".venv", ".termin", "__pycache__", "stdlib"),
-    )
+def project(tracking_project):
+    project = tracking_project
     with (project / "Scripts" / "point_tracking" / "__init__.py").open("a", encoding="utf-8") as module:
         module.write("\nimport os\nprint('module log')\nos.write(1, b'native log\\n')\n")
     return project

@@ -209,13 +209,15 @@ namespace tgfx {
                                   termin::Rect2f rect,
                                   termin::Rect2f uv,
                                   termin::LinearColor tint,
-                                  DrawTextureSampling2D sampling) {
+                                  DrawTextureSampling2D sampling,
+                                  DrawTextureAlpha2D alpha) {
         if (!texture || !valid_rect(rect) || rect.width <= 0.0f || rect.height <= 0.0f || !valid_rect(uv) ||
-            !finite_color(tint) || !valid_sampling(sampling)) {
+            !finite_color(tint) || !valid_sampling(sampling) ||
+            (alpha != DrawTextureAlpha2D::Straight && alpha != DrawTextureAlpha2D::Premultiplied)) {
             tc::Log::error("[DrawList2DBuilder] invalid image draw rejected");
             return false;
         }
-        commands_.emplace_back(DrawImage2D{texture, rect, uv, tint, sampling});
+        commands_.emplace_back(DrawImage2D{texture, rect, uv, tint, sampling, alpha});
         return true;
     }
 

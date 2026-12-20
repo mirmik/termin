@@ -4,8 +4,7 @@
 
 #include <cstdint>
 #include <cstring>
-#include <charconv>
-#include <functional>
+#include <cstdio>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
@@ -17,6 +16,7 @@
 #include "inspect/tc_inspect.h"
 #include "inspect/tc_inspect_context.h"
 #include <tcbase/tc_log.hpp>
+#include <tcbase/tc_uuid.h>
 #include <tcbase/tc_value_trent.hpp>
 #include <termin/entity/component.hpp>
 #include <termin/entity/component_registry_python.hpp>
@@ -32,56 +32,6 @@ extern "C" {
 namespace nb = nanobind;
 
 namespace termin {
-
-    static bool parse_python_uint64(nb::handle value, uint64_t& result) {
-        if (nb::isinstance<nb::bool_>(value)) {
-            return false;
-        }
-        if (nb::isinstance<nb::int_>(value)) {
-            const unsigned long long parsed = PyLong_AsUnsignedLongLong(value.ptr());
-            if (PyErr_Occurred()) {
-                PyErr_Clear();
-                return false;
-            }
-            result = static_cast<uint64_t>(parsed);
-            return true;
-        }
-        if (!nb::isinstance<nb::str>(value)) {
-            return false;
-        }
-
-        const std::string encoded = nb::cast<std::string>(value);
-        if (encoded.size() != 18 || encoded[0] != '0' || encoded[1] != 'x') {
-            return false;
-        }
-        const char* first = encoded.data() + 2;
-        const char* last = encoded.data() + encoded.size();
-        const auto parsed = std::from_chars(first, last, result, 16);
-        return parsed.ec == std::errc() && parsed.ptr == last;
-    }
-
-    static bool restore_python_classification(Entity& entity, const nb::dict& data, const char* context) {
-        if (data.contains("layer")) {
-            uint64_t layer = 0;
-            const nb::handle encoded_layer = data["layer"];
-            if (nb::isinstance<nb::bool_>(encoded_layer) || !nb::isinstance<nb::int_>(encoded_layer) ||
-                !parse_python_uint64(encoded_layer, layer) || layer >= 64) {
-                tc::Log::error("[%s] layer must be an integer in range 0..63", context);
-                return false;
-            }
-            entity.set_layer(layer);
-        }
-        if (data.contains("flags")) {
-            uint64_t flags = 0;
-            if (!parse_python_uint64(data["flags"], flags)) {
-                tc::Log::error("[%s] flags must be an integer in range 0..2^64-1 or a canonical 0x16hex string",
-                               context);
-                return false;
-            }
-            entity.set_flags(flags);
-        }
-        return true;
-    }
 
     // Look up SoA type id by name
     static tc_soa_type_id soa_type_id_by_name(const std::string& name) {
@@ -132,11 +82,71 @@ namespace termin {
         return nb::cast<tc_scene_handle>(scene.attr("scene_handle")());
     }
 
-    static tc_entity_pool* entity_pool_from_py_scene(nb::object scene) {
-        if (scene.is_none())
-            return nullptr;
-        uintptr_t pool_ptr = nb::cast<uintptr_t>(scene.attr("entity_pool_ptr")());
-        return reinterpret_cast<tc_entity_pool*>(pool_ptr);
+    enum class EntityReadScope { Base, Single, Tree };
+
+    // The older Python entry points accept records without UUIDs and unsigned
+    // flags. Normalize a private copy before handing the whole tree to C++.
+    static nos::trent python_entity_record(const nb::dict& source, EntityReadScope scope) {
+        nb::dict record;
+        record.update(source);
+        if (record.contains("children"))
+            nb::del(record["children"]);
+        if (scope == EntityReadScope::Base && record.contains("components"))
+            nb::del(record["components"]);
+
+        if (!record.contains("uuid") || nb::cast<std::string>(record["uuid"]).empty()) {
+            char uuid[TC_UUID_SIZE];
+            if (!tc_generate_uuid(uuid))
+                throw std::runtime_error("could not generate entity UUID");
+            record["uuid"] = nb::str(uuid);
+        }
+        if (!record.contains("name"))
+            record["name"] = "entity";
+        if (!nb::isinstance<nb::str>(record["name"]))
+            throw std::invalid_argument("entity name must be a string");
+
+        if (record.contains("layer")) {
+            const nb::handle layer = record["layer"];
+            if (nb::isinstance<nb::bool_>(layer) || !nb::isinstance<nb::int_>(layer))
+                throw std::invalid_argument("layer must be an integer in range 0..63");
+        }
+        if (record.contains("flags") && !nb::isinstance<nb::str>(record["flags"])) {
+            const nb::handle flags = record["flags"];
+            if (nb::isinstance<nb::bool_>(flags) || !nb::isinstance<nb::int_>(flags))
+                throw std::invalid_argument("flags must be a uint64 integer or canonical string");
+            // tc_value stores signed integers. Use the serialized form for all 64 bits.
+            char encoded[19];
+            std::snprintf(encoded, sizeof(encoded), "0x%016llx", nb::cast<unsigned long long>(flags));
+            record["flags"] = nb::str(encoded);
+        }
+
+        auto result = py_object_to_trent(record);
+        if (scope == EntityReadScope::Tree && source.contains("children")) {
+            const auto children = nb::cast<nb::list>(source["children"]);
+            auto& nodes = result["children"];
+            nodes.init(nos::trent::type::list);
+            for (auto child : children)
+                nodes.push_back(python_entity_record(nb::cast<nb::dict>(child), scope));
+        }
+        return result;
+    }
+
+    static nb::object read_python_entity(nb::object data, nb::object scene, EntityReadScope scope) {
+        try {
+            if (data.is_none())
+                return nb::none();
+            const auto record = python_entity_record(nb::cast<nb::dict>(data), scope);
+            const auto handle = scene_handle_from_py(scene);
+            const auto entity = scope == EntityReadScope::Base
+                                    ? Entity::deserialize_base_trent(record, handle)
+                                    : Entity::deserialize_hierarchy(record, handle, Entity{});
+            if (!entity.valid())
+                return nb::none();
+            return nb::cast(entity);
+        } catch (const std::exception& ex) {
+            tc::Log::error(ex, "Entity deserialization");
+            return nb::none();
+        }
     }
 
     static std::string component_type_name_from_class(nb::object type_class) {
@@ -147,9 +157,24 @@ namespace termin {
         return target_type;
     }
 
-    // Forward-declare TcComponentRef (defined in tc_component_ref_bindings.cpp, registered in same module)
-    // We use tc_component* directly here since TcComponentRef is a local class in that TU.
-    // For add_component_by_name etc., we return nb::object and let nanobind find the registered type.
+    static nb::object attach_component(Entity& entity, tc_component* component, bool from_factory) {
+        if (!entity.add_component_ptr_checked(component)) {
+            const std::string type = tc_component_source_type(component);
+            if (from_factory)
+                tc_component_discard_unattached(component);
+            const char* owner = entity.valid() ? entity.name() : "<invalid>";
+            throw std::invalid_argument("Cannot attach component '" + type + "' to entity '" + owner + "'");
+        }
+        return nb::module_::import_("termin.scene._scene_native")
+            .attr("TcComponentRef")(reinterpret_cast<uintptr_t>(component));
+    }
+
+    static nb::object add_component_by_name(Entity& entity, const std::string& type_name) {
+        tc_component* component = ComponentRegistryPython::create_tc_component(type_name);
+        if (!component)
+            throw std::runtime_error("Failed to create component: " + type_name);
+        return attach_component(entity, component, true);
+    }
 
     void bind_entity_class(nb::module_& m) {
         // Ancestor iterator
@@ -298,36 +323,8 @@ namespace termin {
             .def("is_pickable", [](Entity& e) { return e.pickable() && e.visible() && e.enabled(); })
 
             // Component management
-            .def(
-                "add_component_by_name",
-                [](Entity& e, const std::string& type_name) -> nb::object {
-                    tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                    if (!tc) {
-                        throw std::runtime_error("Failed to create component: " + type_name);
-                    }
-                    e.add_component_ptr(tc);
-                    // Return as nb::object — nanobind will find TcComponentRef type
-                    // Use module import to construct TcComponentRef
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
-                },
-                nb::arg("type_name"))
-
-            .def(
-                "add_component",
-                [](Entity& e, const std::string& type_name) -> nb::object {
-                    tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                    if (!tc) {
-                        throw std::runtime_error("Failed to create component: " + type_name);
-                    }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
-                },
-                nb::arg("component"))
-
+            .def("add_component_by_name", &add_component_by_name, nb::arg("type_name"))
+            .def("add_component", &add_component_by_name, nb::arg("component"))
             .def(
                 "add_component",
                 [](Entity& e, CxxComponent& comp) -> nb::object {
@@ -335,10 +332,7 @@ namespace termin {
                     if (!tc) {
                         throw std::runtime_error("CxxComponent has no tc_component");
                     }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
+                    return attach_component(e, tc, false);
                 },
                 nb::arg("component"))
 
@@ -351,10 +345,7 @@ namespace termin {
                     if (!tc) {
                         throw std::runtime_error("Component has no tc_component");
                     }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
+                    return attach_component(e, tc, false);
                 },
                 nb::arg("component"))
 
@@ -386,6 +377,15 @@ namespace termin {
                 },
                 nb::arg("ref"))
 
+            .def(
+                "set_component_index",
+                [](Entity& e, nb::object ref, size_t index) {
+                    uintptr_t ptr = nb::cast<uintptr_t>(ref.attr("tc_component_ptr"));
+                    auto* component = reinterpret_cast<tc_component*>(ptr);
+                    if (e.component_index(component) == SIZE_MAX || !e.set_component_index(component, index))
+                        throw nb::value_error("Component does not belong to this entity");
+                },
+                nb::arg("ref"), nb::arg("index"))
             .def(
                 "has_component_ref",
                 [](Entity& e, nb::object ref) -> bool {
@@ -725,150 +725,8 @@ namespace termin {
 
             .def_static(
                 "deserialize",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    try {
-                        if (data.is_none() || !nb::isinstance<nb::dict>(data))
-                            return nb::none();
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-
-                        std::string name = "entity";
-                        if (dict_data.contains("name")) {
-                            name = nb::cast<std::string>(dict_data["name"]);
-                        }
-                        std::string uuid_str;
-                        if (dict_data.contains("uuid")) {
-                            uuid_str = nb::cast<std::string>(dict_data["uuid"]);
-                        }
-
-                        tc_entity_pool* pool = nullptr;
-                        TcSceneRef c_scene;
-                        if (!scene.is_none()) {
-                            pool = entity_pool_from_py_scene(scene);
-                            c_scene = TcSceneRef(scene_handle_from_py(scene));
-                        }
-                        if (!pool)
-                            pool = get_standalone_pool();
-                        if (!pool) {
-                            tc::Log::error("Entity::deserialize: pool is null");
-                            return nb::none();
-                        }
-                        Entity ent = uuid_str.empty() ? Entity::create(pool, name)
-                                                      : Entity::create_with_uuid(pool, name, uuid_str);
-                        if (!ent.valid()) {
-                            tc::Log::error("Entity::deserialize: failed to create entity '%s'", name.c_str());
-                            return nb::none();
-                        }
-
-                        // Restore flags
-                        if (dict_data.contains("priority"))
-                            ent.set_priority(nb::cast<int>(dict_data["priority"]));
-                        if (dict_data.contains("visible"))
-                            ent.set_visible(nb::cast<bool>(dict_data["visible"]));
-                        if (dict_data.contains("enabled"))
-                            ent.set_enabled(nb::cast<bool>(dict_data["enabled"]));
-                        if (dict_data.contains("pickable"))
-                            ent.set_pickable(nb::cast<bool>(dict_data["pickable"]));
-                        if (dict_data.contains("selectable"))
-                            ent.set_selectable(nb::cast<bool>(dict_data["selectable"]));
-                        if (!restore_python_classification(ent, dict_data, "Entity::deserialize")) {
-                            tc_entity_free(ent.handle());
-                            return nb::none();
-                        }
-
-                        // Restore pose
-                        if (dict_data.contains("pose")) {
-                            nb::object pose_obj = dict_data["pose"];
-                            if (nb::isinstance<nb::dict>(pose_obj)) {
-                                nb::dict pose = nb::cast<nb::dict>(pose_obj);
-                                if (pose.contains("position")) {
-                                    nb::list pos = nb::cast<nb::list>(pose["position"]);
-                                    if (nb::len(pos) >= 3) {
-                                        double xyz[3] = {nb::cast<double>(pos[0]),
-                                                         nb::cast<double>(pos[1]),
-                                                         nb::cast<double>(pos[2])};
-                                        ent.set_local_position(xyz);
-                                    }
-                                }
-                                if (pose.contains("rotation")) {
-                                    nb::list rot = nb::cast<nb::list>(pose["rotation"]);
-                                    if (nb::len(rot) >= 4) {
-                                        double xyzw[4] = {nb::cast<double>(rot[0]),
-                                                          nb::cast<double>(rot[1]),
-                                                          nb::cast<double>(rot[2]),
-                                                          nb::cast<double>(rot[3])};
-                                        ent.set_local_rotation(xyzw);
-                                    }
-                                }
-                            }
-                        }
-                        if (dict_data.contains("scale")) {
-                            nb::list scl = nb::cast<nb::list>(dict_data["scale"]);
-                            if (nb::len(scl) >= 3) {
-                                double xyz[3] = {
-                                    nb::cast<double>(scl[0]), nb::cast<double>(scl[1]), nb::cast<double>(scl[2])};
-                                ent.set_local_scale(xyz);
-                            }
-                        }
-
-                        // Deserialize components
-                        if (dict_data.contains("components")) {
-                            nb::object comp_list_obj = dict_data["components"];
-                            if (nb::isinstance<nb::list>(comp_list_obj)) {
-                                nb::list components = nb::cast<nb::list>(comp_list_obj);
-                                for (size_t i = 0; i < nb::len(components); ++i) {
-                                    nb::object comp_data_item = components[i];
-                                    if (!nb::isinstance<nb::dict>(comp_data_item))
-                                        continue;
-                                    nb::dict comp_data = nb::cast<nb::dict>(comp_data_item);
-                                    if (!comp_data.contains("type"))
-                                        continue;
-
-                                    std::string type_name = nb::cast<std::string>(comp_data["type"]);
-                                    nb::object data_field = comp_data.contains("data") ? nb::borrow(comp_data["data"])
-                                                                                       : nb::cast(nb::dict());
-
-                                    if (!ComponentRegistry::instance().has(type_name)) {
-                                        tc::Log::warn("Unknown component type: %s (creating placeholder)",
-                                                      type_name.c_str());
-                                        try {
-                                            tc_component* tc = tc_component_registry_create("UnknownComponent");
-                                            if (tc) {
-                                                ent.add_component_ptr(tc);
-                                                nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                                                nb::object ref =
-                                                    mod.attr("TcComponentRef")(reinterpret_cast<uintptr_t>(tc));
-                                                ref.attr("set_field")(
-                                                    "original_type", nb::str(type_name.c_str()), c_scene);
-                                                ref.attr("set_field")("original_data", data_field, c_scene);
-                                            }
-                                        } catch (const std::exception& ex) {
-                                            tc::Log::error(
-                                                ex, "Failed to create UnknownComponent for %s", type_name.c_str());
-                                        }
-                                        continue;
-                                    }
-
-                                    try {
-                                        tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                                        if (!tc) {
-                                            tc::Log::warn("Failed to create component: %s", type_name.c_str());
-                                            continue;
-                                        }
-                                        ent.add_component_ptr(tc);
-                                        nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                                        nb::object ref = mod.attr("TcComponentRef")(reinterpret_cast<uintptr_t>(tc));
-                                        ref.attr("deserialize_data")(data_field, c_scene);
-                                    } catch (const std::exception& ex) {
-                                        tc::Log::warn(ex, "Failed to deserialize component %s", type_name.c_str());
-                                    }
-                                }
-                            }
-                        }
-                        return nb::cast(ent);
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize");
-                        return nb::none();
-                    }
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Single);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),
@@ -876,90 +734,8 @@ namespace termin {
 
             .def_static(
                 "deserialize_base",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    try {
-                        if (data.is_none() || !nb::isinstance<nb::dict>(data))
-                            return nb::none();
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-
-                        std::string name = "entity";
-                        if (dict_data.contains("name"))
-                            name = nb::cast<std::string>(dict_data["name"]);
-                        std::string uuid_str;
-                        if (dict_data.contains("uuid"))
-                            uuid_str = nb::cast<std::string>(dict_data["uuid"]);
-
-                        tc_entity_pool* pool = nullptr;
-                        if (!scene.is_none()) {
-                            pool = entity_pool_from_py_scene(scene);
-                        }
-                        if (!pool)
-                            pool = get_standalone_pool();
-                        if (!pool) {
-                            tc::Log::error("Entity::deserialize_base: pool is null");
-                            return nb::none();
-                        }
-
-                        Entity ent = uuid_str.empty() ? Entity::create(pool, name)
-                                                      : Entity::create_with_uuid(pool, name, uuid_str);
-                        if (!ent.valid()) {
-                            tc::Log::error("Entity::deserialize_base: failed to create entity '%s'", name.c_str());
-                            return nb::none();
-                        }
-
-                        if (dict_data.contains("priority"))
-                            ent.set_priority(nb::cast<int>(dict_data["priority"]));
-                        if (dict_data.contains("visible"))
-                            ent.set_visible(nb::cast<bool>(dict_data["visible"]));
-                        if (dict_data.contains("enabled"))
-                            ent.set_enabled(nb::cast<bool>(dict_data["enabled"]));
-                        if (dict_data.contains("pickable"))
-                            ent.set_pickable(nb::cast<bool>(dict_data["pickable"]));
-                        if (dict_data.contains("selectable"))
-                            ent.set_selectable(nb::cast<bool>(dict_data["selectable"]));
-                        if (!restore_python_classification(ent, dict_data, "Entity::deserialize_base")) {
-                            tc_entity_free(ent.handle());
-                            return nb::none();
-                        }
-
-                        if (dict_data.contains("pose")) {
-                            nb::object pose_obj = dict_data["pose"];
-                            if (nb::isinstance<nb::dict>(pose_obj)) {
-                                nb::dict pose = nb::cast<nb::dict>(pose_obj);
-                                if (pose.contains("position")) {
-                                    nb::list pos = nb::cast<nb::list>(pose["position"]);
-                                    if (nb::len(pos) >= 3) {
-                                        double xyz[3] = {nb::cast<double>(pos[0]),
-                                                         nb::cast<double>(pos[1]),
-                                                         nb::cast<double>(pos[2])};
-                                        ent.set_local_position(xyz);
-                                    }
-                                }
-                                if (pose.contains("rotation")) {
-                                    nb::list rot = nb::cast<nb::list>(pose["rotation"]);
-                                    if (nb::len(rot) >= 4) {
-                                        double xyzw[4] = {nb::cast<double>(rot[0]),
-                                                          nb::cast<double>(rot[1]),
-                                                          nb::cast<double>(rot[2]),
-                                                          nb::cast<double>(rot[3])};
-                                        ent.set_local_rotation(xyzw);
-                                    }
-                                }
-                            }
-                        }
-                        if (dict_data.contains("scale")) {
-                            nb::list scl = nb::cast<nb::list>(dict_data["scale"]);
-                            if (nb::len(scl) >= 3) {
-                                double xyz[3] = {
-                                    nb::cast<double>(scl[0]), nb::cast<double>(scl[1]), nb::cast<double>(scl[2])};
-                                ent.set_local_scale(xyz);
-                            }
-                        }
-                        return nb::cast(ent);
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize_base");
-                        return nb::none();
-                    }
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Base);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),
@@ -967,66 +743,9 @@ namespace termin {
 
             .def_static(
                 "deserialize_components",
-                [](nb::object py_entity, nb::object data, nb::object context, nb::object scene) {
-                    try {
-                        if (py_entity.is_none() || data.is_none())
-                            return;
-                        Entity ent = nb::cast<Entity>(py_entity);
-                        if (!ent.valid())
-                            return;
-
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-                        if (!dict_data.contains("components"))
-                            return;
-                        nb::object comp_list_obj = dict_data["components"];
-                        if (!nb::isinstance<nb::list>(comp_list_obj))
-                            return;
-                        nb::list components = nb::cast<nb::list>(comp_list_obj);
-
-                        TcSceneRef scene_ref;
-                        if (!scene.is_none()) {
-                            scene_ref = TcSceneRef(scene_handle_from_py(scene));
-                        }
-
-                        for (size_t i = 0; i < nb::len(components); ++i) {
-                            nb::object comp_data_item = components[i];
-                            if (!nb::isinstance<nb::dict>(comp_data_item))
-                                continue;
-                            nb::dict comp_data = nb::cast<nb::dict>(comp_data_item);
-                            if (!comp_data.contains("type"))
-                                continue;
-                            std::string type_name = nb::cast<std::string>(comp_data["type"]);
-                            nb::object data_field =
-                                comp_data.contains("data") ? nb::borrow(comp_data["data"]) : nb::cast(nb::dict());
-
-                            if (!ComponentRegistry::instance().has(type_name)) {
-                                tc::Log::warn("Unknown component type: %s (creating placeholder)", type_name.c_str());
-                                try {
-                                    nb::object ref = py_entity.attr("add_component_by_name")("UnknownComponent");
-                                    if (nb::cast<bool>(ref)) {
-                                        ref.attr("set_field")("original_type", nb::str(type_name.c_str()), scene_ref);
-                                        ref.attr("set_field")("original_data", data_field, scene_ref);
-                                    }
-                                } catch (const std::exception& ex) {
-                                    tc::Log::error(ex, "Failed to create UnknownComponent for %s", type_name.c_str());
-                                }
-                                continue;
-                            }
-
-                            try {
-                                nb::object ref = py_entity.attr("add_component_by_name")(type_name);
-                                if (!nb::cast<bool>(ref)) {
-                                    tc::Log::warn("Failed to create component: %s", type_name.c_str());
-                                    continue;
-                                }
-                                ref.attr("deserialize_data")(data_field, scene_ref);
-                            } catch (const std::exception& ex) {
-                                tc::Log::warn(ex, "Failed to deserialize component %s", type_name.c_str());
-                            }
-                        }
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize_components");
-                    }
+                [](Entity& entity, nb::object data, nb::object context, nb::object scene) {
+                    if (entity.valid() && !data.is_none())
+                        entity.deserialize_components_trent(py_object_to_trent(data), scene_handle_from_py(scene));
                 },
                 nb::arg("entity"),
                 nb::arg("data"),
@@ -1035,32 +754,8 @@ namespace termin {
 
             .def_static(
                 "deserialize_with_children",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    std::function<nb::object(nb::object, nb::object, nb::object)> deserialize_recursive;
-                    deserialize_recursive =
-                        [&deserialize_recursive](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                        nb::object entity_cls = nb::module_::import_("termin.scene").attr("Entity");
-                        nb::object ent = entity_cls.attr("deserialize")(data, context, scene);
-                        if (ent.is_none())
-                            return nb::none();
-
-                        if (nb::isinstance<nb::dict>(data)) {
-                            nb::dict dict_data = nb::cast<nb::dict>(data);
-                            if (dict_data.contains("children")) {
-                                nb::object children_obj = dict_data["children"];
-                                if (nb::isinstance<nb::list>(children_obj)) {
-                                    nb::list children = nb::cast<nb::list>(children_obj);
-                                    for (size_t i = 0; i < nb::len(children); ++i) {
-                                        nb::object child = deserialize_recursive(children[i], context, scene);
-                                        if (!child.is_none())
-                                            child.attr("set_parent")(ent);
-                                    }
-                                }
-                            }
-                        }
-                        return ent;
-                    };
-                    return deserialize_recursive(data, context, scene);
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Tree);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),

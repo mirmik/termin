@@ -55,6 +55,12 @@ typedef struct continuation {
     char uuid[TC_UUID_SIZE];
 } continuation;
 
+typedef struct completion {
+    struct completion* next;
+    tc_resource_load_completion_fn callback;
+    void* user;
+} completion;
+
 struct tc_resource_load_ticket {
     struct tc_resource_load_ticket* next;
     registration* owner; // only while linked
@@ -64,6 +70,7 @@ struct tc_resource_load_ticket {
     bool committing;
     continuation* after;
     bool suspended; // no provider call on the stack, safe to resume
+    completion* observers;
 };
 
 struct tc_resource_load_job {
@@ -127,12 +134,51 @@ static void release_provider(registration* p) {
     }
 }
 
-static void cancel_locked(registration* owner) {
+bool tc_resource_load_on_complete(tc_resource_load_ticket* ticket, tc_resource_load_completion_fn callback, void* user) {
+    if (!ticket || !callback)
+        return false;
+    lock();
+    tc_resource_load_result result = ticket->result;
+    if (result == TC_LOAD_PENDING) {
+        completion* item = malloc(sizeof(*item));
+        if (!item) {
+            unlock();
+            tc_log_error("[resource_load] cannot allocate completion observer");
+            return false;
+        }
+        *item = (completion){ticket->observers, callback, user};
+        ticket->observers = item;
+    }
+    unlock();
+    if (result != TC_LOAD_PENDING)
+        callback(result, user);
+    return true;
+}
+
+static void dispatch(completion* list, tc_resource_load_result result) {
+    while (list) {
+        completion* next = list->next;
+        list->callback(result, list->user);
+        free(list);
+        list = next;
+    }
+}
+
+static completion* cancel_locked(registration* owner) {
+    completion* cancelled = NULL;
     for (tc_resource_load_ticket* t = active; t; t = t->next) {
-        if ((!owner || t->owner == owner) && !t->committing)
+        if ((!owner || t->owner == owner) && !t->committing && t->result == TC_LOAD_PENDING) {
             t->result = TC_LOAD_CANCELLED;
+            while (t->observers) {
+                completion* item = t->observers;
+                t->observers = item->next;
+                item->next = cancelled;
+                cancelled = item;
+            }
+        }
     }
     notify_all();
+    return cancelled;
 }
 
 bool tc_resource_load_unregister(uint64_t token) {
@@ -141,13 +187,15 @@ bool tc_resource_load_unregister(uint64_t token) {
     while (*link && (*link)->token != token)
         link = &(*link)->next;
     registration* p = *link;
+    completion* cancelled = NULL;
     if (p) {
         *link = p->next;
-        cancel_locked(p);
+        cancelled = cancel_locked(p);
     }
     unlock();
     if (!p)
         return false;
+    dispatch(cancelled, TC_LOAD_CANCELLED);
     drain_ready(false);
     release_provider(p);
     return true;
@@ -158,8 +206,9 @@ void tc_resource_load_stop(void) {
     stopped = true;
     registration* detached = providers;
     providers = NULL;
-    cancel_locked(NULL);
+    completion* cancelled = cancel_locked(NULL);
     unlock();
+    dispatch(cancelled, TC_LOAD_CANCELLED);
     drain_ready(false);
     while (detached) {
         registration* next = detached->next;
@@ -294,6 +343,21 @@ bool tc_resource_load_defer(const tc_resource_load_context* context, tc_resource
     return ok;
 }
 
+void tc_resource_load_cancel_preparation(const tc_resource_load_context* context) {
+    if (!context || !context->ticket) {
+        tc_log_error("[resource_load] cannot cancel preparation without an active ticket");
+        return;
+    }
+    tc_resource_load_ticket* ticket = (tc_resource_load_ticket*)context->ticket;
+    lock();
+    if (ticket->result == TC_LOAD_PENDING && !ticket->committing) {
+        ticket->result = TC_LOAD_CANCELLED;
+        notify_all();
+    }
+    unlock();
+    // run_provider owns cleanup and dispatches observers on return.
+}
+
 static void release_continuation(continuation* next) {
     if (!next)
         return;
@@ -316,6 +380,10 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
     // this operation. The caller drains ready continuations after this handoff.
     lock();
     if (t->after && !candidate && t->result == TC_LOAD_PENDING) {
+        // The current caller keeps its reference through polling or release.
+        // Give the suspended call its own reference before another thread
+        // can claim it in drain_ready().
+        ++t->refs;
         t->suspended = true;
         unlock();
         return TC_LOAD_PENDING;
@@ -341,9 +409,12 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
         link = &(*link)->next;
     *link = t->next;
     t->next = NULL;
+    completion* observers = t->observers;
+    t->observers = NULL;
     notify_all();
     unlock();
 
+    dispatch(observers, result);
     if (candidate && !published)
         provider->discard(candidate, provider->user);
     return result;
@@ -356,10 +427,9 @@ static void advance(tc_resource_load_ticket* leader, const tc_resource_load_cont
     if (result == TC_LOAD_FAILED)
         tc_log_error("[resource_load] load failed for '%s'", context->uuid);
     else if (result == TC_LOAD_CANCELLED)
-        tc_log_error("[resource_load] cancelled load for '%s'", context->uuid);
+        tc_log_debug("[resource_load] cancelled load for '%s'", context->uuid);
     tc_resource_store_end_request(context->store, context->handle);
     release_provider(leader->owner);
-    tc_resource_load_release(leader);
 }
 
 // No recursive chain of completion callbacks, no worker blocked waiting
@@ -393,13 +463,13 @@ static void drain_ready(bool allow_resume) {
             .uuid = uuid, .expected_version = next->expected, .ticket = t, .mode = next->mode};
         unlock();
         advance(t, &context, next);
+        tc_resource_load_release(t);
     }
 }
 
 static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_resource_load_context* context,
                                       tc_resource_load_ticket** pending) {
     lock();
-    ++leader->refs; // independent observer, including while another caller resumes us
     // Rejecting a frame submission or cancelling a job may propagate errors,
     // but must never pick up unrelated successful preparations on the caller.
     bool allow_resume = leader->result == TC_LOAD_PENDING;

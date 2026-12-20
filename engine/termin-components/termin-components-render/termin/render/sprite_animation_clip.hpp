@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <termin/export.hpp>
+#include <termin/render/asset_2d_source.hpp>
 
 namespace nos {
     class trent;
@@ -33,11 +34,14 @@ namespace termin {
     ENTITY_API std::vector<SpriteAnimationFrame> parse_sprite_animation_clip(const nos::trent& descriptor);
 
     class ENTITY_API TcSpriteAnimationClip {
+        friend class detail::Asset2dRegistry<SpriteAnimationClip, TcSpriteAnimationClip>;
     public:
         TcSpriteAnimationClip() = default;
         static TcSpriteAnimationClip
         declare(const std::string& uuid, const std::string& name, const std::string& source_path = {});
         static TcSpriteAnimationClip from_uuid(const std::string& uuid);
+        static std::shared_ptr<Asset2dSource<TcSpriteAnimationClip>> provide(
+            const std::string& uuid, const std::string& name, std::function<void(TcSpriteAnimationClip&)> initialize);
         bool is_valid() const {
             return asset_ != nullptr;
         }

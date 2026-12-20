@@ -1,5 +1,6 @@
 #include "tc_scene_lightmaps.h"
 
+#include "core/tc_drawable_capability.h"
 #include "core/tc_scene.h"
 #include <geom/tc_vec3f.h>
 #include <stdlib.h>
@@ -236,6 +237,153 @@ static void clear_geometry(lightmap_instance* instance) {
     instance->derived = tc_mesh_handle_invalid();
 }
 
+static bool matches(const lightmap_instance* instance, const tc_mesh* geometry) {
+    return tc_mesh_handle_eq(instance->source, geometry->handle) && instance->version == geometry->header.version;
+}
+
+static void build_instance(lightmap_instance* instance, const tc_mesh* geometry, const tc_lightmap_binding* binding) {
+    // Cache incompatibility too. Retry when either the source or the bake changes.
+    instance->source = geometry->handle;
+    instance->version = geometry->header.version;
+    if (!build_instance_from_geometry(instance, geometry, binding))
+        clear_geometry(instance);
+}
+
+typedef struct lightmap_work {
+    size_t index;
+    const tc_mesh* geometry;
+    lightmap_instance result;
+} lightmap_work;
+
+struct tc_lightmap_plan {
+    tc_scene_handle scene;
+    const tc_baked_lighting* lighting;
+    const tc_lightmap_binding* bindings;
+    size_t count;
+    bool started;
+    bool complete;
+    lightmap_work items[];
+};
+
+static tc_mesh_handle receiver_source(tc_entity_pool* pool, const tc_lightmap_binding* binding) {
+    const tc_entity_id id = tc_entity_pool_find_by_uuid(pool, binding->entity_uuid);
+    if (tc_entity_id_valid(id)) {
+        const size_t count = tc_entity_pool_component_count(pool, id);
+        for (size_t i = 0; i < count; ++i) {
+            tc_component* component = tc_entity_pool_component_at(pool, id, i);
+            const tc_drawable_capability* drawable = tc_drawable_capability_get(component);
+            if (drawable && drawable->lightmap_source) {
+                tc_mesh_handle source = drawable->lightmap_source(drawable->userdata);
+                if (!tc_mesh_handle_is_invalid(source))
+                    return source;
+            }
+        }
+    }
+    return tc_mesh_handle_invalid();
+}
+
+tc_lightmap_plan* tc_scene_plan_lightmaps(tc_scene_handle scene, bool (*include_mesh)(tc_mesh_handle, void*),
+                                          void* user) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    const struct tc_scene_lightmaps* maps = state ? state->lightmaps : NULL;
+    if (!maps)
+        return NULL;
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    tc_lightmap_plan* plan = NULL;
+    for (size_t i = 0; i < maps->count; ++i) {
+        const tc_mesh_handle source = receiver_source(pool, &maps->bindings[i]);
+        if (tc_mesh_handle_is_invalid(source) || (include_mesh && !include_mesh(source, user)))
+            continue;
+        const tc_mesh* geometry = tc_mesh_read(source);
+        if (!geometry)
+            continue;
+        if (matches(&maps->instances[i], geometry)) {
+            tc_mesh_read_release(geometry);
+            continue;
+        }
+        if (!plan) {
+            if (maps->count <= (SIZE_MAX - sizeof(*plan)) / sizeof(lightmap_work))
+                plan = calloc(1, sizeof(*plan) + maps->count * sizeof(lightmap_work));
+            if (!plan || !(plan->lighting = tc_baked_lighting_read_retain(state->baked_version))) {
+                tc_log(TC_LOG_ERROR, "Cannot snapshot lightmap inputs for scene");
+                tc_mesh_read_release(geometry);
+                free(plan);
+                return NULL;
+            }
+            plan->scene = scene;
+            plan->bindings = maps->bindings;
+        }
+        lightmap_work* work = &plan->items[plan->count++];
+        work->index = i;
+        work->geometry = geometry;
+        work->result.derived = tc_mesh_handle_invalid();
+    }
+    return plan;
+}
+
+bool tc_lightmap_plan_build(tc_lightmap_plan* plan, bool (*cancelled)(void*), void* user) {
+    if (!plan || plan->started)
+        return false;
+    plan->started = true;
+    for (size_t i = 0; i < plan->count; ++i) {
+        if (cancelled && cancelled(user))
+            return false;
+        lightmap_work* work = &plan->items[i];
+        build_instance(&work->result, work->geometry, &plan->bindings[work->index]);
+    }
+    plan->complete = !cancelled || !cancelled(user);
+    return plan->complete;
+}
+
+size_t tc_lightmap_plan_publish(tc_lightmap_plan* plan) {
+    if (!plan || !plan->complete || !tc_scene_alive(plan->scene))
+        return 0;
+    plan->complete = false;
+    const tc_scene_render_state* state = tc_scene_render_state_get(plan->scene);
+    if (!state || !state->lightmaps || state->baked_version != plan->lighting)
+        return 0;
+    tc_entity_pool* pool = tc_scene_entity_pool(plan->scene);
+    size_t updated = 0;
+    for (size_t i = 0; i < plan->count; ++i) {
+        lightmap_work* work = &plan->items[i];
+        lightmap_instance* dst = &state->lightmaps->instances[work->index];
+        const tc_mesh_handle source = receiver_source(pool, &plan->bindings[work->index]);
+        if (!tc_mesh_handle_eq(source, work->result.source) || tc_mesh_version(source) != work->result.version ||
+            matches(dst, work->geometry))
+            continue;
+        clear_geometry(dst);
+        *dst = work->result;
+        work->result.derived = tc_mesh_handle_invalid();
+        work->result.section_map = NULL;
+        ++updated;
+    }
+    return updated;
+}
+
+void tc_lightmap_plan_free(tc_lightmap_plan* plan) {
+    if (!plan)
+        return;
+    for (size_t i = 0; i < plan->count; ++i) {
+        clear_geometry(&plan->items[i].result);
+        tc_mesh_read_release(plan->items[i].geometry);
+    }
+    tc_baked_lighting_read_release(plan->lighting);
+    free(plan);
+}
+
+void tc_scene_visit_lightmap_meshes(tc_scene_handle scene,
+                                    void (*visit)(tc_mesh_handle, tc_mesh_handle, void*), void* user) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    const struct tc_scene_lightmaps* maps = state ? state->lightmaps : NULL;
+    if (!maps || !visit)
+        return;
+    for (size_t i = 0; i < maps->count; ++i) {
+        const lightmap_instance* instance = &maps->instances[i];
+        if (!tc_mesh_handle_is_invalid(instance->derived) && tc_mesh_version(instance->source) == instance->version)
+            visit(instance->source, instance->derived, user);
+    }
+}
+
 void tc_scene_lightmaps_destroy(struct tc_scene_lightmaps* maps) {
     if (!maps)
         return;
@@ -290,13 +438,9 @@ tc_mesh_handle tc_scene_get_lightmap_mesh_for_geometry(tc_entity_handle entity, 
         return tc_mesh_handle_invalid();
     lightmap_instance* instance = &maps->instances[binding - maps->bindings];
 
-    // Cache incompatibility too. Retry when either the source or the bake changes.
-    if (!tc_mesh_handle_eq(instance->source, geometry->handle) || instance->version != geometry->header.version) {
+    if (!matches(instance, geometry)) {
         clear_geometry(instance);
-        instance->source = geometry->handle;
-        instance->version = geometry->header.version;
-        if (!build_instance_from_geometry(instance, geometry, binding))
-            clear_geometry(instance);
+        build_instance(instance, geometry, binding);
     }
     if (*submesh_index >= instance->section_count)
         return tc_mesh_handle_invalid();
