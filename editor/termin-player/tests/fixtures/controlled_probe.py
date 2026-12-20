@@ -5,6 +5,16 @@ import os
 from termin.input import InputComponent
 from termin.geombase import Vec3
 from termin.player import active_runtime, request_quit
+from termin.render import RenderLifecycleComponent
+
+
+class RenderCountProbe(RenderLifecycleComponent):
+    def __init__(self):
+        super().__init__()
+        self.draws = 0
+
+    def prepare_render(self, context):
+        self.draws += 1
 
 
 class ControlledProbe(InputComponent):

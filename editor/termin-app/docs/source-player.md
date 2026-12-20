@@ -175,6 +175,10 @@ with PlayerRuntime.controlled(root, "Scenes/Menu.scene", size=(1280, 720)) as pl
   Во время перехода между сценами эти операции отклоняются.
 * `termin.player.screenshot.capture_player_screenshot` читает последнюю
   поверхность без перерисовки. Это удобно сразу после шага с отрисовкой.
+* `capture_targets()` перечисляет цели и выходы графа. `capture_stages()`
+  возвращает [снимки нескольких стадий одного кадра](https://mirmik.github.io/termin/diagnostics/graph/#player-stages)
+  и итоговый экран в массивах `float32`. Подходит для сравнения освещения,
+  цветокоррекции и HUD без дополнительного шага игры.
 
 ## Кадр и смена сцены
 

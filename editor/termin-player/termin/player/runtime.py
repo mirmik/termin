@@ -9,11 +9,15 @@ import os
 import sys
 import signal
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .stages import CaptureTarget, StageCapture, StageSource
 
 from termin.player.project_runtime_support import (
     close_project_modules,
@@ -631,6 +635,26 @@ class PlayerRuntime(PlayerView):
             self._bridge.render()
             shot = capture_player_screenshot(self, output_path=str(path))
             return Path(shot["path"])
+
+    def capture_targets(self) -> tuple[CaptureTarget, ...]:
+        """List graph targets, passes and outputs without drawing or advancing the game."""
+        from .stages import _capture_targets
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            return _capture_targets(self.rendering_manager)
+
+    def capture_stages(
+        self, sources: Mapping[str, StageSource], *,
+        target: str | CaptureTarget | None = None, include_display: bool = True,
+    ) -> StageCapture:
+        """Capture named resources or (pass, output) pairs and the display in one redraw."""
+        from .stages import _capture_stages
+
+        with self._operation():
+            self._bridge.require_current_scene()
+            return _capture_stages(self.rendering_manager, self._bridge.render,
+                                   self.display if include_display else None, sources, target)
 
     def run(self) -> int:
         """Run the game loop and return its process exit code."""

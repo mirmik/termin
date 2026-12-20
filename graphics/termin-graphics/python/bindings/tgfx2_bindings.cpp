@@ -501,7 +501,23 @@ namespace tgfx_bindings {
                 nb::arg("texture"),
                 nb::arg("out").noconvert(),
                 "Read the whole texture into a writable, C-contiguous float32 CPU array "
-                "with exactly width * height * 4 elements. The first row is the top row.");
+                "with exactly width * height * 4 elements. The first row is the top row.")
+            .def(
+                "read_texture_depth_float",
+                [](tgfx::IRenderDevice& self,
+                   tgfx::TextureHandle tex,
+                   nb::ndarray<float, nb::c_contig, nb::device::cpu> buf) {
+                    const auto desc = self.texture_desc(tex);
+                    if (buf.size() != uint64_t(desc.width) * desc.height) {
+                        tc_log_error("read_texture_depth_float: %ux%u texture, received %zu floats",
+                                     desc.width, desc.height, buf.size());
+                        throw nb::value_error("read_texture_depth_float: out must contain width * height floats");
+                    }
+                    return self.read_texture_depth_float(tex, buf.data());
+                },
+                nb::arg("texture"),
+                nb::arg("out").noconvert(),
+                "Read raw depth into a writable, C-contiguous float32 CPU array in top-down row order.");
 
         nb::enum_<tgfx::ShaderStage>(m, "Tgfx2ShaderStage", nb::is_arithmetic())
             .value("Vertex", tgfx::ShaderStage::Vertex)
