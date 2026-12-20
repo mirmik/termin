@@ -211,6 +211,10 @@ if(TERMIN_BUILD_TESTS)
 endif()
 
 if(TERMIN_BUILD_TESTS AND NOT TERMIN_RUNTIME_MINIMAL_ONLY)
+    target_sources(termin_runtime_package_loader_test PRIVATE
+        tests/runtime_package_fixture.cpp
+        tests/test_runtime_package_textures.cpp
+    )
     target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_image::termin_image)
     if(NOT TERMIN_RUNTIME_RENDER_ONLY)
         target_link_libraries(termin_runtime_package_loader_test PRIVATE termin_audio::termin_audio)

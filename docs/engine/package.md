@@ -272,4 +272,5 @@ return status;
 [Условия манифеста](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/src/runtime_package_manifest.hpp) ·
 [Восстановление ресурсов](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/src/runtime_package_resources.cpp) ·
 [Настольная инициализация](https://github.com/mirmik/termin/blob/master/engine/termin-bootstrap/src/bootstrap_core.cpp) ·
-[Проверки загрузчика](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/tests/test_runtime_package_loader.cpp)
+[Проверки загрузчика](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/tests/test_runtime_package_loader.cpp) ·
+[Проверки текстур, спрайтов и тайлов](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/tests/test_runtime_package_textures.cpp)
