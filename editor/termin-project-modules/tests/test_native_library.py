@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,6 +94,186 @@ def native_project(tmp_path: Path, monkeypatch):
         yield _NativeProject(runtime, artifact, source / "probe.cpp", build_marker, compile_version)
     finally:
         assert runtime.close()
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_native_project_build_excludes_other_processes(native_project, fail_first):
+    root = native_project.artifact.parent
+    ready = root / "started"
+    release = root / "release"
+    native_project.artifact.rename(root / "complete")
+    (root / "probe.module").write_text(json.dumps({
+        "name": "probe", "build": {
+            "output": native_project.artifact.name,
+            "command": "cmake -P delayed.cmake",
+            "clean_command": "cmake -E touch cleaned",
+        },
+    }))
+    (root / "delayed.cmake").write_text("""
+file(APPEND calls "x")
+if(EXISTS started AND NOT EXISTS release)
+    message(FATAL_ERROR "concurrent build")
+endif()
+file(TOUCH started)
+foreach(step RANGE 300)
+    if(EXISTS release)
+        break()
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.1)
+endforeach()
+if(NOT EXISTS release)
+    message(FATAL_ERROR "test timed out")
+endif()
+if(EXISTS fail)
+    file(WRITE "@output@" "incomplete")
+    message(FATAL_ERROR "interrupted after write")
+endif()
+configure_file(complete "@output@" COPYONLY)
+""".replace("@output@", native_project.artifact.name))
+    if fail_first:
+        (root / "fail").touch()
+    worker = """
+import sys
+from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime
+env = ModuleEnvironment()
+env.sdk_prefix = sys.argv[1]
+runtime = ModuleRuntime()
+runtime.set_environment(env)
+runtime.register_cpp_backend(CppModuleBackend())
+try:
+    assert runtime.discover("."), runtime.last_error
+    loaded = runtime.load_module("probe")
+    if not loaded:
+        print(runtime.last_error)
+    sys.exit(0 if loaded else 1)
+finally:
+    runtime.shutdown()
+"""
+    env = ModuleEnvironment()
+    env.sdk_prefix = str(find_sdk())
+    other = ModuleRuntime()
+    other.set_environment(env)
+    other.register_cpp_backend(CppModuleBackend())
+    try:
+        assert other.discover(str(root)), other.last_error
+        with subprocess.Popen([sys.executable, "-c", worker, str(find_sdk())], cwd=root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            try:
+                deadline = time.monotonic() + 20
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert ready.exists(), process.stdout.read() if process.poll() is not None else "start timeout"
+                for action in (other.load_module, other.build_module, other.clean_module):
+                    assert not action("probe")
+                    assert "busy" in other.last_error and "probe" in other.last_error
+                assert not (root / "cleaned").exists()
+                assert (root / "calls").read_text() == "x"
+            finally:
+                release.touch()
+                output, _ = process.communicate(timeout=30)
+        assert process.returncode == int(fail_first), output
+        if fail_first:
+            assert "Build command failed" in output
+            (root / "fail").unlink()
+            assert other.needs_rebuild("probe")
+        assert other.load_module("probe"), other.last_error
+        assert (root / "calls").read_text() == ("xx" if fail_first else "x")
+        assert not other.needs_rebuild("probe")
+    finally:
+        other.shutdown()
+
+
+@pytest.fixture
+def command_project(tmp_path: Path):
+    root = tmp_path / "module's build & clean"
+    root.mkdir()
+    (root / "probe.module").write_text(json.dumps({
+        "name": "probe",
+        "build": {
+            "command": "cmake -P first.cmake && cmake -P second.cmake",
+            "clean_command": "cmake -P clean.cmake",
+            "output": "built",
+        },
+    }))
+    (root / "first.cmake").write_text(
+        'message("first diagnostic")\nfile(WRITE "configured" "$ENV{CMAKE_PREFIX_PATH}")\n'
+    )
+    (root / "second.cmake").write_text(
+        'message("second diagnostic")\nfile(WRITE "built" "$ENV{CMAKE_PREFIX_PATH}")\n'
+    )
+    (root / "clean.cmake").write_text('message("clean diagnostic")\nfile(REMOVE "built")\n')
+    env = ModuleEnvironment()
+    env.cmake_prefix_path = str(root / "test SDK")
+    runtime = ModuleRuntime()
+    runtime.set_environment(env)
+    runtime.register_cpp_backend(CppModuleBackend())
+    try:
+        assert runtime.discover(str(root)), runtime.last_error
+        yield root, runtime
+    finally:
+        runtime.clear_callbacks()
+        runtime.shutdown()
+
+
+def test_module_shell_owns_working_directory_and_captures_every_step(command_project):
+    root, runtime = command_project
+    original = Path.cwd()
+    lines = []
+    runtime.set_build_output_callback(lambda name, line: lines.append((name, line, Path.cwd())))
+    assert runtime.build_module("probe"), runtime.last_error
+    assert (root / "configured").read_text() == (root / "built").read_text() == str(root / "test SDK")
+    assert runtime.clean_module("probe"), runtime.last_error
+    assert not (root / "built").exists()
+    assert lines == [("probe", f"{phase} diagnostic", original) for phase in ("first", "second", "clean")]
+
+
+def test_module_callback_failure_waits_for_command_and_allows_retry(command_project):
+    root, runtime = command_project
+    original = Path.cwd()
+    calls = []
+    # More than a pipe can hold. The child must finish even after the
+    # listener rejects the first line and stops consuming diagnostics.
+    (root / "second.cmake").write_text(
+        'string(REPEAT "x" 262144 payload)\nmessage("${payload}")\nfile(WRITE "built" "done")\n'
+    )
+
+    def fail(name, line):
+        calls.append((name, line))
+        raise ValueError("injected build listener failure")
+
+    runtime.set_build_output_callback(fail)
+    with pytest.raises(ValueError, match="injected build listener failure"):
+        runtime.build_module("probe")
+    assert Path.cwd() == original
+    assert calls == [("probe", "first diagnostic")]
+    assert (root / "built").is_file()
+    assert runtime.needs_rebuild("probe")
+    runtime.clear_callbacks()
+    assert runtime.build_module("probe"), runtime.last_error
+    assert not runtime.needs_rebuild("probe")
+
+
+def test_module_output_delivers_whole_lines_across_pipe_reads(command_project):
+    root, runtime = command_project
+    line = "x" * 8193
+    (root / "first.cmake").write_text(f'message("{line}")\n')
+    (root / "second.cmake").write_text(
+        'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo_append "last partial line")\n'
+        'file(WRITE "built" "done")\n'
+    )
+    lines = []
+    runtime.set_build_output_callback(lambda name, text: lines.append(text))
+    assert runtime.build_module("probe"), runtime.last_error
+    assert lines == [line, "last partial line"]
+
+
+def test_module_failure_reports_actual_exit_code(command_project):
+    root, runtime = command_project
+    (root / "first.cmake").write_text('message(FATAL_ERROR "first command failed")\n')
+    assert not runtime.build_module("probe")
+    assert "Build command failed with exit code 1" in runtime.last_error
+    assert "first command failed" in runtime.list()[0].diagnostics
+    assert not (root / "built").exists()
 
 
 def test_native_sdk_layout_change_with_older_headers(tmp_path):

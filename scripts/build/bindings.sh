@@ -274,6 +274,12 @@ sync_staged_dir() {
     fi
 }
 
+# CMake has already removed its marker from the staging tree. Guard the
+# live prefix separately until all native files have reached it. A failed
+# sync must leave this marker in place for the next install to clear.
+if [[ "$SDK_PROFILE" == "full" ]]; then
+    : > "$SDK_PREFIX/.termin-module-sdk-installing"
+fi
 sync_staged_dir bin
 sync_staged_dir include
 # The shader installer owns only manifest entries. A mirror of share/ would
@@ -312,6 +318,10 @@ PYTHONPATH="$SCRIPT_DIR/core/termin-build-tools${PYTHONPATH:+:$PYTHONPATH}" \
     --build-dir "$BUILD_DIR" \
     --sdk-prefix "$SDK_PREFIX" \
     --install-dir "$SDK_PREFIX"
+
+if [[ "$SDK_PROFILE" == "full" ]]; then
+    rm -- "$SDK_PREFIX/.termin-module-sdk-installing"
+fi
 
 echo ""
 echo "========================================"

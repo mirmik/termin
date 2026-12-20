@@ -62,6 +62,13 @@ task lint:cpp -- --python-bindings --jobs 6
 подмодулей. Для работы нужна программа `clang-tidy`, путь можно передать
 через `--clang-tidy` или `CLANG_TIDY_BIN`.
 
+После `task build` режим `--python-bindings` использует интерпретатор
+`build/python-runtime/build-env/bin/python` с той же версией CPython
+и nanobind, что и при сборке SDK. Корень этого окружения можно задать
+в `TERMIN_PYTHON_BUILD_ENV`. Явные `PYTHON_BIN` и `PYTHON_EXECUTABLE`
+имеют приоритет в указанном порядке. Без подготовленного окружения
+сценарий ищет Python в `PATH`.
+
 | База в каталоге `build/` | Что в ней | Проверено файлов в одном запуске |
 | --- | --- | ---: |
 | `Release-lint/compile_commands.json` | Сборка без Python | 590 |

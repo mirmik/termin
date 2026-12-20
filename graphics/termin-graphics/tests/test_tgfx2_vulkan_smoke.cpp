@@ -1258,7 +1258,8 @@ int main(int argc, char** argv) {
     tgfx::VulkanDeviceCreateInfo info;
     const char* validation_env = std::getenv("TGFX2_VULKAN_VALIDATION");
     info.enable_validation = validation_env && validation_env[0] == '1';
-    info.ring_ubo_slot_size = 256;
+    // The dynamic descriptor test needs two slices even at 256-byte alignment.
+    info.ring_ubo_slot_size = 512;
 
     std::unique_ptr<tgfx::IRenderDevice> device;
     try {

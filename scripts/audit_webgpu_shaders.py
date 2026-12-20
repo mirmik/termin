@@ -31,11 +31,18 @@ ATTRIBUTE = re.compile(r"@(group|binding)\((\d+)\)")
 MATRIX = re.compile(r"(?:mat[234]x[234]|_MatrixStorage_)")
 
 
+def tool_error(result: subprocess.CompletedProcess[str]) -> str:
+    return (
+        result.stderr.strip()
+        or result.stdout.strip()
+        or f"{pathlib.Path(result.args[0]).name} exited with status {result.returncode}"
+    )
+
+
 def command_output(command: list[str]) -> str:
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     if result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip()
-        raise RuntimeError(f"{' '.join(command)} failed: {message}")
+        raise RuntimeError(f"{' '.join(command)} failed: {tool_error(result)}")
     return result.stdout.strip() or result.stderr.strip()
 
 
@@ -174,7 +181,7 @@ def compile_stage(
     ]
     compiled = subprocess.run(compile_command, check=False, capture_output=True, text=True)
     if compiled.returncode != 0:
-        result["errors"].append(compiled.stderr.strip() or compiled.stdout.strip())
+        result["errors"].append(tool_error(compiled))
         return result
 
     validated = subprocess.run(
@@ -184,17 +191,17 @@ def compile_stage(
         text=True,
     )
     if validated.returncode != 0:
-        result["errors"].append(validated.stderr.strip() or validated.stdout.strip())
+        result["errors"].append(tool_error(validated))
 
     source = wgsl_path.read_text(encoding="utf-8")
     inspection = inspect_wgsl(source)
+    result["errors"].extend(inspection.pop("errors"))
     result.update(inspection)
     result["reflection"] = reflection_metrics(
         json.loads(reflection_path.read_text(encoding="utf-8"))
     )
     result["wgsl"] = str(wgsl_path)
     result["reflection_json"] = str(reflection_path)
-    result["errors"].extend(inspection["errors"])
     if not result["errors"]:
         result["status"] = "passed"
     return result
@@ -205,40 +212,34 @@ def markdown_report(report: dict[str, Any]) -> str:
     lines = [
         "# Built-in Slang → WGSL audit",
         "",
-        f"Generated: {report['generated_on']}",
+        f"Generated on {report['generated_on']} with Slang {report['toolchain']['slang']} "
+        f"and Naga CLI {report['toolchain']['naga']}.",
         "",
         "## Result",
         "",
-        f"The pinned matrix is **{report['status'].upper()}**: "
-        f"{summary['passed_stages']}/{summary['slang_stages']} Slang stages passed "
-        "Slang WGSL generation, independent Naga parsing, and binding-contract checks.",
+        f"**{report['status'].upper()}** · {summary['passed_stages']}/{summary['slang_stages']} "
+        "stages passed WGSL generation, Naga validation and binding checks.",
         "",
-        f"Catalog coverage: {summary['classified_shaders']}/{summary['catalog_shaders']} identities. "
-        f"{summary['excluded_shaders']} identities excluded from the Slang artifact audit.",
+        f"The audit classified {summary['classified_shaders']}/{summary['catalog_shaders']} shaders "
+        f"and excluded {summary['excluded_shaders']}. The table below gives the reason for each exclusion.",
         "",
-        "Reproduce from the repository root:",
+        "Run this command from the repository root.",
         "",
         "```bash",
         "task check:webgpu-shaders -- --setup",
         "```",
         "",
-        "Toolchain: Slang " + report["toolchain"]["slang"] + ", Naga CLI " + report["toolchain"]["naga"] + ".",
-        "",
         "## WebGPU capability profile",
         "",
-        "- Accepted stages: vertex, fragment, compute. Geometry/tessellation stages are hard blockers.",
+        "- WebGPU supports vertex, fragment and compute stages.",
         "- Every WGSL resource must have an explicit, unique `@group`/`@binding` pair per stage.",
-        "- Constant buffers are emitted as `var<uniform>` with explicit WGSL alignment; Naga validates the resulting layout.",
-        "- Slang matrix lowering is accepted only when the generated storage structs and matrix reconstruction pass Naga.",
-        "- Textures and samplers remain separate WGSL bindings; no combined-sampler compatibility layer is assumed.",
-        "- This is an offline source gate. Browser device limits and render-pipeline creation belong to the WebGPU runtime smoke gate.",
+        "- Naga validates the layout of `var<uniform>` buffers and the generated matrix storage and reconstruction code.",
+        "- Textures and samplers use separate WGSL bindings.",
         "",
-        "Observed across passing stages: "
+        "The passing stages contain "
         f"{summary['uniform_buffers']} uniform-buffer declarations, "
-        f"{summary['textures']} texture declarations, {summary['samplers']} sampler declarations, "
-        f"and {summary['matrix_stages']} stages using matrices.",
-        f"All reflected resources are currently placed in bind group 0; the largest binding index is {summary['max_binding']}. "
-        "That matches the current single-set backend contract while preserving semantic Termin scopes in sidecar reflection.",
+        f"{summary['textures']} texture declarations and {summary['samplers']} sampler declarations. "
+        f"{summary['matrix_stages']} stages use matrices.",
         "",
         "## Catalog classification",
         "",
@@ -249,7 +250,7 @@ def markdown_report(report: dict[str, Any]) -> str:
         stages = ", ".join(stage["stage"] for stage in shader.get("stages", [])) or "—"
         classification = shader["status"]
         if shader.get("reason"):
-            classification += ": " + shader["reason"]
+            classification += " — " + shader["reason"]
         language = shader["language"]
         if language != shader["artifact_language"]:
             language += f" → {shader['artifact_language']}"
@@ -263,23 +264,17 @@ def markdown_report(report: dict[str, Any]) -> str:
         for stage in shader.get("stages", [])
         if stage["status"] != "passed"
     ]
-    lines.extend(["", "## Blockers and exclusions", ""])
     if failures:
+        lines.extend(["", "## Failed stages"])
         for uuid, stage in failures:
-            lines.append(f"- `{uuid}:{stage['stage']}`: {'; '.join(stage['errors'])}")
-    else:
-        lines.append("- No Slang-stage WGSL blockers were found in the current catalog.")
-    for shader in report["shaders"]:
-        if shader["status"] == "excluded":
-            lines.append(f"- `{shader['uuid']}`: {shader['reason']}")
+            lines.extend(["", f"### `{uuid}:{stage['stage']}`", "", "```text", *stage["errors"], "```"])
     lines.extend(
         [
             "",
             "## Interpretation",
             "",
-            "The current built-in Slang catalog is viable for an offline WGSL path. This does not yet prove "
-            "pipeline creation on a real WebGPU device, bind-group compatibility with tgfx2, or visual parity. "
-            "Those checks remain runtime integration work; this audit deliberately makes them separate gates.",
+            "The audit covers Slang stages that target WebGPU. Pipeline creation on a real WebGPU device, "
+            "bind-group compatibility with tgfx2 and visual parity require separate runtime checks.",
             "",
         ]
     )
@@ -307,7 +302,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "artifact_language": artifact_language,
             "stages": [],
         }
-        if artifact_language != "slang":
+        if "targets" in shader and "webgpu" not in shader["targets"]:
+            shader_result["status"] = "excluded"
+            shader_result["reason"] = "catalog targets omit webgpu"
+        elif artifact_language != "slang":
             shader_result["status"] = "excluded"
             shader_result["reason"] = f"artifact language is {artifact_language}"
         else:

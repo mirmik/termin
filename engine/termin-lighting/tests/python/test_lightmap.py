@@ -284,7 +284,7 @@ def test_invalid_layout_and_raster_inputs():
         trace(uv)
 
 
-def split_floor(*, wall=None, rise=0, hard=False, extra_face=False, sections=None):
+def split_floor(*, wall=None, wall_end=1.5, rise=0, hard=False, extra_face=False, sections=None):
     # Reuse a layout with separate islands, even when the floor is one section.
     right = quad() + (2, 0, 0)
     right[..., 2] = rise * (right[..., 0] - 2)
@@ -292,7 +292,8 @@ def split_floor(*, wall=None, rise=0, hard=False, extra_face=False, sections=Non
     w, h, _, coords = lightmap_layout(floor, [2, 2], 4)
     triangles = floor
     if wall is not None:
-        triangles = np.concatenate([floor, box((wall, 0.5, 0.5), (0.021, 2, 1.1))]).astype(np.float32)
+        blocker = box((wall, wall_end - 1, 0.5), (0.021, 2, 1.1))
+        triangles = np.concatenate([floor, blocker]).astype(np.float32)
     if extra_face:
         triangles = np.concatenate([floor, floor[:1]])
     uv = np.zeros((len(triangles), 3, 2), np.float32)
@@ -344,6 +345,20 @@ def test_stitch_keeps_dark_side_of_thin_wall_in_same_section(wall):
     dark, lit = edge_samples(pixels, uv)
     np.testing.assert_array_equal(dark, 0)
     assert np.min(lit) > 0
+
+
+def test_stitch_limits_correction_where_a_wall_ends_halfway_along_the_seam():
+    raw, uv, _ = split_floor(wall=2, wall_end=0.5, sections=[])
+    pixels, _, accepted = split_floor(wall=2, wall_end=0.5)
+    assert 0 < accepted < split_floor()[2]
+    before, after = edge_samples(raw, uv), edge_samples(pixels, uv)
+    # At y=0.25 the dark and lit sides share filter taps with the open
+    # half of the edge. Neither side should follow its opposite here.
+    assert before[0, 0] == 0 and before[1, 0] > 0.8
+    np.testing.assert_allclose(after[:, 0], before[:, 0], atol=0.01)
+    # At y=0.75 the two samples must still converge.
+    assert abs(before[0, 2] - before[1, 2]) > 0.1
+    assert abs(after[0, 2] - after[1, 2]) < 0.02
 
 
 def test_stitch_skips_creases_and_nonmanifold_edges_and_validates_sections():

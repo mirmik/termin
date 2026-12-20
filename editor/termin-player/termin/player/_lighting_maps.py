@@ -11,7 +11,8 @@ import numpy as np
 # Independent of the binary format and the chart layout. Revision 1 traced
 # from a single centre and did not store any sampling data.
 # Revision 3 matches bilinear samples across visible smooth chart seams.
-SAMPLING_REVISION = 3
+# Revision 4 protects texels shared with occluded portions of a seam.
+SAMPLING_REVISION = 4
 
 
 def _positive(value, maximum):

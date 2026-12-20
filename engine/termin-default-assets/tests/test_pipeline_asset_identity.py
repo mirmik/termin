@@ -491,6 +491,10 @@ def test_resource_scale_survives_graph_lowering(tmp_path: Path) -> None:
         resource = manager.get_pipeline_asset("supersampled").canonical_resource
         detail = next(item for item in resource.resources if item["name"] == "detail")
         assert detail["scale"] == 2.0
+        # A graph without viewport frames still exports its PipelineOutput.
+        target, = resource.targets
+        assert target["viewport_name"] is None
+        assert target["export_name"]
     finally:
         manager.clear_runtime_state()
         shutdown_player()

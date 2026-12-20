@@ -325,7 +325,17 @@ def test_native_ui_font_resolution_honors_explicit_path(tmp_path: Path):
         resolve_native_ui_font(tmp_path / "missing.ttf")
 
 
+def test_native_ui_font_resolution_honors_environment(monkeypatch, tmp_path: Path):
+    font = tmp_path / "override.ttf"
+    monkeypatch.setenv("TERMIN_UI_FONT", str(font))
+    with pytest.raises(FileNotFoundError, match="TERMIN_UI_FONT"):
+        resolve_native_ui_font()
+    font.write_bytes(b"test-font")
+    assert resolve_native_ui_font() == font
+
+
 def test_native_ui_font_is_installed_in_sdk(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
     monkeypatch.chdir(tmp_path)
     sdk_root = Path(os.environ["TERMIN_SDK"]).resolve()
     installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
@@ -335,6 +345,7 @@ def test_native_ui_font_is_installed_in_sdk(monkeypatch, tmp_path: Path):
 
 
 def test_native_ui_font_resolution_uses_runtime_sdk_root(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
     sdk_root = tmp_path / "runtime-sdk"
     installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
     installed_font.parent.mkdir(parents=True)

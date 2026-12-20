@@ -737,32 +737,9 @@ namespace tgfx {
             throw std::runtime_error("Pipeline requires valid vertex and fragment shaders");
         }
 
-        GLuint program = glCreateProgram();
-        glAttachShader(program, vs->gl_shader);
-        glAttachShader(program, fs->gl_shader);
-
-        if (desc.geometry_shader && desc.geometry_shader.id != 0) {
-            auto* gs = get_shader(desc.geometry_shader);
-            if (gs) {
-                glAttachShader(program, gs->gl_shader);
-            }
-        }
-
-        glLinkProgram(program);
-
-        GLint status;
-        glGetProgramiv(program, GL_LINK_STATUS, &status);
-        if (!status) {
-            GLint log_size = 0;
-            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_size);
-            std::string log(static_cast<size_t>(std::max(log_size, 1)), '\0');
-            glGetProgramInfoLog(program, log_size, nullptr, log.data());
-            glDeleteProgram(program);
-            const char* gs_name = "<none>";
-            if (desc.geometry_shader) {
-                if (const auto* gs = get_shader(desc.geometry_shader))
-                    gs_name = gs->debug_name.c_str();
-            }
+        auto* gs = desc.geometry_shader ? get_shader(desc.geometry_shader) : nullptr;
+        const auto link_error = [&](const std::string& log) {
+            const char* gs_name = gs ? gs->debug_name.c_str() : "<none>";
             tc_log_error("OpenGL program link failed: target=%s vertex='%s' fragment='%s' geometry='%s': %s",
                          shader_artifact_target_name(gl_features_.shader_target),
                          vs->debug_name.c_str(),
@@ -773,6 +750,28 @@ namespace tgfx {
                                      std::string(shader_artifact_target_name(gl_features_.shader_target)) +
                                      " vertex='" + vs->debug_name + "' fragment='" + fs->debug_name +
                                      "' geometry='" + gs_name + "': " + log);
+        };
+
+        std::string error;
+        if (!gl_operations_->validate_varyings(gs ? *gs : *vs, *fs, error))
+            link_error(error);
+
+        GLuint program = glCreateProgram();
+        glAttachShader(program, vs->gl_shader);
+        glAttachShader(program, fs->gl_shader);
+        if (gs)
+            glAttachShader(program, gs->gl_shader);
+        glLinkProgram(program);
+
+        GLint status;
+        glGetProgramiv(program, GL_LINK_STATUS, &status);
+        if (!status) {
+            GLint log_size = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_size);
+            std::string log(static_cast<size_t>(std::max(log_size, 1)), '\0');
+            glGetProgramInfoLog(program, log_size, nullptr, log.data());
+            glDeleteProgram(program);
+            link_error(log);
         }
 
         auto& shared = program_cache_[key];

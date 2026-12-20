@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import venv
 from pathlib import Path
 
@@ -657,6 +658,8 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
     project.mkdir()
     _write_json(project / "BrokenDesktopGame.terminproj", {"version": 1, "name": "BrokenDesktopGame"})
     _write_json(project / "Main.scene", {"uuid": "broken-desktop-scene", "entities": []})
+    output = project / "dist" / "BrokenDesktopGame"
+    _write_json(output / "app.json", {"previous": True})
 
     package_runtime = desktop_build.package_desktop_runtime
 
@@ -675,10 +678,11 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
         build_desktop_project(
             project_root=project,
             entry_scene="Main.scene",
-            output_dir=project / "dist" / "BrokenDesktopGame",
+            output_dir=output,
             shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path),
         )
+    assert not (output / "app.json").exists()
 
 
 @pytest.mark.parametrize("windows", [False, True])
@@ -695,6 +699,125 @@ def test_packages_validator_for_native_modules(tmp_path: Path, windows: bool) ->
     assert result.diagnostics == []
     target = (dist_dir if windows else dist_dir / "bin") / name
     assert target.read_bytes() == b"native-validator"
+
+
+@full_runtime_package_exporter
+def test_desktop_requires_native_modules_built_with_the_packaged_sdk(
+    tmp_path: Path, fake_shader_compiler: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime
+    from termin_nanobind.runtime import find_sdk
+
+    installed = find_sdk()
+    assert installed is not None
+    sdk = _write_fake_desktop_sdk(tmp_path)
+    (sdk / "bin" / "termin_module_native_validator").write_bytes(b"validator")
+    include = sdk / "include"
+    include.mkdir()
+    install_id = Path(__file__).resolve().parents[3] / "cmake" / "InstallModuleSdkId.cmake"
+
+    def install_headers(fields: str) -> None:
+        (include / "layout.hpp").write_text(f"struct Base {{ {fields} }};\n")
+        subprocess.run(["cmake", f"-DCMAKE_INSTALL_PREFIX={sdk}", "-P", str(install_id)], check=True)
+
+    project = tmp_path / "Game"
+    _write_json(project / "Game.terminproj", {"name": "Game", "version": 1})
+    _write_json(project / "Main.scene", {"uuid": "main-scene", "entities": []})
+    _write_json(project / "game.pymodule", {
+        "root": ".", "packages": ["game"], "dependencies": ["probe"],
+    })
+    (project / "game.py").write_text("")
+    _write_json(project / "probe.module", {"build": {
+        "command": "cmake -S . -B build && cmake --build build --config Release",
+        "clean_command": "cmake --build build --config Release --target clean",
+        "output": "build/probe.bin",
+    }})
+    (project / "CMakeLists.txt").write_text(
+        'cmake_minimum_required(VERSION 3.16)\nproject(probe LANGUAGES CXX)\n'
+        'add_library(probe SHARED probe.cpp)\n'
+        f'target_include_directories(probe PRIVATE "{include.as_posix()}" "{installed.as_posix()}/include")\n'
+        'set_target_properties(probe PROPERTIES PREFIX "" SUFFIX ".bin" '
+        'LIBRARY_OUTPUT_DIRECTORY_RELEASE "." RUNTIME_OUTPUT_DIRECTORY_RELEASE ".")\n'
+    )
+    (project / "probe.cpp").write_text(
+        '#include <termin_modules/native_module_abi.h>\n#include <layout.hpp>\n'
+        'static int32_t init(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
+        'TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("probe", "1", "test", 0, init, init);\n'
+    )
+    environment = ModuleEnvironment()
+    environment.sdk_prefix = str(sdk)
+    runtime = ModuleRuntime()
+    runtime.set_environment(environment)
+    runtime.register_cpp_backend(CppModuleBackend())
+    assert runtime.discover(str(project)), runtime.last_error
+
+    # The editor can have a previously loaded generation. Packaging must
+    # check the selected closure on disk even when no module is reloaded.
+    bundle = project / "dist" / "desktop"
+
+    def package():
+        return build_desktop_project(
+            project, "Main.scene", output_dir=bundle, shader_compiler=fake_shader_compiler,
+            sdk_root=sdk, modules=("game",), use_editor_resources=True,
+        )
+
+    app = bundle / "app.json"
+    try:
+        install_headers("int a;")
+        assert runtime.build_module("probe"), runtime.last_error
+        install_headers("int a, b;")
+        with pytest.raises(ProjectBuildPipelineError, match="SDK header mismatch") as exc:
+            package()
+        assert "modules[probe]" in str(exc.value)
+        assert "termin modules warmup" in str(exc.value)
+        assert not app.exists()
+        assert runtime.build_module("probe"), runtime.last_error
+        assert package().app_manifest_path.is_file()
+        assert (bundle / "package" / "modules" / "native" / "probe.bin").is_file()
+
+        def copy_during_update(**kwargs):
+            result = package_desktop_runtime(**kwargs)
+            install_headers("int a, b, c;")
+            return result
+
+        monkeypatch.setattr(desktop_build, "package_desktop_runtime", copy_during_update)
+        with pytest.raises(ProjectBuildPipelineError, match="SDK header mismatch"):
+            package()
+        assert not app.exists()
+    finally:
+        runtime.shutdown()
+
+
+def test_packaging_rejects_an_incomplete_sdk_install(tmp_path: Path) -> None:
+    from termin_modules import CppModuleBackend
+
+    artifact = tmp_path / "probe.bin"
+    sdk = tmp_path / "sdk"
+    identity = sdk / "include" / "termin_modules" / "sdk_header_id.h"
+    installing = sdk / ".termin-module-sdk-installing"
+    install = Path(__file__).resolve().parents[3] / "cmake" / "InstallModuleSdkId.cmake"
+
+    def finish_install():
+        subprocess.run(["cmake", "-DCMAKE_INSTALL_PREFIX=/sdk", "-P", str(install)],
+                       env=dict(os.environ, DESTDIR=tmp_path.as_posix()), check=True)
+        assert not installing.exists()
+
+    with pytest.raises(RuntimeError, match="Missing SDK header identity"):
+        CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+    sdk.mkdir()
+    installing.touch()
+    finish_install()
+    sdk_id = identity.read_bytes().split(b'"')[1]
+    artifact.write_bytes(b"termin_module_descriptor_v1\0termin-module-sdk-v1:" + sdk_id + b"\0")
+    CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+
+    installing.touch()
+    with pytest.raises(RuntimeError, match="SDK installation in progress or incomplete"):
+        CppModuleBackend.validate_artifact_sdk(sdk, artifact)
+    os.utime(identity, (1000000000, 1000000000))
+    finish_install()
+    assert identity.stat().st_mtime == 1000000000
+    CppModuleBackend.validate_artifact_sdk(sdk, artifact)
 
 
 def test_desktop_runtime_packager_accepts_windows_sdk_layout(tmp_path: Path) -> None:

@@ -923,9 +923,9 @@ namespace tgfx {
             // Do not publish an offset for a slice that was not written. The
             // caller can preserve correctness with a standalone transient UBO.
             if (!ring_ubo_overflow_warned_.exchange(true, std::memory_order_relaxed)) {
-                tc_log(TC_LOG_ERROR,
-                       "[RingUBO] slot %u overflow: head=%llu size=%u slot_cap=%llu; "
-                       "using standalone transient UBO fallback",
+                tc_log(TC_LOG_WARN,
+                       "[RingUBO] slot %u overflow (head=%llu size=%u slot_cap=%llu). "
+                       "A standalone transient UBO is required",
                        slot,
                        (unsigned long long)offset_in_slot,
                        size,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -167,6 +168,42 @@ def test_downloaded_sdk_layout_is_resolved_by_its_bundled_python() -> None:
     cpp_lint = (repo_root / "scripts/test/lint-cpp.sh").read_text(encoding="utf-8")
     assert '-DPython_EXECUTABLE="$PYTHON_FOR_CMAKE"' in cpp_lint
     assert "python -m pip install setuptools==83.0.0 wheel==0.47.0" not in workflow
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Bash lint frontend")
+def test_cpp_lint_selects_sdk_build_python_for_bindings(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    script = repo_root / "scripts/test/lint-cpp.sh"
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    build_env = tmp_path / "build environment"
+    pinned = build_env / "bin/python"
+    pinned.parent.mkdir(parents=True)
+    host = commands / "python3"
+    override = commands / "custom"
+    for python in (pinned, host, override):
+        python.write_text('#!/bin/sh\necho "doctor=$0"\n', encoding="utf-8")
+        python.chmod(0o755)
+    cmake = commands / "cmake"
+    cmake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    cmake.chmod(0o755)
+    (tmp_path / "compile_commands.json").write_text("[]", encoding="utf-8")
+    env = {
+        "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+        "BUILD_DIR": str(tmp_path),
+        "TERMIN_PYTHON_BUILD_ENV": str(build_env),
+    }
+    for args, extra, expected in (
+        ([], {}, host),
+        (["--python-bindings"], {}, pinned),
+        (["--python-bindings"], {"PYTHON_EXECUTABLE": str(override)}, override),
+        (["--python-bindings"], {"PYTHON_BIN": str(override), "PYTHON_EXECUTABLE": str(host)}, override),
+    ):
+        output = subprocess.check_output(
+            ["bash", str(script), "--configure-only", *args], env=env | extra, text=True,
+        )
+        assert f"doctor={expected}" in output
+        assert f"-DPython_EXECUTABLE={expected}" in output
 
 
 def test_central_runners_propagate_window_capability_to_python_planner() -> None:

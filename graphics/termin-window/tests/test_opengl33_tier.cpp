@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,26 @@ extern "C" {
 }
 
 namespace {
+
+    void check_compatible_interfaces(tgfx::IRenderDevice& device, const char* vertex, const char* fragment) {
+        tgfx::ShaderDesc vs;
+        vs.stage = tgfx::ShaderStage::Vertex;
+        vs.debug_name = "opengl33-compatible-vertex";
+        vs.source = vertex;
+        tgfx::ShaderDesc fs;
+        fs.stage = tgfx::ShaderStage::Fragment;
+        fs.debug_name = "opengl33-compatible-fragment";
+        fs.source = fragment;
+        tgfx::PipelineDesc desc;
+        desc.vertex_shader = device.create_shader(vs);
+        desc.fragment_shader = device.create_shader(fs);
+        const auto pipeline = device.create_pipeline(desc);
+        if (!pipeline)
+            throw std::runtime_error("OpenGL 3.3 failed to link compatible shader interfaces");
+        device.destroy(pipeline);
+        device.destroy(desc.fragment_shader);
+        device.destroy(desc.vertex_shader);
+    }
 
     bool approximately(const float pixel[4], float red, float green, float blue) {
         constexpr float tolerance = 0.16f;
@@ -152,10 +173,12 @@ namespace {
 
 int main() {
     tc_shader_init();
+    bool device_ready = false;
     try {
         termin::SDLWindowSystem windows;
         std::unique_ptr<tgfx::GraphicsHost> graphics = windows.create_graphics_host();
         tgfx::IRenderDevice& device = graphics->device();
+        device_ready = true;
 
         GLint major = 0;
         GLint minor = 0;
@@ -185,6 +208,25 @@ int main() {
                          caps.max_fragment_texture_units,
                          caps.max_shadow_maps);
             return 1;
+        }
+
+        {
+            auto commands = device.create_command_list();
+            commands->begin();
+            try {
+                commands->dispatch(1, 1, 1);
+                std::fprintf(stderr, "OpenGL 3.3 tier accepted an unsupported compute dispatch\n");
+                return 1;
+            } catch (const std::runtime_error& error) {
+                const std::string diagnostic = error.what();
+                if (diagnostic.find("OpenGL") == std::string::npos ||
+                    diagnostic.find("dispatch") == std::string::npos ||
+                    diagnostic.find("unsupported") == std::string::npos) {
+                    std::fprintf(stderr, "OpenGL dispatch diagnostic lacks context: %s\n", error.what());
+                    return 1;
+                }
+            }
+            commands->end();
         }
 
         tgfx::ShaderDesc broken;
@@ -253,6 +295,25 @@ int main() {
         device.destroy(link_fs);
         device.destroy(link_vs);
 
+        check_compatible_interfaces(
+            device, link_vertex.source.c_str(),
+            "#version 330\nin vec3 link_value; out vec4 color; void main(){color=vec4(link_value,1);}");
+        check_compatible_interfaces(
+            device,
+            "#version 330\nout V { vec3 v[2]; } a; void main(){a.v[0]=vec3(1); a.v[1]=vec3(2); gl_Position=vec4(1);}",
+            "#version 330\nin V { vec3 v[2]; } b; out vec4 color; void main(){color=vec4(b.v[0],1);}");
+        if (SDL_GL_ExtensionSupported("GL_ARB_separate_shader_objects")) {
+            // Same names with different types are legal when locations determine matching.
+            check_compatible_interfaces(
+                device,
+                "#version 330\n#extension GL_ARB_separate_shader_objects : require\n"
+                "layout(location=0) out vec3 a; layout(location=1) out vec4 b; "
+                "void main(){a=vec3(1); b=vec4(2); gl_Position=vec4(1);}",
+                "#version 330\n#extension GL_ARB_separate_shader_objects : require\n"
+                "layout(location=0) in vec3 b; layout(location=1) in vec4 a; "
+                "out vec4 color; void main(){color=vec4(b,1)+a;}");
+        }
+
         if (!render_offline_canvas_smoke(*graphics)) {
             windows.close(*graphics);
             tc_shader_shutdown();
@@ -272,8 +333,8 @@ int main() {
         tc_shader_shutdown();
         return 0;
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "OpenGL 3.3 tier smoke skipped: %s\n", error.what());
+        std::fprintf(stderr, "OpenGL 3.3 tier smoke %s: %s\n", device_ready ? "failed" : "skipped", error.what());
         tc_shader_shutdown();
-        return 77;
+        return device_ready ? 1 : 77;
     }
 }

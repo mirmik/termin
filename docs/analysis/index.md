@@ -76,7 +76,7 @@
 | 15.06 | [Кто выбирает места ресурсов при компиляции](2026-06-15-shaderc-placement-policy.md) | [Компиляция для устройства](../render/artifacts.md) |
 | 21.06 | [Различия между D3D11 и Vulkan](2026-06-21-d3d11-vulkan-abstraction-gap.md) | [Что нужно устройству от шейдера](../districts/graphics/shaders-and-backends.md) |
 | 21.06 | [Границы ответственности termin-graphics](2026-06-21-termin-graphics-architecture-review.md) | [Где кончается Graphics](../districts/graphics/boundaries.md) |
-| 28.06 | [Что должно попасть в описание раскладки](2026-06-28-shader-resource-layout-boundaries.md) | [Что лежит по смещению 2064](../render/layout.md) |
+| 28.06 | [Что должно попасть в описание раскладки](2026-06-28-shader-resource-layout-boundaries.md) | [Что лежит по смещению 10256](../render/layout.md) |
 | 02.07 | [Проверка реализации D3D11](2026-07-02-d3d11-backend-inspection.md) | [Устройство, контекст и команды GPU](../render/devices.md) |
 | 02.07 | [Задача об определении области ресурса в shaderc](../tickets/2026-07-02-remove-shaderc-abi-scope-inference.md) | [Как данные попадают в шейдер](../gpu-pipeline-layout.md) |
 | 04.07 | [Выбор прохода по фазе](2026-07-04-phase-routing-contract-review.md) | [Метка фазы и выбор программы](../render-phase-semantics.md) |
@@ -102,6 +102,8 @@
 | 06.08 | [Отменённые изменения пути Vulkan на Quest](2026-08-06-quest-vulkan-followups.md) | [Приложение на Quest и сеанс OpenXR](../platform/quest.md) |
 | 07.08 | [Проверка удалённого отладчика графа](2026-08-07-remote-framegraph-verification.md) | [Удалённый граф и цена снимка](../diagnostics/graph-remote.md) |
 | 07.08 | [Цена непрерывного обновления графика в WPF](2026-08-07-retained-wpf-streaming-chart-performance.md) | [Графики и документы в WPF](../embedding/wpf-charts.md) |
+| 20.12 | [Что остаётся после удаления контекста OpenGL](2026-12-20-opengl-context-lsan.md) | [Проверки установленного движка](../smoke-checks.md) |
+| 20.12 | [Когда Vulkan требуется отдельный буфер параметров](2026-12-20-ring-ubo.md) | [Что получает рисовальщик](../districts/graphics/rendering.md) |
 
 ## Сцена, редактор и ресурсы
 

@@ -221,8 +221,9 @@ namespace termin {
             return false;
         };
 
-        for (auto [i, j] : pairs) {
-            shared_edges(graph.faces[i], graph.faces[j], [&](Vec3 l, Vec3 r) {
+        for (const auto& pair : pairs) {
+            shared_edges(graph.faces[pair.first], graph.faces[pair.second], [&graph, &clip_link, pair](Vec3 l, Vec3 r) {
+                const auto [i, j] = pair;
                 Vec3 p = l, q = r;
                 if (clip_link(i, j, p, q))
                     join(graph, i, j, p, q, false);

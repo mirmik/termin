@@ -1386,8 +1386,6 @@ namespace termin {
             tc_log(TC_LOG_ERROR, "[EngineCore] Cannot tick after shutdown");
             return false;
         }
-        bool profile = tc_profiler_enabled();
-
         _loop_state->uploads.poll();
         if (_runtime_session) {
             if (_session_operation != SessionOperation::Idle) {
@@ -1410,17 +1408,12 @@ namespace termin {
             }
         }
 
-        if (profile)
-            tc_profiler_begin_section("SceneManager Tick");
+        const tc::ProfilerScope scope("SceneManager Tick");
         // A shared dependency can affect both a cached producer and a display.
         // Consume on the owner, without issuing a second host wake.
         if (_loop_state->resources_ready.exchange(false))
             scene_manager._render_requested = true;
-        const bool should_render = scene_manager.tick(dt);
-        if (profile)
-            tc_profiler_end_section();
-
-        return should_render;
+        return scene_manager.tick(dt);
     }
 
     bool EngineCore::tick_and_render(double dt) {

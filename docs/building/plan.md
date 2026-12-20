@@ -133,7 +133,7 @@ BUILD_DIR="$PWD/build/other/cmake" SDK_PREFIX="$PWD/build/other/sdk" \
 | --- | --- |
 | Linux, `build` или `build:bindings` | `vulkan` при включённом Vulkan, `opengl` и `opengl330` при включённом OpenGL |
 | Linux, `build:cpp` | По умолчанию `opengl330` при включённом OpenGL. Без него остаются исходники |
-| Linux, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L247) | `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL |
+| Linux, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L248) | `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL. Сохраняет и `opengl`, если эта цель уже выбрана в дереве сборки |
 | Windows, [сборка SDK](https://github.com/mirmik/termin/blob/master/scripts/build/bindings.ps1) | `d3d11`, а с OpenGL ещё `opengl330` |
 | Windows, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.ps1) | `d3d11`, `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL |
 

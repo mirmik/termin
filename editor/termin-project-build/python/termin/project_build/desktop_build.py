@@ -36,6 +36,7 @@ from termin.project_build.runtime_package_resource_validator import (
 )
 from termin.project_build.runtime_package_validator import validate_runtime_package
 from termin.project_build.target_preflight import DesktopPreflightResult, preflight_desktop_build
+from termin_modules import CppModuleBackend
 
 
 DESKTOP_PLAYER_PYTHON_COMPONENT_OWNERS = frozenset(
@@ -54,13 +55,6 @@ class DesktopBuildResult:
     runtime_result: DesktopRuntimeBundleResult
     app_manifest_path: Path
     diagnostics: list[DiagnosticLike] = field(default_factory=list)
-
-
-@dataclass
-class _DesktopTargetPackagePayload:
-    module_result: ProjectModuleBundleResult
-    runtime_result: DesktopRuntimeBundleResult
-    app_manifest_path: Path
 
 
 def build_desktop_project(
@@ -138,14 +132,24 @@ def build_desktop_project(
         validate_package=module_preparation.validate_package,
         initialize_runtime_state=initialize_project_build_player_runtime_state,
     )
-    target_payload = pipeline_result.target_package_result.payload
+    runtime_result = pipeline_result.target_package_result.payload
+    module_result = module_preparation.require_result()
+    # The runner treats app.json as evidence that the build is usable.
+    # Publish it only after the pipeline has accepted all diagnostics.
+    app_manifest_path = _publish_desktop_manifest(
+        context,
+        pipeline_result.package_result,
+        pipeline_result.target_preflight_result.payload,
+        module_result,
+        runtime_result,
+    )
 
     return DesktopBuildResult(
         dist_dir=context.dist_dir,
         package_result=pipeline_result.package_result,
-        module_result=target_payload.module_result,
-        runtime_result=target_payload.runtime_result,
-        app_manifest_path=target_payload.app_manifest_path,
+        module_result=module_result,
+        runtime_result=runtime_result,
+        app_manifest_path=app_manifest_path,
         diagnostics=pipeline_result.diagnostics,
     )
 
@@ -173,20 +177,47 @@ def _package_desktop_target(
     python_package_policy: str,
     python_requirements: tuple[str, ...],
     module_result: ProjectModuleBundleResult,
-) -> TargetPackageStepResult[_DesktopTargetPackagePayload]:
+) -> TargetPackageStepResult[DesktopRuntimeBundleResult]:
     resolved_python_requirements = list(dict.fromkeys((
         *python_requirements,
         *module_result.requirements,
     )))
+    # Check the files we will ship, not the editor's loaded generation or a
+    # project build directory that may have changed since we copied it.
+    native_modules = {
+        module.name: module_result.root_dir / module.native_artifact
+        for module in module_result.modules
+        if module.native_artifact is not None
+    }
+    _validate_native_module_sdk(native_modules, preflight_result.sdk_root, package_result)
     runtime_result = package_desktop_runtime(
         dist_dir=context.dist_dir,
         requirements=resolved_python_requirements,
         app_name=context.project_name,
         sdk_root=preflight_result.sdk_root,
         requirement_search_paths=_project_requirement_search_paths(context.project_root),
-        include_native_module_validator=any(module.kind == "cpp" for module in module_result.modules),
+        include_native_module_validator=bool(native_modules),
         python_package_policy=python_package_policy,
     )
+    # The SDK can be reinstalled while the runtime is being copied. A
+    # changed or incomplete installation must never get a runnable app.json.
+    if native_modules and runtime_result.sdk_root != preflight_result.sdk_root:
+        raise ProjectBuildPipelineError(
+            "Desktop",
+            [build_error("sdk", "The selected SDK disappeared or changed during desktop packaging")],
+            package_result=package_result,
+        )
+    _validate_native_module_sdk(native_modules, preflight_result.sdk_root, package_result)
+    return TargetPackageStepResult(payload=runtime_result, diagnostics=[*runtime_result.diagnostics])
+
+
+def _publish_desktop_manifest(
+    context: BuildContext,
+    package_result: RuntimePackageExportResult,
+    preflight_result: DesktopPreflightResult,
+    module_result: ProjectModuleBundleResult,
+    runtime_result: DesktopRuntimeBundleResult,
+) -> Path:
     app_manifest_path = context.dist_dir / "app.json"
     module_descriptors = [f"package/modules/{module.descriptor}" for module in module_result.modules]
     project_settings = load_project_settings(context.project_root)
@@ -265,14 +296,25 @@ def _package_desktop_target(
         },
     )
 
-    return TargetPackageStepResult(
-        payload=_DesktopTargetPackagePayload(
-            module_result=module_result,
-            runtime_result=runtime_result,
-            app_manifest_path=app_manifest_path,
-        ),
-        diagnostics=[*runtime_result.diagnostics],
-    )
+    return app_manifest_path
+
+
+def _validate_native_module_sdk(
+    native_modules: dict[str, Path],
+    sdk_root: Path,
+    package_result: RuntimePackageExportResult,
+) -> None:
+    diagnostics: list[DiagnosticLike] = []
+    for name, artifact in native_modules.items():
+        try:
+            CppModuleBackend.validate_artifact_sdk(sdk_root, artifact)
+        except RuntimeError as exc:
+            diagnostics.append(build_error(
+                f"modules[{name}]",
+                f"{exc} Run 'termin modules warmup' with the selected SDK and retry the build.",
+            ))
+    if diagnostics:
+        raise ProjectBuildPipelineError("Desktop", diagnostics, package_result=package_result)
 
 
 class _DesktopModuleClosurePreparation:
@@ -514,6 +556,9 @@ def _replace_dir(path: Path) -> None:
 
 def _write_app_manifest(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

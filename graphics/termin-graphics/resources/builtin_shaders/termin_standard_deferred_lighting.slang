@@ -30,12 +30,14 @@ float4 standard_deferred_lighting(FragmentInput input) {
 #else
     float depth = u_scene_depth.SampleLevel(input.uv, 0.0).r;
 #endif
+    float4 result;
     if (depth >= 1.0) {
-        return u_background.SampleLevel(input.uv, 0.0);
+        result = u_background.SampleLevel(input.uv, 0.0);
+    } else {
+        float4 base_ao = u_base_ao.SampleLevel(input.uv, 0.0);
+        float4 normal_rough = u_normal_rough.SampleLevel(input.uv, 0.0);
+        float4 metal_emit = u_metal_emit.SampleLevel(input.uv, 0.0);
+        result = shade_deferred_surface(input.uv, depth, base_ao, normal_rough, metal_emit);
     }
-
-    float4 base_ao = u_base_ao.SampleLevel(input.uv, 0.0);
-    float4 normal_rough = u_normal_rough.SampleLevel(input.uv, 0.0);
-    float4 metal_emit = u_metal_emit.SampleLevel(input.uv, 0.0);
-    return shade_deferred_surface(input.uv, depth, base_ao, normal_rough, metal_emit);
+    return result;
 }

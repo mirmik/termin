@@ -156,6 +156,9 @@ if(NOT EMSCRIPTEN)
     target_include_directories(termin_graphics_process_runner PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
+    if(WIN32)
+        target_link_libraries(termin_graphics_process_runner PRIVATE tcbase::termin_base)
+    endif()
 endif()
 
 # --- termin_graphics2 (new backend-neutral API) ---
@@ -699,6 +702,14 @@ if(TERMIN_BUILD_TESTS)
     termin_set_rpath_test(tgfx_tests)
 
     add_test(NAME tgfx_tests COMMAND tgfx_tests)
+
+    if(TARGET termin_graphics_process_runner)
+        add_executable(tgfx2_process_runner_test tests/test_process_runner.cpp)
+        target_include_directories(tgfx2_process_runner_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(tgfx2_process_runner_test PRIVATE termin_graphics_process_runner)
+        add_test(NAME tgfx2_process_runner_test COMMAND tgfx2_process_runner_test)
+        set_tests_properties(tgfx2_process_runner_test PROPERTIES TIMEOUT 20)
+    endif()
 
     add_executable(termin_shader_versions_test tests/test_shader_versions.cpp)
     target_include_directories(termin_shader_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)

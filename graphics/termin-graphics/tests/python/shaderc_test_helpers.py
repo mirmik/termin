@@ -74,6 +74,8 @@ def _write_fake_slangc(
         "    sys.stderr.write('fake slangc failure\\n')\n"
         "    raise SystemExit(exit_code)\n"
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
+        "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n"
         "target = sys.argv[sys.argv.index('-target') + 1]\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
         f"out.write_bytes({_spirv_fixture(*spirv_resources)!r} if target == 'spirv' else ('FAKE-' + target).encode('ascii'))\n",

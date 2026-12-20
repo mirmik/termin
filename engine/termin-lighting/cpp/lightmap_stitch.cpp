@@ -17,6 +17,7 @@ namespace termin::bake {
 
         struct Variable {
             uint32_t pixel;
+            float blocked_weight = 0;
             double weight = 0;
             Color value{}, gradient{};
         };
@@ -28,7 +29,7 @@ namespace termin::bake {
             static constexpr size_t batch_size = 262144;
             std::vector<uint32_t> slots_;
             std::vector<Variable> variables_;
-            std::vector<Row> rows_;
+            std::vector<Row> rows_, blocked_;
             float* pixels_;
 
         public:
@@ -36,7 +37,21 @@ namespace termin::bake {
                 : slots_(size, UINT32_MAX),
                   pixels_(pixels) {}
 
-            void add(Row row) {
+            void add(Row row, bool visible) {
+                if (!visible) {
+                    // A later visible sample may still use the same texels.
+                    // Do not create variables for the occluded footprint alone.
+                    blocked_.push_back(row);
+                } else {
+                    add_visible(row);
+                }
+                // Bound scratch memory even for millions of disconnected charts.
+                if (rows_.size() + blocked_.size() == batch_size)
+                    solve();
+            }
+
+        private:
+            void add_visible(Row row) {
                 for (size_t j = 0; j < 8; ++j) {
                     const uint32_t pixel = row.indices[j];
                     auto& slot = slots_[pixel];
@@ -50,14 +65,21 @@ namespace termin::bake {
                     variables_[slot].weight += std::abs(row.weights[j]);
                 }
                 rows_.push_back(row);
-                // Bound scratch memory even for millions of disconnected charts.
-                if (rows_.size() == batch_size)
-                    solve();
             }
 
+        public:
             void solve() {
-                constexpr double regularization = 0.012;
-                for (int step = 0; step < 24; ++step) {
+                // Protect the original value at each shared tap independently.
+                // No residual or colour is transferred across a blocked path.
+                for (const Row& row : blocked_) {
+                    for (size_t j = 0; j < 8; ++j) {
+                        const auto slot = slots_[row.indices[j]];
+                        if (slot != UINT32_MAX)
+                            variables_[slot].blocked_weight += std::abs(row.weights[j]);
+                    }
+                }
+                blocked_.clear();
+                for (int step = 0; step < 48; ++step) {
                     for (const Row& row : rows_) {
                         Color error{};
                         for (size_t j = 0; j < 8; ++j) {
@@ -75,6 +97,7 @@ namespace termin::bake {
                         const float* original = pixels_ + 4 * var.pixel;
                         // Each side sums to one. Normalizing by total absolute
                         // weight bounds the step even at high-valence vertices.
+                        const double regularization = 0.002 + 0.02 * var.blocked_weight;
                         const double rate = 0.85 / (var.weight + regularization);
                         for (size_t c = 0; c < 4; ++c) {
                             const double grad = var.gradient[c] + regularization * (var.value[c] - original[c]);
@@ -224,10 +247,9 @@ namespace termin::bake {
                     Row row;
                     footprint(row, 0, p + (q - p) * t, width, height);
                     footprint(row, 1, r + (s - r) * t, width, height);
-                    if (visible(row, start + delta * t, visibility, vertices, settings, cover, charts)) {
-                        solver.add(row);
-                        ++accepted;
-                    }
+                    const bool open = visible(row, start + delta * t, visibility, vertices, settings, cover, charts);
+                    solver.add(row, open);
+                    accepted += open;
                 }
             }
             solver.solve();

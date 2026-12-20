@@ -854,6 +854,31 @@ def test_termin_shaderc_propagates_slangc_failure(tmp_path: Path) -> None:
     assert "slangc failed with exit code 7" in result.stderr
 
 
+@pytest.mark.parametrize("reflection", [None, "", "{", "{}", '{"parameters": null}'])
+def test_slang_compilation_rejects_missing_or_broken_reflection(tmp_path: Path, reflection: str | None) -> None:
+    source = tmp_path / "test.slang"
+    source.write_text("void main() {}\n", encoding="utf-8")
+    output = tmp_path / "out.spv"
+    fake_slangc = tmp_path / "fake_slangc.py"
+    fake_slangc.write_text(
+        _FAKE_SLANGC_HEADER
+        + f"pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes({_spirv_fixture()!r})\n"
+        + f"reflection = {reflection!r}\n"
+        "if reflection is not None:\n"
+        "    pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1]).write_text(reflection)\n",
+        encoding="utf-8",
+    )
+    fake_slangc.chmod(0o755)
+    result = _run_shaderc([
+        "compile", "--language", "slang", "--target", "vulkan", "--stage", "vertex",
+        "--input", str(source), "--output", str(output), "--slangc", str(fake_slangc),
+    ])
+    assert result.returncode == 1
+    assert "Slang reflection" in result.stderr
+    assert not output.exists()
+    assert not output.with_suffix(".spv.layout.json").exists()
+
+
 def test_slang_semantic_error_stops_before_reflection_then_compiles_after_edit(tmp_path: Path) -> None:
     source = tmp_path / "edit.frag.slang"
     output = tmp_path / "edit.spv"

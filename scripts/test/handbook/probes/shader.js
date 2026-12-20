@@ -2,8 +2,11 @@ const host = get("#shader-layout:not([hidden])"), q = key => get("#sl-" + key);
 const {examples, shadow} = host.samples, words = [];
 const choose = (id, index) => change(q(id), q(id).options[index].value);
 const at = offset => change(q("byte"), offset, "input");
-check(q("byte").valueAsNumber === 2064 && q("resource").value === "shadow_block", "Missing shadow example");
-for (let offset = 0; offset < 2336; offset += 16) {
+const block = examples[0].layout.resources.find(r => r.name === "shadow_block");
+const camera = block.fields.find(f => f.name === "u_camera_view_depth");
+check(q("byte").valueAsNumber === camera.offset && q("resource").value === block.name, "Missing shadow example");
+check(block.size * 2 === shadow.length, "Shadow bytes do not match the reflected layout");
+for (let offset = 0; offset < block.size; offset += 16) {
   at(offset);
   const bytes = all("#sl-words button");
   const actual = bytes.map(b => b.textContent).join("");
@@ -35,7 +38,7 @@ for (const [i, example] of examples.entries()) {
     check(host.scrollWidth <= host.clientWidth + 1, "Overflow at " + block.name);
   }
 }
-check(resources === 21 && fields === 41, "Resources and fields: " + resources + "/" + fields);
+check(resources === 24 && fields === 50, "Resources and fields: " + resources + "/" + fields);
 
 async function load(contents) {
   const files = new DataTransfer(), input = q("input");
@@ -61,4 +64,4 @@ for (const [i, contents] of invalid.entries()) {
   check(!await load(contents) && q("info").textContent.includes("t4 · s0"), "Invalid layout " + i + " replaced a good one");
 }
 check(await load(sidecar([])) && q("resource").disabled && q("block").hidden, "Empty layout");
-return {words, shadow};
+return {words, shadow, cameraOffset: camera.offset};

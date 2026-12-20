@@ -534,15 +534,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         NAME termin_render_passes_color_pass_pixel_smoke
         COMMAND termin_render_passes_color_pass_pixel_smoke
     )
-    set_tests_properties(termin_render_passes_color_pass_pixel_smoke PROPERTIES
-        # A cold Mesa 26.2 lavapipe cache takes ~30 s to compile all
-        # forward shadow and lighting variants on a two-core runner.
-        TIMEOUT 90
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found"
-    )
-    termin_add_test_labels(termin_render_passes_color_pass_pixel_smoke
-        "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_color_pass_pixel_smoke)
 
     add_executable(termin_render_passes_standard_surface_forward_test
         tests/test_standard_surface_forward.cpp
@@ -593,15 +585,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         NAME termin_render_passes_standard_gbuffer_pass_pixel_smoke
         COMMAND termin_render_passes_standard_gbuffer_pass_pixel_smoke
     )
-    set_tests_properties(
-        termin_render_passes_standard_gbuffer_pass_pixel_smoke PROPERTIES
-        TIMEOUT 30
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found"
-    )
-    termin_add_test_labels(
-        termin_render_passes_standard_gbuffer_pass_pixel_smoke
-        "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_standard_gbuffer_pass_pixel_smoke)
 
     if(NOT TERMIN_RENDER_PASSES_CORE_ONLY AND TARGET termin_shaderc)
         add_executable(termin_render_passes_surface_bake_pixel_smoke tests/test_surface_bake_pass_pixel_smoke.cpp)
@@ -632,11 +616,7 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME termin_render_passes_standard_deferred_lighting_pass_pixel_smoke
         COMMAND termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
-    set_tests_properties(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke PROPERTIES
-        TIMEOUT 30
-        SKIP_REGULAR_EXPRESSION
-            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
-    termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke "termin:capability:vulkan")
+    termin_configure_vulkan_lighting_test(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
     if(TGFX2_ENABLE_OPENGL AND TERMIN_ENABLE_SDL)
         include(TerminSDL2)
         termin_configure_sdl2()

@@ -3,6 +3,7 @@
 #include <array>
 #include <glad/glad.h>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -59,6 +60,10 @@ namespace tgfx {
         GLuint gl_shader = 0;
         ShaderStage stage;
         std::string debug_name;
+        // Only populated for drivers which link incompatible GLSL 330 stages.
+        // A fragment supplies inputs, the preceding stage supplies outputs.
+        using Varyings = std::map<std::string, GLenum>;
+        std::unique_ptr<Varyings> named_varyings;
     };
 
     struct GLProgramKey {

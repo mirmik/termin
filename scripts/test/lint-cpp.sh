@@ -67,6 +67,9 @@ Environment:
   SDK_PREFIX           SDK prefix for CMake dependencies (default: ./sdk)
   BUILD_DIR            CMake build directory (default: ./build/<type>-lint)
   BUILD_JOBS           Parallel clang-tidy jobs
+  PYTHON_BIN           Explicit build interpreter (also accepts PYTHON_EXECUTABLE)
+  TERMIN_PYTHON_BUILD_ENV
+                       Prepared SDK build environment for --python-bindings
   CLANG_TIDY_BIN       clang-tidy executable
   CLANG_TIDY_CHECKS    clang-tidy checks string
   CLANG_TIDY_WARNINGS_AS_ERRORS
@@ -213,7 +216,15 @@ if [[ $CLEAN -eq 1 ]]; then
 fi
 
 if [[ $NO_CONFIGURE -eq 0 ]]; then
-    PYTHON_FOR_CMAKE="${PYTHON_BIN:-${PYTHON_EXECUTABLE:-$(command -v python3 || command -v python || true)}}"
+    PYTHON_FOR_CMAKE="${PYTHON_BIN:-${PYTHON_EXECUTABLE:-}}"
+    if [[ -z "$PYTHON_FOR_CMAKE" ]]; then
+        PYTHON_BUILD_ENV="${TERMIN_PYTHON_BUILD_ENV:-$SCRIPT_DIR/build/python-runtime/build-env}"
+        if [[ $PYTHON_BINDINGS_MODE -eq 1 && -x "$PYTHON_BUILD_ENV/bin/python" ]]; then
+            PYTHON_FOR_CMAKE="$PYTHON_BUILD_ENV/bin/python"
+        else
+            PYTHON_FOR_CMAKE="$(command -v python3 || command -v python || true)"
+        fi
+    fi
     if [[ -z "$PYTHON_FOR_CMAKE" || ! -x "$PYTHON_FOR_CMAKE" ]]; then
         echo "ERROR: canonical Python not found; cannot configure C++ lint" >&2
         exit 1

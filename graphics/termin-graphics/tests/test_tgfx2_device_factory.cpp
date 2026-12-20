@@ -11,6 +11,11 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <tcbase/tc_log.h>
 
 #include "tgfx/resources/tc_shader_registry.h"
@@ -1338,6 +1343,32 @@ TEST_CASE("immutable concurrent shader artifact requests share one compile attem
     CHECK(std::get<2>(successes.first) == std::get<2>(successes.second));
     CHECK(fixture.attempts() == 2);
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("two player processes sharing a cold shader cache publish one artifact") {
+    FailedShaderCompileFixture fixture;
+    REQUIRE(fixture.shader != nullptr);
+    fixture.write(fixture.root / "pause", "");
+    fixture.write(fixture.root / "succeed", "");
+    const auto load = [&fixture]() {
+        std::vector<uint8_t> bytes;
+        return fixture.load(bytes) && std::string(bytes.begin(), bytes.end()) == "COMPILED" &&
+               read_test_text_file(fixture.artifact().string() + ".layout.json") == R"({"version":1,"resources":[]})";
+    };
+
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+        ::_exit(load() ? 0 : 1);
+    const bool success = load();
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    CHECK(success);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(fixture.attempts() == 1);
+}
+#endif
 
 TEST_CASE("successful shader compiler with empty output logs an error even in verbose mode") {
     using Status = termin::ShaderArtifactLoadStatus;

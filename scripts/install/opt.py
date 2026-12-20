@@ -8,10 +8,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 ICON = Path("share/icons/hicolor/256x256/apps/termin-editor-icon.png")
 SYSTEM_SDK = Path("/opt/termin")
+MODULE_INSTALL_MARKER = ".termin-module-sdk-installing"
 
 _ENTRY = """[Desktop Entry]
 Name=Termin
@@ -95,7 +97,28 @@ def _check_destination(root: Path) -> tuple[Path, dict[Path, Path], Path]:
     return prefix, links, desktop
 
 
+def _module_sdk_id(sdk: Path) -> bytes | None:
+    if (sdk / MODULE_INSTALL_MARKER).exists():
+        raise RuntimeError(f"SDK installation in progress or incomplete: {sdk}. Finish 'task build' first.")
+    header = sdk / "include/termin_modules/sdk_header_id.h"
+    return header.read_bytes() if header.is_file() else None
+
+
+def _copy_sdk(sdk: Path, destination: Path, sdk_id: bytes | None) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    marker = destination / MODULE_INSTALL_MARKER
+    marker.touch()
+    subprocess.run(
+        ["rsync", "-a", "--delete", "--exclude", f"/{MODULE_INSTALL_MARKER}", f"{sdk}/", f"{destination}/"],
+        check=True,
+    )
+    if _module_sdk_id(sdk) != sdk_id:
+        raise RuntimeError(f"SDK headers changed during installation: {sdk}. Retry the installation.")
+    marker.unlink()
+
+
 def install(sdk: Path, root: Path) -> None:
+    sdk_id = _module_sdk_id(sdk)
     _check_launcher(sdk)
     for name in ("termin", "termin_editor", "termin_python"):
         program = sdk / "bin" / name
@@ -105,8 +128,16 @@ def install(sdk: Path, root: Path) -> None:
     if sdk.resolve() == prefix.resolve():
         raise RuntimeError(f"refusing to copy the SDK onto itself: {prefix}")
     print(f"Installing SDK from {sdk} to {prefix}", flush=True)
-    prefix.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["rsync", "-a", "--delete", f"{sdk}/", f"{prefix}/"], check=True)
+    if (prefix / "bin/termin_launcher").is_file():
+        _copy_sdk(sdk, prefix, sdk_id)
+    else:
+        # A partial first copy without a launcher would be indistinguishable
+        # from a foreign directory on retry. Publish only the validated tree.
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=prefix.parent, prefix=".termin-install-") as work:
+            staged = Path(work) / "sdk"
+            _copy_sdk(sdk, staged, sdk_id)
+            staged.rename(prefix)
     for link, target in links.items():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.unlink(missing_ok=True)

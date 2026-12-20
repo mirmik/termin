@@ -169,6 +169,7 @@ def export_runtime_package(
             project_root_path,
             refs.materials,
             diagnostics,
+            glb,
         )
     except Exception as exc:
         diagnostics.append(
@@ -237,6 +238,7 @@ def export_runtime_package(
     )
     write_audio_clips(project_root_path, output_dir_path, refs.audio_clips, resources, diagnostics)
     write_navmeshes(project_root_path, output_dir_path, refs.navmeshes, resources, diagnostics)
+    glb.resolve_textures(refs.textures, diagnostics)
     _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics, glb.textures)
     compiled_pipelines = _write_pipelines(project_root_path, output_dir_path, refs.pipelines, resources, diagnostics)
     temporary_ui_assets = _stage_ui_documents_for_scene_analysis(output_dir_path, resources, diagnostics)

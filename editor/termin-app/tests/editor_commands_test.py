@@ -23,7 +23,7 @@ from termin.editor_core.inspector_fields_model import collect_inspect_fields
 from termin.editor_core.entity_inspector_model import EntityInspectorController
 from termin.geombase import GeneralPose3, Quat, SrgbColor, Vec3
 from termin.inspect import InspectField
-from termin.scene import PythonComponent, TcScene, publish_python_component
+from termin.scene import Entity, PythonComponent, TcScene, publish_python_component
 from termin.bootstrap import bootstrap_player, shutdown_player
 from termin.render import scene_render_state
 from termin.prefab import (
@@ -668,6 +668,25 @@ class TestEditorUndoCommands(unittest.TestCase):
                 restored_scene.destroy()
         finally:
             source_scene.destroy()
+
+    def test_deserialize_with_children_restores_prefab_mapping_and_inspect_fields(self) -> None:
+        source, asset, instance, (child_id, component_id) = self._create_prefab_instance()
+        self.addCleanup(source.destroy)
+        child = instance.get_component(PrefabInstanceState).entity_for_source(child_id)
+        child.get_python_component("EditorPrefabProbe").weight = 7.5
+        EntityPropertyEditCommand(child, "name", child.name, "Customized").do()
+        target = TcScene.create("prefab-deserialize-with-children")
+        self.addCleanup(target.destroy)
+        root = Entity.deserialize_with_children(instance.serialize_hierarchy(), scene=target)
+        state = root.get_component(PrefabInstanceState)
+        self.assertTrue(state.mapping_valid)
+        restored = state.entity_for_source(child_id)
+        self.assertEqual(restored.uuid, child.uuid)
+        self.assertEqual(state.component_owner_for_source(component_id), restored)
+        self.assertEqual(restored.get_python_component("EditorPrefabProbe").weight, 7.5)
+        self.assertEqual(state.property_override_count, 1)
+        self.assertTrue(asset.apply_to_instance(root).ok)
+        self.assertEqual(state.entity_for_source(child_id).name, "Customized")
 
     def test_prefab_root_snapshot_restore_preserves_mapping_and_overrides(self) -> None:
         source_scene, asset, instance, (child_source_id, component_source_id) = (

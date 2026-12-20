@@ -1,5 +1,8 @@
 import importlib.util
+import subprocess
 from pathlib import Path
+
+import pytest
 
 
 def _audit_module():
@@ -48,6 +51,36 @@ var bare_texture: texture_2d<f32>;
     assert any("duplicate @group(0) @binding(1)" in error for error in errors)
     assert "resource implicit has no explicit @group/@binding" in errors
     assert "resource bare_texture has no explicit @group/@binding" in errors
+
+
+@pytest.mark.parametrize(
+    ("source", "binding_errors"),
+    [
+        ("", []),
+        ("var image: texture_2d<f32>;", ["resource image has no explicit @group/@binding"]),
+    ],
+)
+def test_stage_preserves_naga_failure_and_reports_each_binding_error_once(
+    monkeypatch, tmp_path: Path, source: str, binding_errors: list[str]
+) -> None:
+    audit = _audit_module()
+
+    def run(command, **kwargs):
+        if command[0] == "slangc":
+            Path(command[command.index("-o") + 1]).write_text(source, encoding="utf-8")
+            Path(command[command.index("-reflection-json") + 1]).write_text("{}", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert command[0] == "naga"
+        return subprocess.CompletedProcess(command, 1, "", "invalid textureLoad coordinates")
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+    result = audit.compile_stage(
+        Path("slangc"), Path("naga"), tmp_path, tmp_path, "lighting", "fragment",
+        {"path": "lighting.slang", "entry": "fs_main"},
+    )
+
+    assert result["status"] == "failed"
+    assert result["errors"] == ["invalid textureLoad coordinates", *binding_errors]
 
 
 def test_reflection_metrics_cover_constant_buffers_fields_and_matrices() -> None:

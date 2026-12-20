@@ -213,7 +213,6 @@ digraph termin_dependencies {
   "termin-physics-world-mujoco" -> "termin-physics-world";
   "termin-physics-world-qopt" -> "termin-physics-qopt";
   "termin-physics-world-qopt" -> "termin-physics-world";
-  "termin-player" -> "termin-glb-adapters";
   "termin-player" -> "termin-graphics-mcp";
   "termin-player" -> "termin-profiler-remote";
   "termin-player" -> "termin-project-modules";
@@ -224,9 +223,9 @@ digraph termin_dependencies {
   "termin-profiler" -> "termin-frame-profiler";
   "termin-profiler-remote" -> "termin-base";
   "termin-project" -> "termin-engine";
-  "termin-project-build" -> "termin-glb-adapters";
   "termin-project-build" -> "termin-project-modules";
   "termin-project-modules" -> "termin-bootstrap";
+  "termin-project-modules" -> "termin-glb-adapters";
   "termin-project-modules" -> "termin-project";
   "termin-qopt" -> "termin-components-kinematic";
   "termin-render" -> "termin-default-assets";

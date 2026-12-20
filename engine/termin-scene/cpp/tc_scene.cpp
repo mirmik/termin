@@ -1,7 +1,9 @@
 // tc_scene.cpp - TcSceneRef core implementation (no render dependencies)
+#include "../src/tc_scene_update.h"
 #include "core/tc_scene_extension.h"
 #include "entity/component_serialization.hpp"
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
@@ -10,6 +12,66 @@
 #include <termin/entity/entity.hpp>
 #include <termin/entity/unknown_component_ops.hpp>
 #include <termin/tc_scene.hpp>
+
+struct tc_scene_update_error {
+    std::exception_ptr failure;
+};
+
+namespace {
+    // Call the vtable directly in a C++ frame. In particular, do not pass an
+    // inline helper compiled as C through this exception boundary.
+    template <typename... Args>
+    bool try_component_call(tc_scene_update_error* error, void (*call)(tc_component*, Args...), tc_component* c,
+                            Args... args) noexcept {
+        if (!call)
+            return true;
+        try {
+            call(c, args...);
+            return true;
+        } catch (const std::exception& e) {
+            if (error)
+                error->failure = std::current_exception();
+            else
+                tc_log_error("[tc_scene] component callback failed: %s", e.what());
+        } catch (...) {
+            if (error)
+                error->failure = std::current_exception();
+            else
+                tc_log_error("[tc_scene] component callback failed with an unknown exception");
+        }
+        return false;
+    }
+
+    void update_scene(tc_scene_handle h, double dt, bool editor_mode) {
+        tc_scene_update_error error;
+        tc_scene_run_frame(h, dt, editor_mode, &error);
+        if (error.failure)
+            std::rethrow_exception(error.failure);
+    }
+}
+
+bool tc_scene_try_start(tc_component* c, tc_scene_update_error* error) {
+    if (c->vtable && !try_component_call(error, c->vtable->start, c))
+        return false;
+    c->_started = true;
+    return true;
+}
+
+bool tc_scene_try_update(tc_component* c, float dt, tc_component_lifecycle_stage stage, tc_scene_update_error* error) {
+    if (!c->vtable)
+        return true;
+    switch (stage) {
+    case TC_COMPONENT_LIFECYCLE_FIXED_UPDATE:
+        return try_component_call(error, c->vtable->fixed_update, c, dt);
+    case TC_COMPONENT_LIFECYCLE_UPDATE:
+        return try_component_call(error, c->vtable->update, c, dt);
+    case TC_COMPONENT_LIFECYCLE_LATE_UPDATE:
+        return try_component_call(error, c->vtable->late_update, c, dt);
+    default:
+        tc_log_error("[tc_scene] invalid component update stage %d", (int)stage);
+        return false;
+    }
+}
 
 namespace termin {
 
@@ -81,11 +143,11 @@ namespace termin {
     }
 
     void TcSceneRef::update(double dt) {
-        tc_scene_update(_h, dt);
+        update_scene(_h, dt, false);
     }
 
     void TcSceneRef::editor_update(double dt) {
-        tc_scene_editor_update(_h, dt);
+        update_scene(_h, dt, true);
     }
 
     void TcSceneRef::request_render() {

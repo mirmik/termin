@@ -1,4 +1,6 @@
 #include "termin/scene/scene_manager.hpp"
+#include <tcbase/profiler_scope.hpp>
+#include <termin/tc_scene.hpp>
 #include <termin_scene/internal/tc_scene_ownership.h>
 
 #include <filesystem>
@@ -393,13 +395,12 @@ namespace termin {
             const tc_scene_mode mode = tc_scene_get_mode(handle);
             if (mode == TC_SCENE_MODE_INACTIVE) continue;
             std::string section;
-            if (profile) {
+            if (profile)
                 section = (mode == TC_SCENE_MODE_STOP ? "Scene Editor Update: " : "Scene Update: ") + key.identity;
-                tc_profiler_begin_section(section.c_str());
-            }
-            if (mode == TC_SCENE_MODE_STOP) tc_scene_editor_update(handle, dt);
-            else if (mode == TC_SCENE_MODE_PLAY) tc_scene_update(handle, dt);
-            if (profile) tc_profiler_end_section();
+            const tc::ProfilerScope scope(section.c_str());
+            TcSceneRef scene(handle);
+            if (mode == TC_SCENE_MODE_STOP) scene.editor_update(dt);
+            else if (mode == TC_SCENE_MODE_PLAY) scene.update(dt);
         }
         bool scene_requested = false;
         for (const auto& [key, record] : _scenes) {

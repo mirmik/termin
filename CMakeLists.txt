@@ -162,6 +162,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
+if(TERMIN_SDK_PROFILE STREQUAL "full")
+    # Libraries are replaced before InstallModuleSdkId publishes the new
+    # header identity. Do not let a packager accept the old ID in between.
+    install(CODE [[
+        file(WRITE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/.termin-module-sdk-installing" "")
+    ]])
+endif()
+
 add_subdirectory(core)
 
 # Core configures its own bindings inside core/'s CMake directory scope. The

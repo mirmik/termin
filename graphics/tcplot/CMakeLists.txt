@@ -145,6 +145,7 @@ if(TERMIN_BUILD_TESTS)
         COMMAND tcplot_plot_series_item2d_test)
 
     add_executable(tcplot_plot_heatmap_item2d_test
+        tests/c_enum_inputs.c
         tests/test_plot_heatmap_item2d.cpp)
     target_link_libraries(tcplot_plot_heatmap_item2d_test PRIVATE tcplot)
     target_compile_definitions(tcplot_plot_heatmap_item2d_test PRIVATE
@@ -244,6 +245,7 @@ if(TERMIN_BUILD_TESTS)
             "termin:capability:vulkan")
 
         add_executable(tcplot_retained_chart3d_test
+            tests/c_enum_inputs.c
             tests/test_retained_chart3d.cpp
             tests/test_spherical_chart3d.cpp
             tests/test_retained_chart2d_colors.cpp)

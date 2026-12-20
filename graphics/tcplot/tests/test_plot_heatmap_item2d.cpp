@@ -1,3 +1,4 @@
+#include "c_enum_inputs.h"
 #include "tcplot/gpu_host.hpp"
 #include "tcplot/plot_heatmap_item2d.hpp"
 #include "tcplot/retained_scene_renderer2d.h"
@@ -301,10 +302,13 @@ int main(int argc, char** argv) {
     assert(snapshot.scalar_min == -10 && snapshot.scalar_max == 10);
     const auto revision = snapshot.revision;
     auto invalid_style = style;
-    invalid_style.interpolation = static_cast<tc_plot_heatmap_interpolation2d>(99);
+    tcplot_test_interpolation(&invalid_style, 99);
     assert(!tc_plot_heatmap_item2d_set_style(scene_handle, item, invalid_style));
     assert(tc_graphic_item_handle_is_invalid(
         tc_plot_heatmap_item2d_create(scene_handle, projection->handle(), values, 6, 2, 3, bounds, invalid_style)));
+    invalid_style = style;
+    tcplot_test_colormap(&invalid_style, 99);
+    assert(!tc_plot_heatmap_item2d_set_style(scene_handle, item, invalid_style));
     invalid_style = style;
     invalid_style.scalar_max = invalid_style.scalar_min;
     assert(!tc_plot_heatmap_item2d_set_style(scene_handle, item, invalid_style));

@@ -1,10 +1,12 @@
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/vulkan/vulkan_command_list.hpp"
 #include "tgfx/resources/tc_shader.h"
+#include <tcbase/tc_log.h>
 
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <vector>
@@ -13,6 +15,45 @@ using namespace tgfx;
 
 template <class T> static std::span<const uint8_t> bytes(const T& value) {
     return {reinterpret_cast<const uint8_t*>(&value), sizeof(value)};
+}
+
+// Fill each slot and revisit the first one without an intervening device idle.
+// A rejected slice must not overwrite an offset or poison the next rotation.
+static void check_uniform_slot_reuse(VulkanRenderDevice& device, uint32_t slot_size) {
+    const auto* ring = device.get_buffer(device.ring_ubo_handle());
+    if (!ring || ring->desc.size < slot_size || slot_size % device.ubo_alignment() != 0 ||
+        ring->desc.size % slot_size != 0)
+        throw std::runtime_error("Unexpected uniform ring layout");
+    const auto slots = ring->desc.size / slot_size;
+    std::vector<uint8_t> block(slot_size, 0x5a);
+    if (!tc_log_capture_start(16))
+        throw std::runtime_error("Cannot capture uniform ring diagnostics");
+    for (uint64_t frame = 0; frame <= slots; ++frame) {
+        uint32_t offset = 0;
+        if (!device.ring_ubo_write(block.data(), slot_size, offset) || offset != frame % slots * slot_size)
+            throw std::runtime_error("Uniform ring did not reset the completed slot");
+        uint32_t rejected = 0xdeadbeefu;
+        if (device.ring_ubo_write(block.data(), 1, rejected) || rejected != 0xdeadbeefu)
+            throw std::runtime_error("Uniform ring published an overlapping slice");
+        auto commands = device.create_command_list();
+        commands->begin();
+        commands->end();
+        device.submit(*commands);
+    }
+    tc_log_record messages[16]{};
+    uint64_t dropped = 0;
+    const auto count = tc_log_capture_drain(messages, 16, &dropped);
+    tc_log_capture_stop();
+    unsigned warnings = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::strstr(messages[i].message, "[RingUBO]"))
+            continue;
+        if (messages[i].level != TC_LOG_WARN)
+            throw std::runtime_error("Recoverable uniform ring spill reported as an error");
+        ++warnings;
+    }
+    if (warnings != 1 || dropped != 0)
+        throw std::runtime_error("Expected one uniform ring warning per device");
 }
 
 // The fixture owns its download barriers so failures in the separate image /
@@ -191,7 +232,10 @@ int main() {
         ops.create_device = create_test_device;
         VulkanDeviceCreateInfo info;
         info.api_version = VK_API_VERSION_1_2;
+        constexpr uint32_t slot_size = 512;
+        info.ring_ubo_slot_size = slot_size;
         VulkanRenderDevice device(info, ops);
+        check_uniform_slot_reuse(device, slot_size);
         ShaderDesc shader;
         shader.stage = ShaderStage::Vertex;
         shader.source = R"(

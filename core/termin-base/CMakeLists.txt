@@ -10,6 +10,7 @@ option(TERMIN_BASE_BUILD_SHARED "Build termin-base as a shared library" ON)
 # termin_base library (tc_log + trent + settings + tc_value_trent)
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 set(TERMIN_BASE_SOURCES
+    src/file_lock.cpp
     src/tc_log.c
     src/tc_profiler.c
     src/tc_tensor.c
@@ -74,6 +75,16 @@ endif()
 
 if(TERMIN_BUILD_TESTS)
     enable_testing()
+
+    if(NOT EMSCRIPTEN)
+        add_executable(termin_base_file_lock_test tests/test_file_lock.cpp)
+        target_include_directories(termin_base_file_lock_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
+        )
+        target_link_libraries(termin_base_file_lock_test PRIVATE termin_base Threads::Threads)
+        add_test(NAME termin_base_file_lock_test COMMAND termin_base_file_lock_test)
+        set_tests_properties(termin_base_file_lock_test PROPERTIES TIMEOUT 15)
+    endif()
 
     add_executable(termin_base_value_test tests/test_tc_value.c)
     set_target_properties(termin_base_value_test PROPERTIES LINKER_LANGUAGE CXX)

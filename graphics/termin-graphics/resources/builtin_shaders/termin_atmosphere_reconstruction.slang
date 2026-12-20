@@ -22,7 +22,7 @@ float4 reconstruct_atmosphere(float2 uv) {
     float4 sum = 0.0, nearest = 0.0;
     float total = 0.0, best = 1e30;
 
-    [unroll]
+    [ForceUnroll]
     for (int i = 0; i < 4; ++i) {
         int2 offset = int2(i & 1, i / 2);
         float weight = (offset.x == 0 ? 1.0 - t.x : t.x) * (offset.y == 0 ? 1.0 - t.y : t.y);

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from unittest.mock import patch
 
@@ -83,6 +85,111 @@ def test_install_over_old_launcher_link_then_remove(installer, sdk, tmp_path):
     assert not editor.is_symlink()
     assert not desktop.exists()
     installer.uninstall(root)
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
+def test_install_keeps_module_marker_until_copy_is_complete(installer, sdk, tmp_path):
+    root = tmp_path / "system root"
+    prefix = root / "opt/termin"
+    marker = prefix / ".termin-module-sdk-installing"
+    source_marker = sdk / marker.name
+    source_marker.touch()
+    with pytest.raises(RuntimeError, match="incomplete"):
+        installer.install(sdk, root)
+    assert not prefix.exists()
+    source_marker.unlink()
+    installer.install(sdk, root)
+    run = subprocess.run
+
+    def interrupt_copy(*args, **kwargs):
+        assert marker.is_file()
+        run(*args, **kwargs)
+        assert marker.is_file()  # rsync --delete must preserve it
+        raise subprocess.CalledProcessError(1, args[0])
+
+    with patch.object(installer.subprocess, "run", side_effect=interrupt_copy):
+        with pytest.raises(subprocess.CalledProcessError):
+            installer.install(sdk, root)
+    assert marker.is_file()
+    installer.install(sdk, root)
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
+@pytest.mark.parametrize("partial", [False, True])
+def test_retry_first_install_after_interruption_before_launcher(installer, sdk, tmp_path, partial):
+    root = tmp_path / "system root"
+    prefix = root / "opt/termin"
+
+    def interrupt_copy(args, **kwargs):
+        destination = Path(args[-1])
+        if partial:
+            (destination / "bin").mkdir()
+            (destination / "bin/termin").write_bytes(b"partial")
+        raise subprocess.CalledProcessError(1, args)
+
+    with patch.object(installer.subprocess, "run", side_effect=interrupt_copy):
+        with pytest.raises(subprocess.CalledProcessError):
+            installer.install(sdk, root)
+    assert not list(prefix.parent.iterdir())
+    assert not (root / "usr/local/bin/termin").is_symlink()
+    installer.install(sdk, root)
+    assert (root / "usr/local/bin/termin").read_text() == "termin"
+    assert not (prefix / installer.MODULE_INSTALL_MARKER).exists()
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
+@pytest.mark.parametrize("updating", [False, True])
+def test_install_detects_sdk_replacement_during_copy(installer, sdk, tmp_path, updating):
+    root = tmp_path / "system root"
+    header = sdk / "include/termin_modules/sdk_header_id.h"
+    header.parent.mkdir(parents=True)
+    header.write_text("first SDK")
+    if updating:
+        installer.install(sdk, root)
+    run = subprocess.run
+
+    def replace_source(*args, **kwargs):
+        run(*args, **kwargs)
+        header.write_text("second SDK")
+
+    with patch.object(installer.subprocess, "run", side_effect=replace_source):
+        with pytest.raises(RuntimeError, match="SDK headers changed"):
+            installer.install(sdk, root)
+    if updating:
+        assert (root / "opt/termin/.termin-module-sdk-installing").is_file()
+    else:
+        assert not (root / "opt/termin").exists()
+        assert not (root / "usr/local/bin/termin").is_symlink()
+
+
+def test_bindings_marks_live_prefix_during_staged_install(tmp_path):
+    # CMake installs to staging on Linux. Observe the actual destination at
+    # each sync, including failure after headers but before the last library.
+    prefix = tmp_path / "live sdk"
+    marker = prefix / ".termin-module-sdk-installing"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, body in {
+        "cmake": 'if [ "$1" = --install ]; then mkdir -p "$4/bin" "$4/include" "$4/lib"; fi',
+        "rsync": (
+            'test -f "$SDK_PREFIX/.termin-module-sdk-installing" || exit 20\n'
+            'for dest do :; done\n'
+            'if [ "$STOP" = yes ] && [ "$dest" = "$SDK_PREFIX/lib/" ]; then exit 21; fi'
+        ),
+    }.items():
+        program = tools / name
+        program.write_text("#!/bin/sh\n" + body + "\n")
+        program.chmod(0o755)
+    env = {
+        "PATH": f"{tools}:{os.defpath}", "SDK_PREFIX": str(prefix),
+        "BUILD_DIR": str(tmp_path / "build"), "PYTHON_BIN": "/bin/true",
+    }
+    script = SCRIPT.parents[1] / "build/bindings.sh"
+    failed = subprocess.run(["bash", script], env={**env, "STOP": "yes"}, check=False)
+    assert failed.returncode == 21 and marker.is_file()
+    subprocess.run(["bash", script], env=env, check=True)
+    assert not marker.exists()
 
 
 def test_user_desktop_follows_checkout_without_root_or_copy(installer, sdk, tmp_path, monkeypatch):

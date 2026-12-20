@@ -9,6 +9,7 @@
 #include "tgfx2/internal/process_runner.hpp"
 #include "tgfx2/internal/shader_logging.hpp"
 #include "tgfx2/shader_artifact_resolver.hpp"
+#include <tcbase/file_lock.hpp>
 #include <tcbase/tc_string.h>
 #include <tcbase/trent/json.h>
 
@@ -1160,6 +1161,17 @@ namespace termin {
         return std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec);
     }
 
+    // A build/SDK tree is an offline product, even when a legacy dev host
+    // points its writable resolver at it. Keep the whole dev triplet together.
+    static std::string primary_shader_artifact_root(const ShaderArtifactResolver& resolver) {
+        const auto root = resolver.artifact_root();
+        if (root.empty() || !resolver.dev_compile_enabled())
+            return root;
+        if (is_existing_file(std::filesystem::path(root) / "builtin-shader-artifacts.json"))
+            return (shader_cache_root(resolver) / "artifacts").string();
+        return root;
+    }
+
     static std::optional<std::filesystem::path> resolve_shader_compiler(const ShaderArtifactResolver& resolver) {
         const std::string& configured = resolver.compiler_path();
         if (!configured.empty()) {
@@ -1315,7 +1327,22 @@ namespace termin {
                                                   std::vector<uint8_t>& out,
                                                   ShaderCompileDiagnostics& diagnostics,
                                                   ShaderLayoutSnapshot* layout = nullptr) {
-            std::scoped_lock lock(resolver.compile_mutex_, shader_file_mutex(std::get<1>(key)));
+            const auto& uuid = std::get<1>(key);
+#ifndef __EMSCRIPTEN__
+            // Separate players can share both the writable artifacts and the
+            // source of every stage in a program. Wait before the recheck and
+            // hold through compiler scratch files, layout and stamp publication.
+            const auto lock_path = std::filesystem::path(primary_shader_artifact_root(resolver)) /
+                                   ".locks" / (uuid + ".lock");
+            tc::FileLock writer;
+            if (const auto ec = writer.acquire(lock_path, tc::FileLock::Mode::Wait)) {
+                diagnostics.log(TC_LOG_ERROR, "%s: cannot lock shader '%s': %s", request.log_prefix.c_str(),
+                                lock_path.string().c_str(), ec.message().c_str());
+                out.clear();
+                return ShaderArtifactLoadStatus::Failure;
+            }
+#endif
+            std::scoped_lock lock(resolver.compile_mutex_, shader_file_mutex(uuid));
             // A concurrent caller may have published an artifact since the
             // ordinary resolution check. Recheck only physical compiler output;
             // never invoke ReadCallback or layout processing under this lock.
@@ -1367,17 +1394,6 @@ namespace termin {
         return shader_cache_root(resolver) / "source" /
                (std::string(shader.uuid) + "." + stage_extension(shader.stage) + "." +
                 shader_source_extension(language));
-    }
-
-    // A build/SDK tree is an offline product, even when a legacy dev host
-    // points its writable resolver at it. Keep the whole dev triplet together.
-    static std::string primary_shader_artifact_root(const ShaderArtifactResolver& resolver) {
-        const auto root = resolver.artifact_root();
-        if (root.empty() || !resolver.dev_compile_enabled())
-            return root;
-        if (is_existing_file(std::filesystem::path(root) / "builtin-shader-artifacts.json"))
-            return (shader_cache_root(resolver) / "artifacts").string();
-        return root;
     }
 
     static bool shader_artifact_relative_path(const char* shader_uuid,

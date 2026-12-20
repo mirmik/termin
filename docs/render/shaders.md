@@ -88,11 +88,11 @@ float4 main() : SV_Target0 {
 имя меша и отсутствующий атрибут. Смещения готовых раскладок
 собраны в [справочнике по данным вершин](../gpu-pipeline-layout.md#2-vertex-input-locations).
 
-В Python есть ограничение. При создании материала через
-`create_material_from_parsed` [поиск обязательных входов](https://github.com/mirmik/termin/blob/master/graphics/termin-materials/python/bindings/material_bindings.cpp#L165)
-просматривает текст всей вершинной стадии. Если `TEXCOORD0` встречается
-только в **выходной** структуре, среди требований к мешу всё равно
-может появиться `uv`. Набор, который получит планировщик, виден
+При создании материала через `create_material_from_parsed`
+[поиск обязательных входов](https://github.com/mirmik/termin/blob/master/graphics/termin-materials/src/slang_vertex_inputs.cpp#L128)
+учитывает параметры выбранной вершинной функции Slang. Если `TEXCOORD0`
+встречается только в **выходной** структуре, мешу не требуется `uv`.
+Набор, который получит планировщик, виден
 в `material.get_phase(0).shader.contract["vertex_inputs"]` для первой
 фазы материала.
 

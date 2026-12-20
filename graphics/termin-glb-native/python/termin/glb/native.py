@@ -600,15 +600,15 @@ class NativeGLBDocument:
             parent_index = nodes[parent_index]["parent_index"]
         return False
 
-    def build_material_texture_data(self):
-        """Bridge native metadata to the existing Python resource-layer records."""
-        import numpy as np
-
-        from termin.glb.loader import GLBMaterialData, GLBTcTexture
+    def build_texture_data(self, indices: set[int] | None = None):
+        """Read only the requested glTF textures, sharing payloads by image."""
+        from termin.glb.loader import GLBTcTexture
 
         payloads: dict[int, bytes] = {}
         textures = []
         for texture in self._textures:
+            if indices is not None and texture.index not in indices:
+                continue
             image = self._images[texture.image_index]
             payload = payloads.get(image.index)
             if payload is None:
@@ -644,6 +644,15 @@ class NativeGLBDocument:
                 )
             )
 
+        return tuple(textures)
+
+    def build_material_texture_data(self):
+        """Bridge native metadata to the existing Python resource-layer records."""
+        import numpy as np
+
+        from termin.glb.loader import GLBMaterialData
+
+        textures = self.build_texture_data()
         materials = []
         for material in self._materials:
             views = (
@@ -692,7 +701,7 @@ class NativeGLBDocument:
                     ),
                 )
             )
-        return tuple(materials), tuple(textures)
+        return tuple(materials), textures
 
     def prepare_geometry(self, mesh_index: int, *, convert_to_z_up: bool = True):
         """Return private geometry for a coordinator-owned publication."""

@@ -4,8 +4,7 @@
 
 #include <cstdint>
 #include <cstring>
-#include <charconv>
-#include <functional>
+#include <cstdio>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
@@ -17,6 +16,7 @@
 #include "inspect/tc_inspect.h"
 #include "inspect/tc_inspect_context.h"
 #include <tcbase/tc_log.hpp>
+#include <tcbase/tc_uuid.h>
 #include <tcbase/tc_value_trent.hpp>
 #include <termin/entity/component.hpp>
 #include <termin/entity/component_registry_python.hpp>
@@ -32,56 +32,6 @@ extern "C" {
 namespace nb = nanobind;
 
 namespace termin {
-
-    static bool parse_python_uint64(nb::handle value, uint64_t& result) {
-        if (nb::isinstance<nb::bool_>(value)) {
-            return false;
-        }
-        if (nb::isinstance<nb::int_>(value)) {
-            const unsigned long long parsed = PyLong_AsUnsignedLongLong(value.ptr());
-            if (PyErr_Occurred()) {
-                PyErr_Clear();
-                return false;
-            }
-            result = static_cast<uint64_t>(parsed);
-            return true;
-        }
-        if (!nb::isinstance<nb::str>(value)) {
-            return false;
-        }
-
-        const std::string encoded = nb::cast<std::string>(value);
-        if (encoded.size() != 18 || encoded[0] != '0' || encoded[1] != 'x') {
-            return false;
-        }
-        const char* first = encoded.data() + 2;
-        const char* last = encoded.data() + encoded.size();
-        const auto parsed = std::from_chars(first, last, result, 16);
-        return parsed.ec == std::errc() && parsed.ptr == last;
-    }
-
-    static bool restore_python_classification(Entity& entity, const nb::dict& data, const char* context) {
-        if (data.contains("layer")) {
-            uint64_t layer = 0;
-            const nb::handle encoded_layer = data["layer"];
-            if (nb::isinstance<nb::bool_>(encoded_layer) || !nb::isinstance<nb::int_>(encoded_layer) ||
-                !parse_python_uint64(encoded_layer, layer) || layer >= 64) {
-                tc::Log::error("[%s] layer must be an integer in range 0..63", context);
-                return false;
-            }
-            entity.set_layer(layer);
-        }
-        if (data.contains("flags")) {
-            uint64_t flags = 0;
-            if (!parse_python_uint64(data["flags"], flags)) {
-                tc::Log::error("[%s] flags must be an integer in range 0..2^64-1 or a canonical 0x16hex string",
-                               context);
-                return false;
-            }
-            entity.set_flags(flags);
-        }
-        return true;
-    }
 
     // Look up SoA type id by name
     static tc_soa_type_id soa_type_id_by_name(const std::string& name) {
@@ -132,11 +82,71 @@ namespace termin {
         return nb::cast<tc_scene_handle>(scene.attr("scene_handle")());
     }
 
-    static tc_entity_pool* entity_pool_from_py_scene(nb::object scene) {
-        if (scene.is_none())
-            return nullptr;
-        uintptr_t pool_ptr = nb::cast<uintptr_t>(scene.attr("entity_pool_ptr")());
-        return reinterpret_cast<tc_entity_pool*>(pool_ptr);
+    enum class EntityReadScope { Base, Single, Tree };
+
+    // The older Python entry points accept records without UUIDs and unsigned
+    // flags. Normalize a private copy before handing the whole tree to C++.
+    static nos::trent python_entity_record(const nb::dict& source, EntityReadScope scope) {
+        nb::dict record;
+        record.update(source);
+        if (record.contains("children"))
+            nb::del(record["children"]);
+        if (scope == EntityReadScope::Base && record.contains("components"))
+            nb::del(record["components"]);
+
+        if (!record.contains("uuid") || nb::cast<std::string>(record["uuid"]).empty()) {
+            char uuid[TC_UUID_SIZE];
+            if (!tc_generate_uuid(uuid))
+                throw std::runtime_error("could not generate entity UUID");
+            record["uuid"] = nb::str(uuid);
+        }
+        if (!record.contains("name"))
+            record["name"] = "entity";
+        if (!nb::isinstance<nb::str>(record["name"]))
+            throw std::invalid_argument("entity name must be a string");
+
+        if (record.contains("layer")) {
+            const nb::handle layer = record["layer"];
+            if (nb::isinstance<nb::bool_>(layer) || !nb::isinstance<nb::int_>(layer))
+                throw std::invalid_argument("layer must be an integer in range 0..63");
+        }
+        if (record.contains("flags") && !nb::isinstance<nb::str>(record["flags"])) {
+            const nb::handle flags = record["flags"];
+            if (nb::isinstance<nb::bool_>(flags) || !nb::isinstance<nb::int_>(flags))
+                throw std::invalid_argument("flags must be a uint64 integer or canonical string");
+            // tc_value stores signed integers. Use the serialized form for all 64 bits.
+            char encoded[19];
+            std::snprintf(encoded, sizeof(encoded), "0x%016llx", nb::cast<unsigned long long>(flags));
+            record["flags"] = nb::str(encoded);
+        }
+
+        auto result = py_object_to_trent(record);
+        if (scope == EntityReadScope::Tree && source.contains("children")) {
+            const auto children = nb::cast<nb::list>(source["children"]);
+            auto& nodes = result["children"];
+            nodes.init(nos::trent::type::list);
+            for (auto child : children)
+                nodes.push_back(python_entity_record(nb::cast<nb::dict>(child), scope));
+        }
+        return result;
+    }
+
+    static nb::object read_python_entity(nb::object data, nb::object scene, EntityReadScope scope) {
+        try {
+            if (data.is_none())
+                return nb::none();
+            const auto record = python_entity_record(nb::cast<nb::dict>(data), scope);
+            const auto handle = scene_handle_from_py(scene);
+            const auto entity = scope == EntityReadScope::Base
+                                    ? Entity::deserialize_base_trent(record, handle)
+                                    : Entity::deserialize_hierarchy(record, handle, Entity{});
+            if (!entity.valid())
+                return nb::none();
+            return nb::cast(entity);
+        } catch (const std::exception& ex) {
+            tc::Log::error(ex, "Entity deserialization");
+            return nb::none();
+        }
     }
 
     static std::string component_type_name_from_class(nb::object type_class) {
@@ -715,102 +725,8 @@ namespace termin {
 
             .def_static(
                 "deserialize",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    try {
-                        if (data.is_none() || !nb::isinstance<nb::dict>(data))
-                            return nb::none();
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-
-                        std::string name = "entity";
-                        if (dict_data.contains("name")) {
-                            name = nb::cast<std::string>(dict_data["name"]);
-                        }
-                        std::string uuid_str;
-                        if (dict_data.contains("uuid")) {
-                            uuid_str = nb::cast<std::string>(dict_data["uuid"]);
-                        }
-
-                        tc_entity_pool* pool = nullptr;
-                        if (!scene.is_none()) {
-                            pool = entity_pool_from_py_scene(scene);
-                        }
-                        if (!pool)
-                            pool = get_standalone_pool();
-                        if (!pool) {
-                            tc::Log::error("Entity::deserialize: pool is null");
-                            return nb::none();
-                        }
-                        Entity ent = uuid_str.empty() ? Entity::create(pool, name)
-                                                      : Entity::create_with_uuid(pool, name, uuid_str);
-                        if (!ent.valid()) {
-                            tc::Log::error("Entity::deserialize: failed to create entity '%s'", name.c_str());
-                            return nb::none();
-                        }
-
-                        // Restore flags
-                        if (dict_data.contains("priority"))
-                            ent.set_priority(nb::cast<int>(dict_data["priority"]));
-                        if (dict_data.contains("visible"))
-                            ent.set_visible(nb::cast<bool>(dict_data["visible"]));
-                        if (dict_data.contains("enabled"))
-                            ent.set_enabled(nb::cast<bool>(dict_data["enabled"]));
-                        if (dict_data.contains("pickable"))
-                            ent.set_pickable(nb::cast<bool>(dict_data["pickable"]));
-                        if (dict_data.contains("selectable"))
-                            ent.set_selectable(nb::cast<bool>(dict_data["selectable"]));
-                        if (!restore_python_classification(ent, dict_data, "Entity::deserialize")) {
-                            tc_entity_free(ent.handle());
-                            return nb::none();
-                        }
-
-                        // Restore pose
-                        if (dict_data.contains("pose")) {
-                            nb::object pose_obj = dict_data["pose"];
-                            if (nb::isinstance<nb::dict>(pose_obj)) {
-                                nb::dict pose = nb::cast<nb::dict>(pose_obj);
-                                if (pose.contains("position")) {
-                                    nb::list pos = nb::cast<nb::list>(pose["position"]);
-                                    if (nb::len(pos) >= 3) {
-                                        double xyz[3] = {nb::cast<double>(pos[0]),
-                                                         nb::cast<double>(pos[1]),
-                                                         nb::cast<double>(pos[2])};
-                                        ent.set_local_position(xyz);
-                                    }
-                                }
-                                if (pose.contains("rotation")) {
-                                    nb::list rot = nb::cast<nb::list>(pose["rotation"]);
-                                    if (nb::len(rot) >= 4) {
-                                        double xyzw[4] = {nb::cast<double>(rot[0]),
-                                                          nb::cast<double>(rot[1]),
-                                                          nb::cast<double>(rot[2]),
-                                                          nb::cast<double>(rot[3])};
-                                        ent.set_local_rotation(xyzw);
-                                    }
-                                }
-                            }
-                        }
-                        if (dict_data.contains("scale")) {
-                            nb::list scl = nb::cast<nb::list>(dict_data["scale"]);
-                            if (nb::len(scl) >= 3) {
-                                double xyz[3] = {
-                                    nb::cast<double>(scl[0]), nb::cast<double>(scl[1]), nb::cast<double>(scl[2])};
-                                ent.set_local_scale(xyz);
-                            }
-                        }
-
-                        try {
-                            if (dict_data.contains("components"))
-                                ent.deserialize_components_trent(py_object_to_trent(dict_data), scene_handle_from_py(scene));
-                        } catch (...) {
-                            if (ent.valid())
-                                tc_entity_free(ent.handle());
-                            throw;
-                        }
-                        return nb::cast(ent);
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize");
-                        return nb::none();
-                    }
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Single);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),
@@ -818,90 +734,8 @@ namespace termin {
 
             .def_static(
                 "deserialize_base",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    try {
-                        if (data.is_none() || !nb::isinstance<nb::dict>(data))
-                            return nb::none();
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-
-                        std::string name = "entity";
-                        if (dict_data.contains("name"))
-                            name = nb::cast<std::string>(dict_data["name"]);
-                        std::string uuid_str;
-                        if (dict_data.contains("uuid"))
-                            uuid_str = nb::cast<std::string>(dict_data["uuid"]);
-
-                        tc_entity_pool* pool = nullptr;
-                        if (!scene.is_none()) {
-                            pool = entity_pool_from_py_scene(scene);
-                        }
-                        if (!pool)
-                            pool = get_standalone_pool();
-                        if (!pool) {
-                            tc::Log::error("Entity::deserialize_base: pool is null");
-                            return nb::none();
-                        }
-
-                        Entity ent = uuid_str.empty() ? Entity::create(pool, name)
-                                                      : Entity::create_with_uuid(pool, name, uuid_str);
-                        if (!ent.valid()) {
-                            tc::Log::error("Entity::deserialize_base: failed to create entity '%s'", name.c_str());
-                            return nb::none();
-                        }
-
-                        if (dict_data.contains("priority"))
-                            ent.set_priority(nb::cast<int>(dict_data["priority"]));
-                        if (dict_data.contains("visible"))
-                            ent.set_visible(nb::cast<bool>(dict_data["visible"]));
-                        if (dict_data.contains("enabled"))
-                            ent.set_enabled(nb::cast<bool>(dict_data["enabled"]));
-                        if (dict_data.contains("pickable"))
-                            ent.set_pickable(nb::cast<bool>(dict_data["pickable"]));
-                        if (dict_data.contains("selectable"))
-                            ent.set_selectable(nb::cast<bool>(dict_data["selectable"]));
-                        if (!restore_python_classification(ent, dict_data, "Entity::deserialize_base")) {
-                            tc_entity_free(ent.handle());
-                            return nb::none();
-                        }
-
-                        if (dict_data.contains("pose")) {
-                            nb::object pose_obj = dict_data["pose"];
-                            if (nb::isinstance<nb::dict>(pose_obj)) {
-                                nb::dict pose = nb::cast<nb::dict>(pose_obj);
-                                if (pose.contains("position")) {
-                                    nb::list pos = nb::cast<nb::list>(pose["position"]);
-                                    if (nb::len(pos) >= 3) {
-                                        double xyz[3] = {nb::cast<double>(pos[0]),
-                                                         nb::cast<double>(pos[1]),
-                                                         nb::cast<double>(pos[2])};
-                                        ent.set_local_position(xyz);
-                                    }
-                                }
-                                if (pose.contains("rotation")) {
-                                    nb::list rot = nb::cast<nb::list>(pose["rotation"]);
-                                    if (nb::len(rot) >= 4) {
-                                        double xyzw[4] = {nb::cast<double>(rot[0]),
-                                                          nb::cast<double>(rot[1]),
-                                                          nb::cast<double>(rot[2]),
-                                                          nb::cast<double>(rot[3])};
-                                        ent.set_local_rotation(xyzw);
-                                    }
-                                }
-                            }
-                        }
-                        if (dict_data.contains("scale")) {
-                            nb::list scl = nb::cast<nb::list>(dict_data["scale"]);
-                            if (nb::len(scl) >= 3) {
-                                double xyz[3] = {
-                                    nb::cast<double>(scl[0]), nb::cast<double>(scl[1]), nb::cast<double>(scl[2])};
-                                ent.set_local_scale(xyz);
-                            }
-                        }
-                        return nb::cast(ent);
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize_base");
-                        return nb::none();
-                    }
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Base);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),
@@ -920,32 +754,8 @@ namespace termin {
 
             .def_static(
                 "deserialize_with_children",
-                [](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                    std::function<nb::object(nb::object, nb::object, nb::object)> deserialize_recursive;
-                    deserialize_recursive =
-                        [&deserialize_recursive](nb::object data, nb::object context, nb::object scene) -> nb::object {
-                        nb::object entity_cls = nb::module_::import_("termin.scene").attr("Entity");
-                        nb::object ent = entity_cls.attr("deserialize")(data, context, scene);
-                        if (ent.is_none())
-                            return nb::none();
-
-                        if (nb::isinstance<nb::dict>(data)) {
-                            nb::dict dict_data = nb::cast<nb::dict>(data);
-                            if (dict_data.contains("children")) {
-                                nb::object children_obj = dict_data["children"];
-                                if (nb::isinstance<nb::list>(children_obj)) {
-                                    nb::list children = nb::cast<nb::list>(children_obj);
-                                    for (size_t i = 0; i < nb::len(children); ++i) {
-                                        nb::object child = deserialize_recursive(children[i], context, scene);
-                                        if (!child.is_none())
-                                            child.attr("set_parent")(ent);
-                                    }
-                                }
-                            }
-                        }
-                        return ent;
-                    };
-                    return deserialize_recursive(data, context, scene);
+                [](nb::object data, nb::object, nb::object scene) {
+                    return read_python_entity(data, scene, EntityReadScope::Tree);
                 },
                 nb::arg("data"),
                 nb::arg("context") = nb::none(),

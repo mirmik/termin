@@ -26,7 +26,7 @@ task test -- --process-smoke-only
 | --- | --- |
 | [Перезагрузка модуля Python](https://github.com/mirmik/termin/blob/master/scripts/smoke-python-module-hot-reload) | При намеренной ошибке компонент становится `UnknownComponent`. После восстановления кода тип снова узнаётся, значение поля сохраняется, шаг меняется с 1 на 10 |
 | [Каскадная перезагрузка C++](https://github.com/mirmik/termin/blob/master/scripts/smoke-cpp-module-cascade-hot-reload) | После изменения зависимости модуль с компонентом снова загружается. Тип зарегистрирован, данные экземпляра сохранились |
-| [Шейдеры редактора](https://github.com/mirmik/termin/blob/master/scripts/smoke-sdk-editor-shaders) | В новом проекте появились исходники `.slang` и результаты `.glsl` для OpenGL. В журнале нет известных ошибок компиляции |
+| [Шейдеры редактора](https://github.com/mirmik/termin/blob/master/scripts/smoke-sdk-editor-shaders) | В новом проекте появились исходники `.slang` и результаты `.glsl` для OpenGL, включая цветокоррекцию и преобразование для вывода на экран. В журнале нет известных ошибок компиляции |
 | [Окно на Xvfb](https://github.com/mirmik/termin/blob/master/scripts/smoke-editor-virtual-display) | MCP видит нужный проект и сцену. В графе есть цель редактора. Получены два непустых снимка, ресурса `color+widgets` и окна. Редактор штатно завершился |
 | [Два редактора без окон](https://github.com/mirmik/termin/blob/master/scripts/smoke-editor-mcp-offscreen) | У двух процессов разные сеансы и проекты. Доступны команды, снимки Vulkan и редактирование конвейера. Один процесс закрыт по запросу, второй по `SIGINT`, оба убрали файлы сеансов |
 
@@ -159,6 +159,8 @@ task test -- --process-smoke-only --process-smoke-profile=windows-d3d11
 | --- | --- |
 | Знаки и метрики шрифтов, поле расстояний | `tgfx2_sdf_test` |
 | Привязка ресурсов OpenGL | `tgfx2_opengl_bound_resource_set` |
+| [Удаление контекста OpenGL под LeakSanitizer](analysis/2026-12-20-opengl-context-lsan.md) | `tgfx2_opengl_upload`, `tgfx2_opengl_resolve`, `tgfx2_opengl_ownership` |
+| Линковка стадий GLSL 330, отказ `dispatch` и отрисовка холста | `termin_window_opengl33_tier` |
 | Команды Vulkan и создание окна | `tgfx2_vulkan_smoke`, `tgfx2_vulkan_window` |
 | Выдача треугольника через SDL в разных режимах | `termin_window_backend_triangle` |
 | Пиксели, текст и отсечение в GUI | `termin_gui_native_renderer_pixel_smoke` |
@@ -168,6 +170,8 @@ task test -- --process-smoke-only --process-smoke-profile=windows-d3d11
 | Лучи камеры, глубина и [однородный туман](render/atmosphere.md) в HDR | `termin_render_passes_atmosphere_pixel_smoke` |
 | Ограничитель частоты кадров | `termin_engine_frame_cadence_test` |
 | Чтение [пакета приложения](engine/package.md) | `termin_runtime_package_loader_test` |
+
+Для отчёта LSan после показа кадра есть [контрольная программа без движка для Lavapipe](diagnostics/lavapipe-lsan.md).
 
 По другую сторону границы C++ есть [выборочные проверки Python](building/tests.md#glb).
 Здесь приведены четыре независимых вызова для полного SDK.

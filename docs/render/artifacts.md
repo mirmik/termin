@@ -78,6 +78,34 @@ sdk/bin/termin_shaderc compile --language slang --target vulkan \
 чтении отсутствующей раскладки. Это добавляет один запуск компилятора
 при создании артефакта. Загрузка готового артефакта остаётся прежней.
 
+После генерации кода обязателен JSON отражения с массивом `parameters`.
+У стадии без ресурсов массив может быть пустым. Если файл отсутствует,
+пуст или повреждён, компилятор завершает работу с ошибкой и не публикует
+раскладку по одним лишь объявлениям в исходнике.
+
+С параметром `--program-source` компилятор объединяет ресурсы всех
+стадий по отражению Slang для выбранной цели. В раскладку попадают
+объявления из вложенных `#include` с учётом активных ветвей `#if`.
+Для D3D11 тип сэмплера массива дополнительно проверяется по HLSL.
+Так у массива карт теней остаётся один сэмплер сравнения, а общие
+ресурсы получают одинаковые номера регистров во всех стадиях.
+Перед запуском FXC компилятор также убирает лишний аргумент сэмплера,
+который Slang 2026.5.2 добавляет к вызовам `Load` и `GetDimensions`
+для совмещённых текстур. Вызовы `Sample` и `SampleLevel` сохраняют сэмплер.
+
+Для проверки D3D11 выполните
+`task test:python -- --full graphics/termin-graphics/tests/python/test_termin_shaderc_d3d11_builtin_matrix.py`.
+В Windows тесты ищут FXC в Windows SDK. На другой системе можно задать
+`TERMIN_FXC` с путём к команде, которая принимает аргументы FXC
+и переводит пути к файлам в формат Windows. Без FXC остаются доступны
+проверки раскладки ресурсов и промежуточного HLSL.
+
+В шейдерах атмосферы Slang сам разворачивает короткие циклы с
+`[ForceUnroll]` по осям, точкам отрезка, локальным объёмам и соседним текселям.
+Если оставить в HLSL указание `[unroll]` для этих циклов, FXC
+пытается развернуть также внешний цикл с переменным числом шагов
+вдоль луча и останавливается с X3511.
+
 ## Цель компиляции
 
 Одного имени графического API не всегда достаточно. `BackendType::OpenGL`
@@ -102,19 +130,24 @@ sdk/bin/termin_shaderc compile --language slang --target vulkan \
 
 ## Куда делись 109 стадий
 
-В установленном SDK имя `termin-runtime-default-color.vert.glsl`
-встречается дважды. Один файл лежит в `shaders/opengl`, другой
+В старом опыте с Full на Linux имя `termin-runtime-default-color.vert.glsl`
+встречалось в SDK дважды. Один файл лежал в `shaders/opengl`, другой
 в `shaders/opengl330`. В дереве сборки, откуда оба попали в SDK,
-первого файла уже нет.
+первого файла уже не было.
 
 Такой результат дали запущенные подряд `task build` и
-`task test -- --python` в обычной сборке Full на Linux. Установленный
+`task test -- --python`. Установленный
 SDK сохранил оба варианта, а [тестовая сборка](../building/plan.md#графические-устройства-и-шейдеры)
 из двух вариантов OpenGL запросила только GLSL 330. Обе команды
 используют один каталог CMake. В нём
-[сборщик](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L429)
+[сборщик](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L507)
 после успешной компиляции убирает файлы прежнего перечня,
 не вошедшие в новый.
+
+Теперь при включённом OpenGL [тесты на Linux](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L252)
+сохраняют цель `opengl`, если она уже выбрана в этом дереве CMake.
+В отдельном чистом дереве тестов по-прежнему достаточно `opengl330`.
+Числа ниже относятся к исходному опыту.
 
 В обоих деревьях перечень стадий хранится в
 `share/termin/builtin-shader-artifacts.json`.
@@ -152,22 +185,31 @@ print("На диске сверх перечня", len(present - listed))
 Во всех 218 общих записях различалось ровно одно поле, `input_sha256`.
 Это первое условие повторного использования результата из кэша.
 При несовпадении ключа сборщик заново компилирует стадию.
-В [ключ](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L329)
+В [ключ](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L378)
 входят исходники вместе с зависимостями, инструменты и пути к ним,
 цель, UUID, стадия и значения `LD_LIBRARY_PATH` и `TERMIN_SLANGC`.
 Два запуска использовали разные установки
 [Slang](../building/tools.md#два-места-для-slang) одной версии. К тому же перед запуском CMake
-[тесты](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L163) добавили в `LD_LIBRARY_PATH`
-каталоги библиотек.
+тесты добавили в `LD_LIBRARY_PATH` каталоги библиотек.
+Теперь [скрипт тестов](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L363)
+меняет путь только после сборки.
 
 Две другие суммы относятся к результату компиляции.
 `sha256` проверяет программу, `layout_sha256` — описание её ресурсов.
-Когда ключ совпал, [обе суммы](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L247)
+Когда ключ совпал, [обе суммы](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L258)
 ещё предстоит сверить с файлами на диске. Даже если повреждено
 только описание ресурсов, заново готовится вся пара.
 
 В этом опыте все 218 стадий прошли повторную компиляцию.
 У всех 218 совпали и байты программы, и байты описания ресурсов.
+
+Повторная компиляция возможна и сейчас, если задать `TERMIN_SLANGC`
+в оболочке. При проверке Full на Linux сборка SDK выбрала компилятор
+из `build/toolchains`, а тесты учли явный путь к другой установке
+той же версии Slang 2026.5.2. Обе сборки сохранили все 357 стадий.
+У каждой разошёлся только `input_sha256`. Чтобы проверить повторное
+использование, запустите после `task build` команду
+`env -u TERMIN_SLANGC task test:cpp` в том же окружении.
 
 ## Где движок ищет файл
 

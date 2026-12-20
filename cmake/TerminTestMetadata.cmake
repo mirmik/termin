@@ -179,6 +179,18 @@ function(termin_add_test_labels test)
     set_property(TEST "${test}" APPEND PROPERTY LABELS ${ARGN})
 endfunction()
 
+# These four scenes exercise overlapping sets of large lighting pipelines.
+# On a cold Lavapipe cache concurrent LLVM compilation can exhaust the
+# runner's CPU budget. Keep other CTest cases free to run in parallel.
+function(termin_configure_vulkan_lighting_test test)
+    set_tests_properties("${test}" PROPERTIES
+        RESOURCE_LOCK termin_vulkan_lighting
+        TIMEOUT 180
+        SKIP_REGULAR_EXPRESSION
+            "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
+    termin_add_test_labels("${test}" "termin:capability:vulkan")
+endfunction()
+
 function(termin_set_test_build_target test target)
     cmake_parse_arguments(
         _termin_test_target

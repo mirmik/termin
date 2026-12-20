@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from termin.project_build.common import find_project_or_standard_shader, iter_project_resource_files
+from termin.project_build.runtime_package.glb import GLBSources
 from termin.project_build.runtime_package.models import (
     RuntimePackageExportDiagnostic,
     ShaderSpec,
@@ -25,6 +26,7 @@ def prepare_project_material_resources(
     project_root: Path,
     materials: dict[str, str],
     diagnostics: list[RuntimePackageExportDiagnostic],
+    glb: GLBSources | None = None,
 ) -> None:
     """Load referenced project materials after registering their shader assets."""
     import json
@@ -53,11 +55,28 @@ def prepare_project_material_resources(
                     if isinstance(value, str) and value
                 )
 
-    texture_sources, _rejected_texture_uuids = index_project_texture_sources(
+    texture_sources, rejected_texture_uuids = index_project_texture_sources(
         project_root,
         texture_uuids,
         diagnostics,
     )
+    if glb is not None:
+        # A direct export may have no editor catalogue or project preloader.
+        unresolved = texture_uuids.difference(texture_sources, rejected_texture_uuids)
+        glb.resolve_textures(unresolved, diagnostics)
+        for uid in sorted(unresolved.intersection(glb.textures)):
+            if resource_manager.get_asset_by_uuid(uid) is not None:
+                continue
+            source = glb.textures[uid]
+            try:
+                asset = TextureAsset(name=source.name, uuid=uid)
+                if not asset.load_from_content(source.data, source.settings):
+                    raise ValueError(f"Cannot decode texture '{uid}'")
+                resource_manager.register_texture_asset(source.name, asset, uuid=uid)
+            except Exception as exc:
+                diagnostics.append(RuntimePackageExportDiagnostic(
+                    "error", f"textures/{uid}.texture.json", f"Cannot prepare GLB texture: {exc}",
+                ))
     for texture_uuid, texture_path in sorted(texture_sources.items()):
         if resource_manager.get_asset_by_uuid(texture_uuid) is not None:
             continue

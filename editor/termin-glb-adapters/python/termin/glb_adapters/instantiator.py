@@ -840,6 +840,14 @@ def _plan_texture_imports(scene_data: "GLBSceneData") -> tuple[GLBTextureImport,
     return tuple(imports)
 
 
+def package_texture_sampler(texture: "GLBTcTexture") -> dict:
+    """Translate a glTF sampler without silently changing its runtime behavior."""
+    settings = _native_sampler(texture).file_settings()
+    if settings is None:
+        raise ValueError(f"glTF sampler for '{texture.source_path or texture.name}' cannot be represented by a packaged texture")
+    return settings
+
+
 def package_texture_sources(scene_data: "GLBSceneData", variants: dict[str, str]):
     """Resolve the same texture identities as the importer without loading editor assets."""
     from termin_assets import read_spec_file
@@ -851,9 +859,7 @@ def package_texture_sources(scene_data: "GLBSceneData", variants: dict[str, str]
         variant = variants.get(f"{texture.index}:{plan.encoding}")
         if path is None and not variant:
             continue
-        settings = _native_sampler(texture).file_settings()
-        if settings is None:
-            raise ValueError(f"glTF sampler for '{path or texture.name}' cannot be represented by a packaged texture")
+        settings = package_texture_sampler(texture)
         if variant:
             yield variant, texture, {**settings, "encoding": plan.encoding}
             continue

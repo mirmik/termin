@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <stdexcept>
 
 #include <tcbase/tc_log.hpp>
 
@@ -565,8 +566,10 @@ namespace tgfx {
             current_topology_, index_count, current_index_type_, offset_ptr, instance_count, vertex_offset);
     }
 
-    void OpenGLCommandList::dispatch(uint32_t /*group_x*/, uint32_t /*group_y*/, uint32_t /*group_z*/) {
-        // Compute shaders require GL 4.3; not available with GL 3.3 glad
+    void OpenGLCommandList::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) {
+        tc::Log::error("OpenGLCommandList::dispatch(%u, %u, %u): compute pipelines are unsupported",
+                       group_x, group_y, group_z);
+        throw std::runtime_error("OpenGL compute dispatch is unsupported");
     }
 
     // --- Copy ---

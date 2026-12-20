@@ -28,6 +28,16 @@ task test:web
 xvfb-run -a task test:web:browser
 ```
 
+Если Chromium в сеансе Wayland выбирает `--ozone-platform=wayland` и обходит
+Xvfb, запустите проверку с явным выбором X11
+(`xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 task test:web:browser`).
+
+Для проверок автономных страниц `task test:web:browser` создаёт пустые
+временные каталоги в дереве сборки. У Chromium из Snap отдельный
+`/tmp`. Если сам каталог сборки недоступен браузеру по `file://`,
+в отчёте будет ошибка открытия страницы. Выберите доступное обоим
+процессам дерево сборки или браузер через `TERMIN_WEB_BROWSER`.
+
 `task test:web` проверяет в том числе жизненный цикл, отмену загрузки,
 целостность пакета и преобразование событий. Успех обозначается
 `TERMIN_WEB_CORE_NODE_SMOKE_PASSED`. Проверка Chromium заканчивается
@@ -78,14 +88,22 @@ Chrome for Testing `153.0.8010.12` с `--headless=new` и Chrome Headless Shell
   try {
     const adapter = await navigator.gpu.requestAdapter();
     const device = await adapter.requestDevice();
-    const format = navigator.gpu.getPreferredCanvasFormat();
-    const context = new URLSearchParams(location.search).has('offscreen')
+    const params = new URLSearchParams(location.search);
+    const format = params.get('format') ?? navigator.gpu.getPreferredCanvasFormat();
+    const context = params.has('offscreen')
       ? null : document.querySelector('canvas').getContext('webgpu');
-    context?.configure({device, format});
+    const config = {device, format};
+    if (params.has('format')) {
+      config.usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST;
+      config.viewFormats = [format + '-srgb'];
+      config.alphaMode = 'opaque';
+    }
+    context?.configure(config);
     const texture = context ? null : device.createTexture({
       size: [64, 64], format, usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    for (let frame = 1; frame <= 8; frame++) {
+    const count = params.has('format') ? 60 : 8;
+    for (let frame = 1; frame <= count; frame++) {
       await new Promise(resolve => requestAnimationFrame(resolve));
       const encoder = device.createCommandEncoder();
       encoder.beginRenderPass({colorAttachments: [{
@@ -405,14 +423,37 @@ task package:web:project -- --project test-projects/deferred-prototype-showcase 
 
 ## Ручная проверка Firefox
 
-Для проверки именно WebGPU нужен `viewer.html?backend=webgpu`
-на HTTPS или локальном HTTP-сервере. При `auto` на машине без
+Для проверки именно WebGPU откройте `viewer.html?backend=webgpu`
+на HTTPS или локальном HTTP-сервере либо автономную страницу
+`Termin-PhysicsScene.html?backend=webgpu`. При `auto` на машине без
 доступного адаптера может успешно запуститься WebGL2.
 Проверьте выбранное устройство, переход в `running`, вращение
 камеры левой кнопкой, сдвиг правой, колесо и изменение размера окна.
 При отказе пригодятся первая ошибка консоли, версия браузера,
 операционная система и сведения о доступности `navigator.gpu`
 и результате `requestAdapter()`.
+
+### Сообщение SharedTexture в Firefox для Linux
+
+Откройте [пример с пустым холстом](#webgpu-canvas-в-headless-chromium-на-linux)
+по очереди с `?format=bgra8unorm` и `?format=rgba8unorm`. В этих двух
+режимах пример задаёт те же флаги, непрозрачный фон и дополнительное
+представление sRGB, что и `WebGpuRenderDevice`. Проверьте зелёный
+прямоугольник, счётчик 60 кадров и журнал браузера. Для этого опыта
+движок и WebAssembly не нужны.
+
+В Firefox 157 на Linux (Wayland, RTX 5090) в новом профиле
+`navigator.gpu` отсутствовал. При включённом в тестовом профиле
+`dom.webgpu.enabled` браузер предложил `bgra8unorm`. С ним оба шага,
+настройка и показ, прошли без сообщения SharedTexture. С `rgba8unorm`
+в журнале появилось `WebGPU: disabling SharedTexture swapchain`
+с причиной `canvas configuration format not supported`. В обоих
+случаях браузер показал все 60 кадров.
+
+В автономной сцене с шаром та же запись сопровождала успешную
+отрисовку, падение, возврат, перезагрузку и повторный запуск.
+По одной этой записи нельзя судить о потере устройства. Отдельно
+проверьте `device.lost`, вывод в холст и состояние процесса браузера.
 
 ## Размещение на сервере
 

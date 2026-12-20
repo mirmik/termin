@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include <glad/glad.h>
@@ -10,18 +11,26 @@
 
 namespace tgfx {
 
+    struct GLShaderModule;
+
     // Capability-gated boundary for GL operations which are not shared by
     // desktop OpenGL 3.3 and WebGL 2. Command/resource code must use this
     // object instead of calling optional GL entry points directly.
     class TGFX2_TYPE_API GlPlatformOperations {
+    private:
+        struct VaryingQuery;
+        GlFeatureSet features_;
+        std::unique_ptr<VaryingQuery> varying_query_;
+
     public:
-        explicit GlPlatformOperations(const GlFeatureSet& features)
-            : features_(features) {}
+        explicit GlPlatformOperations(const GlFeatureSet& features);
+        ~GlPlatformOperations();
 
         static bool runtime_has_clip_control(uint32_t major, uint32_t minor);
 
         bool apply_clip_space_contract(std::string& error) const;
         bool apply_polygon_mode(GLenum mode) const;
+        bool validate_varyings(GLShaderModule& producer, GLShaderModule& fragment, std::string& error) const;
 
         bool draw_elements(GLenum topology,
                            GLsizei index_count,
@@ -45,8 +54,6 @@ namespace tgfx {
         bool issue_timestamp(GLuint query) const;
         bool read_timestamp(GLuint query, bool wait, uint64_t& timestamp, bool& available) const;
 
-    private:
-        GlFeatureSet features_;
     };
 
 } // namespace tgfx

@@ -35,6 +35,7 @@
 #include <termin/render/render_task.hpp>
 
 #include "tcplot/gpu_host.hpp"
+#include "c_enum_inputs.h"
 #include "retained_chart3d_test_helpers.hpp"
 
 #include "../src/plot_scene3d_chart_chrome.hpp"
@@ -886,7 +887,7 @@ namespace {
         state.ortho_size = 0;
         require(!tc_retained_chart3d_set_camera(chart.get(), &state), "zero orthographic size must be rejected");
         state.ortho_size = 7.25;
-        state.projection_type = static_cast<tc_camera_projection3d>(99);
+        tcplot_test_projection(&state, 99);
         require(!tc_retained_chart3d_set_camera(chart.get(), &state), "unknown projection must be rejected");
         tc_retained_chart3d_reset_camera(chart.get());
         require(tc_retained_chart3d_get_camera(chart.get(), &state) &&
@@ -934,7 +935,7 @@ namespace {
                     cartesian_grid->frame.axis_display[2].offset == 14.5,
                 "Cartesian display settings must remain independent in the rendered frame");
         require(!tc_retained_chart3d_set_axis_display_offset(cartesian.get(), radius_axis, 1) &&
-                    !tc_retained_chart3d_set_axis_display_offset(chart, static_cast<tc_plot_axis3d>(-1), 1) &&
+                    !tcplot_test_axis_offset(chart, -1, 1) &&
                     !tc_retained_chart3d_get_axis_display_offset(chart, TC_PLOT_AXIS3D_Z, &offset) &&
                     !tc_retained_chart3d_get_axis_display_offset(chart, radius_axis, nullptr),
                 "invalid display axis calls must fail safely");

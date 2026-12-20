@@ -634,6 +634,21 @@ namespace termin_shaderc::internal {
                                         uint32_t& out_binding,
                                         uint32_t& out_set) {
         const nos::trent* binding = trent_dict_get(parameter, "binding");
+        // An HLSL combined texture has separate SRV and sampler bindings.
+        // The reflected resource is the texture. Its sampler gets a separate
+        // register during program placement.
+        if (!binding) {
+            const auto* bindings = trent_dict_get(parameter, "bindings");
+            if (bindings && bindings->is_list()) {
+                for (const auto& candidate : bindings->as_list()) {
+                    std::string kind;
+                    if (trent_string_field(candidate, "kind", kind) && kind == "shaderResource") {
+                        binding = &candidate;
+                        break;
+                    }
+                }
+            }
+        }
         if (!binding || !binding->is_dict()) {
             return false;
         }
@@ -922,21 +937,36 @@ namespace termin_shaderc::internal {
     }
 
     static std::vector<ShaderResourceBinding> infer_resource_bindings_from_slang_reflection(
-        const std::string& reflection_text, const CompileOptions& options, bool& out_ok) {
+        const std::string& reflection_text, const CompileOptions& options, bool& out_ok,
+        std::vector<std::string>* entry_points = nullptr) {
         out_ok = true;
         std::vector<ShaderResourceBinding> resources;
         nos::trent root;
         try {
             root = nos::json::parse(reflection_text);
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
+            std::cerr << "termin_shaderc: invalid Slang reflection for " << options.input << ": " << error.what() << "\n";
+            out_ok = false;
             return resources;
         }
 
         const nos::trent* parameters = trent_dict_get(root, "parameters");
         if (!parameters || !parameters->is_list()) {
+            std::cerr << "termin_shaderc: invalid Slang reflection for " << options.input << ": expected parameters array\n";
+            out_ok = false;
             return resources;
         }
 
+        if (entry_points) {
+            const auto* entries = trent_dict_get(root, "entryPoints");
+            if (entries && entries->is_list()) {
+                for (const auto& entry : entries->as_list()) {
+                    std::string name;
+                    if (trent_string_field(entry, "name", name))
+                        entry_points->push_back(std::move(name));
+                }
+            }
+        }
         const uint32_t stage_mask = stage_mask_for_stage(options.stage);
         for (const nos::trent& parameter : parameters->as_list()) {
             if (!parameter.is_dict()) {
@@ -1192,6 +1222,60 @@ namespace termin_shaderc::internal {
         return true;
     }
 
+    // Slang JSON has no comparison-sampler flag. Arrayed comparison textures
+    // use one sampler in patched HLSL, so every stage must agree on this even
+    // when the array occurs only in a different translation unit.
+    static bool identify_d3d11_comparison_arrays(const CompileOptions& options, const std::string& source_path,
+                                                 const std::vector<std::string>& entry_points,
+                                                 const std::vector<std::string>& include_dirs,
+                                                 const std::vector<std::string>& common_slang_args,
+                                                 const std::string& slangc,
+                                                 const std::vector<ShaderResourceBinding>& stage_resources,
+                                                 std::vector<ShaderResourceBinding>& declared) {
+        const auto array = [](const auto& r) { return r.slang_combined_texture && r.array_count > 1; };
+        if (std::none_of(declared.begin(), declared.end(), array))
+            return true;
+        const auto mark = [&](const std::vector<ShaderResourceBinding>& hints) {
+            for (auto& resource : declared) {
+                if (array(resource))
+                    resource.d3d11_scalar_sampler_for_texture_array |=
+                        std::any_of(hints.begin(), hints.end(), [&](const auto& hint) {
+                            return hint.name == resource.name && hint.d3d11_scalar_sampler_for_texture_array;
+                        });
+            }
+        };
+        const bool current = normalized_existing_path_key(source_path) == normalized_existing_path_key(options.input);
+        if (current)
+            mark(stage_resources);
+        if (entry_points.empty() && !current) {
+            // A declaration-only module has no HLSL entry point to inspect.
+            std::string source;
+            if (!read_file(source_path, source))
+                return false;
+            mark(collect_declared_slang_resource_bindings(source, options, include_dirs));
+        }
+        for (const auto& entry : entry_points) {
+            if (current && entry == options.entry)
+                continue;
+            const auto path = options.output + ".program.hlsl";
+            std::vector<std::string> args{slangc, source_path, "-entry", entry};
+            args.insert(args.end(), common_slang_args.begin(), common_slang_args.end());
+            args.insert(args.end(), {"-o", path});
+            std::vector<ShaderResourceBinding> hints;
+            const bool ok = run_command(args) == 0 &&
+                            augment_d3d11_resource_bindings_from_hlsl(options, path, declared, hints);
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+            if (!ok || ec) {
+                std::cerr << "termin_shaderc: failed to inspect HLSL sampler arrays for " << source_path << ":"
+                          << entry << (ec ? ": " + ec.message() : "") << "\n";
+                return false;
+            }
+            mark(hints);
+        }
+        return true;
+    }
+
     static bool assign_program_resource_placement(const CompileOptions& options,
                                                   const std::vector<std::string>& include_dirs,
                                                   const std::vector<std::string>& common_slang_args,
@@ -1211,23 +1295,20 @@ namespace termin_shaderc::internal {
         for (const std::string& source_path : options.program_sources) {
             if (!seen_sources.insert(source_path).second)
                 continue;
-            std::vector<ShaderResourceBinding> declared;
-            if (is_d3d11) {
-                std::string source;
-                if (!read_file(source_path, source))
-                    return false;
-                declared = collect_declared_slang_resource_bindings(source, options, include_dirs);
-            } else {
-                // Use the same target-preprocessed declarations for every stage.
-                // Source spelling alone misses aliases and includes disabled arrays.
-                std::string reflection;
-                if (!reflect_program_source(source_path, slangc, common_slang_args, options.output, reflection))
-                    return false;
-                bool ok = true;
-                declared = infer_resource_bindings_from_slang_reflection(reflection, options, ok);
-                if (!ok)
-                    return false;
-            }
+            // Reflect every translation unit for the same target. Source spelling
+            // alone misses includes and aliases and can expose disabled resources.
+            std::string reflection;
+            if (!reflect_program_source(source_path, slangc, common_slang_args, options.output, reflection))
+                return false;
+            bool ok = true;
+            std::vector<std::string> entry_points;
+            auto declared = infer_resource_bindings_from_slang_reflection(
+                reflection, options, ok, is_d3d11 ? &entry_points : nullptr);
+            if (!ok)
+                return false;
+            if (is_d3d11 && !identify_d3d11_comparison_arrays(
+                    options, source_path, entry_points, include_dirs, common_slang_args, slangc, stage_resources, declared))
+                return false;
             for (ShaderResourceBinding& resource : declared) {
                 append_unique_resource(program_resources, std::move(resource));
             }
@@ -1302,24 +1383,24 @@ namespace termin_shaderc::internal {
                                           const std::optional<std::filesystem::path>& reflection_path,
                                           std::vector<ShaderResourceBinding>& resources) {
         resources.clear();
-        if (reflection_path && is_existing_file(*reflection_path)) {
+        if (reflection_path) {
             std::string reflection_text;
-            if (read_file(reflection_path->string(), reflection_text)) {
-                bool reflection_ok = true;
-                resources = infer_resource_bindings_from_slang_reflection(reflection_text, options, reflection_ok);
-                if (!reflection_ok) {
-                    return false;
-                }
+            if (!read_file(reflection_path->string(), reflection_text) || reflection_text.empty()) {
+                std::cerr << "termin_shaderc: missing or empty Slang reflection: " << reflection_path->string() << "\n";
+                return false;
             }
+            bool reflection_ok = true;
+            resources = infer_resource_bindings_from_slang_reflection(reflection_text, options, reflection_ok);
+            if (!reflection_ok)
+                return false;
         }
-        std::vector<ShaderResourceBinding> source_resources = infer_resource_bindings(source, options);
-        if (resources.empty()) {
-            resources = std::move(source_resources);
-        } else {
-            if (options.target == "d3d11") {
-                // fxc validates every resource declaration emitted by Slang, even
-                // declarations used only through helper functions. Keep all source
-                // resources for D3D11 instead of filtering by direct main() usage.
+        // A D3D11 program uses target reflection plus emitted HLSL. Scanning
+        // the unprocessed stage here would reintroduce inactive #if branches.
+        if (options.target != "d3d11" || options.program_sources.empty()) {
+            auto source_resources = infer_resource_bindings(source, options);
+            if (resources.empty()) {
+                resources = std::move(source_resources);
+            } else if (options.target == "d3d11") {
                 append_missing_resources(resources, std::move(source_resources));
             } else {
                 append_missing_resources_used_by_entry(resources, std::move(source_resources), source, options.entry);

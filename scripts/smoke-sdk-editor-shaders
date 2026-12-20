@@ -35,7 +35,8 @@ EXPECTED_SHADER_STAGES = (
     "termin-engine-bloom-blur-vertical.frag",
     "termin-engine-bloom-upsample.frag",
     "termin-engine-bloom-composite.frag",
-    "termin-engine-tonemap.frag",
+    "termin-engine-color-grading.frag",
+    "termin-engine-output-transform.frag",
 )
 SHADER_FAILURE_MARKERS = (
     "tgfx2 engine shader dev compile:",

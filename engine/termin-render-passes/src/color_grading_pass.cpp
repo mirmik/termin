@@ -163,7 +163,7 @@ namespace termin {
 
         if (multiview_mode_) {
             tgfx::MultiviewRenderPassDesc pass;
-            pass.colors.push_back({.texture = output->second, .load = tgfx::LoadOp::DontCare});
+            pass.colors.push_back({.texture = output->second, .resolve_texture = {}, .load = tgfx::LoadOp::DontCare});
             pass.view_count = 2;
             pass.color_final_state = tgfx::MultiviewColorFinalState::ColorAttachment;
             if (!render.begin_multiview_pass(pass)) {

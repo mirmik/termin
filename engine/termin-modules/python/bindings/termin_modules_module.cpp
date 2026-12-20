@@ -139,7 +139,10 @@ NB_MODULE(_termin_modules_native, m) {
             return config ? config->clean_command : "";
         });
 
-    nb::class_<CppModuleBackend>(m, "CppModuleBackend").def(nb::init<>());
+    nb::class_<CppModuleBackend>(m, "CppModuleBackend")
+        .def(nb::init<>())
+        .def_static("validate_artifact_sdk", &CppModuleBackend::validate_artifact_sdk,
+                    nb::arg("sdk_prefix"), nb::arg("artifact"), nb::call_guard<nb::gil_scoped_release>());
     nb::class_<PythonModuleBackend>(m, "PythonModuleBackend").def(nb::init<>());
 
     nb::class_<NativeModuleCall>(m, "NativeModuleCall")

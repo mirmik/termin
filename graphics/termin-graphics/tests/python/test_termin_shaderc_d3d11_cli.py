@@ -176,7 +176,6 @@ def test_d3d11_program_sources_keep_shared_registers_stable_across_stages(
     fake_slangc.write_text(
         _FAKE_SLANGC_HEADER
         + "source = pathlib.Path(sys.argv[1])\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "is_vertex = source.name.endswith('.vert.slang')\n"
         "resources = [('bone_block', 'draw', 'constantBuffer')] if is_vertex else []\n"
@@ -189,7 +188,8 @@ def test_d3d11_program_sources_keep_shared_registers_stable_across_stages(
         "    else:\n"
         "        hlsl.append(f'cbuffer {name}_0 : register(b{index}) {{ float4 value; }};')\n"
         "hlsl.append('float4 main() : ' + ('SV_Position' if is_vertex else 'SV_Target0') + ' { return 1; }')\n"
-        "out.write_text('\\n'.join(hlsl) + '\\n', encoding='utf-8')\n"
+        "if '-o' in sys.argv:\n"
+        "    pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_text('\\n'.join(hlsl) + '\\n', encoding='utf-8')\n"
         "reflection.write_text(json.dumps({'parameters': [\n"
         "    {'name': name, 'userAttribs': [{'name': 'TerminScope', 'arguments': [scope]}],\n"
         "     'binding': {'kind': 'descriptorTableSlot', 'index': index},\n"

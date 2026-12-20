@@ -42,6 +42,27 @@ def _pass_parameters(pipeline: "RenderPipeline") -> tuple[str, ...]:
     return tuple(result)
 
 
+def _graph_targets(exports: list[dict], frames: list[dict]) -> list[dict]:
+    # PipelineOutput defines the export even outside a viewport frame. Frames
+    # add dimensions to named targets and may supply an explicit export name.
+    remaining = {item["viewport_name"]: item for item in exports}
+    targets = []
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        name = str(frame.get("viewport_name", "main"))
+        export = remaining.pop(name, {})
+        targets.append({
+            "viewport_name": name,
+            "export_name": str(frame.get("export_name") or export.get("export_name", "")),
+            "color_content": export.get("color_content", "display_linear"),
+            "width": int(frame.get("target_width", 0)),
+            "height": int(frame.get("target_height", 0)),
+        })
+    targets.extend(remaining.values())
+    return targets
+
+
 def _deserialize_pass_list_pipeline(data: dict, resource_manager):
     from termin.render_framework import RenderPipeline
 
@@ -238,34 +259,10 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         try:
             graph_pipeline = compile_graph_from_json(json.dumps(data))
             pass_list = graph_pipeline.serialize()
-            serialized_targets = {
-                str(item.get("viewport_name", "")): item
-                for item in pass_list.get("targets", [])
-                if isinstance(item, dict)
-            }
             pass_list["name"] = str(data.get("name", self._name))
             pass_list["uuid"] = self.uuid
             pass_list["execution_model"] = str(data.get("execution_model", "single_view"))
-            pass_list["targets"] = [
-                {
-                    "viewport_name": str(frame.get("viewport_name", "main")),
-                    "export_name": str(
-                        frame.get("export_name")
-                        or serialized_targets.get(str(frame.get("viewport_name", "main")), {}).get(
-                            "export_name", ""
-                        )
-                    ),
-                    "color_content": str(
-                        serialized_targets.get(str(frame.get("viewport_name", "main")), {}).get(
-                            "color_content", "display_linear"
-                        )
-                    ),
-                    "width": int(frame.get("target_width", 0)),
-                    "height": int(frame.get("target_height", 0)),
-                }
-                for frame in data.get("viewport_frames", [])
-                if isinstance(frame, dict)
-            ]
+            pass_list["targets"] = _graph_targets(pass_list["targets"], data.get("viewport_frames", []))
             candidate = self._prepare_pass_list_candidate(pass_list, source_format="graph")
             if candidate is None:
                 return None

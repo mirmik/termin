@@ -17,9 +17,12 @@ float4 standard_deferred_lighting_msaa4(float2 uv, int index) {
     u_background.GetDimensions(width, height);
     int2 pixel = int2(uv * float2(width, height));
     float depth = u_scene_depth.Load(pixel, index);
+    float4 result;
     if (depth >= 1.0) {
-        return u_background.SampleLevel(uv, 0.0);
+        result = u_background.SampleLevel(uv, 0.0);
+    } else {
+        result = shade_deferred_surface(uv, depth, u_base_ao.Load(pixel, index),
+                                        u_normal_rough.Load(pixel, index), u_metal_emit.Load(pixel, index));
     }
-    return shade_deferred_surface(uv, depth, u_base_ao.Load(pixel, index),
-                                  u_normal_rough.Load(pixel, index), u_metal_emit.Load(pixel, index));
+    return result;
 }

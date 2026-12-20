@@ -212,7 +212,10 @@ class DevToolsSocket:
                 continue
             if "error" in response:
                 raise RuntimeError(f"DevTools {method} failed: {response['error']}")
-            return response.get("result", {})
+            result = response.get("result", {})
+            if method == "Page.navigate" and result.get("errorText"):
+                raise RuntimeError(f"Cannot open {params['url']}: {result['errorText']}")
+            return result
 
     def close(self) -> None:
         try:

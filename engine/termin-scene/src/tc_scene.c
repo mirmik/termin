@@ -4,6 +4,7 @@
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
 #include "tc_entity_pool_internal.h"
+#include "tc_scene_update.h"
 #include "tc_slot_generation.h"
 #include "termin_scene/internal/tc_scene_ownership.h"
 #include <float.h>
@@ -989,30 +990,31 @@ static void profile_component_begin(const tc_component* component) {
     tc_profiler_begin_section(name);
 }
 
-static void process_pending_start(tc_scene_handle h, bool editor_mode, bool profile) {
+static bool process_pending_start(tc_scene_handle h, bool editor_mode, bool profile, tc_scene_update_error* error) {
     const uint32_t idx = h.index;
     tc_scene_slot* slot = &g_pool->slots[idx];
     ComponentList* pending = &slot->pending_starts;
     const size_t mode_index = editor_mode ? 1 : 0;
     const uint64_t revision = slot->pending_start_revision;
     if (slot->pending_start_processed_revision[mode_index] == revision)
-        return;
+        return true;
 
     size_t count = pending->count;
     if (count == 0) {
         slot->pending_start_processed_revision[mode_index] = revision;
-        return;
+        return true;
     }
 
     tc_component** copy = malloc(count * sizeof(tc_component*));
     if (!copy) {
         tc_log_error("[tc_scene] failed to allocate pending-start snapshot for scene slot %u", idx);
-        return;
+        return false;
     }
     memcpy(copy, pending->items, count * sizeof(tc_component*));
     slot->pending_start_processed_revision[mode_index] = revision;
     slot->pending_start_scan_count++;
 
+    bool ok = true;
     for (size_t i = 0; i < count; i++) {
         tc_component* c = copy[i];
         slot->pending_start_visit_count++;
@@ -1026,18 +1028,21 @@ static void process_pending_start(tc_scene_handle h, bool editor_mode, bool prof
         const bool retained = retain_entity_owned_component(c);
         if (profile)
             profile_component_begin(c);
-        tc_component_start(c);
+        ok = tc_scene_try_start(c, error);
         if (profile)
             tc_profiler_end_section();
-        if (handle_alive(h))
+        if (ok && handle_alive(h))
             list_remove(pending, c);
         if (retained)
             tc_component_release(c);
-        if (!handle_alive(h))
+        if (!ok || !handle_alive(h))
             break;
     }
 
     free(copy);
+    if (!ok)
+        tc_scene_mark_component_startability_changed(h);
+    return ok;
 }
 
 static inline bool component_entity_enabled(tc_component* c) {
@@ -1139,10 +1144,11 @@ static void scene_capability_sync_legacy_bridges(tc_component* c) {
 // create a different one there. Never dispatch the old frame to its successor.
 static bool dispatch_updates(tc_scene_handle h,
                              const ComponentList* list,
-                             void (*invoke)(tc_component*, float),
+                             tc_component_lifecycle_stage stage,
                              float dt,
                              bool editor_mode,
-                             bool profile) {
+                             bool profile,
+                             tc_scene_update_error* error) {
     for (size_t i = 0; i < list->count; ++i) {
         tc_component* c = list->items[i];
         if (!c->enabled || (editor_mode && !c->active_in_editor) || !component_entity_enabled(c))
@@ -1151,12 +1157,12 @@ static bool dispatch_updates(tc_scene_handle h,
         const bool retained = retain_entity_owned_component(c);
         if (profile)
             profile_component_begin(c);
-        invoke(c, dt);
+        const bool ok = tc_scene_try_update(c, dt, stage, error);
         if (profile)
             tc_profiler_end_section();
         if (retained)
             tc_component_release(c);
-        if (!handle_alive(h))
+        if (!ok || !handle_alive(h))
             return false;
     }
     return true;
@@ -1167,7 +1173,9 @@ static bool valid_component_step(double dt) {
     return isfinite(dt) && dt >= FLT_TRUE_MIN && dt <= FLT_MAX;
 }
 
-static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mode) {
+void tc_scene_run_frame(tc_scene_handle h, double wall_dt, bool editor_mode, tc_scene_update_error* error) {
+    if (tc_scene_get_mode(h) != (editor_mode ? TC_SCENE_MODE_STOP : TC_SCENE_MODE_PLAY))
+        return;
     const uint32_t idx = h.index;
     const double scale = editor_mode ? 1.0 : g_pool->slots[idx].time_scale;
     const double fixed_dt = g_pool->slots[idx].fixed_timestep;
@@ -1198,11 +1206,11 @@ static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mo
     // 1. Process pending start
     if (profile)
         tc_profiler_begin_section("Start");
-    process_pending_start(h, editor_mode, profile);
+    const bool started = process_pending_start(h, editor_mode, profile, error);
     if (profile)
         tc_profiler_end_section();
 
-    if (!handle_alive(h))
+    if (!started || !handle_alive(h))
         return;
 
     // 2. Fixed update loop
@@ -1211,6 +1219,7 @@ static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mo
     tc_scene_slot* slot = &g_pool->slots[idx];
     slot->accumulated_time += dt;
     int steps = 0;
+    bool ok = true;
     while (scale != 0.0 && slot->accumulated_time >= fixed_dt) {
         if (steps == TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE) {
             tc_log_warn("[tc_scene] scene %u deferred fixed updates after %d steps (%g s remaining)",
@@ -1223,22 +1232,23 @@ static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mo
         // leave a negative balance when it returns.
         slot->accumulated_time -= fixed_dt;
         ++steps;
-        if (!dispatch_updates(
-                h, &slot->fixed_update_list, tc_component_fixed_update, (float)fixed_dt, editor_mode, profile))
+        ok = dispatch_updates(
+            h, &slot->fixed_update_list, TC_COMPONENT_LIFECYCLE_FIXED_UPDATE, (float)fixed_dt, editor_mode, profile, error);
+        if (!ok)
             break;
     }
     if (profile)
         tc_profiler_end_section();
-    if (!handle_alive(h))
+    if (!ok)
         return;
 
     // 3. Regular update
     if (profile)
         tc_profiler_begin_section("Update");
-    const bool alive = dispatch_updates(h, &slot->update_list, tc_component_update, (float)dt, editor_mode, profile);
+    ok = dispatch_updates(h, &slot->update_list, TC_COMPONENT_LIFECYCLE_UPDATE, (float)dt, editor_mode, profile, error);
     if (profile)
         tc_profiler_end_section();
-    if (!alive)
+    if (!ok)
         return;
 
     // Extension update hooks
@@ -1253,19 +1263,17 @@ static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mo
     // 4. Late update runs after all regular component and extension updates.
     if (profile)
         tc_profiler_begin_section("Late Update");
-    dispatch_updates(h, &slot->late_update_list, tc_component_late_update, (float)dt, editor_mode, profile);
+    dispatch_updates(h, &slot->late_update_list, TC_COMPONENT_LIFECYCLE_LATE_UPDATE, (float)dt, editor_mode, profile, error);
     if (profile)
         tc_profiler_end_section();
 }
 
 void tc_scene_update(tc_scene_handle h, double dt) {
-    if (tc_scene_is_playing(h))
-        scene_update_frame(h, dt, false);
+    tc_scene_run_frame(h, dt, false, NULL);
 }
 
 void tc_scene_editor_update(tc_scene_handle h, double dt) {
-    if (tc_scene_get_mode(h) == TC_SCENE_MODE_STOP)
-        scene_update_frame(h, dt, true);
+    tc_scene_run_frame(h, dt, true, NULL);
 }
 
 void tc_scene_set_work_callback(tc_scene_handle h, tc_scene_work_callback callback, void* userdata) {

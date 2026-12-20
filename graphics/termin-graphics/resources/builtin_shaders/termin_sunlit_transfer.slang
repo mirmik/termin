@@ -103,7 +103,8 @@ float4 atmosphere_ray_transfer(TerminViewRay ray, float distance_m, TerminAtmosp
             bool low = active_until(events.lower, begin, end);
             bool high = active_until(events.upper, begin, end);
             mask = 0u;
-            [unroll]
+            // Only expand the four volume tests, never the outer march in FXC.
+            [ForceUnroll]
             for (int j = 0; j < TERMIN_MAX_VOLUMES; ++j) {
                 if (active_until(events.volumes[j], begin, end)) {
                     mask |= 1u << j;

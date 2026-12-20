@@ -7,7 +7,7 @@
 
 В первом примере ниже можно прочитать эту строку по четырём числам.
 Схему дал [компилятор шейдера](artifacts.md), а байты записала
-[та же функция](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/shadow_bindings.hpp#L25),
+[та же функция](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/shadow_bindings.hpp#L32),
 которая готовит данные в движке. Переход на строку ниже покажет
 размер текселя первой карты.
 

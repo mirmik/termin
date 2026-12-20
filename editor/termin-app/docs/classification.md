@@ -101,7 +101,7 @@ gate.flags = (1 << manager.flag_index("Reflective")) | (1 << manager.flag_index(
 `load_project_settings(root)`. Она читает только проектные настройки
 и потому не покажет имён, оставшихся исключительно в старых сценах.
 
-[Поля сущности](https://github.com/mirmik/termin/blob/master/engine/termin-scene/src/tc_entity_pool.c) ·
+[Поля сущности](https://github.com/mirmik/termin/blob/master/engine/termin-scene/src/tc_entity_pool_properties.c) ·
 [Реестр](https://github.com/mirmik/termin/blob/master/engine/termin-engine/bindings/scene_manager_bindings.cpp) ·
 [Перенос имён](https://github.com/mirmik/termin/blob/master/editor/termin-project/python/termin/project/settings.py) ·
 [Проверки при прерывании записи](https://github.com/mirmik/termin/blob/master/editor/termin-project/tests/test_project_settings.py)

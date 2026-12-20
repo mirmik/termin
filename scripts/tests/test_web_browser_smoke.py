@@ -21,6 +21,15 @@ browser_smoke = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(browser_smoke)
 
 
+def test_navigation_reports_unreadable_offline_file_immediately():
+    devtools = Mock(next_id=7)
+    devtools._receive_json.return_value = {"id": 7, "result": {"errorText": "net::ERR_FILE_NOT_FOUND"}}
+    url = "file:///tmp/isolated/chart.html"
+    with pytest.raises(RuntimeError, match="net::ERR_FILE_NOT_FOUND") as error:
+        browser_smoke.DevToolsSocket.call(devtools, "Page.navigate", {"url": url})
+    assert url in str(error.value)
+
+
 def test_viewer_navigation_retries_with_a_fresh_url(monkeypatch) -> None:
     class DevTools:
         def __init__(self) -> None:
