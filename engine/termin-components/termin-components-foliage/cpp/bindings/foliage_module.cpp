@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/array.h>
@@ -8,6 +9,7 @@
 #include <termin/bindings/entity_helpers.hpp>
 #include <termin/foliage/foliage_data.hpp>
 #include <termin/foliage/foliage_data_registry.hpp>
+#include <termin/foliage/foliage_file.hpp>
 #include <termin/foliage/foliage_layer_component.hpp>
 #include <termin/geom/general_transform3.hpp>
 
@@ -72,6 +74,15 @@ NB_MODULE(_foliage_native, m) {
     nb::module_::import_("termin.scene._scene_native");
     nb::module_::import_("termin.mesh._mesh_native");
     nb::module_::import_("termin.graphics._graphics_native");
+
+    m.def("validate_foliage_file", [](const std::filesystem::path& path) {
+        FoliageData data;
+        const auto result = load_foliage_file(path, data);
+        if (!result.ok) {
+            throw nb::value_error(result.message.c_str());
+        }
+        return data.instance_count();
+    }, nb::arg("path"), "Validate a placement file without registering it and return its instance count.");
 
     nb::class_<FoliageInstance>(m, "FoliageInstance")
         .def(nb::init<>())

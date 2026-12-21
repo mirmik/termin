@@ -627,12 +627,18 @@ class ProjectModulesRuntime:
         # Use the canonical SDK discovery helper shared with all subpackages.
         # find_sdk() checks $TERMIN_SDK → /opt/termin → %LOCALAPPDATA%/termin-sdk,
         # returning the install prefix directly — no fragile `__file__` walk-up.
-        from termin_nanobind.runtime import find_sdk
+        from termin_nanobind.runtime import find_sdk, preload_sdk_libs
         prefix_root = find_sdk()
         if prefix_root is None:
             raise RuntimeError(
                 "termin SDK not found. Set TERMIN_SDK or install to /opt/termin."
             )
+
+        if sys.platform == "linux":
+            # Source hosts (including CLI warmup) load native modules from
+            # temporary shadow directories. Make the same public runtime API
+            # available as in the standalone Player, without embedding SDK paths.
+            preload_sdk_libs("termin_runtime")
 
         override = os.environ.get("TERMIN_MODULES_PYTHON")
         if override:

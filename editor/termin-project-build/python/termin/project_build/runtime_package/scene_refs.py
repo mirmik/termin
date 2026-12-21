@@ -59,6 +59,7 @@ def collect_refs_recursive(
                 "animation_clip": refs.animation_clips,
                 "skeleton": refs.skeletons,
                 "navmesh": refs.navmeshes,
+                "foliage_data": refs.foliage_data,
                 "audio_clip": refs.audio_clips,
             }[kind]
             target[uid] = name
@@ -121,6 +122,15 @@ def component_references(
             return
         kind = "navmesh"
         entries = [("navmesh", navmesh)]
+    elif component_type == "FoliageLayerComponent":
+        foliage = data.get("foliage")
+        # foliage_data_handle reads a bare UUID as well as the saved {uuid, name}.
+        if isinstance(foliage, str):
+            foliage = {"uuid": foliage}
+        if foliage is None or (isinstance(foliage, dict) and foliage.get("uuid") == ""):
+            return
+        kind = "foliage_data"
+        entries = [("foliage", foliage)]
     elif component_type == "AudioSource" and data.get("clip") is not None:
         kind = "audio_clip"
         entries = [("clip", data["clip"])]
