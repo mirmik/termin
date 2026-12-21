@@ -1,4 +1,5 @@
 import json
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -157,7 +158,14 @@ def test_export_runtime_package_uses_live_mesh_material_shader(
         shader_compiler=fake_shader_compiler,
     )
 
-    mesh_data = json.loads((result.package_dir / "meshes" / f"{mesh_uuid}.tmesh.json").read_text(encoding="utf-8"))
+    [mesh_file] = (result.package_dir / "meshes").iterdir()
+    assert mesh_file.name == f"{mesh_uuid}.tmesh"
+    payload = mesh_file.read_bytes()
+    magic, size = struct.unpack_from("<4sI", payload)
+    assert magic == b"TMS1"
+    mesh_data = json.loads(payload[8:8 + size])
+    assert "vertices" not in mesh_data and "indices" not in mesh_data
+    assert payload[8 + size:] == vertices.astype("<f4").tobytes() + indices.astype("<u4").tobytes()
     material_data = json.loads((result.package_dir / "materials" / f"{material_uuid}.tmat.json").read_text(encoding="utf-8"))
     shader_data = json.loads((result.package_dir / "shaders" / f"{shader_uuid}.shader.json").read_text(encoding="utf-8"))
     program_data = json.loads(
@@ -166,8 +174,7 @@ def test_export_runtime_package_uses_live_mesh_material_shader(
         )
     )
 
-    assert mesh_data["vertices"] == vertices.astype(float).tolist()
-    assert mesh_data["indices"] == [0, 1, 2]
+    assert mesh_data["vertex_count"] == 3 and mesh_data["index_count"] == 3
     assert mesh_data["submeshes"] == [
         {
             "first_index": 0,

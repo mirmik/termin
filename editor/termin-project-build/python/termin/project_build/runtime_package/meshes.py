@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from termin.project_build.common import iter_project_resource_files
+from termin.project_build.runtime_package.mesh_binary import write_mesh
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
     project_relative_path,
-    write_json,
 )
 
 
@@ -35,21 +35,26 @@ def write_meshes(
     mesh_dir.mkdir(parents=True, exist_ok=True)
 
     for uuid_value, name in sorted(meshes.items()):
-        path = mesh_dir / f"{uuid_value}.tmesh.json"
-        if glb_meshes is not None and uuid_value in glb_meshes:
-            mesh_spec = mesh_to_spec(glb_meshes[uuid_value])
+        path = f"meshes/{uuid_value}.tmesh"
+        try:
+            if glb_meshes is not None and uuid_value in glb_meshes:
+                mesh_spec = mesh_to_spec(glb_meshes[uuid_value])
+            else:
+                mesh_spec = export_mesh_spec(project_root, uuid_value, name, diagnostics, resource_policy)
+            if mesh_spec is None:
+                continue
             mesh_spec["uuid"] = uuid_value
-        else:
-            mesh_spec = export_mesh_spec(project_root, uuid_value, name, diagnostics, resource_policy)
-        if mesh_spec is None:
+            mesh_spec["name"] = mesh_spec.get("name") or name or uuid_value
+            write_mesh(package_dir / path, mesh_spec)
+        except (OSError, ValueError, RuntimeError) as exc:
+            diagnostics.append(RuntimePackageExportDiagnostic("error", path, f"Cannot export mesh: {exc}"))
             continue
-        write_json(path, mesh_spec)
         resources.append(
             {
                 "type": "mesh",
                 "uuid": uuid_value,
-                "name": mesh_spec.get("name") or name or uuid_value,
-                "path": f"meshes/{uuid_value}.tmesh.json",
+                "name": mesh_spec["name"],
+                "path": path,
             }
         )
 
@@ -135,7 +140,7 @@ def export_mesh_spec(
         diagnostics.append(
             RuntimePackageExportDiagnostic(
                 level="warning",
-                path=f"meshes/{uuid_value}.tmesh.json",
+                path=f"meshes/{uuid_value}.tmesh",
                 message=f"Runtime exporter failed to read mesh registry entry: {exc}",
             )
         )
@@ -144,7 +149,7 @@ def export_mesh_spec(
         diagnostics.append(
             RuntimePackageExportDiagnostic(
                 level="warning",
-                path=f"meshes/{uuid_value}.tmesh.json",
+                path=f"meshes/{uuid_value}.tmesh",
                 message="Runtime exporter used fallback mesh because registry entry is unavailable",
             )
         )
@@ -153,7 +158,7 @@ def export_mesh_spec(
     diagnostics.append(
         RuntimePackageExportDiagnostic(
             level="error",
-            path=f"meshes/{uuid_value}.tmesh.json",
+            path=f"meshes/{uuid_value}.tmesh",
             message=(
                 "Runtime exporter could not export mesh because no project source "
                 "or runtime registry entry was found; fallback mesh requires "
@@ -242,10 +247,11 @@ def mesh_to_spec(handle: Any) -> dict[str, Any]:
     return {
         "uuid": mesh.uuid,
         "name": mesh.name or mesh.uuid,
-        "draw_mode": draw_mode_to_json(mesh.draw_mode),
+        "draw_mode": mesh.draw_mode.name.lower(),
         "layout": mesh_layout_to_json(mesh),
-        "vertices": flat_number_list(vertices_buffer, float),
-        "indices": flat_number_list(indices_buffer, int),
+        "use_shader_input_locations": bool(mesh.layout.use_shader_input_locations),
+        "vertices": vertices_buffer,
+        "indices": indices_buffer,
         "submeshes": mesh_submeshes_to_json(mesh),
         "vertex_count": int(mesh.vertex_count),
         "stride": int(mesh.stride),
@@ -261,7 +267,7 @@ def mesh_submeshes_to_json(mesh: Any) -> list[dict[str, Any]]:
                 "index_count": int(submesh.index_count),
                 "vertex_offset": int(submesh.vertex_offset),
                 "material_slot": int(submesh.material_slot),
-                "draw_mode": draw_mode_to_json(submesh.draw_mode),
+                "draw_mode": submesh.draw_mode.name.lower(),
                 "name": str(submesh.name),
             }
         )
@@ -269,17 +275,17 @@ def mesh_submeshes_to_json(mesh: Any) -> list[dict[str, Any]]:
 
 
 def mesh_layout_to_json(mesh: Any) -> list[dict[str, Any]]:
-    layout_obj = mesh.layout
     attributes: list[dict[str, Any]] = []
-    for attr_name in ("position", "normal", "uv", "color", "tangent", "joints", "weights"):
-        attr = layout_obj.find(attr_name)
-        if attr is None:
-            continue
-        attr_type = attrib_type_to_json(attr["type"])
+    offset = 0
+    for attr in mesh.layout.attributes:
+        attr_type = attr["type"].name.lower()
         if attr_type != "float32":
             raise ValueError(
-                f"Mesh '{mesh.uuid}' has unsupported runtime attribute type: {attr_name}={attr_type}"
+                f"Mesh '{mesh.uuid}' has unsupported runtime attribute type: {attr['name']}={attr_type}"
             )
+        if attr["offset"] != offset:
+            raise ValueError(f"Mesh '{mesh.uuid}' requires tightly packed vertex attributes")
+        offset += 4 * attr["size"]
         attributes.append(
             {
                 "name": str(attr["name"]),
@@ -290,7 +296,6 @@ def mesh_layout_to_json(mesh: Any) -> list[dict[str, Any]]:
         )
     if not attributes:
         raise ValueError(f"Mesh '{mesh.uuid}' has no exportable vertex attributes")
-    attributes.sort(key=lambda item: item["location"])
     return attributes
 
 
@@ -315,6 +320,8 @@ def fallback_mesh_spec(uuid_value: str, name: str) -> dict[str, Any]:
         ],
         "vertices": PLACEHOLDER_MESH_VERTICES,
         "indices": [0, 1, 2],
+        "vertex_count": 3,
+        "stride": 24,
         "submeshes": [
             {
                 "first_index": 0,
@@ -330,39 +337,3 @@ def fallback_mesh_spec(uuid_value: str, name: str) -> dict[str, Any]:
 
 def resource_policy_allows_fallback(resource_policy: str) -> bool:
     return resource_policy == "dev_smoke"
-
-
-def flat_number_list(values: Any, converter: Any) -> list[Any]:
-    import numpy as np
-
-    values = np.asarray(values).reshape(-1).tolist()
-    result: list[Any] = []
-    for value in values:
-        result.append(converter(value))
-    return result
-
-
-def draw_mode_to_json(value: Any) -> str:
-    text = str(value)
-    if text.endswith(".LINES"):
-        return "lines"
-    return "triangles"
-
-
-def attrib_type_to_json(value: Any) -> str:
-    text = str(value)
-    if text.endswith(".FLOAT32"):
-        return "float32"
-    if text.endswith(".INT32"):
-        return "int32"
-    if text.endswith(".UINT32"):
-        return "uint32"
-    if text.endswith(".INT16"):
-        return "int16"
-    if text.endswith(".UINT16"):
-        return "uint16"
-    if text.endswith(".INT8"):
-        return "int8"
-    if text.endswith(".UINT8"):
-        return "uint8"
-    raise ValueError(f"Unsupported vertex attribute type: {value}")

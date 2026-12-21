@@ -5,7 +5,7 @@ The exporter writes the package contract consumed by termin-runtime:
     manifest.json
     scenes/<project-relative-scene-path>.json
     pipelines/*.pipeline-template
-    meshes/*.tmesh.json
+    meshes/*.tmesh
     materials/*.tmat.json
     sprite_clips/*.spriteclip
     sprites/*.sprite.json

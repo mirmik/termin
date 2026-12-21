@@ -16,6 +16,7 @@ from termin.project_build.runtime_package_exporter import (
     _material_textures_to_json,
 )
 from termin.project_build.runtime_package.models import ShaderSpec
+from termin.project_build.runtime_package.mesh_binary import read_mesh_header
 from termin.project_build.runtime_package.materials import _shader_source_identity
 from termin.project_build.runtime_package.shaders import (
     ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID,
@@ -213,7 +214,8 @@ def test_package_collects_glb_mesh_and_external_texture_without_editor(
     }]})
     result = export_runtime_package(project, "Main.scene", project / "dist", shader_compiler=fake_shader_compiler)
     assert not [d for d in result.diagnostics if d.level == "error"]
-    mesh = json.loads((result.package_dir / "meshes" / f"{uid}.tmesh.json").read_text())
+    with (result.package_dir / "meshes" / f"{uid}.tmesh").open("rb") as stream:
+        mesh = read_mesh_header(stream)
     assert mesh["vertex_count"] == 3 and mesh["uuid"] == uid
     manifest = json.loads(result.manifest_path.read_text())
     [texture] = [r for r in manifest["resources"] if r["type"] == "texture"]
@@ -222,6 +224,58 @@ def test_package_collects_glb_mesh_and_external_texture_without_editor(
     assert spec["import_settings"]["encoding"] == "srgb"
     assert spec["import_settings"]["wrap"] == "repeat"
     assert not Path(f"{paint}.meta").exists()
+
+
+def test_mesh_export_preserves_storage_order_skinning_and_material_slots(tmp_path: Path) -> None:
+    import numpy as np
+    from termin.mesh import TcAttribType, TcMesh, TcSubmesh, TcVertexLayout
+    from termin.project_build.runtime_package.meshes import write_meshes
+
+    layout = TcVertexLayout.skinned()
+    assert layout.add("wind", 1, TcAttribType.FLOAT32, 7)
+    assert layout.add("color", 4, TcAttribType.FLOAT32, 6)
+    layout.use_shader_input_locations = 1
+    vertices = np.zeros((6, layout.stride // 4), dtype=np.float32)
+    vertices[:, 12:16] = [3, 5, 0, 0]
+    vertices[:, 16:20] = [0.125, 0.875, 0, 0]
+    vertices[:, 20] = np.linspace(-0.2, 0.8, 6)
+    indices = np.array([0, 1, 2, 0, 2, 1], dtype=np.uint32)
+    parts = [
+        TcSubmesh(first_index=0, index_count=3, material_slot=1, name="Left"),
+        TcSubmesh(first_index=3, index_count=3, vertex_offset=3, material_slot=5, name="Right"),
+    ]
+    mesh = TcMesh.from_interleaved_with_submeshes(
+        vertices.ravel(), 6, indices, layout, parts, "Rig", "mesh-export-rig",
+    )
+    resources, diagnostics = [], []
+    write_meshes(tmp_path, tmp_path, {mesh.uuid: "Rig"}, resources, diagnostics, "strict")
+    assert not diagnostics
+    [entry] = resources
+    with (tmp_path / entry["path"]).open("rb") as stream:
+        header = read_mesh_header(stream)
+        assert header["use_shader_input_locations"]
+        assert [a["name"] for a in header["layout"]][-4:] == ["joints", "weights", "wind", "color"]
+        assert [a["location"] for a in header["layout"]][-2:] == [7, 6]
+        assert header["submeshes"][1]["vertex_offset"] == 3
+        assert header["submeshes"][1]["material_slot"] == 5
+        assert stream.read() == vertices.astype("<f4").tobytes() + indices.astype("<u4").tobytes()
+
+
+def test_mesh_writer_checks_indices_after_applying_vertex_offset(tmp_path: Path) -> None:
+    from termin.project_build.runtime_package.mesh_binary import write_mesh
+    from termin.project_build.runtime_package.meshes import fallback_mesh_spec
+
+    spec = fallback_mesh_spec("offset-mesh", "Offset")
+    spec["indices"] = [1, 2, 3]
+    path = tmp_path / "offset.tmesh"
+    for offset in (0, -2):
+        spec["submeshes"][0]["vertex_offset"] = offset
+        with pytest.raises(ValueError, match="out-of-range vertex index"):
+            write_mesh(path, spec)
+        assert not path.exists()
+    spec["submeshes"][0]["vertex_offset"] = -1
+    write_mesh(path, spec)
+    assert path.is_file()
 
 
 def test_glb_dependency_diagnostics_do_not_use_a_live_mesh_to_mask_missing_files(tmp_path: Path) -> None:
@@ -1169,8 +1223,8 @@ def test_strict_runtime_export_accepts_default_scene_resources(
     )
 
     assert [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"] == []
-    assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000001.tmesh.json").exists()
-    assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000003.tmesh.json").exists()
+    assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000001.tmesh").exists()
+    assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000003.tmesh").exists()
     assert (result.package_dir / "materials" / "00000000-0001-0000-0001-000000000001.tmat.json").exists()
 
 
@@ -1288,7 +1342,7 @@ def test_export_runtime_package_writes_runtime_contract(
 
     assert result.manifest_path.exists()
     assert result.scene_path.exists()
-    assert (result.package_dir / "meshes" / "mesh-uuid.tmesh.json").exists()
+    assert (result.package_dir / "meshes" / "mesh-uuid.tmesh").exists()
     assert (result.package_dir / "materials" / "material-uuid.tmat.json").exists()
     assert (result.package_dir / "shaders" / "termin-runtime-default-color.shader.json").exists()
     assert (result.package_dir / "shaders" / "vulkan" / "termin-runtime-default-color.vert.spv").exists()
@@ -1334,7 +1388,7 @@ def test_export_runtime_package_writes_runtime_contract(
             "type": "mesh",
             "uuid": "mesh-uuid",
             "name": "Triangle",
-            "path": "meshes/mesh-uuid.tmesh.json",
+            "path": "meshes/mesh-uuid.tmesh",
         },
         {
             "type": "material",
@@ -1452,8 +1506,8 @@ def test_export_runtime_package_emits_multi_scene_closure(
     assert packaged_scene["uuid"] == "main-scene"
     assert packaged_scene["entities"][0]["name"] == "Section"
     assert packaged_scene["entities"][0]["children"][0]["name"] == "Deck"
-    assert (result.package_dir / "meshes/main-mesh.tmesh.json").is_file()
-    assert (result.package_dir / "meshes/menu-mesh.tmesh.json").is_file()
+    assert (result.package_dir / "meshes/main-mesh.tmesh").is_file()
+    assert (result.package_dir / "meshes/menu-mesh.tmesh").is_file()
     resource_uuids = {resource.get("uuid") for resource in manifest["resources"]}
     assert {"main-mesh", "menu-mesh"} <= resource_uuids
 
@@ -1576,17 +1630,17 @@ def test_export_runtime_package_reports_missing_resources_as_errors_by_default(
         shader_compiler=fake_shader_compiler,
     )
 
-    assert not (result.package_dir / "meshes" / "missing-mesh.tmesh.json").exists()
+    assert not (result.package_dir / "meshes" / "missing-mesh.tmesh").exists()
     assert not (result.package_dir / "materials" / "missing-material.tmat.json").exists()
     assert {
         "type": "mesh",
         "uuid": "missing-mesh",
-        "path": "meshes/missing-mesh.tmesh.json",
+        "path": "meshes/missing-mesh.tmesh",
     } not in json.loads(result.manifest_path.read_text(encoding="utf-8"))["resources"]
     assert [
         (diagnostic.level, diagnostic.path) for diagnostic in result.diagnostics if diagnostic.level == "error"
     ] == [
-        ("error", "meshes/missing-mesh.tmesh.json"),
+        ("error", "meshes/missing-mesh.tmesh"),
         ("error", "materials/missing-material.tmat.json"),
     ]
 
@@ -1669,11 +1723,14 @@ def test_export_runtime_package_reads_standalone_mesh_asset_by_meta_uuid(
         shader_compiler=fake_shader_compiler,
     )
 
-    mesh_data = json.loads((result.package_dir / "meshes" / f"{mesh_uuid}.tmesh.json").read_text(encoding="utf-8"))
+    with (result.package_dir / "meshes" / f"{mesh_uuid}.tmesh").open("rb") as stream:
+        mesh_data = read_mesh_header(stream)
+        stream.seek(mesh_data["stride"] * mesh_data["vertex_count"], 1)
+        assert stream.read() == struct.pack("<3I", 0, 1, 2)
     assert mesh_data["uuid"] == mesh_uuid
     assert mesh_data["name"] == "Triangle"
     assert mesh_data["vertex_count"] == 3
-    assert mesh_data["indices"] == [0, 1, 2]
+    assert mesh_data["index_count"] == 3
     attribute_names = [attribute["name"] for attribute in mesh_data["layout"]]
     assert "position" in attribute_names
     assert "normal" in attribute_names
@@ -1740,14 +1797,14 @@ def test_export_runtime_package_reports_malformed_mesh_meta_before_dev_smoke_fal
         resource_policy="dev_smoke",
     )
 
-    assert (result.package_dir / "meshes" / f"{mesh_uuid}.tmesh.json").exists()
+    assert (result.package_dir / "meshes" / f"{mesh_uuid}.tmesh").exists()
     diagnostics = [(diagnostic.path, diagnostic.message) for diagnostic in result.diagnostics]
     assert any(
         path == "Models/Triangle.obj.meta" and message.startswith("Runtime exporter failed to inspect mesh metadata:")
         for path, message in diagnostics
     )
     assert any(
-        path == f"meshes/{mesh_uuid}.tmesh.json"
+        path == f"meshes/{mesh_uuid}.tmesh"
         and message == "Runtime exporter used fallback mesh because registry entry is unavailable"
         for path, message in diagnostics
     )

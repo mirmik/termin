@@ -38,6 +38,7 @@ def test_vertex_layout_building():
     uv = layout.find("uv")
     assert uv is not None
     assert uv["offset"] == 24
+    assert layout.attributes == [layout.find(name) for name in ("position", "normal", "uv")]
 
 
 def test_vertex_layout_can_request_shader_owned_input_locations():

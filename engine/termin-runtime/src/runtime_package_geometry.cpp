@@ -1,7 +1,9 @@
 #include "runtime_package_geometry.hpp"
 #include "runtime_package_manifest.hpp"
 
+#include <bit>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -66,7 +68,11 @@ namespace termin::runtime::detail {
         }
 
         tc_draw_mode parse_draw_mode(const nos::trent& item, tc_draw_mode fallback = TC_DRAW_TRIANGLES) {
-            const auto mode = string_field(item, "draw_mode", fallback == TC_DRAW_LINES ? "lines" : "triangles");
+            if (!dict_get(item, "draw_mode"))
+                return fallback;
+            const auto mode = string_field(item, "draw_mode");
+            if (mode != "lines" && mode != "triangles")
+                throw std::runtime_error("unsupported mesh draw mode '" + mode + "'");
             return mode == "lines" ? TC_DRAW_LINES : TC_DRAW_TRIANGLES;
         }
 
@@ -103,6 +109,71 @@ namespace termin::runtime::detail {
                 throw std::runtime_error(context + " has invalid submesh range");
             }
             return submesh;
+        }
+
+        // Blob entries and the end of the JSON header need not be aligned.
+        void copy_words(void* target, std::span<const uint8_t> bytes) {
+            if constexpr (std::endian::native == std::endian::little) {
+                std::memcpy(target, bytes.data(), bytes.size());
+            } else {
+                for (size_t offset = 0; offset < bytes.size(); offset += 4) {
+                    const auto word = read_u32_le(bytes.data() + offset);
+                    std::memcpy(static_cast<uint8_t*>(target) + offset, &word, sizeof(word));
+                }
+            }
+        }
+
+        void decode_binary_buffers(const nos::trent& spec,
+                                   std::span<const uint8_t> payload,
+                                   const tc_vertex_layout& layout,
+                                   size_t submesh_count,
+                                   tc_mesh_data_builder& data,
+                                   const std::string& context) {
+            static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+            const auto vertices = mesh_field<uint32_t>(spec, "vertex_count", context);
+            const auto indices = mesh_field<uint32_t>(spec, "index_count", context);
+            const auto stride = mesh_field<uint16_t>(spec, "stride", context);
+            const uint64_t vertex_bytes = uint64_t(vertices) * stride;
+            if (!vertices || !indices || stride != layout.stride ||
+                vertex_bytes + uint64_t(indices) * sizeof(uint32_t) != payload.size()) {
+                throw std::runtime_error(context + " payload size does not match layout and counts");
+            }
+            if (!tc_mesh_data_builder_allocate(&data, vertices, &layout, indices, submesh_count))
+                throw std::runtime_error("failed to allocate " + context);
+            copy_words(data.vertices, payload.first(static_cast<size_t>(vertex_bytes)));
+            copy_words(data.indices, payload.subspan(static_cast<size_t>(vertex_bytes)));
+        }
+
+        void decode_json_buffers(const nos::trent& spec,
+                                 const tc_vertex_layout& layout,
+                                 size_t submesh_count,
+                                 tc_mesh_data_builder& data,
+                                 const std::string& context) {
+            const auto* vertices = dict_get(spec, "vertices");
+            const auto* indices = dict_get(spec, "indices");
+            const size_t floats_per_vertex = layout.stride / sizeof(float);
+            if (!vertices || !vertices->is_list() || vertices->as_list().empty() ||
+                vertices->as_list().size() % floats_per_vertex) {
+                throw std::runtime_error(context + " vertex data does not match layout");
+            }
+            if (!indices || !indices->is_list() || indices->as_list().empty())
+                throw std::runtime_error(context + " has no indices");
+            if (!tc_mesh_data_builder_allocate(&data,
+                                               vertices->as_list().size() / floats_per_vertex,
+                                               &layout,
+                                               indices->as_list().size(),
+                                               submesh_count)) {
+                throw std::runtime_error("failed to allocate " + context);
+            }
+            auto* next = static_cast<float*>(data.vertices);
+            for (const auto& value : vertices->as_list()) {
+                if (!value.is_numer())
+                    throw std::runtime_error(context + " has non-numeric vertex data");
+                *next++ = static_cast<float>(value.as_numer());
+            }
+            auto* index = data.indices;
+            for (const auto& value : indices->as_list())
+                *index++ = mesh_integer<uint32_t>(value, "index data", context);
         }
 
     } // namespace
@@ -149,77 +220,94 @@ namespace termin::runtime::detail {
         return draft;
     }
 
-    void prepare_package_mesh(const nos::trent& spec, tc_mesh_data_builder* out) {
-        const auto uuid = string_field(spec, "uuid");
-        if (uuid.empty() || string_field(spec, "name", uuid).empty()) {
+    std::string prepare_package_mesh(const RuntimePackageReader& reader,
+                                     const std::string& path,
+                                     const std::string& uuid,
+                                     tc_mesh_data_builder* out) {
+        const auto file = reader.read(path);
+        auto metadata = file.view();
+        std::span<const uint8_t> payload;
+        const bool binary = path.ends_with(".tmesh");
+        if (binary) {
+            if (file.size < 8 || std::memcmp(file.data, "TMS1", 4) != 0)
+                throw std::runtime_error("invalid mesh format or version in " + path);
+            const size_t length = read_u32_le(file.data + 4);
+            if (!length || length > file.size - 8)
+                throw std::runtime_error("invalid mesh metadata size in " + path);
+            metadata = file.view().subspan(8, length);
+            payload = file.view().subspan(8 + length);
+        }
+        const auto spec =
+            nos::json::parse(std::string(reinterpret_cast<const char*>(metadata.data()), metadata.size()));
+        const auto mesh_name = string_field(spec, "name", binary ? "" : uuid);
+        if (uuid.empty() || uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos || mesh_name.empty() ||
+            mesh_name.find('\0') != std::string::npos) {
             throw std::runtime_error("mesh resource requires uuid and name");
         }
+        if (string_field(spec, "uuid") != uuid)
+            throw std::runtime_error("mesh uuid mismatch in " + path);
         const std::string context = "mesh '" + uuid + "'";
         const auto* layout_spec = dict_get(spec, "layout");
-        const auto* vertex_spec = dict_get(spec, "vertices");
-        const auto* index_spec = dict_get(spec, "indices");
         const auto* submeshes = dict_get(spec, "submeshes");
-        if (!layout_spec || !layout_spec->is_list() || !vertex_spec || !vertex_spec->is_list() || !index_spec ||
-            !index_spec->is_list()) {
-            throw std::runtime_error(context + " requires layout, vertices and indices");
+        if (binary &&
+            (dict_get(spec, "vertices") || dict_get(spec, "indices") || !submeshes || !dict_get(spec, "draw_mode"))) {
+            throw std::runtime_error(context + " has invalid TMS1 metadata");
+        }
+        if (!layout_spec || !layout_spec->is_list() || layout_spec->as_list().empty()) {
+            throw std::runtime_error(context + " requires a non-empty vertex layout");
         }
         if (submeshes && !submeshes->is_list()) {
             throw std::runtime_error(context + " submeshes must be a list");
         }
         tc_vertex_layout layout;
         tc_vertex_layout_init(&layout);
+        if (const auto* flag = dict_get(spec, "use_shader_input_locations")) {
+            if (!flag->is_bool())
+                throw std::runtime_error(context + " has invalid use_shader_input_locations");
+            layout.use_shader_input_locations = flag->as_bool();
+        }
         for (const auto& attrib : layout_spec->as_list()) {
             const auto name = string_field(attrib, "name");
             const auto components = mesh_field<uint8_t>(attrib, "components", context);
             const auto location = mesh_field<uint8_t>(attrib, "location", context);
-            if (name.empty() || string_field(attrib, "type", "float32") != "float32" || !components ||
+            if (name.empty() || name.size() >= TC_ATTRIB_NAME_MAX || name.find('\0') != std::string::npos ||
+                (binary && !dict_get(attrib, "location")) ||
+                string_field(attrib, "type", binary ? "" : "float32") != "float32" || !components || components > 4 ||
                 !tc_vertex_layout_add(&layout, name.c_str(), components, TC_ATTRIB_FLOAT32, location)) {
                 throw std::runtime_error(context + " has unsupported vertex layout");
             }
-        }
-        const size_t floats_per_vertex = layout.stride / sizeof(float);
-        if (!floats_per_vertex) {
-            throw std::runtime_error(context + " has empty vertex layout");
-        }
-        const auto& vertices = vertex_spec->as_list();
-        const auto& indices = index_spec->as_list();
-        if (vertices.empty() || vertices.size() % floats_per_vertex) {
-            throw std::runtime_error(context + " vertex data does not match layout");
-        }
-        if (indices.empty()) {
-            throw std::runtime_error(context + " has no indices");
         }
 
         // Decode into the final allocations. Keep them private until validation succeeds.
         TcMeshDraft draft;
         auto& data = draft.data;
         const size_t submesh_count = submeshes ? submeshes->as_list().size() : 0;
-        if (!tc_mesh_data_builder_allocate(
-                &data, vertices.size() / floats_per_vertex, &layout, indices.size(), submesh_count)) {
-            throw std::runtime_error("failed to allocate " + context);
-        }
-        auto* vertex_data = static_cast<float*>(data.vertices);
-        for (const auto& v : vertices) {
-            if (!v.is_numer()) {
-                throw std::runtime_error(context + " has non-numeric vertex data");
-            }
-            *vertex_data++ = static_cast<float>(v.as_numer());
-        }
-        auto* index_data = data.indices;
-        for (const auto& idx : indices) {
-            *index_data++ = mesh_integer<uint32_t>(idx, "index data", context);
-        }
+        if (binary)
+            decode_binary_buffers(spec, payload, layout, submesh_count, data, context);
+        else
+            decode_json_buffers(spec, layout, submesh_count, data, context);
         const auto draw_mode = parse_draw_mode(spec);
         data.draw_mode = static_cast<uint8_t>(draw_mode);
         if (submesh_count) {
             auto* next = data.submeshes;
             for (const auto& item : submeshes->as_list()) {
-                *next++ = parse_submesh(item, indices.size(), draw_mode, context);
+                if (binary && (!dict_get(item, "first_index") || !dict_get(item, "draw_mode")))
+                    throw std::runtime_error(context + " has incomplete submesh metadata");
+                *next++ = parse_submesh(item, data.index_count, draw_mode, context);
             }
         } else {
             data.submeshes[0].draw_mode = data.draw_mode;
         }
+        for (size_t i = 0; i < data.submesh_count; ++i) {
+            const auto& part = data.submeshes[i];
+            for (size_t j = 0; j < part.index_count; ++j) {
+                const int64_t vertex = int64_t(data.indices[part.first_index + j]) + part.vertex_offset;
+                if (vertex < 0 || uint64_t(vertex) >= data.vertex_count)
+                    throw std::runtime_error(context + " has out-of-range vertex index");
+            }
+        }
         *out = std::exchange(draft.data, {});
+        return mesh_name;
     }
 
 } // namespace termin::runtime::detail

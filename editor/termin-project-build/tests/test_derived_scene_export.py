@@ -89,11 +89,11 @@ def test_relocated_package_contains_only_selected_scene_graphs(tmp_path: Path, f
     assert ("material", "lamp-night") in resources and ("material", "dynamic-highlight") in resources
     assert ("mesh", BUILTIN_UUIDS["Cube"]) in resources
     for kind, uid, suffix in (
-        ("material", "lamp-day", "tmat"), ("material", "hidden-leaves", "tmat"),
+        ("material", "lamp-day", "tmat.json"), ("material", "hidden-leaves", "tmat.json"),
         ("mesh", BUILTIN_UUIDS["Sphere"], "tmesh"),
     ):
         assert ((kind, uid) in resources) == include_base
-        assert any(package.rglob(f"{uid}.{suffix}.json")) == include_base
+        assert any(package.rglob(f"{uid}.{suffix}")) == include_base
 
     data = json.loads((package / f"scenes/{ENTRY}.json").read_text(encoding="utf-8"))
     assert data["uuid"] == night_uuid and "derived_scene" not in data

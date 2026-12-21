@@ -383,6 +383,33 @@ def test_validate_runtime_package_accepts_valid_package(tmp_path: Path) -> None:
     assert validate_runtime_package(package_dir) == []
 
 
+def test_validate_runtime_mesh_checks_version_uuid_layout_and_exact_size(tmp_path: Path) -> None:
+    from termin.project_build.runtime_package.mesh_binary import write_mesh
+    from termin.project_build.runtime_package.meshes import fallback_mesh_spec
+
+    root = _write_valid_package(tmp_path)
+    path = "meshes/mesh-uuid.tmesh"
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    manifest["resources"][0]["path"] = path
+    _write_json(root / "manifest.json", manifest)
+    write_mesh(root / path, fallback_mesh_spec("mesh-uuid", "Triangle"))
+    assert validate_runtime_package(root) == []
+    data = (root / path).read_bytes()
+    for broken, reason in (
+        (data[:5], "truncated mesh header"),
+        (b"TMS2" + data[4:], "version"),
+        (data[:4] + struct.pack("<I", 0xFFFFFFFF) + data[8:], "truncated mesh metadata"),
+        (data.replace(b"mesh-uuid", b"else-uuid"), "UUID"),
+        (data.replace(b'"stride":24', b'"stride":12'), "stride"),
+        (data.replace(b'"index_count":3', b'"index_count":9', 1), "submesh"),
+        (data[:-1], "payload size"),
+        (data + b"!", "payload size"),
+    ):
+        (root / path).write_bytes(broken)
+        [error] = validate_runtime_package(root)
+        assert error.level == "error" and error.path == path and reason in error.message
+
+
 def _add_ui_document(
     package_dir: Path,
     *,

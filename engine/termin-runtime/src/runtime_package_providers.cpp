@@ -88,7 +88,7 @@ namespace termin::runtime::detail {
         bool mesh(Context ctx, tc_mesh_data_builder* out, void* user) {
             try {
                 auto& data = catalog(user);
-                prepare_package_mesh(data.spec(data.meshes, ctx), out);
+                prepare_package_mesh(*data.reader, data.path(data.meshes, ctx), ctx->uuid, out);
                 return true;
             } catch (const std::exception& ex) {
                 tc_log_error("RuntimePackageLoader: mesh '%s': %s", ctx->uuid, ex.what());
@@ -301,7 +301,7 @@ namespace termin::runtime::detail {
             throw std::runtime_error("package shader phase has no program");
         if (data.meshes.empty() && data.materials.empty() && data.textures.empty() && data.programs.empty())
             return;
-        // Bound simultaneous image decodes and mesh JSON trees regardless of CPU count.
+        // Bound simultaneous image and mesh decodes regardless of CPU count.
         for (int i = 0; i < 4; ++i)
             impl_->workers.emplace_back([&data] { data.work(); });
         if (!data.meshes.empty())

@@ -16,6 +16,11 @@ namespace termin::runtime::detail {
 
     void attach_package_reader(tc_scene_handle scene, const std::shared_ptr<RuntimePackageReader>& reader);
 
+    inline std::uint32_t read_u32_le(const std::uint8_t* data) {
+        return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
+               (static_cast<std::uint32_t>(data[2]) << 16) | (static_cast<std::uint32_t>(data[3]) << 24);
+    }
+
     inline const nos::trent* dict_get(const nos::trent& t, const char* key) {
         return t.is_dict() ? t._get(key) : nullptr;
     }

@@ -55,11 +55,6 @@ namespace termin::runtime {
             return true;
         }
 
-        std::uint32_t read_u32_le(const std::uint8_t* data) {
-            return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
-                   (static_cast<std::uint32_t>(data[2]) << 16) | (static_cast<std::uint32_t>(data[3]) << 24);
-        }
-
         const nos::trent* field(const nos::trent& object, const char* key) {
             return object.is_dict() ? object._get(key) : nullptr;
         }
@@ -152,7 +147,7 @@ namespace termin::runtime {
                     !std::equal(blob_magic.begin(), blob_magic.end(), blob_->begin())) {
                     throw std::runtime_error("invalid runtime package blob magic: " + label_);
                 }
-                const std::size_t header_size = read_u32_le(blob_->data() + blob_magic.size());
+                const std::size_t header_size = detail::read_u32_le(blob_->data() + blob_magic.size());
                 const std::size_t header_offset = blob_magic.size() + 4;
                 if (header_size == 0 || header_size > blob_->size() - header_offset) {
                     throw std::runtime_error("invalid runtime package blob header size: " + label_);

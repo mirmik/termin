@@ -10,6 +10,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from termin.project_build.runtime_package.mesh_binary import read_mesh_header
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.textures import validate_material_textures
 
@@ -87,6 +88,14 @@ def _validate_resources(
             spec = _validate_material_resource(package_root, path, resolved_path, diagnostics)
         elif resource_type == "texture" and resolved_path is not None and isinstance(path, str):
             spec = _validate_texture_resource(package_root, path, resolved_path, diagnostics)
+        elif resource_type == "mesh" and resolved_path is not None and path.endswith(".tmesh"):
+            try:
+                with resolved_path.open("rb") as stream:
+                    spec = read_mesh_header(stream)
+                if spec["uuid"] != resource.get("uuid"):
+                    raise ValueError("mesh UUID does not match manifest UUID")
+            except (OSError, ValueError) as exc:
+                diagnostics.append(RuntimePackageExportDiagnostic("error", path, f"Invalid runtime mesh: {exc}"))
         elif resource_type == "pipeline" and resolved_path is not None and isinstance(path, str):
             spec = _validate_pipeline_resource(package_root, path, resolved_path, diagnostics)
         elif resource_type == "ui_document" and resolved_path is not None and isinstance(path, str):

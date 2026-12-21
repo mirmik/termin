@@ -1313,13 +1313,14 @@ namespace termin::runtime {
             }
         }
 
-        bool
-        load_mesh_resource(const nos::trent& spec, RuntimePackageResourceKeepalive& keepalive, std::string& error) {
+        bool load_mesh_resource(const RuntimePackageReader& reader,
+                                const std::string& path,
+                                const std::string& uuid,
+                                RuntimePackageResourceKeepalive& keepalive,
+                                std::string& error) {
             try {
                 TcMeshDraft draft;
-                detail::prepare_package_mesh(spec, &draft.data);
-                const auto uuid = string_field(spec, "uuid");
-                const auto name = string_field(spec, "name", uuid);
+                const auto name = detail::prepare_package_mesh(reader, path, uuid, &draft.data);
                 auto mesh = TcMesh::get_or_create(uuid);
                 // Keep an existing publication, including one that won a concurrent first commit.
                 if (!mesh.is_valid() ||
@@ -1668,6 +1669,9 @@ namespace termin::runtime {
         if (type == "texture") {
             return load_texture_resource(reader, entry, rel_path, keepalive, error);
         }
+        if (type == "mesh") {
+            return load_mesh_resource(reader, rel_path, string_field(entry, "uuid"), keepalive, error);
+        }
         if (type == "animation_clip" || type == "skeleton") {
 #ifdef TERMIN_RUNTIME_RENDER_ONLY
             error = "render runtime profile does not support " + type + " resources";
@@ -1726,9 +1730,6 @@ namespace termin::runtime {
         }
         if (type == "material") {
             return load_material_resource(spec, keepalive, error);
-        }
-        if (type == "mesh") {
-            return load_mesh_resource(spec, keepalive, error);
         }
         if (type == "ui_document") {
             const std::string uuid = string_field(entry, "uuid");

@@ -33,6 +33,16 @@ namespace {
 
     using MeshInfoList = std::unique_ptr<tc_mesh_info[], decltype(&tc_mesh_free_all_info)>;
 
+    nb::dict describe_attribute(const tc_vertex_attrib& attr) {
+        nb::dict result;
+        result["name"] = std::string(attr.name);
+        result["size"] = attr.size;
+        result["type"] = static_cast<tc_attrib_type>(attr.type);
+        result["location"] = attr.location;
+        result["offset"] = attr.offset;
+        return result;
+    }
+
     void check_vertex_storage(size_t bytes, size_t count, const tc_vertex_layout& layout) {
         if (count && (!layout.stride || count > bytes / layout.stride)) {
             tc_log_error("[TcMesh] Insufficient vertex data for %zu vertices with stride %u", count, layout.stride);
@@ -314,6 +324,12 @@ namespace tmesh_bindings {
                  })
             .def_ro("stride", &tc_vertex_layout::stride)
             .def_ro("attrib_count", &tc_vertex_layout::attrib_count)
+            .def_prop_ro("attributes", [](const tc_vertex_layout& self) {
+                nb::list result;
+                for (uint8_t i = 0; i < self.attrib_count; ++i)
+                    result.append(describe_attribute(self.attribs[i]));
+                return result;
+            })
             .def_rw("use_shader_input_locations", &tc_vertex_layout::use_shader_input_locations)
             .def(
                 "add",
@@ -332,13 +348,7 @@ namespace tmesh_bindings {
                     const tc_vertex_attrib* attr = tc_vertex_layout_find(&self, name.c_str());
                     if (!attr)
                         return nb::none();
-                    nb::dict d;
-                    d["name"] = std::string(attr->name);
-                    d["size"] = attr->size;
-                    d["type"] = static_cast<tc_attrib_type>(attr->type);
-                    d["location"] = attr->location;
-                    d["offset"] = attr->offset;
-                    return d;
+                    return describe_attribute(*attr);
                 },
                 nb::arg("name"))
             .def_static("pos_normal_uv", []() { return tc_vertex_layout_pos_normal_uv(); })
