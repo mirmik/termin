@@ -28,12 +28,13 @@ D3D11 в библиотеке для Linux. Например, на Linux
 отрисовала график через Vulkan.
 
 [CMake](https://github.com/mirmik/termin/blob/master/termin-csharp/CMakeLists.txt) записывает выбранный профиль
-и путь к сгенерированным исходникам в
+и пути к сгенерированным исходникам и ресурсам установленного SDK в
 `Termin.Native/Generated/TerminCsharpGeneratedProfile.props`.
 Проект [Termin.Native.csproj](https://github.com/mirmik/termin/blob/master/termin-csharp/Termin.Native/Termin.Native.csproj)
 собирается под `netstandard2.1`. Он использует этот файл и отклоняет
 явно заданный `TerminCsharpProfile`, если тот расходится с уже
-созданными биндингами. Два профиля в одном рабочем каталоге делят
+созданными биндингами. Проекты с `ProjectReference` берут шейдеры и
+шрифты прямо из `share/termin` выбранного SDK. Два профиля в одном рабочем каталоге делят
 сгенерированные файлы и каталог нативных библиотек.
 Для независимой сборки им нужны отдельные копии исходников.
 

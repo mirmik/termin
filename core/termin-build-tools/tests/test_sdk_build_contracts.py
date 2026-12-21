@@ -260,7 +260,7 @@ def test_linux_csharp_stage_accepts_forwarded_profiles() -> None:
     assert '-DTERMIN_CSHARP_PROFILE="$PROFILE"' in csharp_script
 
 
-def test_csharp_swig_outputs_belong_to_the_configured_build_profile() -> None:
+def test_csharp_swig_and_resources_belong_to_the_configured_build_profile() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     linux_script = (repo_root / "scripts/build/csharp.sh").read_text(encoding="utf-8")
     windows_script = (repo_root / "scripts/build/csharp.ps1").read_text(encoding="utf-8")
@@ -274,6 +274,10 @@ def test_csharp_swig_outputs_belong_to_the_configured_build_profile() -> None:
     assert '${CMAKE_CURRENT_BINARY_DIR}/swig/${TERMIN_CSHARP_PROFILE}/managed' in cmake
     assert "<TerminCsharpSwigSources>@CMAKE_SWIG_OUTDIR@</TerminCsharpSwigSources>" in props
     assert 'Include="$(TerminCsharpSwigSources)/*.cs"' in project
+    assert "<TerminCsharpSdkShareDir>@TERMIN_CSHARP_SDK_SHARE_DIR@</TerminCsharpSdkShareDir>" in props
+    assert 'Include="$(TerminCsharpSdkShareDir)/**/*"' in project
+    assert r'Link="share\termin\%(RecursiveDir)%(Filename)%(Extension)"' in project
+    assert "Termin.Native/share/termin" not in cmake
 
 
 def test_graphics_sdk_profile_selects_chart_capable_native_and_csharp_stages(

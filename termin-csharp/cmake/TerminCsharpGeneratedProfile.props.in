@@ -3,5 +3,6 @@
   <PropertyGroup>
     <TerminCsharpGeneratedProfile>@TERMIN_CSHARP_PROFILE@</TerminCsharpGeneratedProfile>
     <TerminCsharpSwigSources>@CMAKE_SWIG_OUTDIR@</TerminCsharpSwigSources>
+    <TerminCsharpSdkShareDir>@TERMIN_CSHARP_SDK_SHARE_DIR@</TerminCsharpSdkShareDir>
   </PropertyGroup>
 </Project>

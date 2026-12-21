@@ -135,12 +135,6 @@ if(TERMIN_CSHARP_BUILD_NATIVE)
     # UseSWIG refreshes managed files only when the interface is regenerated.
     set(CMAKE_SWIG_OUTDIR "${CMAKE_CURRENT_BINARY_DIR}/swig/${TERMIN_CSHARP_PROFILE}/managed")
     set(SWIG_OUTFILE_DIR "${CMAKE_CURRENT_BINARY_DIR}/swig/${TERMIN_CSHARP_PROFILE}/native")
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TerminCsharpGeneratedProfile.props.in"
-        "${_termin_csharp_generated_profile_file}"
-        @ONLY
-    )
-
     set(_termin_csharp_swig_flags "-namespace;Termin.Native")
     if(TERMIN_CSHARP_ENABLE_OPENGL)
         list(APPEND _termin_csharp_swig_flags "-DTERMIN_CSHARP_ENABLE_OPENGL")
@@ -321,9 +315,8 @@ if(TERMIN_CSHARP_BUILD_NATIVE)
         )
     endif()
 
-    set(_termin_csharp_share_dir "${CMAKE_CURRENT_SOURCE_DIR}/Termin.Native/share/termin")
     set(TERMIN_CSHARP_SDK_SHARE_DIR "" CACHE PATH
-        "Installed SDK share/termin directory copied into Termin.Native")
+        "Installed SDK share/termin directory used by Termin.Native")
     if(NOT TERMIN_CSHARP_SDK_SHARE_DIR)
         foreach(_prefix IN LISTS CMAKE_PREFIX_PATH)
             if(EXISTS "${_prefix}/share/termin")
@@ -341,12 +334,12 @@ if(TERMIN_CSHARP_BUILD_NATIVE)
             "Build/install the C++ SDK first, or set TERMIN_CSHARP_SDK_SHARE_DIR.")
     endif()
 
-    add_custom_command(TARGET ${SWIG_MODULE_termin_csharp_native_REAL_NAME} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_termin_csharp_share_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${TERMIN_CSHARP_SDK_SHARE_DIR}"
-            "${_termin_csharp_share_dir}"
-        VERBATIM
+    # MSBuild reads the selected SDK directly. Merging files into a shared
+    # staging tree left obsolete shader cache stamps behind on profile changes.
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TerminCsharpGeneratedProfile.props.in"
+        "${_termin_csharp_generated_profile_file}"
+        @ONLY
     )
 endif()
 
