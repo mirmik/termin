@@ -173,7 +173,13 @@ internal static class Program
                     ? new NativeNodeGraphParameterEditor {{ Kind = NativeNodeGraphParameterEditorKind.Text, Label = "Label / подпись" }}
                     : new NativeNodeGraphParameterEditor {{ Kind = NativeNodeGraphParameterEditorKind.FloatingPoint, Minimum = 0, Maximum = 1, Step = 0.1 }});
             nativeDocument.AddRoot(nativeView.RootWidget);
-            var nativeHost = documentHost = new NativeDocumentHost {{ ContinuousRendering = false }};
+            var nativeHost = documentHost = new NativeDocumentHost
+            {{
+                ContinuousRendering = false,
+                MsaaSamples = 4,
+                FontScale = 1.125f,
+                ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f),
+            }};
             nativeView.RequestRender += (_, _) => nativeHost.RequestRender();
             NativeNodeGraphParameterChangedEventArgs? parameterEvent = null;
             nativeView.ParameterChanged += (_, e) => parameterEvent = e;
@@ -206,6 +212,8 @@ internal static class Program
                     nativeTotalMilliseconds,
                     presentMilliseconds,
                     nativeDocumentRendered = documentRendered,
+                    nativeDocumentMsaaSamples = nativeHost.MsaaSamples,
+                    nativeDocumentFontScale = nativeHost.FontScale,
                     nativeGraphNodeCount = nativeGraph.NodeCount,
                     nativeParameterCallback = parameterEvent is not null,
                     exactNativeNumbers = true,
@@ -236,6 +244,9 @@ internal static class Program
                     GC.Collect();
                     NativeDocumentRenderer renderer = nativeHost.Renderer
                         ?? throw new InvalidOperationException("Native document renderer is detached.");
+                    if (renderer.MsaaSamples != 4 || renderer.FontScale != 1.125f ||
+                        renderer.ClearColor?.G != 0.15f)
+                        throw new InvalidOperationException("Packaged document renderer lost its presentation settings.");
                     renderer.SetFocus(true);
                     nativeDocument.Focus(nativeView.GetParameterWidget(node, "label"));
                     renderer.DispatchKey(new NativeUiKeyEvent {{ Type = NativeUiKeyEventType.Down, Key = 65, Modifiers = NativeUiModifiers.Control }});
@@ -313,7 +324,7 @@ internal static class Program
 
     private static void VerifySharedTexture(GpuHost gpu, TcVisualScene2D scene)
     {{
-        using var renderer = new RetainedSceneRenderer2D(gpu, scene);
+        using var renderer = new RetainedSceneRenderer2D(gpu, scene) {{ MsaaSamples = 4 }};
         using var target = new D3D11SharedTexture(320, 240);
         uint frame = renderer.RenderToTextureHandleId(target.Width, target.Height);
         if (target.Width != 320 || target.Height != 240 || target.NtHandle == IntPtr.Zero ||
@@ -321,6 +332,7 @@ internal static class Program
             target.TryPublish(frame))
             throw new InvalidOperationException("Packaged D3D11 shared texture did not publish or report backpressure.");
 
+        renderer.MsaaSamples = 1;
         using var resized = new D3D11SharedTexture(352, 256);
         if (resized.NtHandle == target.NtHandle || resized.AdapterLuid != target.AdapterLuid ||
             !resized.TryPublish(renderer.RenderToTextureHandleId(resized.Width, resized.Height)))
@@ -742,6 +754,8 @@ def _parse_smoke_evidence(output: str) -> dict[str, object]:
         )
     if evidence.get("sharedTexturePublished") is not True:
         raise GraphicsNugetConsumerGateError("consumer smoke evidence is missing shared D3D11 texture publication")
+    if evidence.get("nativeDocumentMsaaSamples") != 4 or evidence.get("nativeDocumentFontScale") != 1.125:
+        raise GraphicsNugetConsumerGateError("consumer did not render the native document with 4x MSAA and scaled text")
     if (
         evidence.get("nativeDocumentRendered") is not True
         or evidence.get("nativeParameterCallback") is not True

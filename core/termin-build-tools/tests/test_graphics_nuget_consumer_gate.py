@@ -142,6 +142,8 @@ def _smoke_evidence(output: Path) -> dict[str, object]:
     return {
         "status": "passed",
         "nativeDocumentRendered": True,
+        "nativeDocumentMsaaSamples": 4,
+        "nativeDocumentFontScale": 1.125,
         "nativeParameterCallback": True,
         "exactNativeNumbers": True,
         "sharedTexturePublished": True,
@@ -163,6 +165,15 @@ def test_smoke_evidence_requires_both_renderers_and_parameter_callback(tmp_path:
     evidence["nativeParameterCallback"] = False
 
     with pytest.raises(GraphicsNugetConsumerGateError, match="missing native document"):
+        _parse_smoke_evidence(SMOKE_MARKER + json.dumps(evidence))
+
+
+@pytest.mark.parametrize("setting", ["nativeDocumentMsaaSamples", "nativeDocumentFontScale"])
+def test_smoke_evidence_rejects_default_document_settings(tmp_path: Path, setting: str) -> None:
+    evidence = _smoke_evidence(tmp_path)
+    evidence[setting] = 1
+
+    with pytest.raises(GraphicsNugetConsumerGateError, match="4x MSAA and scaled text"):
         _parse_smoke_evidence(SMOKE_MARKER + json.dumps(evidence))
 
 
