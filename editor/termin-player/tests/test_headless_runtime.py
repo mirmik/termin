@@ -17,17 +17,27 @@ from termin.player.project_runtime_support import (
 from termin.physics_components import PhysicsWorldComponent
 from termin.scene import PythonComponent
 from termin.engine import create_scene, scene_ext_attached_names
-from termin.render import SCENE_EXT_TYPE_RENDER_MOUNT, SCENE_EXT_TYPE_RENDER_STATE
+from termin.render import SCENE_EXT_TYPE_RENDER_MOUNT, SCENE_EXT_TYPE_RENDER_STATE, RenderLifecycleComponent
 from termin.render_framework import tc_pipeline_registry_count
 
 
-class HeadlessCounterComponent(PythonComponent):
+class HeadlessCounterComponent(RenderLifecycleComponent):
     def __init__(self):
         super().__init__()
         self.start_count = 0
         self.update_count = 0
         self.late_update_count = 0
         self.last_dt = 0.0
+        self.render_events = []
+
+    def on_render_attach(self, context) -> None:
+        self.render_events.append("attach")
+
+    def prepare_render(self, context) -> None:
+        self.render_events.append("prepare")
+
+    def on_render_detach(self, context) -> None:
+        self.render_events.append("detach")
 
     def start(self) -> None:
         self.start_count += 1
@@ -691,10 +701,19 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
         json.dumps({"scene": {"entities": []}}),
         encoding="utf-8",
     )
-    (tmp_path / "Secondary.scene").write_text(
-        json.dumps({"scene": {"entities": []}}),
-        encoding="utf-8",
-    )
+    # A missing GPU asset cannot block a simulation transition. Its owning
+    # renderer and the camera must still be available in the second scene.
+    secondary = {"entities": [{
+        "name": "Surface", "uuid": "surface",
+        "components": [{"type": "MeshRenderer", "data": {
+            "material": {"type": "uuid", "kind": "tc_material", "uuid": "unloaded-material"},
+        }}],
+        "children": [{"name": "Camera", "uuid": "camera", "components": [
+            {"type": "CameraComponent", "data": {"fov_y_degrees": 53.0}},
+            {"type": "OrbitCameraController", "data": {"min_radius": 1.75}},
+        ]}],
+    }]}
+    (tmp_path / "Secondary.scene").write_text(json.dumps({"scene": secondary}), encoding="utf-8")
     runtime = HeadlessRuntime(
         tmp_path,
         "Main.scene",
@@ -717,6 +736,10 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
         runtime.step(0.0)
         second = engine.scene_manager.get_scene(second_key)
         assert second is not None
+        camera = second.get_entity("camera")
+        assert camera.get_tc_component("CameraComponent").require_field("fov_y_degrees") == pytest.approx(53.)
+        assert camera.get_tc_component("OrbitCameraController").require_field("min_radius") == pytest.approx(1.75)
+        assert second.get_entity("surface").has_tc_component("MeshRenderer")
         assert context.primary_scene.name == "Secondary.scene"
         assert runtime.scene_name == "Secondary.scene"
         assert engine.scene_manager.key_of(runtime.scene) == second_key
@@ -725,7 +748,7 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
         assert engine.scene_manager.get_mode(main_key) == engine_scene.SceneMode.INACTIVE
         assert engine.scene_manager.get_mode(second_key) == engine_scene.SceneMode.PLAY
         assert not engine.render_topology.is_attached(first)
-        assert engine.render_topology.is_attached(second)
+        assert not engine.render_topology.is_attached(second)
         assert list(engine.render_topology.viewports(second)) == []
         assert list(engine.render_topology.render_targets(second)) == []
 
@@ -744,7 +767,7 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
             }),
         ]
         assert engine.scene_manager.get_mode(second_key) == engine_scene.SceneMode.INACTIVE
-        assert engine.render_topology.is_attached(runtime.scene)
+        assert not engine.render_topology.is_attached(runtime.scene)
         assert not engine.render_topology.is_attached(second)
     finally:
         runtime.shutdown()
@@ -768,7 +791,7 @@ def test_headless_runtime_ticks_scene_without_render_device_or_frames(tmp_path: 
     try:
         runtime.initialize()
         attached_exts = scene_ext_attached_names(runtime.scene)
-        assert "render_mount" in attached_exts
+        assert "render_mount" not in attached_exts
         assert "render_state" not in attached_exts
         assert list(runtime._engine.render_topology.viewports(runtime.scene)) == []
         assert list(runtime._engine.render_topology.render_targets(runtime.scene)) == []
@@ -785,25 +808,20 @@ def test_headless_runtime_ticks_scene_without_render_device_or_frames(tmp_path: 
         assert component.last_dt == pytest.approx(0.125)
         assert stats.frames == 3
         assert stats.simulated_time == pytest.approx(0.375)
+        events = component.render_events
     finally:
         runtime.shutdown()
+    assert events == []
 
 
-def test_headless_runtime_ignores_serialized_render_extensions(tmp_path: Path) -> None:
-    (tmp_path / "Main.scene").write_text(
-        json.dumps(
-            {
-                "scene": {
-                    "entities": [],
-                    "extensions": {
-                        "render_mount": {},
-                        "render_state": {},
-                    },
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+def test_headless_runtime_keeps_serialized_lighting_without_mounting_displays(tmp_path: Path) -> None:
+    from termin.render import scene_render_mount, scene_render_state
+
+    data = {"entities": [], "extensions": {
+        "render_mount": {"render_target_configs": [{"name": "Display"}]},
+        "render_state": {"lighting": {"ambient_intensity": 0.375}},
+    }}
+    (tmp_path / "Main.scene").write_text(json.dumps({"scene": data}), encoding="utf-8")
     runtime = HeadlessRuntime(
         tmp_path,
         "Main.scene",
@@ -815,35 +833,33 @@ def test_headless_runtime_ignores_serialized_render_extensions(tmp_path: Path) -
 
     try:
         runtime.initialize()
-        assert scene_ext_attached_names(runtime.scene) == [
-            "render_mount",
-            "collision_world",
-            "world_context",
-        ]
+        assert "render_state" in scene_ext_attached_names(runtime.scene)
+        assert "render_mount" not in scene_ext_attached_names(runtime.scene)
+        assert scene_render_state(runtime.scene).ambient_intensity == pytest.approx(0.375)
+        assert scene_render_mount(runtime.scene).render_target_config_count() == 0
         assert list(runtime._engine.render_topology.viewports(runtime.scene)) == []
         assert list(runtime._engine.render_topology.render_targets(runtime.scene)) == []
     finally:
         runtime.shutdown()
 
 
-def test_headless_runtime_strips_render_components_but_keeps_gameplay_component(
-    tmp_path: Path,
+@pytest.mark.parametrize("include_render_resources", [False, True])
+def test_headless_runtime_preserves_authored_components(
+    tmp_path: Path, include_render_resources: bool,
 ) -> None:
     _write_scene_with_component(tmp_path)
     scene_path = tmp_path / "Main.scene"
     document = json.loads(scene_path.read_text(encoding="utf-8"))
     components = document["scene"]["entities"][0]["components"]
-    components.extend(
-        {"type": component_type, "data": {}}
-        for component_type in (
-            "MeshComponent",
-            "MeshRenderer",
-            "LightComponent",
-            "CameraComponent",
-            "SpriteRenderer2D",
-            "SpriteAnimator2D",
-        )
+    render_components = (
+        "MeshComponent",
+        "MeshRenderer",
+        "LightComponent",
+        "CameraComponent",
+        "OrbitCameraController",
+        "SpriteRenderer2D",
     )
+    components.extend({"type": kind, "data": {}} for kind in render_components)
     scene_path.write_text(json.dumps(document), encoding="utf-8")
     runtime = HeadlessRuntime(
         tmp_path,
@@ -851,27 +867,25 @@ def test_headless_runtime_strips_render_components_but_keeps_gameplay_component(
         load_modules=False,
         load_assets=False,
         register_builtin_resources=False,
+        include_render_resources=include_render_resources,
         manage_bootstrap=False,
     )
 
     try:
         runtime.initialize()
-        assert len(runtime.scene.get_components_of_type("HeadlessCounterComponent")) == 1
-        for component_type in (
-            "MeshComponent",
-            "MeshRenderer",
-            "LightComponent",
-            "CameraComponent",
-            "SpriteRenderer2D",
-            "SpriteAnimator2D",
-        ):
-            assert runtime.scene.get_components_of_type(component_type) == []
+        assert runtime.run_frames(frames=2, dt=0.1).frames == 2
+        counter, = runtime.scene.get_components_of_type("HeadlessCounterComponent")
+        assert (counter.start_count, counter.update_count) == (1, 3)  # activation plus two ticks
+        for component_type in render_components:
+            assert runtime.scene.count_components_of_type(component_type) == 1
+        assert not list(runtime._engine.render_topology.viewports(runtime.scene))
+        assert not list(runtime._engine.render_topology.render_targets(runtime.scene))
     finally:
         runtime.shutdown()
 
 
 @pytest.mark.parametrize("include_render_resources", [False, True])
-def test_headless_filters_the_composed_scene(tmp_path: Path, include_render_resources: bool) -> None:
+def test_headless_preserves_composed_components_without_render_targets(tmp_path: Path, include_render_resources: bool) -> None:
     from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
     from termin.scene.scene_overrides import FieldAddress, SceneOverrides
 
@@ -905,11 +919,8 @@ def test_headless_filters_the_composed_scene(tmp_path: Path, include_render_reso
         counter, = scene.get_components_of_type("HeadlessCounterComponent")
         assert counter.start_count == 1
         light = lamp.get_tc_component("LightComponent")
-        if include_render_resources:
-            assert light.require_field("intensity") == 8.
-        else:
-            assert light is None
-        assert "render_state" not in scene_ext_attached_names(scene)
+        assert light.require_field("intensity") == 8.
+        assert "render_state" in scene_ext_attached_names(scene)
         assert not list(runtime._engine.render_topology.render_targets(scene))
     finally:
         runtime.shutdown()
@@ -951,8 +962,8 @@ def test_headless_convex_hull_uses_the_same_mesh_and_offset_as_an_unfiltered_sce
     try:
         runtime.initialize()
         runtime.step(1 / 60)
-        assert len(runtime.scene.get_components_of_type("MeshComponent")) == 1
-        assert not runtime.scene.get_components_of_type("MeshRenderer")
+        assert runtime.scene.count_components_of_type("MeshComponent") == 2
+        assert runtime.scene.count_components_of_type("MeshRenderer") == 2
         distance = hit_distance(runtime.scene)
         reference = create_scene("unfiltered", extensions=[])
         try:
@@ -964,72 +975,60 @@ def test_headless_convex_hull_uses_the_same_mesh_and_offset_as_an_unfiltered_sce
         runtime.shutdown()
 
 
-def test_headless_render_resource_opt_in_preserves_render_components() -> None:
-    document = {
-        "scene": {
-            "entities": [
-                {
-                    "components": [
-                        {"type": "HeadlessCounterComponent", "data": {}},
-                        {"type": "MeshRenderer", "data": {}},
-                    ],
-                    "children": [
-                        {
-                            "components": [
-                                {"type": "CameraComponent", "data": {}},
-                            ]
-                        }
-                    ],
-                }
-            ],
-            "extensions": {"render_state": {}},
-        }
-    }
+def test_headless_sprite_animation_advances_without_a_render_target(tmp_path: Path) -> None:
+    from termin.render_components import SpriteAnimator2D, SpriteRenderer2D
 
-    filtered, ignored_extensions, ignored_components = runtime_scene._prepare_headless_scene_data(
-        document["scene"],
-        include_render_resources=True,
-    )
-
-    assert ignored_extensions == ("render_state",)
-    assert ignored_components == ()
-    assert [
-        component["type"]
-        for component in filtered["entities"][0]["components"]
-    ] == ["HeadlessCounterComponent", "MeshRenderer"]
-    assert filtered["entities"][0]["children"][0]["components"][0]["type"] == "CameraComponent"
+    clip = tmp_path / "Hop.spriteclip"
+    clip.write_text(json.dumps({
+        "format": "termin.sprite-animation", "version": 1,
+        "frames": [{"sprite": "first", "duration": 0.1}, {"sprite": "next", "duration": 0.25}],
+    }), encoding="utf-8")
+    (tmp_path / "Hop.spriteclip.meta").write_text(json.dumps({"uuid": "hop"}), encoding="utf-8")
+    data = {"entities": [{
+        "name": "Slime", "uuid": "slime", "components": [
+            {"type": "SpriteRenderer2D", "data": {}},
+            {"type": "SpriteAnimator2D", "data": {
+                "autoplay": True,
+                "clip": {"type": "uuid", "kind": "sprite_animation_clip", "role": "clip", "uuid": "hop"},
+            }},
+        ],
+    }]}
+    (tmp_path / "Main.scene").write_text(json.dumps({"scene": data}), encoding="utf-8")
+    runtime = HeadlessRuntime(tmp_path, "Main.scene", load_modules=False, manage_bootstrap=False)
+    try:
+        runtime.initialize()
+        slime = runtime.scene.get_entity("slime")
+        animator = slime.get_component(SpriteAnimator2D)
+        renderer = slime.get_component(SpriteRenderer2D)
+        assert (animator.current_frame, renderer.effective_sprite_uuid) == (0, "first")
+        runtime.step(0.13)
+        assert (animator.current_frame, renderer.effective_sprite_uuid) == (1, "next")
+        assert not list(runtime._engine.render_topology.render_targets(runtime.scene))
+    finally:
+        runtime.shutdown()
 
 
-@pytest.mark.parametrize(
-    "extension, expected_name",
-    [
-        (SCENE_EXT_TYPE_RENDER_MOUNT, "render_mount"),
-        (SCENE_EXT_TYPE_RENDER_STATE, "render_state"),
-    ],
-)
-def test_headless_runtime_rejects_requested_render_extensions(
-    tmp_path: Path,
-    extension: int,
-    expected_name: str,
-) -> None:
-    (tmp_path / "Main.scene").write_text(
-        json.dumps({"scene": {"entities": []}}),
-        encoding="utf-8",
-    )
+def test_headless_runtime_accepts_explicit_render_state(tmp_path: Path) -> None:
+    (tmp_path / "Main.scene").write_text(json.dumps({"scene": {"entities": []}}), encoding="utf-8")
     runtime = HeadlessRuntime(
-        tmp_path,
-        "Main.scene",
-        load_modules=False,
-        load_assets=False,
-        register_builtin_resources=False,
-        scene_extensions=[extension],
-        manage_bootstrap=False,
+        tmp_path, "Main.scene", load_modules=False, load_assets=False, register_builtin_resources=False,
+        scene_extensions=[SCENE_EXT_TYPE_RENDER_STATE], manage_bootstrap=False,
     )
+    try:
+        runtime.initialize()
+        assert "render_state" in scene_ext_attached_names(runtime.scene)
+        assert not list(runtime._engine.render_topology.render_targets(runtime.scene))
+    finally:
+        runtime.shutdown()
 
-    with pytest.raises(
-        HeadlessRuntimeError,
-        match=rf"render-only scene extensions.*{expected_name}",
-    ):
+
+def test_headless_runtime_rejects_explicit_render_mount(tmp_path: Path) -> None:
+    (tmp_path / "Main.scene").write_text(json.dumps({"scene": {"entities": []}}), encoding="utf-8")
+    runtime = HeadlessRuntime(
+        tmp_path, "Main.scene", load_modules=False, load_assets=False, register_builtin_resources=False,
+        scene_extensions=[SCENE_EXT_TYPE_RENDER_MOUNT], manage_bootstrap=False,
+    )
+    with pytest.raises(HeadlessRuntimeError, match="render_mount"):
         runtime.initialize()
     assert runtime.scene is None
 
@@ -1073,7 +1072,7 @@ def test_headless_runtime_attaches_collision_world_for_physics(tmp_path: Path) -
         runtime.initialize()
         assert tc_pipeline_registry_count() == baseline_pipeline_count
         attached_exts = scene_ext_attached_names(runtime.scene)
-        assert attached_exts == ["render_mount", "collision_world", "world_context"]
+        assert attached_exts == ["collision_world", "world_context"]
 
         components = runtime.scene.get_components_of_type("PhysicsWorldComponent")
         assert len(components) == 1

@@ -182,6 +182,8 @@ namespace termin {
     // EngineCore - owns SceneManager and RenderingManager
     class TERMIN_ENGINE_API EngineCore {
     public:
+        enum class SessionMode { Rendered, SimulationOnly };
+
         SceneManager scene_manager;
         RenderTopology render_topology;
         RenderingManager rendering_manager;
@@ -205,7 +207,7 @@ namespace termin {
         };
         SessionOperation _session_operation = SessionOperation::Idle;
 
-        bool begin_session_owned(WorldControllerInstance&& controller);
+        bool begin_session_owned(WorldControllerInstance&& controller, SessionMode mode);
         bool session_mutation_is_safe() const noexcept;
         void run_frame_driven(const EngineLoopClient& client,
                               const std::shared_ptr<std::function<void()>>& frame_completion);
@@ -275,6 +277,10 @@ namespace termin {
         // consumes a valid instance only after all preconditions pass.
         bool begin_session();
         bool begin_session(WorldControllerInstance&& controller);
+        // SimulationOnly runs the same scenes and controllers without attaching
+        // a primary scene to rendering or requesting its frame resources.
+        bool begin_session(SessionMode mode);
+        bool begin_session(WorldControllerInstance&& controller, SessionMode mode);
         bool end_session();
 
         // Opt in once per active session. Fill only the borrowed private scene,

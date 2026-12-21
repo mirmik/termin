@@ -99,7 +99,7 @@ class HeadlessRuntime:
                 self.project_path,
                 log_prefix="[HeadlessRuntime]",
             )
-            if not self._engine.begin_session(controller):
+            if not self._engine.begin_session(controller, render=False):
                 raise HeadlessRuntimeError("EngineCore refused to start RuntimeSession")
             self._session_started = True
             install_project_scene_provider(
@@ -237,13 +237,13 @@ class HeadlessRuntime:
         )
 
     def _activate_primary_scene(self) -> None:
-        from termin.engine import SceneResourcePolicy, require_world_context
+        from termin.engine import require_world_context
 
         if self._engine is None or self.scene is None:
             raise HeadlessRuntimeError("Cannot activate a headless scene without EngineCore")
         context = require_world_context(self.scene, "HeadlessRuntime initial scene")
-        # Synchronous entry must publish the primary in a single warm-up tick.
-        if not context.transition_to(self.scene_name, resources=SceneResourcePolicy.skip()):
+        # Simulation uses lazy resources for both entry and later transitions.
+        if not context.transition_to(self.scene_name):
             raise HeadlessRuntimeError("RuntimeSession rejected the initial headless scene")
         self._engine.tick(0.0)
 
@@ -276,22 +276,10 @@ class HeadlessRuntime:
 
 
 def _validate_headless_scene_extensions(scene_extensions: Sequence[int]) -> None:
-    from termin.render import SCENE_EXT_TYPE_RENDER_MOUNT, SCENE_EXT_TYPE_RENDER_STATE
+    from termin.render import SCENE_EXT_TYPE_RENDER_MOUNT
 
-    incompatible_names = {
-        SCENE_EXT_TYPE_RENDER_MOUNT: "render_mount",
-        SCENE_EXT_TYPE_RENDER_STATE: "render_state",
-    }
-    requested = sorted(
-        incompatible_names[extension]
-        for extension in set(scene_extensions)
-        if extension in incompatible_names
-    )
-    if requested:
-        message = (
-            "Headless runtime cannot attach render-only scene extensions "
-            f"without a RenderingManager or graphics host: {', '.join(requested)}"
-        )
+    if SCENE_EXT_TYPE_RENDER_MOUNT in scene_extensions:
+        message = "Headless runtime cannot request render_mount without a graphics host"
         from termin.base import log
 
         log.error(f"[HeadlessRuntime] {message}")

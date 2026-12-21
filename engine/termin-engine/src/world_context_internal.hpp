@@ -19,7 +19,8 @@ namespace termin {
             bool commit(tc_scene_handle scene, std::uint64_t generation) const;
         };
 
-        tc_world_context* create_world_context(tc_world_controller_instance* controller) noexcept;
+        tc_world_context* create_world_context(tc_world_controller_instance* controller,
+                                               SceneResourcePolicy default_resources) noexcept;
         void invalidate_world_context(tc_world_context* context) noexcept;
         struct WorldContextSceneRequest {
             std::uint64_t id = 0;

@@ -20,7 +20,16 @@ public sealed partial class NativeChartDocumentWindow
             SaveSmokeCapture(initial, "initial");
 
             var renderer = _host.Renderer ?? throw new InvalidOperationException("Document renderer is missing.");
+            Require(renderer.MsaaSamples == 4, "Pre-attach MSAA was not applied.");
             int afterFrame = _presentedFrames;
+            _host.MsaaSamples = 1;
+            _host.FontScale = 1.125f;
+            _host.ClearColor = new VisualSrgbColor(0.15f, 0.18f, 0.2f);
+            await WaitForSignalAsync(clock, afterFrame, showCosine: false);
+            Require(renderer.MsaaSamples == 1 && renderer.FontScale == 1.125f && renderer.ClearColor?.B == 0.2f,
+                "Changing document settings did not update the attached renderer.");
+            _host.MsaaSamples = 4;
+            afterFrame = _presentedFrames;
             ClickNativeButton(renderer);
             Require(_activations == 1 && _cosine.Visible && !_sine.Visible,
                 "The native button did not switch the retained series.");

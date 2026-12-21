@@ -54,6 +54,7 @@ struct tc_world_context {
     mutable std::mutex scenes_mutex;
     std::unordered_map<std::string, std::uint64_t> scenes;
     termin::SceneLoadStatus request;
+    const termin::SceneResourcePolicy default_resources;
     termin::SceneResourcePolicy resources;
     std::uint64_t requested_scene = kNoSceneToken;
     std::uint64_t replaced_scene = kNoSceneToken;
@@ -62,9 +63,11 @@ struct tc_world_context {
     std::function<void()> work_callback;
 
     tc_world_context(std::uint64_t generation_value,
-                     tc_world_controller_instance* controller_value) noexcept
+                     tc_world_controller_instance* controller_value,
+                     termin::SceneResourcePolicy policy) noexcept
         : generation(generation_value),
-          controller(controller_value) {}
+          controller(controller_value),
+          default_resources(std::move(policy)) {}
 };
 
 namespace {
@@ -207,7 +210,7 @@ extern "C" {
     }
 
     static bool request_scene(tc_world_context* context, const char* identity, bool preload,
-                              const termin::SceneResourcePolicy& resources = {},
+                              const termin::SceneResourcePolicy& requested_resources = {},
                               const char* replace = nullptr) try {
         using namespace termin;
         if (!tc_world_context_is_valid(context) || !identity || !*identity) {
@@ -219,6 +222,9 @@ extern "C" {
             tc_log_error("[WorldContext] Scene request unavailable for '%s'", identity);
             return false;
         }
+        // Resolve before coalescing a preload and a transition or checking
+        // readiness. An explicit selector still runs in a simulation.
+        const auto& resources = requested_resources.automatic() ? context->default_resources : requested_resources;
         auto replaced = kNoSceneToken;
         if (replace) {
             const auto old = context->scenes.find(replace);
@@ -552,12 +558,13 @@ namespace termin {
 
     namespace engine_detail {
 
-        tc_world_context* create_world_context(tc_world_controller_instance* controller) noexcept {
+        tc_world_context* create_world_context(tc_world_controller_instance* controller,
+                                               SceneResourcePolicy default_resources) noexcept {
             std::uint64_t generation = g_next_world_context_generation.fetch_add(1, std::memory_order_relaxed);
             if (generation == 0) {
                 generation = g_next_world_context_generation.fetch_add(1, std::memory_order_relaxed);
             }
-            auto* context = new (std::nothrow) tc_world_context(generation, controller);
+            auto* context = new (std::nothrow) tc_world_context(generation, controller, std::move(default_resources));
             if (!context) {
                 tc_log(TC_LOG_ERROR, "[WorldContext] Failed to allocate the RuntimeSession context");
             }

@@ -125,26 +125,32 @@ def test_source_scan_excludes_rejected_files_from_loaded_count(monkeypatch, tmp_
     assert not mesh.with_suffix(".obj.meta").exists()
 
 
-def test_headless_asset_scan_skips_render_resources_and_keeps_gameplay_assets(
+def test_headless_asset_scan_registers_component_assets_without_render_pipelines(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "Game"
     material = project / "Assets" / "Surface.material"
+    pipeline = project / "Assets" / "Lighting.pipeline"
     audio = project / "Assets" / "Step.wav"
     menu = project / "Assets" / "Menu.uiscript"
     material.parent.mkdir(parents=True)
     material.write_text("{}", encoding="utf-8")
+    pipeline.write_text("{}", encoding="utf-8")
     audio.write_bytes(b"wave")
     menu.write_text("Document {}", encoding="utf-8")
 
     material_preloader = RecordingPreloader("material")
+    pipeline_preloader = RecordingPreloader("pipeline")
     audio_preloader = RecordingPreloader("audio_clip")
     menu_preloader = RecordingPreloader("ui")
     monkeypatch.setattr(
         project_runtime_support,
         "create_asset_import_plugin_map",
-        lambda: {".material": material_preloader, ".wav": audio_preloader, ".uiscript": menu_preloader},
+        lambda: {
+            ".material": material_preloader, ".pipeline": pipeline_preloader,
+            ".wav": audio_preloader, ".uiscript": menu_preloader,
+        },
     )
     manager = RecordingResourceManager()
     monkeypatch.setattr(
@@ -159,11 +165,12 @@ def test_headless_asset_scan_skips_render_resources_and_keeps_gameplay_assets(
         include_render_resources=False,
     )
 
-    assert loaded_count == 2
+    assert loaded_count == 3
     assert menu_preloader.paths == [str(menu)]
-    assert material_preloader.paths == []
+    assert material_preloader.paths == [str(material)]
+    assert pipeline_preloader.paths == []
     assert audio_preloader.paths == [str(audio)]
-    assert {result.resource_type for result in manager.results} == {"audio_clip", "ui"}
+    assert {result.resource_type for result in manager.results} == {"material", "audio_clip", "ui"}
 
 
 def test_headless_scan_resolves_embedded_glb_animation(monkeypatch, tmp_path: Path):

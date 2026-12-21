@@ -224,6 +224,34 @@ bool tc_document_renderer_set_metrics(tc_document_renderer_handle handle, int32_
     });
 }
 
+bool tc_document_renderer_set_msaa_samples(tc_document_renderer_handle handle, int32_t samples) {
+    return access(handle, [&](Entry& entry) {
+        entry.renderer->set_msaa_samples(samples);
+        return true;
+    });
+}
+
+bool tc_document_renderer_set_clear_srgb_color(tc_document_renderer_handle handle, const tc_ui_srgb_color* color) {
+    return access(handle, [&](Entry& entry) {
+        auto linear = gui::DocumentRendererConfig{}.clear_linear_color;
+        if (color) {
+            const auto valid = [](float channel) { return channel >= 0 && channel <= 1; };
+            if (!valid(color->r) || !valid(color->g) || !valid(color->b) || !valid(color->a))
+                throw std::invalid_argument("clear color components must be in [0, 1]");
+            linear = termin::srgb_to_linear({color->r, color->g, color->b, color->a});
+        }
+        entry.renderer->set_clear_linear_color(linear);
+        return true;
+    });
+}
+
+bool tc_document_renderer_set_font_scale(tc_document_renderer_handle handle, float scale) {
+    return access(handle, [&](Entry& entry) {
+        entry.renderer->set_font_scale(scale);
+        return true;
+    });
+}
+
 bool tc_document_renderer_render(tc_document_renderer_handle handle, uint32_t* out_texture) {
     if (out_texture)
         *out_texture = 0;

@@ -8,6 +8,10 @@ internal static class NativeWidgetBindingChecks
         using var foreign = new NativeUiDocument("Foreign widget document");
         using var chart = new Chart2D(host, 200, 140, new PlotRange2D(0, 3, -1, 2));
         using var renderer = new NativeDocumentRenderer(host, document, fontPath);
+        Require(renderer.MsaaSamples == 1 && renderer.FontScale == 1 && renderer.ClearColor is null,
+            "Unexpected native document defaults.");
+        Throws<ArgumentOutOfRangeException>(() => renderer.MsaaSamples = 3);
+        Throws<ArgumentOutOfRangeException>(() => renderer.FontScale = float.NaN);
         chart.AddLine(new[] { 0.0, 1.0, 2.0, 3.0 }, new[] { 0.0, 1.0, 0.0, 1.0 });
 
         var root = new NativeBoxLayout(document) { Spacing = 4 };
@@ -57,10 +61,22 @@ internal static class NativeWidgetBindingChecks
         chart.Resize(viewBounds.Width, viewBounds.Height);
         Require(renderer.RenderToTextureHandleId() != 0 && clicks == 0 && cancel == 0,
             "Rendering failed or invoked managed input callbacks.");
+        renderer.ClearColor = new VisualSrgbColor(0.1f, 0.2f, 0.3f);
+        renderer.FontScale = 1.125f;
+        renderer.MsaaSamples = 4;
+        Require(renderer.RepaintRequested && renderer.RenderToTextureHandleId() != 0 &&
+            !renderer.RepaintRequested && renderer.ClearColor?.G == 0.2f && renderer.FontScale == 1.125f,
+            "Updating native document settings did not render a frame.");
+        renderer.MsaaSamples = 4;
+        Require(!renderer.RepaintRequested, "Reapplying the same MSAA mode invalidated the frame.");
 
         var buttonBounds = button.Bounds;
         renderer.DispatchPointer(Pointer(NativeUiPointerEventType.Down, buttonBounds.X + 10, buttonBounds.Y + 10, 0));
         Require(renderer.HasPointerCapture, "Native button did not capture the pointer.");
+        renderer.MsaaSamples = 1;
+        renderer.ClearColor = null;
+        Require(renderer.RenderToTextureHandleId() != 0 && renderer.HasPointerCapture,
+            "Changing MSAA and the background lost pointer capture.");
         renderer.DispatchPointer(Pointer(NativeUiPointerEventType.Up, buttonBounds.X + 10, buttonBounds.Y + 10, 0));
         Require(clicks == 1 && !renderer.HasPointerCapture, "Native button activation or release was lost.");
         document.Focus(button.Handle);
@@ -78,8 +94,12 @@ internal static class NativeWidgetBindingChecks
 
         renderer.DispatchPointer(Pointer(NativeUiPointerEventType.Down, viewBounds.X + 12, viewBounds.Y + 13, 2));
         Require(renderer.HasPointerCapture, "Scene input handler did not acquire native capture.");
+        renderer.FontScale = 1;
+        renderer.PrepareLayout();
+        Require(cancel == 1 && !renderer.HasPointerCapture, "Font reflow did not cancel capture exactly once.");
+        renderer.DispatchPointer(Pointer(NativeUiPointerEventType.Down, viewBounds.X + 12, viewBounds.Y + 13, 2));
         renderer.CancelInteraction(NativeUiPointerCancelReason.HostCaptureLost);
-        Require(cancel == 1 && !renderer.HasPointerCapture, "Scene capture loss did not reach C# exactly once.");
+        Require(cancel == 2 && !renderer.HasPointerCapture, "Scene capture loss did not reach C# exactly once.");
         view.PointerHandler = null;
 
         button.Visible = false;
@@ -112,7 +132,7 @@ internal static class NativeWidgetBindingChecks
             throw new InvalidOperationException(message);
     }
 
-    private static void Throws<T>(Action action) where T : Exception
+    private static void Throws<T>(System.Action action) where T : Exception
     {
         try { action(); }
         catch (T) { return; }

@@ -89,6 +89,10 @@ namespace termin::gui_native {
         tc_ui_event_result dispatch_key(const tc_ui_key_event& event);
         tc_ui_event_result dispatch_text(const std::string& utf8);
         std::pair<int, int> framebuffer_size() const;
+        // MSAA only affects UI rasterization. The published texture stays single-sample.
+        void set_msaa_samples(int samples);
+        void set_clear_linear_color(termin::LinearColor color);
+        void set_font_scale(float scale);
         bool sync_presentation_metrics();
         // A rejected draw list returns false without publishing or counting a frame.
         bool render_frame();

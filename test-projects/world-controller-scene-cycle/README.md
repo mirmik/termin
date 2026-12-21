@@ -52,7 +52,8 @@ TERMIN_PORTAL_WALK_AUTOPLAY=1 ./sdk/bin/termin play \
   --headless --frames 500 --dt 0.02
 ```
 
-The headless host skips render-only assets, extensions and components.
+The headless host keeps both rooms' components and asset references.
+It activates each room without attaching it to rendering or preparing frame resources.
 Look for the two activations of Sunset Yard and a single start of its walker.
 The [world and session reference](../../docs/engine/world.md) describes the
 order of events and the state retained between visits.

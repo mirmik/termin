@@ -52,7 +52,7 @@ namespace termin::gui_native {
             throw std::logic_error(message);
         }
 
-        tgfx::TextureHandle create_color_target(tgfx::IRenderDevice& device, int width, int height) {
+        tgfx::TextureHandle create_color_target(tgfx::IRenderDevice& device, int width, int height, int samples) {
             tgfx::TextureDesc description;
             description.width = static_cast<uint32_t>(width);
             description.height = static_cast<uint32_t>(height);
@@ -60,9 +60,18 @@ namespace termin::gui_native {
             // linear UNORM8 creates severe banding in dark gradients before the
             // physical sink can apply its sRGB output transform.
             description.format = tgfx::PixelFormat::RGBA16F;
-            description.usage =
-                tgfx::TextureUsage::Sampled | tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc;
-            return device.create_texture(description);
+            description.sample_count = static_cast<uint32_t>(samples);
+            description.usage = tgfx::TextureUsage::ColorAttachment;
+            if (samples == 1)
+                description.usage = description.usage | tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopySrc;
+            auto texture = device.create_texture(description);
+            if (!texture || device.texture_desc(texture).sample_count != description.sample_count) {
+                if (texture)
+                    device.destroy(texture);
+                renderer_error("DocumentRenderer failed to allocate RGBA16F color target with " +
+                               std::to_string(samples) + " sample(s)");
+            }
+            return texture;
         }
 
     } // namespace
@@ -78,6 +87,10 @@ namespace termin::gui_native {
         tgfx::RenderContext2* context;
         NativeDocumentPainter painter;
         tgfx::TextureHandle color_target{};
+        tgfx::TextureHandle msaa_target{};
+        int msaa_samples = 1;
+        int target_samples = 1;
+        float font_scale = 1.0f;
         int target_width = 0;
         int target_height = 0;
         size_t rendered_frames = 0;
@@ -187,21 +200,34 @@ namespace termin::gui_native {
             }
         }
 
-        void ensure_target(int width, int height) {
-            if (color_target && target_width == width && target_height == height)
-                return;
-            if (color_target) {
-                device->wait_idle();
+        void release_targets(bool release_output) {
+            if (msaa_target) {
+                device->destroy(msaa_target);
+                msaa_target = {};
+                target_samples = 1;
+            }
+            if (release_output && color_target) {
                 device->destroy(color_target);
-                device->invalidate_render_target_cache();
                 color_target = {};
             }
-            color_target = create_color_target(*device, width, height);
-            if (!color_target) {
-                renderer_error("DocumentRenderer failed to create its color target");
+            device->invalidate_render_target_cache();
+        }
+
+        void ensure_target(int width, int height) {
+            const bool resized = target_width != width || target_height != height;
+            if ((resized && color_target) || (msaa_target && target_samples != msaa_samples)) {
+                device->wait_idle();
+                release_targets(resized);
             }
-            target_width = width;
-            target_height = height;
+            if (!color_target) {
+                color_target = create_color_target(*device, width, height, 1);
+                target_width = width;
+                target_height = height;
+            }
+            if (msaa_samples > 1 && !msaa_target) {
+                msaa_target = create_color_target(*device, width, height, msaa_samples);
+                target_samples = msaa_samples;
+            }
         }
 
         void close() {
@@ -234,11 +260,8 @@ namespace termin::gui_native {
             texture_leases->close_all();
             device->wait_idle();
             painter.close();
-            if (color_target) {
-                device->destroy(color_target);
-                device->invalidate_render_target_cache();
-                color_target = {};
-            }
+            if (color_target)
+                release_targets(true);
             document = TcDocument{};
             frame_sink = nullptr;
             platform = nullptr;
@@ -333,6 +356,36 @@ namespace termin::gui_native {
         return impl_->frame_sink->framebuffer_size();
     }
 
+    void DocumentRenderer::set_msaa_samples(int samples) {
+        impl_->require_open("set_msaa_samples");
+        if (samples < 1 || samples > 16 || (samples & (samples - 1)) != 0)
+            renderer_error("DocumentRenderer MSAA sample count must be 1, 2, 4, 8 or 16");
+        if (impl_->msaa_samples == samples)
+            return;
+        impl_->msaa_samples = samples;
+        request_repaint();
+    }
+
+    void DocumentRenderer::set_clear_linear_color(termin::LinearColor color) {
+        impl_->require_open("set_clear_linear_color");
+        if (!std::isfinite(color.r) || !std::isfinite(color.g) || !std::isfinite(color.b) ||
+            !std::isfinite(color.a) || color.a < 0 || color.a > 1)
+            renderer_error("DocumentRenderer requires a finite clear color with alpha in [0, 1]");
+        impl_->config.clear_linear_color = color;
+        request_repaint();
+    }
+
+    void DocumentRenderer::set_font_scale(float scale) {
+        impl_->require_open("set_font_scale");
+        if (impl_->font_scale == scale)
+            return;
+        const float effective = scale * impl_->frame_sink->content_scale();
+        if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(effective) || effective <= 0)
+            renderer_error("DocumentRenderer font scale must be finite and positive");
+        impl_->font_scale = scale;
+        request_repaint();
+    }
+
     bool DocumentRenderer::sync_presentation_metrics() {
         impl_->require_open("sync_presentation_metrics");
         const auto [width, height] = framebuffer_size();
@@ -342,7 +395,7 @@ namespace termin::gui_native {
         const float density_scale = impl_->frame_sink->content_scale();
         const tc_ui_presentation_metrics metrics{
             density_scale,
-            1.0f,
+            impl_->font_scale,
             tc_ui_size{
                 static_cast<float>(width),
                 static_cast<float>(height),
@@ -423,8 +476,17 @@ namespace termin::gui_native {
         std::size_t painted = 0;
         {
             ProfilerSection profile("UI Document Paint");
-            impl_->context->begin_pass(
-                impl_->color_target, tgfx::TextureHandle{}, &impl_->config.clear_linear_color, 1.0f, false);
+            tgfx::ColorAttachmentDesc color;
+            color.texture = impl_->msaa_target ? impl_->msaa_target : impl_->color_target;
+            if (impl_->msaa_target)
+                color.resolve_texture = impl_->color_target;
+            color.clear_color = impl_->config.clear_linear_color;
+            tgfx::RenderPassDesc pass;
+            pass.colors.push_back(color);
+            if (!impl_->context->begin_pass(pass)) {
+                impl_->context->end_frame();
+                renderer_error("DocumentRenderer failed to begin UI render pass");
+            }
             tc_ui_presentation_metrics presentation_metrics{};
             if (!impl_->document.presentation_metrics(presentation_metrics)) {
                 renderer_error("DocumentRenderer failed to read synchronized presentation metrics");

@@ -571,7 +571,7 @@ TEST_CASE("Primary scene requests commit at the next EngineCore tick safe point"
     CHECK(engine.shutdown());
 }
 
-TEST_CASE("Render-free EngineCore ticks rotate primary worlds without a graphics host") {
+TEST_CASE("Simulation-only sessions rotate primary worlds without rendering attachments") {
     termin::EngineCore engine;
     termin::TcSceneRef first(engine.scene_manager.create_scene(
         termin::SceneKey{"headless-primary-first", termin::SceneRole::Runtime}));
@@ -582,7 +582,7 @@ TEST_CASE("Render-free EngineCore ticks rotate primary worlds without a graphics
     REQUIRE_FALSE(tc_scene_ext_has(first.handle(), TC_SCENE_EXT_TYPE_RENDER_MOUNT));
     REQUIRE_FALSE(tc_scene_ext_has(second.handle(), TC_SCENE_EXT_TYPE_RENDER_MOUNT));
 
-    REQUIRE(engine.begin_session());
+    REQUIRE(engine.begin_session(termin::EngineCore::SessionMode::SimulationOnly));
     REQUIRE(engine.bind_runtime_scene(first.handle()));
     REQUIRE(engine.bind_runtime_scene(second.handle()));
     termin::WorldContext context = termin::WorldContext::require_from_scene(
@@ -592,7 +592,8 @@ TEST_CASE("Render-free EngineCore ticks rotate primary worlds without a graphics
     CHECK(engine.tick(0.0));
     CHECK(tc_scene_handle_eq(context.primary_scene(), first.handle()));
     CHECK(tc_scene_get_mode(first.handle()) == TC_SCENE_MODE_PLAY);
-    CHECK(engine.render_topology.is_attached(first.handle()));
+    CHECK_FALSE(engine.render_topology.is_attached(first.handle()));
+    CHECK_FALSE(tc_scene_ext_has(first.handle(), TC_SCENE_EXT_TYPE_RENDER_MOUNT));
     CHECK(engine.render_topology.viewports(first.handle()).empty());
     CHECK(engine.render_topology.render_targets(first.handle()).empty());
 
@@ -602,12 +603,22 @@ TEST_CASE("Render-free EngineCore ticks rotate primary worlds without a graphics
     CHECK(tc_scene_get_mode(first.handle()) == TC_SCENE_MODE_INACTIVE);
     CHECK(tc_scene_get_mode(second.handle()) == TC_SCENE_MODE_PLAY);
     CHECK_FALSE(engine.render_topology.is_attached(first.handle()));
-    CHECK(engine.render_topology.is_attached(second.handle()));
+    CHECK_FALSE(engine.render_topology.is_attached(second.handle()));
+    CHECK_FALSE(tc_scene_ext_has(second.handle(), TC_SCENE_EXT_TYPE_RENDER_MOUNT));
     CHECK(engine.render_topology.viewports(second.handle()).empty());
     CHECK(engine.render_topology.render_targets(second.handle()).empty());
 
     CHECK(engine.end_session());
     CHECK(tc_scene_get_mode(second.handle()) == TC_SCENE_MODE_INACTIVE);
+    // The mode belongs to this session. A later rendered session on the
+    // same EngineCore still installs the scene's rendering attachment.
+    REQUIRE(engine.begin_session());
+    REQUIRE(engine.bind_runtime_scene(first.handle()));
+    auto next = termin::WorldContext::from_scene(first.handle());
+    REQUIRE(next.transition_to("headless-primary-first"));
+    CHECK(engine.tick(0.0));
+    CHECK(engine.render_topology.is_attached(first.handle()));
+    CHECK(engine.end_session());
     CHECK(engine.shutdown());
 }
 

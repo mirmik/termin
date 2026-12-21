@@ -20,14 +20,6 @@ from termin.player.project_settings import (
     load_project_runtime_settings,
 )
 
-# Headless scenes consume CPU mesh geometry, UI documents and GLB animation clips.
-_RENDER_RESOURCE_TYPE_IDS = frozenset(
-    {
-        "material", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
-        "texture", "tile_map_asset", "tile_set_asset",
-    }
-)
-
 
 class ProjectRuntimeSupportError(RuntimeError):
     """A project-backed runtime could not establish its strict runtime contract."""
@@ -58,15 +50,13 @@ class SourceAssetIssue:
 def register_project_runtime_resources(*, include_render_resources: bool) -> None:
     """Register builtin resources needed before scene deserialization."""
     rm = DefaultResourceManager.instance()
-    # Builtin meshes are lazy. A collision query can request one without a GPU.
+    # Components can resolve asset references without creating a graphics device.
     rm.register_builtin_meshes()
-    if not include_render_resources:
-        return
-
     rm.register_builtin_shaders()
     rm.register_builtin_textures()
     rm.register_builtin_materials()
-    rm.register_builtin_pipelines()
+    if include_render_resources:
+        rm.register_builtin_pipelines()
 
 
 def load_project_modules(
@@ -268,13 +258,13 @@ def scan_project_assets(
     rm = DefaultResourceManager.instance()
     ext_map = create_asset_import_plugin_map()
     pending = []
-    skipped_render_count = 0
+    skipped_pipelines = 0
     for path in iter_project_files(Path(project_path)):
         ext = os.path.splitext(path)[1].lower()
         if ext in ext_map:
             preloader = ext_map[ext]
-            if not include_render_resources and preloader.type_id in _RENDER_RESOURCE_TYPE_IDS:
-                skipped_render_count += 1
+            if not include_render_resources and preloader.type_id == "pipeline":
+                skipped_pipelines += 1
                 continue
             pending.append((preloader.priority, path, preloader))
 
@@ -298,10 +288,8 @@ def scan_project_assets(
             if asset_issues is not None:
                 asset_issues.append(SourceAssetIssue(preloader.type_id, path, "asset_import_failed", str(e)))
 
-    if skipped_render_count:
-        log.info(
-            f"{log_prefix} Skipped {skipped_render_count} render-only project assets"
-        )
+    if skipped_pipelines:
+        log.info(f"{log_prefix} Skipped {skipped_pipelines} project render pipelines")
     log.info(f"{log_prefix} Loaded {loaded_count} project assets")
     return loaded_count
 

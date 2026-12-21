@@ -275,8 +275,14 @@ internal sealed class GraphWindow : Window
             await Task.Delay(100);
             _host.Visibility = Visibility.Visible;
             await Task.Delay(100);
+            _host.MsaaSamples = 4;
+            _host.FontScale = 1.125f;
+            _host.ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
             _host.Detach();
-            _host.Attach(_gpu, _document, _fontPath);
+            _host.Attach(_gpu, _document, _fontPath, fontSize: 16);
+            if (_host.Renderer is not { MsaaSamples: 4, FontScale: 1.125f } attached ||
+                attached.ClearColor?.G != 0.15f)
+                throw new InvalidOperationException("Reattaching the document lost its render settings.");
             Collect();
             FitGraph();
             _host.RenderFrame();

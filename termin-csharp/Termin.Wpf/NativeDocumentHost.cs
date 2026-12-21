@@ -36,6 +36,9 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     private bool _disposed;
     private int _width, _height;
     private float _density;
+    private int _msaaSamples = 1;
+    private float _fontScale = 1;
+    private VisualSrgbColor? _clearColor;
 
     public NativeDocumentHost()
     {
@@ -62,6 +65,59 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     /// <summary>Borrowed renderer; its lifetime is controlled by Attach/Detach.</summary>
     public NativeDocumentRenderer? Renderer => _renderer;
     public NativeUiDocument? Document => _renderer?.Document;
+
+    /// <summary>Requested document MSAA, retained across Attach calls. Defaults to 1 (off).</summary>
+    public int MsaaSamples
+    {
+        get => _renderer?.MsaaSamples ?? _msaaSamples;
+        set
+        {
+            VerifyHostAccess();
+            if (value is not (1 or 2 or 4 or 8 or 16))
+                throw new ArgumentOutOfRangeException(nameof(value), "MSAA samples must be 1, 2, 4, 8 or 16.");
+            if (MsaaSamples == value)
+                return;
+            if (_renderer is not null)
+                _renderer.MsaaSamples = value;
+            _msaaSamples = value;
+            RequestRender();
+        }
+    }
+
+    /// <summary>Text scale independent of WPF display density. Defaults to 1.</summary>
+    public float FontScale
+    {
+        get => _renderer?.FontScale ?? _fontScale;
+        set
+        {
+            VerifyHostAccess();
+            if (!float.IsFinite(value) || value <= 0)
+                throw new ArgumentOutOfRangeException(nameof(value), "Font scale must be finite and positive.");
+            if (FontScale == value)
+                return;
+            if (_renderer is not null)
+                _renderer.FontScale = value;
+            _fontScale = value;
+            RequestRender();
+        }
+    }
+
+    /// <summary>Document background in sRGB. Null restores the native default.</summary>
+    public VisualSrgbColor? ClearColor
+    {
+        get => _renderer is null ? _clearColor : _renderer.ClearColor;
+        set
+        {
+            VerifyHostAccess();
+            if (Nullable.Equals(ClearColor, value))
+                return;
+            if (_renderer is not null)
+                _renderer.ClearColor = value;
+            _clearColor = value;
+            RequestRender();
+        }
+    }
+
     public bool ContinuousRendering
     {
         get => _continuousRendering;
@@ -77,11 +133,28 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     public event EventHandler? LayoutPrepared;
     public event EventHandler? FrameRendered;
 
-    public void Attach(GpuHost host, NativeUiDocument document, string fontPath)
+    public void Attach(GpuHost host, NativeUiDocument document, string fontPath) =>
+        Attach(host, document, fontPath, 14);
+
+    public void Attach(GpuHost host, NativeUiDocument document, string fontPath, int fontSize)
     {
         VerifyHostAccess();
+        if (fontSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(fontSize));
         Detach();
-        _renderer = new NativeDocumentRenderer(host, document, fontPath, this);
+        var renderer = new NativeDocumentRenderer(host, document, fontPath, this, fontSize);
+        try
+        {
+            renderer.MsaaSamples = _msaaSamples;
+            renderer.FontScale = _fontScale;
+            renderer.ClearColor = _clearColor;
+        }
+        catch
+        {
+            renderer.Dispose();
+            throw;
+        }
+        _renderer = renderer;
         _width = _height = 0;
         _density = 0;
         _renderRequested = true;
@@ -90,7 +163,13 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     public void Detach()
     {
         VerifyHostAccess();
-        _renderer?.VerifyAccess();
+        if (_renderer is not null)
+        {
+            // Preserve changes made directly through the borrowed Renderer as well.
+            _msaaSamples = _renderer.MsaaSamples;
+            _fontScale = _renderer.FontScale;
+            _clearColor = _renderer.ClearColor;
+        }
         UnsubscribeRendering();
         // Release the WPF backbuffer reference before destroying native targets.
         _renderHost.ReleaseNativeResources();
@@ -146,6 +225,9 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
                 return;
         }
         uint texture = renderer.RenderToTextureHandleId();
+        // Changing presentation metrics (including FontScale) cancels native capture.
+        if (_renderHost.IsMouseCaptured && !renderer.HasPointerCapture)
+            _renderHost.ReleaseMouseCapture();
         // A temporarily unavailable WPF front buffer will be retried on the
         // next composition frame, without changing native document ownership.
         if (!_renderHost.Present(texture, _width, _height))

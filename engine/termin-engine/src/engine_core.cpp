@@ -234,10 +234,12 @@ namespace termin {
 
         class RuntimeSession {
         public:
-            RuntimeSession(EngineCore& engine, WorldControllerInstance controller)
+            RuntimeSession(EngineCore& engine, WorldControllerInstance controller, EngineCore::SessionMode mode)
                 : _engine(engine),
                   _controller(std::move(controller)),
-                  _context(create_world_context(_controller.native_handle())) {}
+                  _render_primary(mode == EngineCore::SessionMode::Rendered),
+                  _context(create_world_context(_controller.native_handle(),
+                      _render_primary ? SceneResourcePolicy{} : SceneResourcePolicy::skip())) {}
 
             tc_world_context* context() const noexcept { return _context; }
 
@@ -525,6 +527,10 @@ namespace termin {
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during resource publication");
                         }
+                    }
+                    // A simulation can explicitly preload CPU data. It never
+                    // needs to prepare graphics programs, pipelines or uploads.
+                    if (prepared && _render_primary) {
                         auto& rendering = _engine.rendering_manager;
                         auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
                         auto* device = engine ? engine->tgfx2_device() : nullptr;
@@ -752,7 +758,7 @@ namespace termin {
                 tc_scene_mode active_mode = TC_SCENE_MODE_PLAY;
                 if (tc_scene_handle_valid(previous)) {
                     if (!scene_is_bound(previous) || !scene_is_registered_runtime(previous) ||
-                        !_engine.render_topology.is_attached(previous)) {
+                        !presentation_matches(previous)) {
                         tc_log(TC_LOG_ERROR,
                                "[RuntimeSession] Dropped primary scene request: current primary invariant is broken");
                         return false;
@@ -765,18 +771,20 @@ namespace termin {
                     }
                 }
 
-                try {
-                    (void)_engine.rendering_manager.attach_scene_full(candidate);
-                } catch (...) {
-                    if (tc_scene_alive(candidate)) {
-                        _engine.rendering_manager.detach_scene_full(candidate);
+                if (_render_primary) {
+                    try {
+                        (void)_engine.rendering_manager.attach_scene_full(candidate);
+                    } catch (...) {
+                        if (tc_scene_alive(candidate)) {
+                            _engine.rendering_manager.detach_scene_full(candidate);
+                        }
+                        throw;
                     }
-                    throw;
-                }
-                if (!_engine.render_topology.is_attached(candidate)) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Primary scene render preparation failed; keeping the current primary");
-                    return false;
+                    if (!_engine.render_topology.is_attached(candidate)) {
+                        tc_log(TC_LOG_ERROR,
+                               "[RuntimeSession] Primary scene render preparation failed; keeping the current primary");
+                        return false;
+                    }
                 }
                 if (!scene_is_prepared_candidate(request.identity, candidate)) {
                     tc_log(TC_LOG_ERROR,
@@ -810,7 +818,7 @@ namespace termin {
                 tc_scene_set_mode(candidate, active_mode);
                 if (!tc_scene_alive(candidate) ||
                     !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate) ||
-                    !_engine.render_topology.is_attached(candidate) ||
+                    !presentation_matches(candidate) ||
                     tc_scene_get_mode(candidate) != active_mode) {
                     tc_log(TC_LOG_ERROR,
                            "[RuntimeSession] Primary scene activation violated transaction invariants; rolling back");
@@ -819,7 +827,7 @@ namespace termin {
                     return false;
                 }
 
-                _engine.scene_manager.request_render();
+                if (_render_primary) _engine.scene_manager.request_render();
                 return true;
             }
 
@@ -843,10 +851,13 @@ namespace termin {
                        !_engine.render_topology.is_attached(scene);
             }
 
+            bool presentation_matches(tc_scene_handle scene) const noexcept {
+                return _engine.render_topology.is_attached(scene) == _render_primary;
+            }
+
             bool scene_is_prepared_candidate(const std::string& identity,
                                              tc_scene_handle scene) const noexcept {
-                return scene_is_candidate_identity(identity, scene) &&
-                       _engine.render_topology.is_attached(scene);
+                return scene_is_candidate_identity(identity, scene) && presentation_matches(scene);
             }
 
             bool scene_is_candidate_identity(const std::string& identity,
@@ -893,7 +904,7 @@ namespace termin {
                     (void)publish_world_context_primary_scene(_context, TC_SCENE_HANDLE_INVALID);
                     return false;
                 }
-                if (!_engine.render_topology.is_attached(previous)) {
+                if (_render_primary && !_engine.render_topology.is_attached(previous)) {
                     try {
                         (void)_engine.rendering_manager.attach_scene_full(previous);
                     } catch (...) {
@@ -903,15 +914,14 @@ namespace termin {
                         return false;
                     }
                 }
-                if (!_engine.render_topology.is_attached(previous) ||
-                    !publish_world_context_primary_scene(_context, previous)) {
+                if (!presentation_matches(previous) || !publish_world_context_primary_scene(_context, previous)) {
                     tc_log(TC_LOG_ERROR,
                            "[RuntimeSession] Failed to restore the previous primary render attachment");
                     (void)publish_world_context_primary_scene(_context, TC_SCENE_HANDLE_INVALID);
                     return false;
                 }
                 tc_scene_set_mode(previous, mode);
-                _engine.scene_manager.request_render();
+                if (_render_primary) _engine.scene_manager.request_render();
                 return tc_scene_get_mode(previous) == mode;
             }
 
@@ -931,6 +941,7 @@ namespace termin {
 
             EngineCore& _engine;
             WorldControllerInstance _controller;
+            const bool _render_primary;
             tc_world_context* _context = nullptr;
             std::vector<tc_scene_handle> _bound_scenes;
             std::unique_ptr<Preparation> _preparing;
@@ -1129,19 +1140,26 @@ namespace termin {
     }
 
     bool EngineCore::begin_session() {
-        WorldControllerInstance controller;
-        return begin_session_owned(std::move(controller));
+        return begin_session(SessionMode::Rendered);
     }
 
     bool EngineCore::begin_session(WorldControllerInstance&& controller) {
+        return begin_session(std::move(controller), SessionMode::Rendered);
+    }
+
+    bool EngineCore::begin_session(SessionMode mode) {
+        return begin_session_owned(WorldControllerInstance{}, mode);
+    }
+
+    bool EngineCore::begin_session(WorldControllerInstance&& controller, SessionMode mode) {
         if (!controller) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Refusing an invalid or already-consumed WorldController owner");
             return false;
         }
-        return begin_session_owned(std::move(controller));
+        return begin_session_owned(std::move(controller), mode);
     }
 
-    bool EngineCore::begin_session_owned(WorldControllerInstance&& controller) {
+    bool EngineCore::begin_session_owned(WorldControllerInstance&& controller, SessionMode mode) {
         if (_shutdown) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Cannot begin RuntimeSession after shutdown");
             return false;
@@ -1167,7 +1185,7 @@ namespace termin {
         _session_operation = SessionOperation::Beginning;
         try {
             auto candidate =
-                std::make_unique<engine_detail::RuntimeSession>(*this, std::move(controller));
+                std::make_unique<engine_detail::RuntimeSession>(*this, std::move(controller), mode);
             engine_detail::set_world_context_work_callback(candidate->context(), [weak = std::weak_ptr(_loop_state)]() {
                 if (auto state = weak.lock()) engine_detail::wake_loop(state);
             });

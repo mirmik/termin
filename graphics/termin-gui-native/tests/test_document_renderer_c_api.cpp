@@ -1,4 +1,5 @@
 #include <termin/gui_native/document_renderer_c_api.h>
+#include <termin/gui_native/native_widget.hpp>
 #include <termin/gui_native/tc_document.hpp>
 #include <termin/gui_native/text_input.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -78,6 +80,75 @@ struct RenderSession {
     }
 };
 
+struct LineProbe final : termin::gui_native::NativeWidget {
+    void paint(tc_ui_document_handle, tc_ui_paint_context* painter) override {
+        tc_ui_painter_draw_line(painter, {6, 6}, {119, 83}, {1, 1, 1, 1}, 2.0f);
+    }
+};
+
+void check_render_settings(tgfx::GraphicsHost& graphics) {
+    RenderSession session;
+    const auto config = session.config();
+    const auto handle = session.services.renderer =
+        tc_document_renderer_create(session.document, &graphics, &config);
+    check(tc_document_renderer_is_valid(handle), "settings renderer creation failed");
+    auto& device = graphics.device();
+    termin::gui_native::TcDocument document(session.document);
+    tc_ui_text_metrics before{}, after{};
+    check(document.measure_text("test", 4, 14, before), "initial text measurement failed");
+    check(tc_document_renderer_set_font_scale(handle, 1.5f) &&
+          !tc_document_renderer_set_font_scale(handle, 0) &&
+          !tc_document_renderer_set_font_scale(handle, std::numeric_limits<float>::quiet_NaN()) &&
+          tc_document_renderer_prepare_layout(handle) && document.measure_text("test", 4, 14, after) &&
+          after.width > before.width * 1.25f, "font scale did not affect layout");
+
+    const tc_ui_srgb_color background{0.5f, 0.0f, 1.0f, 0.75f};
+    const tc_ui_srgb_color invalid{0, -1, 0, 1};
+    check(tc_document_renderer_set_clear_srgb_color(handle, &background) &&
+          !tc_document_renderer_set_clear_srgb_color(handle, &invalid), "clear color validation failed");
+    uint32_t id = 0;
+    std::vector<float> pixels(128 * 96 * 4);
+    check(tc_document_renderer_render(handle, &id) && device.read_texture_rgba_float({id}, pixels.data()) &&
+          std::abs(pixels[0] - 0.21404f) < 0.001f && pixels[1] == 0 && pixels[2] == 1 && pixels[3] == 0.75f,
+          "sRGB clear did not produce the expected linear pixel");
+    check(tc_document_renderer_set_clear_srgb_color(handle, nullptr) && tc_document_renderer_repaint_requested(handle) &&
+          tc_document_renderer_render(handle, &id) && device.read_texture_rgba_float({id}, pixels.data()) &&
+          std::abs(pixels[0] - 0.03f) < 0.001f, "resetting the native background failed");
+
+    const tc_ui_srgb_color black{0, 0, 0, 1};
+    check(tc_document_renderer_set_clear_srgb_color(handle, &black) &&
+          tc_document_renderer_set_metrics(handle, 128, 96, 1), "line probe setup failed");
+    auto* line = new LineProbe;
+    document.adopt(line);
+    document.add_root(*line);
+    auto render_line = [&](bool expect_msaa) {
+        check(tc_document_renderer_render(handle, &id) && id, "line probe render failed");
+        const auto desc = device.texture_desc({id});
+        check(desc.sample_count == 1 && desc.format == tgfx::PixelFormat::RGBA16F &&
+              desc.width == 128 && desc.height == 96 && device.read_texture_rgba_float({id}, pixels.data()),
+              "expected a resolved RGBA16F texture");
+        int partial = 0, white = 0;
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            partial += pixels[i] > 0.001f && pixels[i] < 0.999f;
+            white += pixels[i] >= 0.999f;
+        }
+        check(white > 100 && (expect_msaa ? partial > 50 : partial == 0), "unexpected line edge coverage");
+    };
+    render_line(false);
+    check(!tc_document_renderer_repaint_requested(handle) && tc_document_renderer_set_msaa_samples(handle, 4) &&
+          tc_document_renderer_repaint_requested(handle) && !tc_document_renderer_set_msaa_samples(handle, 3),
+          "MSAA invalidation or validation failed");
+    render_line(true);
+    check(tc_document_renderer_set_metrics(handle, 100, 60, 1.25f) && tc_document_renderer_render(handle, &id) &&
+          device.texture_desc({id}).width == 100 && tc_document_renderer_set_metrics(handle, 128, 96, 1),
+          "MSAA resize failed");
+    tc_ui_presentation_metrics metrics{};
+    check(document.presentation_metrics(metrics) && metrics.font_scale == 1.5f, "resize reset font scale");
+    render_line(true);
+    check(tc_document_renderer_set_msaa_samples(handle, 1), "could not disable MSAA");
+    render_line(false);
+}
+
 void check_rejected_shader(tgfx::BackendType backend, const std::string& root, std::string_view rejected) {
     const termin::ShaderArtifactResolver files(root, "", "", false);
     auto graphics = tgfx::GraphicsHost::create_isolated(backend);
@@ -136,6 +207,7 @@ int main() {
         check_rejected_shader(backend, root, "termin-engine-text2d");
         auto graphics = tgfx::GraphicsHost::create_isolated(backend);
         graphics->configure_shader_artifacts(termin::ShaderArtifactResolver(root, "", "", false));
+        check_render_settings(*graphics);
         RenderSession session;
         const auto document = session.document;
         auto& services = session.services;

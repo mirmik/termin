@@ -6,7 +6,7 @@ namespace PlotDemoApp;
 
 public sealed partial class NativeChartDocumentWindow : Window
 {
-    private readonly NativeDocumentHost _host = new() { ContinuousRendering = false };
+    private readonly NativeDocumentHost _host = new() { ContinuousRendering = false, MsaaSamples = 4 };
     private readonly NativeUiDocument _document;
     private readonly Chart2D _chart;
     private readonly NativeSceneView _chartView;

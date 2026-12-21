@@ -77,13 +77,7 @@ def populate_runtime_scene(
         raise ValueError("runtime scene must be alive and INACTIVE before loading")
     data = document.data
     if headless:
-        data, extensions, components = _prepare_headless_scene_data(
-            data, include_render_resources=include_render_resources,
-        )
-        if extensions:
-            log.info("[RuntimeScene] Ignoring render-only scene extensions: " + ", ".join(extensions))
-        if components:
-            log.info("[RuntimeScene] Ignoring render-only scene components: " + ", ".join(components))
+        data = _without_render_mount(data)
     scene.uuid = data.get("uuid", "")
     scene.source_path = str(document.path)
     if not data or cancelled():
@@ -101,7 +95,7 @@ def populate_runtime_scene(
     upgraded = upgrade_scene_unknown_components(scene)
     if upgraded:
         log.info(f"[RuntimeScene] Upgraded {upgraded} unknown component(s)")
-    if include_render_resources and not cancelled():
+    if include_render_resources and not headless and not cancelled():
         apply_baked_lighting(scene, document.path)
 
 
@@ -167,12 +161,13 @@ def install_project_scene_provider(
         manager = get_resource_manager()
         if manager is None:
             return None
-        if include_render_resources and not headless:
+        if include_render_resources:
             collect_pipeline_materials(scene, manager, additions)
         return plan_scene_rigs(scene, manager)
 
     if not engine.set_scene_load_provider(
-        provider.populate, selected, background=background, plan_resources=plan_resources,
+        provider.populate, selected, background=background,
+        plan_resources=None if headless else plan_resources,
     ):
         raise RuntimeError("EngineCore refused the project scene provider")
     return provider
@@ -196,79 +191,12 @@ def copy_initial_scene(
     return engine.load_initial_scene(identity, populate)
 
 
-_RENDER_SCENE_EXTENSION_KEYS = frozenset({"render_mount", "render_state"})
-_RENDER_ONLY_COMPONENT_TYPES = frozenset(
-    {"CameraComponent", "LightComponent", "MeshRenderer", "SpriteRenderer2D", "SpriteAnimator2D"}
-)
+def _without_render_mount(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep simulation data, including atmosphere and lighting, without mounting displays."""
+    extensions = data.get("extensions")
+    if not isinstance(extensions, dict) or "render_mount" not in extensions:
+        return data
 
-
-def _prepare_headless_scene_data(
-    data: dict,
-    *,
-    include_render_resources: bool,
-) -> tuple[dict, tuple[str, ...], tuple[str, ...]]:
-    scene_data = dict(data)
-    ignored_components: list[str] = []
-    if not include_render_resources:
-        entities = scene_data.get("entities")
-        if isinstance(entities, list):
-            scene_data["entities"] = [
-                _filter_headless_entity(entity, ignored_components)
-                for entity in entities
-            ]
-
-    extensions = scene_data.get("extensions")
-    if not isinstance(extensions, dict):
-        return scene_data, (), tuple(sorted(set(ignored_components)))
-
-    headless_extensions = dict(extensions)
-    ignored_extensions = tuple(
-        sorted(_RENDER_SCENE_EXTENSION_KEYS.intersection(headless_extensions))
-    )
-    for key in ignored_extensions:
-        del headless_extensions[key]
-
-    if headless_extensions:
-        scene_data["extensions"] = headless_extensions
-    else:
-        scene_data.pop("extensions", None)
-    return scene_data, ignored_extensions, tuple(sorted(set(ignored_components)))
-
-
-def _uses_entity_mesh(component: object) -> bool:
-    if not isinstance(component, dict) or component.get("type") != "ColliderComponent":
-        return False
-    data = component.get("data")
-    return (
-        isinstance(data, dict)
-        and data.get("collider_type") == "ConvexHull"
-        and data.get("convex_hull_mesh_source") == "MeshComponent"
-    )
-
-
-def _filter_headless_entity(entity: object, ignored_components: list[str]) -> object:
-    if not isinstance(entity, dict):
-        return entity
-
-    filtered = dict(entity)
-    components = entity.get("components")
-    if isinstance(components, list):
-        # A hull reads the sibling's CPU geometry and local mesh offset.
-        # Determine this before filtering so component order is immaterial.
-        needs_mesh = any(_uses_entity_mesh(component) for component in components)
-        retained_components = []
-        for component in components:
-            component_type = component.get("type") if isinstance(component, dict) else None
-            if component_type in _RENDER_ONLY_COMPONENT_TYPES or (component_type == "MeshComponent" and not needs_mesh):
-                ignored_components.append(component_type)
-                continue
-            retained_components.append(component)
-        filtered["components"] = retained_components
-
-    children = entity.get("children")
-    if isinstance(children, list):
-        filtered["children"] = [
-            _filter_headless_entity(child, ignored_components)
-            for child in children
-        ]
-    return filtered
+    unmounted = dict(extensions)
+    del unmounted["render_mount"]
+    return {**data, "extensions": unmounted}

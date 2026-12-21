@@ -74,6 +74,9 @@ public sealed class NativeDocumentRenderer : IDisposable
     private readonly INativeDocumentPlatformServices _platform;
     private readonly IntPtr _token;
     private NativeUiHandle _handle;
+    private int _msaaSamples = 1;
+    private float _fontScale = 1;
+    private VisualSrgbColor? _clearColor;
     private int _callbackDepth;
     private bool _disposed;
 
@@ -126,6 +129,54 @@ public sealed class NativeDocumentRenderer : IDisposable
         }
     }
     public NativeUiDocument Document => _document;
+
+    /// <summary>Requested UI sample count. Device support is checked at render time.
+    /// The published texture always has one sample per pixel.</summary>
+    public int MsaaSamples
+    {
+        get { VerifyAccess(); return _msaaSamples; }
+        set
+        {
+            VerifyAccess();
+            if (value is not (1 or 2 or 4 or 8 or 16))
+                throw new ArgumentOutOfRangeException(nameof(value), "MSAA samples must be 1, 2, 4, 8 or 16.");
+            if (_msaaSamples == value)
+                return;
+            Check(NativeDocumentRendererInterop.SetMsaaSamples(_handle, value), "set MSAA samples");
+            _msaaSamples = value;
+        }
+    }
+
+    /// <summary>Text measurement and drawing scale independent of display density.</summary>
+    public float FontScale
+    {
+        get { VerifyAccess(); return _fontScale; }
+        set
+        {
+            VerifyAccess();
+            if (!float.IsFinite(value) || value <= 0)
+                throw new ArgumentOutOfRangeException(nameof(value), "Font scale must be finite and positive.");
+            if (_fontScale == value)
+                return;
+            Check(NativeDocumentRendererInterop.SetFontScale(_handle, value), "set font scale");
+            _fontScale = value;
+        }
+    }
+
+    /// <summary>Background in sRGB with linear alpha. Null restores the native default.</summary>
+    public VisualSrgbColor? ClearColor
+    {
+        get { VerifyAccess(); return _clearColor; }
+        set
+        {
+            VerifyAccess();
+            if (Nullable.Equals(_clearColor, value))
+                return;
+            Check(NativeDocumentRendererInterop.SetClearColor(_handle, value), "set clear color");
+            _clearColor = value;
+        }
+    }
+
     public Exception? LastCallbackError
     {
         get; private set;
@@ -358,6 +409,20 @@ internal static class NativeDocumentRendererInterop
     [DllImport(Dll, EntryPoint = "tc_document_renderer_create", CallingConvention = CallingConvention.Cdecl)] internal static extern NativeUiHandle Create(NativeUiHandle document, IntPtr graphics, ref Config config);
     [DllImport(Dll, EntryPoint = "tc_document_renderer_destroy", CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool Destroy(NativeUiHandle renderer);
     [DllImport(Dll, EntryPoint = "tc_document_renderer_set_metrics", CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool SetMetrics(NativeUiHandle renderer, int width, int height, float density);
+    [DllImport(Dll, EntryPoint = "tc_document_renderer_set_msaa_samples", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool SetMsaaSamples(NativeUiHandle renderer, int samples);
+    [DllImport(Dll, EntryPoint = "tc_document_renderer_set_font_scale", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool SetFontScale(NativeUiHandle renderer, float scale);
+    [DllImport(Dll, EntryPoint = "tc_document_renderer_set_clear_srgb_color", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern unsafe bool SetClearSrgbColor(NativeUiHandle renderer, VisualSrgbColor* color);
+    internal static unsafe bool SetClearColor(NativeUiHandle renderer, VisualSrgbColor? value)
+    {
+        VisualSrgbColor color = value.GetValueOrDefault();
+        return SetClearSrgbColor(renderer, value.HasValue ? &color : null);
+    }
     [DllImport(Dll, EntryPoint = "tc_document_renderer_prepare_layout", CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool PrepareLayout(NativeUiHandle renderer);
     [DllImport(Dll, EntryPoint = "tc_document_renderer_render", CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool Render(NativeUiHandle renderer, out uint texture);
     [DllImport(Dll, EntryPoint = "tc_document_renderer_dispatch_pointer", CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool DispatchPointer(NativeUiHandle renderer, ref NativeUiPointerEvent pointer, out int result);

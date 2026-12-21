@@ -44,10 +44,20 @@ TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_destroy(tc_document_ren
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_is_valid(tc_document_renderer_handle renderer);
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_metrics(
     tc_document_renderer_handle renderer, int32_t width, int32_t height, float density_scale);
+/* These settings survive resize and request repaint. MSAA accepts 1 (off),
+ * 2, 4, 8 or 16. Device support is checked at the next render. */
+TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_msaa_samples(
+    tc_document_renderer_handle renderer, int32_t samples);
+/* NULL restores the native clear color. Components are in [0, 1]. */
+TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_clear_srgb_color(
+    tc_document_renderer_handle renderer, const tc_ui_srgb_color* color);
+/* Independent multiplier for text measurement and paint, applied at layout/render. */
+TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_font_scale(
+    tc_document_renderer_handle renderer, float scale);
 /* Lay out the document using the current presentation metrics. Hosts can read
  * logical widget bounds and synchronize borrowed scene geometry before render. */
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_prepare_layout(tc_document_renderer_handle renderer);
-/* Returns a borrowed RGBA16F DisplayLinear texture ID, valid on the borrowed
+/* Returns a borrowed single-sample RGBA16F DisplayLinear texture ID, valid on the borrowed
  * graphics device until resize/next render/destroy. Presentation must apply the
  * normal DisplayLinear -> output transfer (e.g. the D3DImage presenter).
  * A failed frame returns false, clears out_texture and records a diagnostic.

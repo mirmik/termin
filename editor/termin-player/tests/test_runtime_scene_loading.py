@@ -424,6 +424,39 @@ def test_end_session_wakes_python_provider_before_disposing_partial_scene(engine
     assert not engine.scene_manager.scene_entries()
 
 
+def test_simulation_skips_frame_preparation_but_accepts_explicit_resource_selection(engine, room):
+    from termin.engine import ResourceSet, SceneResourcePolicy
+
+    assert engine.end_session()
+    assert engine.begin_session(render=False)
+    selected = []
+
+    def choose(scene):
+        selected.append(scene.name)
+        return ResourceSet()
+
+    def unexpected_plan(scene, additions):
+        raise AssertionError("A simulation requested frame resources")
+
+    assert engine.set_scene_load_provider(lambda *args: None, plan_resources=unexpected_plan)
+    menu = engine.load_initial_scene("menu")
+    world = world_context(menu)
+    assert world.transition_to("menu")
+    engine.tick(0)
+    assert world.primary_scene.equal(menu)
+    assert world.preload_scene(room.name)
+    request = world.scene_load_status.id
+    assert world.transition_to(room.name, resources=SceneResourcePolicy.skip())
+    assert world.scene_load_status.id == request
+    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert not engine.render_topology.is_attached(world.primary_scene)
+    assert world.transition_to("menu", resources=SceneResourcePolicy.custom(choose))
+    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert selected == ["menu"]
+    assert world.primary_scene.equal(menu)
+    assert not engine.render_topology.is_attached(menu)
+
+
 @pytest.mark.parametrize("background", [False, True])
 def test_provider_resource_plan_runs_only_for_automatic_requests(engine, room, background):
     from threading import get_ident

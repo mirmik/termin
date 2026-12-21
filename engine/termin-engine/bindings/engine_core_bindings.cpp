@@ -220,19 +220,20 @@ namespace termin {
 
             .def(
                 "begin_session",
-                [](EngineCore& self, nb::object controller) {
+                [](EngineCore& self, nb::object controller, bool render) {
+                    const auto mode = render ? EngineCore::SessionMode::Rendered : EngineCore::SessionMode::SimulationOnly;
                     if (controller.is_none()) {
-                        return self.begin_session();
+                        return self.begin_session(mode);
                     }
                     if (!nb::isinstance<WorldControllerInstance>(controller)) {
                         throw nb::type_error(
                             "controller must be a WorldControllerInstance or None");
                     }
                     auto& owner = nb::cast<WorldControllerInstance&>(controller);
-                    return self.begin_session(std::move(owner));
+                    return self.begin_session(std::move(owner), mode);
                 },
-                nb::arg("controller") = nb::none(),
-                "Begin one supervised world run and consume an optional controller owner.")
+                nb::arg("controller") = nb::none(), nb::kw_only(), nb::arg("render") = true,
+                "Begin a world run. With render=False, simulate without attaching primary scenes to rendering.")
 
             .def("end_session", &EngineCore::end_session,
                  "Cancel outstanding work and release this session's scenes and provider.")
