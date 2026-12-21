@@ -1,6 +1,9 @@
 // sdl_backend_window.cpp - SDL presentation windows on a host-owned device.
 #include "termin/platform/sdl_backend_window.hpp"
 #include "software_cursor.hpp"
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+#include "wayland_event_reader.hpp"
+#endif
 #ifdef TERMIN_WINDOW_HAS_WAYLAND
 #include "wayland_frame_callback.hpp"
 #endif
@@ -384,6 +387,9 @@ namespace termin {
         bool closed = false;
         std::shared_ptr<SDLWake> wake;
         std::thread::id owner_thread = std::this_thread::get_id();
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+        std::unique_ptr<WaylandEventReader> reader;
+#endif
 
         ~Impl() {
             if (wake)
@@ -402,6 +408,9 @@ namespace termin {
         }
 
         void release_bootstrap_resources() noexcept {
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+            reader.reset();
+#endif
             // The device must die while its platform context is still valid.
             prepared_device.reset();
             if (gl_context) {
@@ -669,6 +678,9 @@ namespace termin {
             tgfx::OpenGLDeviceCreateInfo device_info;
             device_info.feature_tier = gl_tier;
             impl_->prepared_device = std::make_unique<tgfx::OpenGLRenderDevice>(device_info);
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+            impl_->reader = WaylandEventReader::start(impl_->gl_bootstrap_window);
+#endif
 
 #else
             throw std::runtime_error("SDLWindowSystem: OpenGL backend not compiled");
@@ -712,6 +724,9 @@ namespace termin {
                 return surface;
             };
             impl_->prepared_device = std::make_unique<tgfx::VulkanRenderDevice>(info);
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+            impl_->reader = WaylandEventReader::start(bootstrap.get());
+#endif
         }
 #endif
 #ifdef TGFX2_HAS_D3D11

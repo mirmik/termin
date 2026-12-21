@@ -54,6 +54,26 @@ Closing the session while windows remain is a diagnosed error. Destructors log
 lifetime violations; they do not hide them by zeroing window counts or
 pretending dangling presentation objects are safe.
 
+## SDL on Wayland
+
+On Linux with the Wayland client development files installed, the SDL window
+system starts one reader for the Wayland display shared by all its windows.
+It borrows the display from SDL during OpenGL or Vulkan bootstrap. Closing
+the temporary Vulkan window or any presentation window leaves the reader
+running. Platform shutdown signals the reader through an eventfd and joins
+it before releasing the bootstrap resources.
+
+The reader drains the socket during long frames. It registers read intent
+with a private empty queue so pending input on SDL's queue cannot block the
+next read. libwayland routes messages to their original queues. Only the
+queue owners dispatch callbacks, so input still reaches the game on the
+video thread during normal event processing. A long frame still delays
+input handling and compositor ping responses.
+
+The window test `termin_window_wayland_reader` needs a running Wayland
+compositor. It checks continued reads with work pending on SDL's queue
+and deferred dispatch after closing one of two windows.
+
 ## Consumers
 
 - `RenderEngine` receives the exact `GraphicsHost` explicitly. It may create

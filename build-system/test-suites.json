@@ -146,6 +146,12 @@
         "reason": "Compiled only when SDL window integration is available."
       },
       {
+        "path": "graphics/termin-window/tests/test_wayland_reader.cpp",
+        "profiles": ["linux-full"],
+        "capabilities": ["window", "vulkan"],
+        "reason": "Requires the SDL Wayland reader and Vulkan window tests on Linux."
+      },
+      {
         "path": "graphics/termin-window/tests/test_window_manager_live.cpp",
         "profiles": [
           "linux-full",

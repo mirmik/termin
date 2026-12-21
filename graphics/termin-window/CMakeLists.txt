@@ -82,6 +82,19 @@ if(TERMIN_WINDOW_HAS_SDL)
     target_compile_definitions(termin_window PUBLIC TERMIN_WINDOW_HAS_SDL)
     target_include_directories(termin_window PUBLIC ${SDL2_INCLUDE_DIRS})
     target_link_libraries(termin_window PUBLIC ${SDL2_LIBRARIES})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_path(TERMIN_WAYLAND_INCLUDE_DIR wayland-client-core.h)
+        find_library(TERMIN_WAYLAND_CLIENT wayland-client)
+        if(TERMIN_WAYLAND_INCLUDE_DIR AND TERMIN_WAYLAND_CLIENT)
+            set(TERMIN_WINDOW_WAYLAND_READER ON)
+            target_sources(termin_window PRIVATE src/wayland_event_reader.cpp)
+            target_compile_definitions(termin_window PRIVATE TERMIN_WINDOW_WAYLAND_READER)
+            target_include_directories(termin_window PRIVATE ${TERMIN_WAYLAND_INCLUDE_DIR})
+            target_link_libraries(termin_window PRIVATE ${TERMIN_WAYLAND_CLIENT})
+        else()
+            message(STATUS "termin-window: wayland-client unavailable, background reading disabled")
+        endif()
+    endif()
 endif()
 
 find_package(Vulkan QUIET)
@@ -228,6 +241,20 @@ endif()
 
 if(TERMIN_BUILD_TESTS AND TERMIN_WINDOW_HAS_SDL
    AND TERMIN_BUILD_WINDOW_TESTS)
+
+    if(TERMIN_WINDOW_WAYLAND_READER AND TGFX2_ENABLE_VULKAN)
+        add_executable(termin_window_wayland_reader tests/test_wayland_reader.cpp)
+        target_include_directories(termin_window_wayland_reader PRIVATE ${TERMIN_WAYLAND_INCLUDE_DIR})
+        target_link_libraries(termin_window_wayland_reader PRIVATE termin_window ${TERMIN_WAYLAND_CLIENT})
+        add_test(NAME termin_window_wayland_reader COMMAND termin_window_wayland_reader)
+        set_tests_properties(termin_window_wayland_reader PROPERTIES
+            TIMEOUT 15 SKIP_RETURN_CODE 77
+            ENVIRONMENT "TERMIN_BACKEND=vulkan;SDL_VIDEODRIVER=wayland")
+        if(COMMAND termin_add_test_labels)
+            termin_add_test_labels(termin_window_wayland_reader
+                "termin:capability:window" "termin:capability:vulkan")
+        endif()
+    endif()
 
     if(TGFX2_ENABLE_OPENGL)
         add_test(NAME termin_window_opengl33_tier
