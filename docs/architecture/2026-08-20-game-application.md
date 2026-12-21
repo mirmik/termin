@@ -238,10 +238,9 @@ simulation entry point before optional rendering:
 
 1. Resolve and validate an already registered `Runtime`, bound, inactive
    candidate scene.
-2. Ask `RenderingManager` to prepare the candidate's gameplay attachment while
-   the old scene remains untouched. A scene with no saved viewports or render
-   targets still gets an empty topology attachment; this requires no graphics
-   device and keeps the transition invariant uniform across hosts.
+2. In a rendered session, ask `RenderingManager` to prepare the candidate's
+   gameplay attachment while the old scene remains untouched. A simulation-only
+   session keeps the primary detached throughout the transition.
 3. If preparation fails, clean the candidate attachment and leave the old
    primary scene active.
 4. Deactivate and detach the old primary scene.
@@ -336,13 +335,14 @@ there is no second fallback path that synthesizes a camera and mutates render
 topology outside the session transaction. Its frame loop delegates simulation
 and rendering to `EngineCore::tick_and_render()`.
 
-The headless player uses the same primary-scene request and render-free
-`EngineCore::tick()`. It strips serialized render extensions and never creates
-a graphics device or invokes rendering. RuntimeSession still establishes the
-same lightweight topology attachment invariant as every other host; with no
-saved viewports or render targets this is bookkeeping only. Embedded callers
-may explicitly keep ownership of an already bootstrapped process runtime; the
-standalone headless entry point owns and closes its bootstrap boundary.
+The headless player starts an `EngineCore::SessionMode::SimulationOnly`
+session and uses the same primary-scene request and `EngineCore::tick()`.
+The source loader preserves all components and `render_state`, omitting only
+the saved display and target configuration in `render_mount`. Neither entry
+nor subsequent transitions attach the scene to rendering, invoke render
+callbacks or require a graphics device. Embedded callers may retain ownership
+of an already bootstrapped process runtime. The standalone headless entry point
+owns and closes its bootstrap boundary.
 
 Both hosts deactivate/end the session, destroy the scene, and only then close
 the project module runtime. Invalid exact selection is a startup failure and

@@ -95,7 +95,7 @@ def populate_runtime_scene(
     upgraded = upgrade_scene_unknown_components(scene)
     if upgraded:
         log.info(f"[RuntimeScene] Upgraded {upgraded} unknown component(s)")
-    if include_render_resources and not headless and not cancelled():
+    if include_render_resources and not cancelled():
         apply_baked_lighting(scene, document.path)
 
 

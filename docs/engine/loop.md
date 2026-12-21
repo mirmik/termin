@@ -156,11 +156,10 @@ Python должно отпускать GIL. По истечении срока �
 
 ## Пример шага без окна
 
-Переходу к основной сцене требуется регистрация типов расширений,
-в том числе `render_mount`. В отдельной программе с полным SDK это
-делает `bootstrap_runtime()`. У конструктора `EngineCore` другая
-область ответственности. Если создать только движок, отложенный
-переход может остановиться уже при подготовке вывода.
+В отдельной программе с полным SDK вызовите `bootstrap_runtime()`,
+чтобы зарегистрировать типы расширений. Для симуляции запустите сеанс
+с `render=False`. Переход активирует основную сцену без подключения
+к выводу и без создания `render_mount`.
 
 ```python
 from termin.bootstrap import bootstrap_runtime, shutdown_runtime
@@ -171,7 +170,7 @@ engine = EngineCore()
 try:
     key = SceneKey("Yard", SceneRole.RUNTIME)
     room = engine.scene_manager.create_scene(key)
-    if room is None or not engine.begin_session():
+    if room is None or not engine.begin_session(render=False):
         raise RuntimeError("Cannot create the room or begin the session")
     if not engine.bind_runtime_scene(room):
         raise RuntimeError("Cannot bind Yard")

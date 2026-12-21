@@ -814,25 +814,27 @@ def test_headless_runtime_ticks_scene_without_render_device_or_frames(tmp_path: 
     assert events == []
 
 
-def test_headless_runtime_keeps_serialized_lighting_without_mounting_displays(tmp_path: Path) -> None:
+@pytest.mark.parametrize("include_render_resources", [False, True])
+def test_headless_runtime_keeps_serialized_lighting_without_mounting_displays(
+    tmp_path: Path, include_render_resources: bool, monkeypatch,
+) -> None:
     from termin.render import scene_render_mount, scene_render_state
 
+    sidecars = []
+    monkeypatch.setattr(runtime_scene, "apply_baked_lighting", lambda scene, path: sidecars.append(path))
     data = {"entities": [], "extensions": {
         "render_mount": {"render_target_configs": [{"name": "Display"}]},
         "render_state": {"lighting": {"ambient_intensity": 0.375}},
     }}
     (tmp_path / "Main.scene").write_text(json.dumps({"scene": data}), encoding="utf-8")
     runtime = HeadlessRuntime(
-        tmp_path,
-        "Main.scene",
-        load_modules=False,
-        load_assets=False,
-        register_builtin_resources=False,
-        manage_bootstrap=False,
+        tmp_path, "Main.scene", load_modules=False, load_assets=False, register_builtin_resources=False,
+        include_render_resources=include_render_resources, manage_bootstrap=False,
     )
 
     try:
         runtime.initialize()
+        assert sidecars == ([tmp_path / "Main.scene"] if include_render_resources else [])
         assert "render_state" in scene_ext_attached_names(runtime.scene)
         assert "render_mount" not in scene_ext_attached_names(runtime.scene)
         assert scene_render_state(runtime.scene).ambient_intensity == pytest.approx(0.375)
@@ -876,8 +878,8 @@ def test_headless_runtime_preserves_authored_components(
         assert runtime.run_frames(frames=2, dt=0.1).frames == 2
         counter, = runtime.scene.get_components_of_type("HeadlessCounterComponent")
         assert (counter.start_count, counter.update_count) == (1, 3)  # activation plus two ticks
-        for component_type in render_components:
-            assert runtime.scene.count_components_of_type(component_type) == 1
+        entity, = runtime.scene.serialize()["entities"]
+        assert [c["type"] for c in entity["components"]] == [c["type"] for c in components]
         assert not list(runtime._engine.render_topology.viewports(runtime.scene))
         assert not list(runtime._engine.render_topology.render_targets(runtime.scene))
     finally:
