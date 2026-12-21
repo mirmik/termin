@@ -104,6 +104,10 @@ namespace termin {
         bool transition_to(std::string_view scene_identity) const;
         bool transition_to(std::string_view scene_identity, const SceneResourcePolicy& resources) const;
 
+        // Replace an inactive session-owned scene, even when reusing its identity.
+        bool replace_scene(std::string_view old_identity, std::string_view new_identity,
+                           const SceneResourcePolicy& resources = {}) const;
+
         tc_world_context* native_handle() const noexcept {
             return _native;
         }

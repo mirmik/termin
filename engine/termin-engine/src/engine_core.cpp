@@ -464,6 +464,12 @@ namespace termin {
                     auto& manager = _engine.scene_manager;
                     if (!prepared && !job && !tc_scene_handle_valid(candidate)) {
                         candidate = manager.get_scene(key);
+                        if (tc_scene_handle_valid(request.replaced)) {
+                            if (!can_replace(request.replaced) ||
+                                (tc_scene_handle_valid(candidate) && !tc_scene_handle_eq(candidate, request.replaced)))
+                                throw std::runtime_error("invalid session scene replacement");
+                            candidate = TC_SCENE_HANDLE_INVALID;
+                        }
                         if (tc_scene_handle_valid(candidate)) {
                             if (!bind_scene(key, candidate))
                                 throw std::runtime_error("world binding failed");
@@ -565,6 +571,11 @@ namespace termin {
                             throw std::runtime_error("target changed during resource upload");
                     }
                     if (job) {
+                        // Keep the old scene resumable until the private load and
+                        // resource preparation have succeeded. Retire only the
+                        // captured generation, never a later occupant of its key.
+                        if (tc_scene_handle_valid(request.replaced) && !manager.close_scene(request.replaced))
+                            throw std::runtime_error("failed to close the replaced scene");
                         candidate = accept(key, *job);
                         registered_here = true;
                     }
@@ -697,15 +708,24 @@ namespace termin {
                 return result;
             }
 
+            bool can_replace(tc_scene_handle scene) const noexcept {
+                return owns(scene) && scene_is_bound(scene) && scene_is_registered_runtime(scene) &&
+                       tc_scene_get_mode(scene) == TC_SCENE_MODE_INACTIVE &&
+                       !_engine.render_topology.is_attached(scene) &&
+                       !tc_scene_handle_eq(scene, tc_world_context_primary_scene(_context));
+            }
+
             bool valid_target(const WorldContextSceneRequest& request, tc_scene_handle candidate,
                               const SceneLoader::Job* job) const {
                 const auto status = scene_request(_context);
                 if (status.id != request.id || status.state != SceneLoadState::Loading) return false;
                 if (!job) return scene_is_candidate_identity(request.identity, candidate);
+                if (tc_scene_handle_valid(request.replaced) && !can_replace(request.replaced)) return false;
+                const auto occupied = _engine.scene_manager.get_scene(SceneKey{request.identity, SceneRole::Runtime});
                 return tc_world_context_generation_is_valid(_context, job->generation) &&
                        tc_scene_alive(candidate) && !tc_scene_can_attach(candidate) &&
                        tc_scene_get_mode(candidate) == TC_SCENE_MODE_INACTIVE &&
-                       !_engine.scene_manager.has_scene(SceneKey{request.identity, SceneRole::Runtime});
+                       (!tc_scene_handle_valid(occupied) || tc_scene_handle_eq(occupied, request.replaced));
             }
 
             void forget_scene(tc_scene_handle scene) {

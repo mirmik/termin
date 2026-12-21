@@ -56,6 +56,7 @@ struct tc_world_context {
     termin::SceneLoadStatus request;
     termin::SceneResourcePolicy resources;
     std::uint64_t requested_scene = kNoSceneToken;
+    std::uint64_t replaced_scene = kNoSceneToken;
     bool accepting_requests = true;
     bool preload_enabled = false;
     std::function<void()> work_callback;
@@ -206,7 +207,8 @@ extern "C" {
     }
 
     static bool request_scene(tc_world_context* context, const char* identity, bool preload,
-                              const termin::SceneResourcePolicy& resources = {}) try {
+                              const termin::SceneResourcePolicy& resources = {},
+                              const char* replace = nullptr) try {
         using namespace termin;
         if (!tc_world_context_is_valid(context) || !identity || !*identity) {
             tc_log_error("[WorldContext] Scene request requires an active context and non-empty identity");
@@ -217,9 +219,19 @@ extern "C" {
             tc_log_error("[WorldContext] Scene request unavailable for '%s'", identity);
             return false;
         }
+        auto replaced = kNoSceneToken;
+        if (replace) {
+            const auto old = context->scenes.find(replace);
+            if (old == context->scenes.end() || old->second == context->primary_scene.load() ||
+                tc_scene_get_mode(scene_from_token(old->second)) != TC_SCENE_MODE_INACTIVE) {
+                tc_log_error("[WorldContext] Replacement requires an inactive session scene '%s'", replace);
+                return false;
+            }
+            replaced = old->second;
+        }
         auto& current = context->request;
         if (current.pending()) {
-            if (current.identity != identity) {
+            if (current.identity != identity || context->replaced_scene != replaced) {
                 tc_log_error("[WorldContext] Another scene request is already pending");
                 return false;
             }
@@ -234,6 +246,10 @@ extern "C" {
 
         const auto entry = context->scenes.find(identity);
         const auto token = entry == context->scenes.end() ? kNoSceneToken : entry->second;
+        if (replace && token != kNoSceneToken && token != replaced) {
+            tc_log_error("[WorldContext] Replacement target '%s' is already bound", identity);
+            return false;
+        }
         const auto scene = scene_from_token(token);
         const bool bound = tc_scene_handle_valid(scene);
         const bool primary = bound && context->primary_scene.load(std::memory_order_acquire) == token;
@@ -249,7 +265,10 @@ extern "C" {
                                   preload ? SceneTransitionState::None :
                                       (primary ? SceneTransitionState::Succeeded : SceneTransitionState::Pending),
                                   {}, preload};
-        context->requested_scene = token;
+        // A replacement always needs a private load. Closing the old instance
+        // must not cancel the request, even if it has the same identity.
+        context->requested_scene = replace ? kNoSceneToken : token;
+        context->replaced_scene = replaced;
         if (!ready) context->resources = resources;
         lock.unlock();
         if (!ready && wake) {
@@ -309,6 +328,12 @@ extern "C" {
     bool tc_world_context_transition_to_with_policy(
         tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy) {
         return request_scene(context, identity, false, policy ? policy->value : termin::SceneResourcePolicy{});
+    }
+
+    bool tc_world_context_replace_scene(tc_world_context* context, const char* old_identity,
+                                        const char* new_identity, const tc_scene_resource_policy* policy) {
+        return request_scene(context, new_identity, false, policy ? policy->value : termin::SceneResourcePolicy{},
+                             old_identity ? old_identity : "");
     }
 
     const tc_scene_load_status* tc_world_context_scene_load_status(const tc_world_context* context) try {
@@ -487,6 +512,12 @@ namespace termin {
 
     bool WorldContext::transition_to(std::string_view identity, const SceneResourcePolicy& resources) const {
         return request_scene(_native, std::string(identity).c_str(), false, resources);
+    }
+
+    bool WorldContext::replace_scene(std::string_view old_identity, std::string_view new_identity,
+                                     const SceneResourcePolicy& resources) const {
+        return request_scene(_native, std::string(new_identity).c_str(), false, resources,
+                             std::string(old_identity).c_str());
     }
 
     bool WorldContext::preload_scene(std::string_view identity) const {
@@ -725,7 +756,8 @@ namespace termin {
             std::lock_guard lock(context->scenes_mutex);
             auto& request = context->request;
             if (request.state != SceneLoadState::Queued) return {};
-            WorldContextSceneRequest result{request.id, request.identity, scene_from_token(context->requested_scene)};
+            WorldContextSceneRequest result{request.id, request.identity, scene_from_token(context->requested_scene),
+                                            scene_from_token(context->replaced_scene)};
             request.state = SceneLoadState::Loading;
             return result;
         }

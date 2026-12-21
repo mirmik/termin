@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
 
 #include <inspect/tc_runtime_type_registry.h>
 #include <tcbase/tc_log.hpp>
@@ -444,6 +445,9 @@ namespace termin::python {
                 },
                 nb::arg("scene_identity"), nb::arg("resources") = SceneResourcePolicy{},
                 "Request a transition, loading the scene if needed. True means accepted.")
+            .def("replace_scene", &WorldContext::replace_scene,
+                 nb::arg("old_identity"), nb::arg("new_identity"), nb::arg("resources") = SceneResourcePolicy{},
+                 "Load a new scene and discard an inactive session scene. Both identities may be the same.")
             .def("__bool__", &WorldContext::valid)
             .def("__eq__", [](const WorldContext& self, const WorldContext& other) { return self == other; });
 

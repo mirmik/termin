@@ -25,6 +25,7 @@ namespace termin {
             std::uint64_t id = 0;
             std::string identity;
             tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
+            tc_scene_handle replaced = TC_SCENE_HANDLE_INVALID;
         };
 
         bool attach_initial_world_context(tc_world_context* context, tc_scene_handle scene);
