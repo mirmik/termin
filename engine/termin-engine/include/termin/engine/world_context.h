@@ -59,6 +59,12 @@ TERMIN_ENGINE_API bool tc_world_context_preload_scene_with_policy(
 TERMIN_ENGINE_API bool tc_world_context_transition_to_with_policy(
     tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy);
 
+// Load a new instance and retire an inactive session-owned scene after
+// preparation. The identities may match. NULL policy selects automatic loading.
+TERMIN_ENGINE_API bool tc_world_context_replace_scene(
+    tc_world_context* context, const char* old_identity, const char* new_identity,
+    const tc_scene_resource_policy* policy);
+
 typedef enum tc_scene_load_state {
     TC_SCENE_LOAD_NONE, TC_SCENE_LOAD_QUEUED, TC_SCENE_LOAD_LOADING,
     TC_SCENE_LOAD_READY, TC_SCENE_LOAD_FAILED, TC_SCENE_LOAD_CANCELLED

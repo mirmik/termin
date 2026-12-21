@@ -229,6 +229,80 @@ TEST_CASE("Joining a preload before acceptance switches exactly once and preserv
     CHECK_EQ(run.calls.load(), 1);
 }
 
+TEST_CASE("Replacing a retained room prepares a fresh instance before releasing the old one") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    REQUIRE(run.world.transition_to(room.identity));
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    const auto old = run.world.primary_scene();
+    REQUIRE(tc_scene_handle_eq(old, run.seen));
+    tc_scene_set_time_scale(old, 3.0);
+    CHECK_FALSE(run.world.replace_scene(room.identity, room.identity));
+    REQUIRE(run.world.transition_to(menu.identity));
+    run.engine.tick(0);
+
+    run.throw_on_load = true;
+    REQUIRE(run.world.replace_scene(room.identity, room.identity));
+    run.dispatch();
+    CHECK(tc_scene_alive(old));
+    run.complete();
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    REQUIRE(run.world.transition_to(room.identity));
+    run.engine.tick(0);
+    REQUIRE(tc_scene_handle_eq(run.world.primary_scene(), old));
+    CHECK_EQ(tc_scene_time_scale(old), 3.0);
+    // The test menu was bound externally. The session may not dispose of it.
+    REQUIRE(run.world.replace_scene(menu.identity, menu.identity));
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK(tc_scene_alive(run.first));
+    REQUIRE(run.world.transition_to(menu.identity));
+    run.engine.tick(0);
+
+    run.throw_on_load = false;
+    REQUIRE(tc_world_context_replace_scene(run.world.native_handle(), "room", "room", nullptr));
+    CHECK(run.world.replace_scene(room.identity, room.identity));
+    CHECK_FALSE(run.world.transition_to(room.identity));
+    CHECK_FALSE(run.world.preload_scene(room.identity));
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Succeeded);
+    CHECK_FALSE(tc_scene_alive(old));
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+    CHECK_EQ(tc_scene_time_scale(run.seen), 7.0);
+    CHECK_EQ(run.calls.load(), 3);
+    CHECK_EQ(tc_scene_pool_count(), 2u);
+}
+
+TEST_CASE("Replacement with another identity retires only the named scene") {
+    EngineCore engine;
+    REQUIRE(engine.begin_session());
+    REQUIRE(engine.set_scene_load_provider([](const SceneKey&, tc_scene_handle, std::stop_token) {},
+                                           EngineCore::SceneLoadExecution::Inline));
+    const auto first = engine.load_initial_scene(menu.identity);
+    const auto world = WorldContext::from_scene(first);
+    REQUIRE(world.transition_to(menu.identity));
+    engine.tick(0);
+    REQUIRE(world.preload_scene(room.identity));
+    engine.tick(0);
+    const auto old = engine.scene_manager.get_scene(room);
+    REQUIRE(tc_scene_alive(old));
+    CHECK_FALSE(world.replace_scene(room.identity, menu.identity));
+    REQUIRE(world.replace_scene(room.identity, "other"));
+    engine.tick(0);
+    CHECK(world.scene_load_status().transition == SceneTransitionState::Succeeded);
+    CHECK_FALSE(tc_scene_alive(old));
+    CHECK(tc_scene_alive(first));
+    CHECK_FALSE(engine.scene_manager.has_scene(room));
+    CHECK(tc_scene_handle_eq(world.primary_scene(), engine.scene_manager.get_scene(SceneKey{"other", SceneRole::Runtime})));
+}
+
 TEST_CASE("Provider failure releases just the candidate and a cold transition can retry") {
     Run run;
     run.start();
