@@ -31,6 +31,23 @@ its typed parameter widgets in `NativeUiDocument`; WPF uses the reusable
 `NativeDocumentHost` with the same D3D11 `GpuHost` as charts. Graph execution and
 application domain rules remain the application's responsibility.
 
+## Document rendering in 0.5.9
+
+`NativeDocumentRenderer` and the WPF `NativeDocumentHost` expose
+`MsaaSamples`, `FontScale` and `ClearColor`. For example, configure the
+host before calling `Attach` or change the same settings on a live renderer.
+
+```csharp
+host.MsaaSamples = 4;
+host.FontScale = 1.125f;
+host.ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+```
+
+Documents default to one sample per pixel, a font scale of 1 and the native
+background. Setting `ClearColor` to `null` restores that background. The
+device must support the requested sample count. The resolved texture passed
+to the compositor remains single-sampled.
+
 ## Shared D3D11 presentation
 
 `Termin.Native.D3D11SharedTexture` exposes rendered frames to a compositor
