@@ -256,6 +256,15 @@ endif()
 
 if(TERMIN_BUILD_TESTS AND NOT TERMIN_BOOTSTRAP_MINIMAL_ONLY)
     enable_testing()
+    if(TERMIN_BUILD_PYTHON AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(termin_bootstrap_native_session_test tests/test_native_session.cpp)
+        target_link_libraries(termin_bootstrap_native_session_test PRIVATE termin_bootstrap)
+        set_target_properties(termin_bootstrap_native_session_test PROPERTIES
+            ENABLE_EXPORTS ON
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        )
+        add_test(NAME termin_bootstrap_native_session_test COMMAND termin_bootstrap_native_session_test)
+    endif()
     add_executable(termin_bootstrap_explicit_pass_test
         tests/test_explicit_pass_bootstrap.cpp
     )

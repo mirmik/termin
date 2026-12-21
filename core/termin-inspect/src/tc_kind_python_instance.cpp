@@ -2,6 +2,7 @@
 // Compiled into termin_inspect_python to ensure a single instance across Python modules.
 
 #include <algorithm>
+#include <atomic>
 
 #include "inspect/tc_kind_python.hpp"
 #include "tc_kind_names.hpp"
@@ -51,12 +52,11 @@ namespace tc {
         return KindRegistryPython::instance().list_names(out_names, max_count);
     }
 
-    static bool g_python_cleanup_registered = false;
+    static std::atomic_bool g_python_cleanup_registered{false};
 
     static void ensure_python_cleanup_registered() {
-        if (g_python_cleanup_registered)
+        if (g_python_cleanup_registered.exchange(true))
             return;
-        g_python_cleanup_registered = true;
 
         nb::object atexit_mod = nb::module_::import_("atexit");
         nb::object cleanup_fn = nb::cpp_function([]() { KindRegistryPython::instance().clear(); });
@@ -74,6 +74,12 @@ namespace tc {
     }
 
     void reset_kind_registry_python() {
+        // Both register_kind and register_type install cleanup before storing
+        // Python references. A native host may link this library without ever
+        // touching CPython. Check that flag before querying the interpreter.
+        if (!g_python_cleanup_registered || !Py_IsInitialized())
+            return;
+        nb::gil_scoped_acquire gil;
         KindRegistryPython::instance().clear();
     }
 

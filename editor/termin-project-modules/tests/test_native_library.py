@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from termin.project_modules import runtime as runtime_module
-from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime, ModuleState
+from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime, ModuleState, NativeModuleSymbols
 from termin_nanobind.runtime import find_sdk
 
 
@@ -481,7 +481,9 @@ def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypa
 
             # The process test covers capsule transport. Here use a real generation
             # from the fixture's owner so both sessions run in the same interpreter.
-            session._symbols["probe"] = owner._runtime.native_symbols("probe")
+            session._symbols["probe"] = owner.native_symbols("probe")
+            symbols = session.native_symbols("probe")
+            assert isinstance(symbols, NativeModuleSymbols) and symbols.valid
             api = session.bind_native_library("probe")
             call = api.probe_value
             call.argtypes = []
@@ -490,10 +492,15 @@ def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypa
                 previous_session, previous_call = previous
                 with pytest.raises(RuntimeError, match="session has ended"):
                     previous_session.bind_native_library("probe")
+                with pytest.raises(RuntimeError, match="session has ended"):
+                    previous_session.native_symbols("probe")
                 with pytest.raises(RuntimeError, match="has been unloaded"):
                     previous_call()
             assert owner.unload_module("probe"), owner.last_error
             assert not api.valid
+            assert not symbols.valid
+            with pytest.raises(RuntimeError, match="has been unloaded"):
+                symbols.acquire("probe_value")
             with pytest.raises(RuntimeError, match="Native module is not loaded"):
                 session.bind_native_library("probe")
             with pytest.raises(RuntimeError, match="has been unloaded"):
@@ -553,7 +560,7 @@ def test_native_binding_follows_dependency_reload(native_project):
                            for line in maps.splitlines()) == 1
         last_api = current.api
         # A native call may be active on another free-threaded Python thread.
-        symbols = runtime._runtime.native_symbols("probe")
+        symbols = runtime.native_symbols("probe")
         call = symbols.acquire("probe_value")
         assert runtime._runtime.unload_module("client")
         assert not runtime._runtime.unload_module("probe")

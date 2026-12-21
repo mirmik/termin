@@ -19,6 +19,7 @@ from termin_modules import (
     ModuleRecord,
     ModuleRuntime,
     ModuleState,
+    NativeModuleSymbols,
     PythonModuleBackend,
 )
 
@@ -90,11 +91,16 @@ class ProjectModulesRuntime:
         self._configure_environment()
         self._configure_runtime()
 
+    def native_symbols(self, module_id: str) -> NativeModuleSymbols:
+        """Borrow one loaded generation for a native binding using acquire()."""
+        self._ensure_open()
+        return self._runtime.native_symbols(module_id)
+
     def bind_native_library(self, module_id: str):
         """Borrow the loaded generation; caller must declare its module dependency."""
         from termin_modules.native_library import NativeLibrary
 
-        return NativeLibrary(self._runtime.native_symbols(module_id))
+        return NativeLibrary(self.native_symbols(module_id))
 
     @property
     def closed(self) -> bool:
@@ -743,19 +749,21 @@ class _PackagedModules:
         self._symbols = {}
 
     def _publish(self, module_id: str, capsule) -> None:
-        from termin_modules._termin_modules_native import NativeModuleSymbols
-
         self._symbols[module_id] = NativeModuleSymbols._from_capsule(capsule)
 
-    def bind_native_library(self, module_id: str):
-        from termin_modules.native_library import NativeLibrary
-
+    def native_symbols(self, module_id: str) -> NativeModuleSymbols:
+        """Borrow the current player-owned generation for a native binding."""
         if _packaged_modules is not self:
             raise RuntimeError("Packaged module session has ended")
         symbols = self._symbols.get(module_id)
         if symbols is None or not symbols.valid:
             raise RuntimeError(f"Native module is not loaded: {module_id}")
-        return NativeLibrary(symbols)
+        return symbols
+
+    def bind_native_library(self, module_id: str):
+        from termin_modules.native_library import NativeLibrary
+
+        return NativeLibrary(self.native_symbols(module_id))
 
     def _detach(self) -> None:
         global _packaged_modules

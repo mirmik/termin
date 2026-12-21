@@ -411,11 +411,7 @@ namespace termin::bootstrap {
     }
 
     void reset_python_bootstrap_state() {
-        if (Py_IsInitialized()) {
-            PyGILState_STATE gil = PyGILState_Ensure();
-            tc::reset_kind_registry_python();
-            PyGILState_Release(gil);
-        }
+        tc::reset_kind_registry_python();
 
         g_pointer_extractors_initialized = false;
         g_callbacks_initialized = false;

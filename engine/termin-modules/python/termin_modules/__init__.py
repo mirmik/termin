@@ -12,6 +12,7 @@ from ._termin_modules_native import (
     ModuleRecord,
     ModuleRuntime,
     ModuleState,
+    NativeModuleSymbols,
     PythonModuleBackend,
 )
 from .module_context import (
@@ -36,6 +37,7 @@ __all__ = [
     "ModuleRecord",
     "ModuleRuntime",
     "ModuleState",
+    "NativeModuleSymbols",
     "PythonModuleBackend",
     "OwnerContributionParticipant",
     "module_registration_context",
