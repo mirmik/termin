@@ -23,6 +23,7 @@ setup(
         "termin-project",
         "termin-project-modules",
         "termin-bootstrap",
+        "termin-components-foliage",
         "termin-prefab",
         "termin-modules",
         "termin-default-assets",

@@ -38,6 +38,25 @@ def runtime_bootstrap_registers_core_resource_kinds() -> None:
         termin.bootstrap.shutdown_runtime()
 
 
+def runtime_shutdown_releases_independent_python_handlers() -> None:
+    import termin.bootstrap
+    from termin.inspect import KindRegistry
+
+    class Probe:
+        pass
+
+    registry = KindRegistry.instance()
+    try:
+        termin.bootstrap.bootstrap_runtime()
+        registry.register_python("bootstrap_probe", lambda obj: None, lambda data: Probe())
+        registry.register_type(Probe, "bootstrap_probe")
+        assert registry.kind_for_object(Probe()) == "bootstrap_probe"
+    finally:
+        termin.bootstrap.shutdown_runtime()
+    assert "bootstrap_probe" not in registry.kinds()
+    assert registry.kind_for_object(Probe()) == ""
+
+
 def bootstrap_configures_resource_manager_factory() -> None:
     import termin.bootstrap
     from termin_assets import get_resource_manager
@@ -298,6 +317,7 @@ def default_textures_follow_native_registry_lifecycle() -> None:
 _SCENARIOS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("player imports default Python render passes", player_imports_default_python_render_passes),
     ("runtime registers core resource kinds", runtime_bootstrap_registers_core_resource_kinds),
+    ("runtime clears independent Python handlers", runtime_shutdown_releases_independent_python_handlers),
     ("resource manager factory", bootstrap_configures_resource_manager_factory),
     ("runtime registers Component fields", runtime_bootstrap_registers_component_base_fields),
     (

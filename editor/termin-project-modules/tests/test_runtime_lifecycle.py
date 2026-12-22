@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ctypes
+import os
 import sys
 import threading
 import types
@@ -39,6 +41,16 @@ def _write_python_module(
 def _runtime_without_project_venv() -> ProjectModulesRuntime:
     """Exercise module lifecycle independently from environment provisioning."""
     return ProjectModulesRuntime(use_project_venv=False)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux ELF module search paths")
+def test_source_host_provides_runtime_api_before_shadow_module_load() -> None:
+    runtime = _runtime_without_project_venv()
+    try:
+        # RTLD_NOLOAD only succeeds if the host already supplies this SONAME.
+        ctypes.CDLL("libtermin_runtime.so", mode=os.RTLD_NOLOAD)
+    finally:
+        assert runtime.close()
 
 
 def test_live_scene_sync_uses_runtime_instance_registry_without_scene_manager() -> None:

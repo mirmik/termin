@@ -60,6 +60,12 @@
         "reason": "Compiled only when the Vulkan backend is enabled."
       },
       {
+        "path": "engine/termin-bootstrap/tests/test_native_session.cpp",
+        "profiles": ["pr", "linux-full"],
+        "capabilities": ["python-bindings"],
+        "reason": "The Linux probe checks that a Python-enabled bootstrap leaves CPython untouched in a native session."
+      },
+      {
         "path": "engine/termin-engine/tests/test_python_world_controller.cpp",
         "profiles": ["pr", "linux-full", "windows-d3d11"],
         "capabilities": ["python-bindings"],

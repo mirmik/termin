@@ -8,6 +8,7 @@ from termin.foliage._foliage_native import (
     FoliageInstance,
     FoliageLayerComponent,
     TcFoliageData,
+    validate_foliage_file,
 )
 
 from termin.foliage.asset_plugin import (
@@ -21,6 +22,7 @@ __all__ = [
     "FoliageInstance",
     "FoliageLayerComponent",
     "TcFoliageData",
+    "validate_foliage_file",
     "build_foliage_meta",
     "register_foliage_data_import_plugin",
 ]
