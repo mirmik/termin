@@ -16,6 +16,7 @@ public sealed partial class NativeChartDocumentWindow : Window
     private readonly ChartLineSeries2D _cosine;
     private int _activations;
     private int _presentedFrames;
+    private (int Width, int Height) _presentedSize;
     private Exception? _renderError;
     private bool _closed;
 
@@ -123,7 +124,11 @@ public sealed partial class NativeChartDocumentWindow : Window
         }
     }
 
-    private void OnFrameRendered(object? sender, EventArgs e) => ++_presentedFrames;
+    private void OnFrameRendered(object? sender, EventArgs e)
+    {
+        _presentedSize = (_host.RenderHost.FramebufferWidth, _host.RenderHost.FramebufferHeight);
+        ++_presentedFrames;
+    }
 
     private void OnRenderFailed(object? sender, NativeDocumentRenderFailedEventArgs e) =>
         _renderError = e.Error;
