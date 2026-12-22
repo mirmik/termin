@@ -8,6 +8,7 @@ Related documents:
 - [Examples README](../examples/README.md)
 - [Build system](../../docs/build-system.md)
 - [Profiles and NuGet](../../docs/embedding/nuget.md)
+- [MSAA, backgrounds and text in Avalonia and WPF](../NUGET_README.md#msaa-backgrounds-and-text)
 - [Scenes](../../docs/embedding/csharp.md) and [managed components](../../docs/embedding/managed.md)
 - [Presentation in WPF](../../docs/embedding/wpf.md), [chart and document hosts](../../docs/embedding/wpf-charts.md)
 - [Node graph snapshots](../../docs/embedding/recorder.md)

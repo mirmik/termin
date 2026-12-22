@@ -74,7 +74,7 @@ public sealed class NativeDocumentRenderer : IDisposable
     private readonly INativeDocumentPlatformServices _platform;
     private readonly IntPtr _token;
     private NativeUiHandle _handle;
-    private int _msaaSamples = 1;
+    private int _msaaSamples = DefaultMsaaSamples;
     private float _fontScale = 1;
     private VisualSrgbColor? _clearColor;
     private int _callbackDepth;
@@ -130,7 +130,10 @@ public sealed class NativeDocumentRenderer : IDisposable
     }
     public NativeUiDocument Document => _document;
 
-    /// <summary>Requested UI sample count. Device support is checked at render time.
+    /// <summary>Default sample count for document rendering.</summary>
+    public const int DefaultMsaaSamples = 4;
+
+    /// <summary>Defaults to 4. Set 1 to disable MSAA. Device support is checked at render time.
     /// The published texture always has one sample per pixel.</summary>
     public int MsaaSamples
     {

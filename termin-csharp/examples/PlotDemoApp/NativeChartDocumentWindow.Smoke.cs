@@ -116,13 +116,19 @@ public sealed partial class NativeChartDocumentWindow
             if (_renderError is Exception error)
                 throw new InvalidOperationException("Native chart document rendering failed.", error);
             Require(!_closed, "The chart document closed before the smoke completed.");
-            if (_presentedFrames > afterFrame && _host.RenderHost.FramebufferWidth > widerThan)
+            // WPF can arrange the host after presenting the initial 1x1 frame,
+            // or resize it before the next composition callback.
+            if (_presentedFrames > afterFrame && _presentedSize.Width > Math.Max(1, widerThan) &&
+                _presentedSize.Height > 1 &&
+                _presentedSize == (_host.RenderHost.FramebufferWidth, _host.RenderHost.FramebufferHeight))
             {
                 NativeUiRect view = _chartView.Bounds;
                 PlotRect2D viewport = _chart.Layout.Viewport;
                 Require(view.Width > 0 && view.Height > 0 && view.Y >= _button.Bounds.Y + _button.Bounds.Height &&
                     viewport.Width == view.Width && viewport.Height == view.Height,
-                    "Chart projection does not match the native SceneView layout.");
+                    $"Chart projection {viewport.Width}x{viewport.Height} does not match SceneView " +
+                    $"{view.Width}x{view.Height} at Y={view.Y}, button bottom={_button.Bounds.Y + _button.Bounds.Height}, " +
+                    $"frame={_presentedFrames}, framebuffer={_host.RenderHost.FramebufferWidth}x{_host.RenderHost.FramebufferHeight}.");
                 DpiScale dpi = VisualTreeHelper.GetDpi(_host);
                 var image = new RenderTargetBitmap(_host.RenderHost.FramebufferWidth,
                     _host.RenderHost.FramebufferHeight, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
@@ -133,7 +139,7 @@ public sealed partial class NativeChartDocumentWindow
             await Task.Delay(80);
         }
         throw new TimeoutException($"Expected {(showCosine ? "cosine" : "sine")} pixels after frame {afterFrame}, " +
-            $"current frame {_presentedFrames}, width greater than {widerThan}.");
+            $"current frame {_presentedFrames} at {_presentedSize}, width greater than {widerThan}.");
     }
 
     private bool HasSignalPixels(BitmapSource image, NativeUiRect view, DpiScale dpi, bool showCosine)

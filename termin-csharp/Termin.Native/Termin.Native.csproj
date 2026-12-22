@@ -50,12 +50,16 @@
           PackagePath="runtimes"
           TargetPath="%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
-    <None Include="share\**\*" Pack="true" PackagePath="share" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(TerminCsharpSdkShareDir)/**/*" Condition="'$(TerminCsharpSdkShareDir)' != ''"
+          Link="share\termin\%(RecursiveDir)%(Filename)%(Extension)"
+          Pack="true" PackagePath="share/termin/%(RecursiveDir)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="ValidateTerminCsharpGeneratedProfile" BeforeTargets="CoreCompile">
     <Error Condition="'$(TerminCsharpGeneratedProfile)' == ''"
            Text="C# bindings have not been generated. Configure and build termin-csharp before building Termin.Native." />
+    <Error Condition="'$(TerminCsharpSdkShareDir)' == '' or !Exists('$(TerminCsharpSdkShareDir)/builtin_shaders/engine-shader-catalog.json')"
+           Text="C# SDK shader resources are missing. Rebuild the C# bindings for the installed SDK." />
     <Error Condition="'$(TerminCsharpProfile)' != '$(TerminCsharpGeneratedProfile)'"
            Text="Requested C# profile '$(TerminCsharpProfile)' does not match generated bindings profile '$(TerminCsharpGeneratedProfile)'. Reconfigure termin-csharp with -DTERMIN_CSHARP_PROFILE=$(TerminCsharpProfile) and build the native target first." />
   </Target>

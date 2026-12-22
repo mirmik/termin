@@ -8,7 +8,7 @@ internal static class NativeWidgetBindingChecks
         using var foreign = new NativeUiDocument("Foreign widget document");
         using var chart = new Chart2D(host, 200, 140, new PlotRange2D(0, 3, -1, 2));
         using var renderer = new NativeDocumentRenderer(host, document, fontPath);
-        Require(renderer.MsaaSamples == 1 && renderer.FontScale == 1 && renderer.ClearColor is null,
+        Require(renderer.MsaaSamples == 4 && renderer.FontScale == 1 && renderer.ClearColor is null,
             "Unexpected native document defaults.");
         Throws<ArgumentOutOfRangeException>(() => renderer.MsaaSamples = 3);
         Throws<ArgumentOutOfRangeException>(() => renderer.FontScale = float.NaN);
@@ -63,7 +63,6 @@ internal static class NativeWidgetBindingChecks
             "Rendering failed or invoked managed input callbacks.");
         renderer.ClearColor = new VisualSrgbColor(0.1f, 0.2f, 0.3f);
         renderer.FontScale = 1.125f;
-        renderer.MsaaSamples = 4;
         Require(renderer.RepaintRequested && renderer.RenderToTextureHandleId() != 0 &&
             !renderer.RepaintRequested && renderer.ClearColor?.G == 0.2f && renderer.FontScale == 1.125f,
             "Updating native document settings did not render a frame.");
@@ -74,6 +73,7 @@ internal static class NativeWidgetBindingChecks
         renderer.DispatchPointer(Pointer(NativeUiPointerEventType.Down, buttonBounds.X + 10, buttonBounds.Y + 10, 0));
         Require(renderer.HasPointerCapture, "Native button did not capture the pointer.");
         renderer.MsaaSamples = 1;
+        Require(renderer.MsaaSamples == 1 && renderer.RepaintRequested, "Disabling default MSAA did not invalidate the frame.");
         renderer.ClearColor = null;
         Require(renderer.RenderToTextureHandleId() != 0 && renderer.HasPointerCapture,
             "Changing MSAA and the background lost pointer capture.");

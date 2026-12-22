@@ -28,12 +28,13 @@ D3D11 в библиотеке для Linux. Например, на Linux
 отрисовала график через Vulkan.
 
 [CMake](https://github.com/mirmik/termin/blob/master/termin-csharp/CMakeLists.txt) записывает выбранный профиль
-и путь к сгенерированным исходникам в
+и пути к сгенерированным исходникам и ресурсам установленного SDK в
 `Termin.Native/Generated/TerminCsharpGeneratedProfile.props`.
 Проект [Termin.Native.csproj](https://github.com/mirmik/termin/blob/master/termin-csharp/Termin.Native/Termin.Native.csproj)
 собирается под `netstandard2.1`. Он использует этот файл и отклоняет
 явно заданный `TerminCsharpProfile`, если тот расходится с уже
-созданными биндингами. Два профиля в одном рабочем каталоге делят
+созданными биндингами. Проекты с `ProjectReference` берут шейдеры и
+шрифты прямо из `share/termin` выбранного SDK. Два профиля в одном рабочем каталоге делят
 сгенерированные файлы и каталог нативных библиотек.
 Для независимой сборки им нужны отдельные копии исходников.
 
@@ -179,3 +180,17 @@ dotnet "$work/output/Pier.dll" recorder
 [ошибку TERMIN001](https://github.com/mirmik/termin/blob/master/termin-csharp/nuget/Termin.Engine.targets).
 Если в одном приложении нужны и сцена, и графики, они уже есть
 в полном профиле.
+
+## Графики и графы в Avalonia
+
+Для Avalonia достаточно `Termin.Graphics` без `UseWPF`. После восстановления
+зависимостей найдите запись `Termin.Graphics/<версия>` в `obj/project.assets.json`.
+В каталоге пакетов NuGet откройте `termin.graphics/<версия>/README.md`.
+Путь к каталогу показывает `dotnet nuget locals global-packages --list`.
+
+В [таблице настроек для C#](https://github.com/mirmik/termin/blob/master/termin-csharp/NUGET_README.md#msaa-backgrounds-and-text)
+есть пример отрисовки графа без WPF. В версии 0.5.9 у
+`NativeDocumentRenderer` появились `MsaaSamples`, `FontScale` и `ClearColor`.
+С версии 0.5.10 у самостоятельных графиков и всех документов, включая граф
+узлов, по умолчанию включено 4× MSAA. В 0.5.9 для документов
+нужно явно задать `renderer.MsaaSamples = 4`. Значение `1` отключает MSAA.

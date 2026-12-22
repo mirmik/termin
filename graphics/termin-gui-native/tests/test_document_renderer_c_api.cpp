@@ -134,6 +134,12 @@ void check_render_settings(tgfx::GraphicsHost& graphics) {
         }
         check(white > 100 && (expect_msaa ? partial > 50 : partial == 0), "unexpected line edge coverage");
     };
+    // Verify actual edge coverage before the first explicit sample-count change.
+    render_line(true);
+    check(tc_document_renderer_set_msaa_samples(handle, 4) && !tc_document_renderer_repaint_requested(handle),
+          "the default document target must already use 4x MSAA");
+    check(tc_document_renderer_set_msaa_samples(handle, 1) && tc_document_renderer_repaint_requested(handle),
+          "disabling default MSAA did not invalidate the document");
     render_line(false);
     check(!tc_document_renderer_repaint_requested(handle) && tc_document_renderer_set_msaa_samples(handle, 4) &&
           tc_document_renderer_repaint_requested(handle) && !tc_document_renderer_set_msaa_samples(handle, 3),

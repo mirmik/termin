@@ -1,5 +1,24 @@
 # tcplot - кастомизация 3D графика (C#)
 
+## MSAA и фон в Avalonia или собственном хосте
+
+У `RetainedChart3D` сглаживание и фон задаются на самом графике. По
+умолчанию включено 4× MSAA. Значение `1` отключает его, режимы `2`, `4`,
+`8` и `16` зависят от устройства. Для готового графика `chart3D` задайте
+свойства перед отрисовкой следующего кадра.
+
+```csharp
+chart3D.MsaaSamples = 4;
+chart3D.BackgroundColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+uint chartTexture = chart3D.RenderToTextureHandleId(width, height);
+```
+
+`BackgroundColor` задаёт цвет в sRGB с линейной альфой, компоненты
+от 0 до 1. За координатную сетку отвечает `chart3D.Parts.Grid`, за линии
+на поверхности — `SurfaceItemStyle3D`, за подписи шкалы цвета —
+`new ColorBarStyle3D(textSizePx: 14)`. При смене `MsaaSamples` в работающем
+хосте с отрисовкой по запросу запланируйте кадр.
+
 В WPF используйте `RetainedChart3D` и `RetainedChart3DHost`. Пример с
 поверхностью, точками и обычными WPF-контролами поверх графика находится в
 `examples/RetainedChart3DWpfExample`.

@@ -70,6 +70,10 @@ scene, display, render-pipeline, and component libraries remain forbidden.
    the base assembly. For both WPF target frameworks it verifies managed
    assemblies, native libraries, and resources in build and publish output,
    then runs the D3D11 chart and node graph from each publish directory.
+   The shared texture test switches the chart from 4x MSAA to single sampling
+   on resize. The document host relies on the default 4x MSAA for the graph,
+   sets the text scale and clear color, and verifies all three settings on
+   the attached renderer.
    The temporary consumer workspace selects a stable .NET SDK starting at
    8.0.100 with the `major` roll-forward policy and records the selected
    version in `dotnet-sdk.log`. Offline restore requires the targeting and
