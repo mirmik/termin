@@ -85,6 +85,21 @@ sessions retain SDL's normal driver selection. Startup logs report the actual
 SDL video driver. `SDL_VIDEODRIVER=x11` remains available for explicit XWayland
 diagnostics.
 
+On Linux builds with `wayland-client`, the background reader also monitors
+connection loss while SDL2 opens a presentation window. A known display
+error rejects the window with `std::system_error`. If the connection breaks
+inside `SDL_CreateWindow`, SDL2 can keep waiting for the initial configure
+event forever. Once libwayland reports a permanent display error, the reader
+allows one second for SDL to return. If the call is still stuck, the reader
+writes a diagnostic to stderr and terminates the **entire client process**
+with `_Exit(EXIT_FAILURE)`, bypassing cleanup. A slow compositor with a live
+connection has no such deadline. This applies to both OpenGL and Vulkan.
+
+The `termin_window_wayland_disconnect_before` and
+`termin_window_wayland_disconnect_during` tests shut down only their own
+client socket. The Wayland test executable leaves SIGTERM and SIGINT to the
+test runner so that it can be stopped even during SDL initialization.
+
 On native Wayland, a compositor can withhold frame callbacks indefinitely
 when another window covers the surface. The next Vulkan FIFO present may
 then block the event thread. Linux builds with the Wayland client development

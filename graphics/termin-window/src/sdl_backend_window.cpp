@@ -879,14 +879,26 @@ namespace termin {
             if (config.fullscreen) {
                 flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
             }
-            return SDL_CreateWindow(config.title.c_str(), position, position, config.width, config.height, flags);
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+            auto* reader = window_system.impl_->reader.get();
+            std::unique_lock<std::timed_mutex> guard;
+            if (reader)
+                guard = reader->guard_window_creation();
+#endif
+            window_ = SDL_CreateWindow(config.title.c_str(), position, position, config.width, config.height, flags);
+#ifdef TERMIN_WINDOW_WAYLAND_READER
+            if (reader) {
+                guard.unlock();
+                reader->check_connection();
+            }
+#endif
         };
 
         try {
             if (impl_->backend == tgfx::BackendType::OpenGL) {
 #ifdef TGFX2_HAS_OPENGL
                 Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = create_window(flags);
+                create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(OpenGL) failed: ") + SDL_GetError());
                 }
@@ -909,7 +921,7 @@ namespace termin {
 #ifdef TGFX2_HAS_VULKAN
             else if (impl_->backend == tgfx::BackendType::Vulkan) {
                 Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = create_window(flags);
+                create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(Vulkan) failed: ") + SDL_GetError());
                 }
@@ -936,7 +948,7 @@ namespace termin {
 #ifdef TGFX2_HAS_D3D11
             else if (impl_->backend == tgfx::BackendType::D3D11) {
                 Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = create_window(flags);
+                create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(D3D11) failed: ") + SDL_GetError());
                 }

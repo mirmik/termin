@@ -247,12 +247,27 @@ if(TERMIN_BUILD_TESTS AND TERMIN_WINDOW_HAS_SDL
         target_include_directories(termin_window_wayland_reader PRIVATE ${TERMIN_WAYLAND_INCLUDE_DIR})
         target_link_libraries(termin_window_wayland_reader PRIVATE termin_window ${TERMIN_WAYLAND_CLIENT})
         add_test(NAME termin_window_wayland_reader COMMAND termin_window_wayland_reader)
-        set_tests_properties(termin_window_wayland_reader PROPERTIES
+        foreach(phase IN ITEMS before during)
+            set(probe termin_window_wayland_disconnect_${phase})
+            add_test(NAME ${probe} COMMAND termin_window_wayland_reader --disconnect-${phase})
+            if(COMMAND termin_set_test_build_target)
+                termin_set_test_build_target(${probe} termin_window_wayland_reader)
+            endif()
+        endforeach()
+        set_tests_properties(termin_window_wayland_disconnect_before PROPERTIES
+            PASS_REGULAR_EXPRESSION "Window creation rejected after disconnect")
+        # SDL versions which propagate dispatch errors can unwind normally.
+        set_tests_properties(termin_window_wayland_disconnect_during PROPERTIES
+            PASS_REGULAR_EXPRESSION "display lost inside SDL_CreateWindow;Window creation rejected after disconnect")
+        set(wayland_tests termin_window_wayland_reader
+            termin_window_wayland_disconnect_before termin_window_wayland_disconnect_during)
+        set_tests_properties(${wayland_tests} PROPERTIES
             TIMEOUT 15 SKIP_RETURN_CODE 77
             ENVIRONMENT "TERMIN_BACKEND=vulkan;SDL_VIDEODRIVER=wayland")
         if(COMMAND termin_add_test_labels)
-            termin_add_test_labels(termin_window_wayland_reader
-                "termin:capability:window" "termin:capability:vulkan")
+            foreach(probe IN LISTS wayland_tests)
+                termin_add_test_labels(${probe} "termin:capability:window" "termin:capability:vulkan")
+            endforeach()
         endif()
     endif()
 
