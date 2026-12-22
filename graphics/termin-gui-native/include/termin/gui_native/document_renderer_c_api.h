@@ -45,7 +45,7 @@ TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_is_valid(tc_document_re
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_metrics(
     tc_document_renderer_handle renderer, int32_t width, int32_t height, float density_scale);
 /* These settings survive resize and request repaint. MSAA accepts 1 (off),
- * 2, 4, 8 or 16. Device support is checked at the next render. */
+ * 2, 4 (default), 8 or 16. Device support is checked at the next render. */
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_msaa_samples(
     tc_document_renderer_handle renderer, int32_t samples);
 /* NULL restores the native clear color. Components are in [0, 1]. */

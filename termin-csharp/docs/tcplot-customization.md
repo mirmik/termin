@@ -1,5 +1,41 @@
 # tcplot — кастомизация 2D-графиков из C#
 
+## MSAA, фон и шрифт в Avalonia или собственном хосте
+
+Для самостоятельного `Chart2D` или `MultiChart2D` сглаживание задаёт
+`RetainedSceneRenderer2D` на всю сцену, включая все панели. По умолчанию
+включено 4× MSAA. Значение `1` отключает сглаживание, режимы `2`, `4`, `8`
+и `16` зависят от устройства. Это API доступно и в `Termin.Graphics` 0.5.8.
+
+Для существующего графика `chart` и его `GpuHost gpu` задайте тему и
+создайте рендерер один раз. Если хост уже хранит рендерер, измените его
+свойства и запросите следующий кадр.
+
+```csharp
+var background = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+chart.ApplyTheme(new Chart2DTheme
+{
+    BackgroundColor = background,
+    PlotBackgroundColor = background,
+    FontSizeLogicalPx = 14,
+    TitleFontSizeLogicalPx = 16
+});
+using var sceneRenderer = new RetainedSceneRenderer2D(gpu, chart.Scene);
+sceneRenderer.MsaaSamples = 4;
+sceneRenderer.SetClearColor(background);
+uint sceneTexture = sceneRenderer.RenderToTextureHandleId(width, height);
+```
+
+`BackgroundColor` задаёт фон панели, `PlotBackgroundColor` — область данных.
+`SetClearColor` виден там, где сцену не закрывает панель, например по бокам
+квадратного графика. Если тема уже задана, измените нужные поля в ней и
+снова вызовите `ApplyTheme`, чтобы сохранить остальные параметры.
+
+Если сцена встроена в документ через `NativeSceneView`, её геометрию
+рисует [NativeDocumentRenderer](native-nodegraph.md#msaa-text-and-background-in-a-custom-host).
+У него тоже включено 4× MSAA по умолчанию. В WPF для самостоятельной
+сцены задайте `RetainedScene2DHost.MsaaSamples`.
+
 ## Chart2D и MultiChart2D
 
 В WPF графики собираются через `Chart2D` и
@@ -28,9 +64,10 @@ sceneHost.RequestRender();
 
 Для набора панелей создаётся один `MultiChart2D`; его `Panels` возвращает
 заимствованные `Chart2D`, а `MultiChart2DWpfInteraction` синхронизирует X и
-переключает колесо между навигацией и виртуальным скроллом. Оба WPF-хоста
-рендерят on-demand по `RequestRender()` и автоматически реагируют на resize,
-DPI и пользовательскую навигацию.
+переключает колесо между навигацией и виртуальным скроллом.
+`RetainedScene2DHost` по умолчанию рисует непрерывно. Для отрисовки
+по запросу задайте `ContinuousRendering = false` и вызывайте
+`RequestRender()` после изменения данных или оформления.
 
 ## Две шкалы Y
 

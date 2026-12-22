@@ -169,7 +169,7 @@ def test_smoke_evidence_requires_both_renderers_and_parameter_callback(tmp_path:
 
 
 @pytest.mark.parametrize("setting", ["nativeDocumentMsaaSamples", "nativeDocumentFontScale"])
-def test_smoke_evidence_rejects_default_document_settings(tmp_path: Path, setting: str) -> None:
+def test_smoke_evidence_requires_4x_msaa_and_scaled_text(tmp_path: Path, setting: str) -> None:
     evidence = _smoke_evidence(tmp_path)
     evidence[setting] = 1
 

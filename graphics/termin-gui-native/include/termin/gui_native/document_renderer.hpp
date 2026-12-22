@@ -89,6 +89,7 @@ namespace termin::gui_native {
         tc_ui_event_result dispatch_key(const tc_ui_key_event& event);
         tc_ui_event_result dispatch_text(const std::string& utf8);
         std::pair<int, int> framebuffer_size() const;
+        // Defaults to 4 samples per pixel. Set 1 to disable MSAA.
         // MSAA only affects UI rasterization. The published texture stays single-sample.
         void set_msaa_samples(int samples);
         void set_clear_linear_color(termin::LinearColor color);

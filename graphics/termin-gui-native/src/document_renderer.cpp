@@ -88,7 +88,7 @@ namespace termin::gui_native {
         NativeDocumentPainter painter;
         tgfx::TextureHandle color_target{};
         tgfx::TextureHandle msaa_target{};
-        int msaa_samples = 1;
+        int msaa_samples = 4;
         int target_samples = 1;
         float font_scale = 1.0f;
         int target_width = 0;

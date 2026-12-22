@@ -31,22 +31,59 @@ its typed parameter widgets in `NativeUiDocument`; WPF uses the reusable
 `NativeDocumentHost` with the same D3D11 `GpuHost` as charts. Graph execution and
 application domain rules remain the application's responsibility.
 
-## Document rendering in 0.5.9
+## MSAA, backgrounds and text
 
-`NativeDocumentRenderer` and the WPF `NativeDocumentHost` expose
-`MsaaSamples`, `FontScale` and `ClearColor`. For example, configure the
-host before calling `Attach` or change the same settings on a live renderer.
+Find the object that calls `RenderToTextureHandleId`. In an Avalonia or
+other custom host, configure that object directly using `Termin.Native`.
+
+| What you render | Where to set `MsaaSamples` | Default | Appearance |
+| --- | --- | --- | --- |
+| [Standalone 2D chart or heatmap](https://github.com/mirmik/termin/blob/master/termin-csharp/docs/tcplot-customization.md) | `RetainedSceneRenderer2D` | 4 | `Chart2DTheme` for the plot, axes, grid and text. `SetClearColor` for uncovered pixels. |
+| [3D chart](https://github.com/mirmik/termin/blob/master/termin-csharp/docs/tcplot-3d-customization.md) | `RetainedChart3D` | 4 | `BackgroundColor`, `Parts.Grid` and individual series styles. |
+| [Node graph](https://github.com/mirmik/termin/blob/master/termin-csharp/docs/native-nodegraph.md) or any UI document | `NativeDocumentRenderer` | 4 | `ClearColor` and `FontScale` apply to the document. |
+
+Starting with 0.5.10, all UI documents use 4× MSAA by default. In 0.5.9,
+set `MsaaSamples = 4` explicitly to get the same result.
+Standalone 2D and 3D charts already supported MSAA in 0.5.8.
+For 2D text, set `FontSizeLogicalPx`
+and `TitleFontSizeLogicalPx` on the theme and call `chart.ApplyTheme(theme)`.
+
+`1` disables MSAA. Hardware support for `2`, `4`, `8` and `16` varies.
+Check the first render after changing the value. An unsupported sample
+count can fail when the renderer creates its target.
+
+### Node graph in a custom host
+
+Given a live D3D11 `GpuHost gpu`, a `NativeNodeGraph graph` and a font
+path, create these objects once on the UI thread. Keep them alive across
+frames. An existing host can set the properties on its current renderer.
 
 ```csharp
-host.MsaaSamples = 4;
-host.FontScale = 1.125f;
-host.ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+using var document = new NativeUiDocument();
+using var view = new NativeNodeGraphView(document, graph);
+document.AddRoot(view.RootWidget);
+using var renderer = new NativeDocumentRenderer(gpu, document, fontPath);
+renderer.MsaaSamples = 4;
+renderer.FontScale = 1.125f;
+renderer.ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+
+// Each frame, pass framebuffer dimensions in pixels and the display scale.
+uint texture = renderer.RenderToTextureHandleId(width, height, densityScale);
 ```
 
-Documents default to one sample per pixel, a font scale of 1 and the native
-background. Setting `ClearColor` to `null` restores that background. The
-device must support the requested sample count. The resolved texture passed
-to the compositor remains single-sampled.
+Changing a setting marks `renderer.RepaintRequested`. Schedule a frame in
+your host after a live change. Document MSAA covers graph geometry and
+resolves to a single-sample texture before presentation.
+
+- `FontScale` defaults to 1. Use a finite positive factor independent of
+  DPI. Changing it triggers layout and cancels an active drag.
+- `ClearColor` fills the area **behind** widgets. Use sRGB components and
+  linear alpha in [0, 1], or `null` for the native default. The graph paints
+  an opaque canvas. Its background, grid and node colors stay unchanged.
+
+In [WPF](https://github.com/mirmik/termin/blob/master/docs/embedding/wpf-charts.md),
+set the same three properties on `NativeDocumentHost` before `Attach` or
+while attached. For standalone 2D charts use `RetainedScene2DHost.MsaaSamples`.
 
 ## Shared D3D11 presentation
 

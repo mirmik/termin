@@ -36,7 +36,7 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     private bool _disposed;
     private int _width, _height;
     private float _density;
-    private int _msaaSamples = 1;
+    private int _msaaSamples = NativeDocumentRenderer.DefaultMsaaSamples;
     private float _fontScale = 1;
     private VisualSrgbColor? _clearColor;
 
@@ -66,7 +66,7 @@ public sealed class NativeDocumentHost : Grid, IDisposable, INativeDocumentPlatf
     public NativeDocumentRenderer? Renderer => _renderer;
     public NativeUiDocument? Document => _renderer?.Document;
 
-    /// <summary>Requested document MSAA, retained across Attach calls. Defaults to 1 (off).</summary>
+    /// <summary>Requested document MSAA, retained across Attach calls. Defaults to 4. Set 1 to disable.</summary>
     public int MsaaSamples
     {
         get => _renderer?.MsaaSamples ?? _msaaSamples;

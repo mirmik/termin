@@ -176,7 +176,6 @@ internal static class Program
             var nativeHost = documentHost = new NativeDocumentHost
             {{
                 ContinuousRendering = false,
-                MsaaSamples = 4,
                 FontScale = 1.125f,
                 ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f),
             }};

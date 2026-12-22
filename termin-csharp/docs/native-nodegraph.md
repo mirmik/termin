@@ -35,10 +35,45 @@ RGBA16F DisplayLinear. Hosts must apply the standard presentation transfer.
 Pointer coordinates use logical document pixels; metrics use framebuffer
 pixels plus the DPI density scale.
 
+## MSAA, text and background in a custom host
+
+Starting with `Termin.Graphics` 0.5.9, configure the `NativeDocumentRenderer`
+that paints the graph. The [NuGet example](../NUGET_README.md#node-graph-in-a-custom-host)
+shows how to attach the view and render a frame without WPF. For an existing
+Avalonia host, set these properties after constructing the renderer and
+whenever you recreate it.
+
+```csharp
+renderer.MsaaSamples = 4;
+renderer.FontScale = 1.125f;
+renderer.ClearColor = new VisualSrgbColor(0.1f, 0.15f, 0.2f);
+```
+
+- Since 0.5.10 document MSAA defaults to `4`. Set `1` to disable it. The 0.5.9
+  package defaulted to `1`. Values `2`, `4`, `8` and `16` require
+  device support for the RGBA16F target. Check the first rendered frame.
+  Graph edges and other geometry drawn in the document share this target.
+  The renderer resolves it before handing the texture to the compositor.
+- `FontScale` starts at `1` and scales text measurement and drawing. Continue
+  passing the display density to `RenderToTextureHandleId`. Use
+  `view.SetViewport(zoom, offsetX, offsetY)` to zoom the entire graph.
+  A font scale change cancels pointer capture at the next layout.
+- `ClearColor` fills gaps between widgets. Reset it with `null`.
+  `NativeNodeGraphView` draws an opaque background across its bounds.
+  In 0.5.10 the C# view has no public palette for the canvas, grid, nodes
+  or edges.
+
+Changed settings set `renderer.RepaintRequested`. In an on-demand host,
+queue a frame after applying them. Also subscribe to `view.RequestRender`
+for graph edits. The renderer has no event loop of its own.
+
+## WPF and lifetime
+
 WPF's reusable `NativeDocumentHost` adapts pointer/wheel/capture, key/text/focus,
 cursor and clipboard to this renderer. It presents through
 `Tgfx2D3D11ImageHost`, sharing the same D3D11 runtime as charts. It creates no
-SDL window, event loop or Python runtime.
+SDL window, event loop or Python runtime. Set `MsaaSamples`, `FontScale` and
+`ClearColor` directly on the host before or after `Attach`.
 
 All graph/document/view/renderer operations, including disposal, belong to
 their creating UI thread. Keep the GPU host alive and undisposed while attached.

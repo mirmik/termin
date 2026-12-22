@@ -180,3 +180,17 @@ dotnet "$work/output/Pier.dll" recorder
 [ошибку TERMIN001](https://github.com/mirmik/termin/blob/master/termin-csharp/nuget/Termin.Engine.targets).
 Если в одном приложении нужны и сцена, и графики, они уже есть
 в полном профиле.
+
+## Графики и графы в Avalonia
+
+Для Avalonia достаточно `Termin.Graphics` без `UseWPF`. После восстановления
+зависимостей найдите запись `Termin.Graphics/<версия>` в `obj/project.assets.json`.
+В каталоге пакетов NuGet откройте `termin.graphics/<версия>/README.md`.
+Путь к каталогу показывает `dotnet nuget locals global-packages --list`.
+
+В [таблице настроек для C#](https://github.com/mirmik/termin/blob/master/termin-csharp/NUGET_README.md#msaa-backgrounds-and-text)
+есть пример отрисовки графа без WPF. В версии 0.5.9 у
+`NativeDocumentRenderer` появились `MsaaSamples`, `FontScale` и `ClearColor`.
+С версии 0.5.10 у самостоятельных графиков и всех документов, включая граф
+узлов, по умолчанию включено 4× MSAA. В 0.5.9 для документов
+нужно явно задать `renderer.MsaaSamples = 4`. Значение `1` отключает MSAA.
