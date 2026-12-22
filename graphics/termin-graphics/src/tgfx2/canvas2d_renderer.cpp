@@ -259,55 +259,64 @@ namespace tgfx {
                 {a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t}};
         }
 
-        std::vector<DrawVertex2D> clip_polygon_to_triangle(std::span<const DrawVertex2D> polygon,
-                                                           const DrawTriangle2D& clip) {
-            std::vector<DrawVertex2D> current(polygon.begin(), polygon.end());
+        // Intersect two triangles using three half-planes. At most six
+        // vertices survive. Keep spare space for roundoff on shared edges.
+        void append_triangle_intersection(const DrawTriangle2D& triangle, const DrawTriangle2D& clip,
+                                          ClipMesh2D& output) {
             const float area = cross(clip[0].position, clip[1].position, clip[2].position);
             if (std::fabs(area) <= 1.0e-6f)
-                return {};
+                return;
             const float orientation = area > 0.0f ? 1.0f : -1.0f;
+            std::array<DrawVertex2D, 10> first, second;
+            auto* current = first.data();
+            auto* next = second.data();
+            std::copy(triangle.begin(), triangle.end(), current);
+            std::size_t count = 3;
 
-            for (int edge = 0; edge < 3; ++edge) {
+            for (int edge = 0; edge < 3 && count >= 3; ++edge) {
                 const auto edge_a = clip[edge].position;
                 const auto edge_b = clip[(edge + 1) % 3].position;
-                std::vector<DrawVertex2D> next;
-                if (current.empty())
-                    break;
-                DrawVertex2D previous = current.back();
+                std::size_t next_count = 0;
+                DrawVertex2D previous = current[count - 1];
                 float previous_distance = orientation * cross(edge_a, edge_b, previous.position);
-                for (const auto& vertex : current) {
+                for (std::size_t index = 0; index < count; ++index) {
+                    const auto vertex = current[index];
                     const float distance = orientation * cross(edge_a, edge_b, vertex.position);
                     const bool inside = distance >= -1.0e-5f;
                     const bool previous_inside = previous_distance >= -1.0e-5f;
                     if (inside != previous_inside) {
                         const float denominator = previous_distance - distance;
-                        if (std::fabs(denominator) > 1.0e-8f) {
-                            next.push_back(interpolate(previous, vertex, previous_distance / denominator));
-                        }
+                        if (std::fabs(denominator) > 1.0e-8f)
+                            next[next_count++] = interpolate(previous, vertex, previous_distance / denominator);
                     }
                     if (inside)
-                        next.push_back(vertex);
+                        next[next_count++] = vertex;
                     previous = vertex;
                     previous_distance = distance;
                 }
-                current = std::move(next);
+                std::swap(current, next);
+                count = next_count;
             }
-            return current;
+            for (std::size_t i = 2; i < count; ++i)
+                output.push_back({{current[0], current[i - 1], current[i]}});
         }
 
-        std::vector<DrawTriangle2D> apply_clips(DrawTriangle2D input, const std::vector<ClipMesh2D>& clips) {
-            std::vector<DrawTriangle2D> fragments{input};
+        ClipMesh2D apply_clips(const DrawTriangle2D& input, const std::vector<ClipMesh2D>& clips) {
+            ClipMesh2D fragments{input}, next;
             for (const auto& clip_mesh : clips) {
-                std::vector<DrawTriangle2D> next;
+                next.clear();
                 for (const auto& fragment : fragments) {
-                    for (const auto& clip : clip_mesh) {
-                        const auto polygon = clip_polygon_to_triangle(fragment, clip);
-                        for (std::size_t i = 2; i < polygon.size(); ++i) {
-                            next.push_back(DrawTriangle2D{{polygon[0], polygon[i - 1], polygon[i]}});
-                        }
-                    }
+                    // tessellate_path emits non-overlapping horizontal bands
+                    // in ascending Y. In both triangles of append_fill_span,
+                    // vertex 0 lies on the top and vertex 1 on the bottom.
+                    const auto [top, bottom] = std::minmax(
+                        {fragment[0].position.y, fragment[1].position.y, fragment[2].position.y});
+                    auto candidate = std::lower_bound(clip_mesh.begin(), clip_mesh.end(), top,
+                        [](const DrawTriangle2D& clip, float y) { return clip[1].position.y < y; });
+                    for (; candidate != clip_mesh.end() && (*candidate)[0].position.y <= bottom; ++candidate)
+                        append_triangle_intersection(fragment, *candidate, next);
                 }
-                fragments = std::move(next);
+                fragments.swap(next);
                 if (fragments.empty())
                     break;
             }

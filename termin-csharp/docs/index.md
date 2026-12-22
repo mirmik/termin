@@ -13,6 +13,7 @@ Related documents:
 - [Node graph snapshots](../../docs/embedding/recorder.md)
 - [2D plot customization](tcplot-customization.md)
 - [3D plot customization](tcplot-3d-customization.md)
+- [Scientific plots and the WPF gallery](scientific-plots.md)
 - [Native nodegraph and document hosting](native-nodegraph.md)
 
 ## Main Areas

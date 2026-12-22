@@ -161,6 +161,12 @@ namespace tcplot::gui_native {
         mark_dirty(TC_WIDGET_DIRTY_STATE | TC_WIDGET_DIRTY_PAINT);
     }
 
+    bool Plot3D::invalidate_if(bool changed) {
+        if (changed)
+            invalidate();
+        return changed;
+    }
+
     tc_plot_item3d_handle Plot3D::add_line(std::span<const double> x,
                                            std::span<const double> y,
                                            std::span<const double> z,
@@ -203,11 +209,67 @@ namespace tcplot::gui_native {
         return item;
     }
 
+    tc_plot_item3d_handle Plot3D::add_mesh(const tc_plot_grid_view& grid, const tc_surface_item3d_style& style) {
+        const auto item = tc_retained_chart3d_add_mesh(chart(), &grid, &style);
+        if (!invalidate_if(item.scene_id != 0))
+            throw std::invalid_argument("tcplot Plot3D rejected mesh data or style");
+        return item;
+    }
+
+    bool Plot3D::surface_style(tc_plot_item3d_handle item, tc_surface_item3d_style& style) const {
+        return tc_retained_chart3d_surface_get_style(chart(), item, &style) != 0;
+    }
+
+    bool Plot3D::set_surface_style(tc_plot_item3d_handle item, const tc_surface_item3d_style& style) {
+        return invalidate_if(tc_retained_chart3d_surface_set_style(chart(), item, &style));
+    }
+
+    bool Plot3D::set_surface_data(tc_plot_item3d_handle item, std::span<const double> x,
+                                  std::span<const double> y, std::span<const double> z,
+                                  uint32_t rows, uint32_t columns) {
+        require_equal(x, y, z);
+        if (rows < 2 || columns < 2 || x.size() != static_cast<size_t>(rows) * columns)
+            throw std::invalid_argument("tcplot Plot3D surface shape does not match its data");
+        return invalidate_if(tc_retained_chart3d_surface_set_data(
+            chart(), item, x.data(), y.data(), z.data(), rows, columns));
+    }
+
+    bool Plot3D::set_surface_grid_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid) {
+        return invalidate_if(tc_retained_chart3d_surface_set_grid_data(chart(), item, &grid));
+    }
+
+    tc_plot_item3d_handle Plot3D::add_waterfall(const tc_plot_grid_view& grid,
+                                              const tc_plot_profile_selection& selection,
+                                              const tc_waterfall_item3d_style& style) {
+        const auto item = tc_retained_chart3d_add_waterfall(chart(), &grid, &selection, &style);
+        if (!invalidate_if(item.scene_id != 0))
+            throw std::invalid_argument("tcplot Plot3D rejected waterfall data, selection or style");
+        return item;
+    }
+
+    bool Plot3D::set_waterfall_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid,
+                                    const tc_plot_profile_selection* selection) {
+        return invalidate_if(tc_retained_chart3d_waterfall_set_data(chart(), item, &grid, selection));
+    }
+
+    bool Plot3D::set_waterfall_selection(tc_plot_item3d_handle item, const tc_plot_profile_selection& selection) {
+        return invalidate_if(tc_retained_chart3d_waterfall_set_selection(chart(), item, &selection));
+    }
+
+    bool Plot3D::waterfall_style(tc_plot_item3d_handle item, tc_waterfall_item3d_style& style) const {
+        return tc_retained_chart3d_waterfall_get_style(chart(), item, &style) != 0;
+    }
+
+    bool Plot3D::set_waterfall_style(tc_plot_item3d_handle item, const tc_waterfall_item3d_style& style) {
+        return invalidate_if(tc_retained_chart3d_waterfall_set_style(chart(), item, &style));
+    }
+
+    bool Plot3D::set_waterfall_colors(tc_plot_item3d_handle item, std::span<const tc_visual_color4f> colors) {
+        return invalidate_if(tc_retained_chart3d_waterfall_set_colors(chart(), item, colors.data(), colors.size()));
+    }
+
     bool Plot3D::destroy_item(tc_plot_item3d_handle item) {
-        const bool destroyed = tc_retained_chart3d_destroy_item(chart(), item) != 0;
-        if (destroyed)
-            invalidate();
-        return destroyed;
+        return invalidate_if(tc_retained_chart3d_destroy_item(chart(), item));
     }
 
     void Plot3D::clear() {

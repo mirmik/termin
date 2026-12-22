@@ -41,6 +41,36 @@ target_link_libraries(termin_web_runtime_objects PUBLIC
 set(TERMIN_WEB_CHART_FONT
     "${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/recastnavigation/RecastDemo/Bin/DroidSans.ttf")
 target_compile_options(termin_web_runtime_objects PUBLIC -fexceptions)
+set(TERMIN_WEB_EXPORTED_FUNCTIONS
+    _malloc _free _termin_web_core_smoke _termin_web_core_lifecycle_smoke _termin_web_core_shutdown
+    _termin_web_host_graphics_start _termin_web_host_graphics_status _termin_web_host_graphics_backend
+    _termin_web_host_graphics_error _termin_web_host_set_package_blob _termin_web_host_load
+    _termin_web_host_load_headless _termin_web_host_tick _termin_web_host_pick_entity _termin_web_host_scene_error
+    _termin_web_host_set_light_enabled _termin_web_host_reset_rigid_body _termin_web_host_record_rigid_body_height
+    _termin_web_host_read_rigid_body_height_trace _termin_web_host_height_trace_error
+    _termin_web_host_set_ui_widget_enabled _termin_web_host_bind_ui_button _termin_web_host_unbind_ui_button
+    _termin_web_host_loop_start _termin_web_host_loop_stop _termin_web_host_unload _termin_web_host_error
+    _termin_web_host_frame_count _termin_web_host_entity_count _termin_web_host_resize
+    _termin_web_host_dispatch_pointer _termin_web_host_dispatch_mouse_move _termin_web_host_dispatch_mouse_button
+    _termin_web_host_dispatch_wheel _termin_web_host_dispatch_key _termin_web_host_dispatch_text
+    _termin_web_host_dispatch_focus_lost _termin_web_visual_scene_render _termin_web_visual_scene_error
+    _termin_web_chart2d_create _termin_web_chart2d_set_data _termin_web_chart2d_set_range _termin_web_chart2d_polar
+    _termin_web_chart2d_histogram _termin_web_chart2d_stem _termin_web_chart2d_errorbar
+    _termin_web_chart2d_cross_sections _termin_web_chart2d_contour _termin_web_chart2d_set_style
+    _termin_web_chart2d_remove_series _termin_web_chart2d_set_visible _termin_web_chart2d_nearest
+    _termin_web_chart2d_histogram_bins _termin_web_chart2d_set_axis_labels
+    _termin_web_chart2d_contour_levels _termin_web_chart2d_profile_count _termin_web_chart2d_profile
+    _termin_web_chart2d_set_profile_style _termin_web_chart2d_set_polar_axes _termin_web_chart2d_polar_axes
+    _termin_web_chart2d_resize _termin_web_chart2d_pointer _termin_web_chart2d_wheel _termin_web_chart2d_range
+    _termin_web_chart2d_render _termin_web_chart2d_destroy _termin_web_chart2d_error _termin_web_chart3d_create
+    _termin_web_chart3d_set_surface _termin_web_chart3d_set_mesh _termin_web_chart3d_set_waterfall
+    _termin_web_chart3d_select_profiles _termin_web_chart3d_set_style _termin_web_chart3d_resize
+    _termin_web_chart3d_pointer _termin_web_chart3d_wheel _termin_web_chart3d_fit _termin_web_chart3d_reset
+    _termin_web_chart3d_camera _termin_web_chart3d_render _termin_web_chart3d_destroy _termin_web_chart3d_error
+    _termin_web_render_smoke_start _termin_web_render_smoke_status _termin_web_render_smoke_error
+    _termin_web_render_smoke_resize
+)
+list(JOIN TERMIN_WEB_EXPORTED_FUNCTIONS "','" TERMIN_WEB_EXPORTED_FUNCTIONS_ARG)
 target_link_options(termin_web_runtime_objects INTERFACE
     "-fexceptions"
     "--no-entry"
@@ -54,7 +84,7 @@ target_link_options(termin_web_runtime_objects INTERFACE
     "-sMIN_WEBGL_VERSION=2"
     "-sMAX_WEBGL_VERSION=2"
     "-sFULL_ES3=1"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_termin_web_core_smoke','_termin_web_core_lifecycle_smoke','_termin_web_core_shutdown','_termin_web_host_graphics_start','_termin_web_host_graphics_status','_termin_web_host_graphics_backend','_termin_web_host_graphics_error','_termin_web_host_set_package_blob','_termin_web_host_load','_termin_web_host_load_headless','_termin_web_host_tick','_termin_web_host_pick_entity','_termin_web_host_scene_error','_termin_web_host_set_light_enabled','_termin_web_host_reset_rigid_body','_termin_web_host_record_rigid_body_height','_termin_web_host_read_rigid_body_height_trace','_termin_web_host_height_trace_error','_termin_web_host_set_ui_widget_enabled','_termin_web_host_bind_ui_button','_termin_web_host_unbind_ui_button','_termin_web_host_loop_start','_termin_web_host_loop_stop','_termin_web_host_unload','_termin_web_host_error','_termin_web_host_frame_count','_termin_web_host_entity_count','_termin_web_host_resize','_termin_web_host_dispatch_pointer','_termin_web_host_dispatch_mouse_move','_termin_web_host_dispatch_mouse_button','_termin_web_host_dispatch_wheel','_termin_web_host_dispatch_key','_termin_web_host_dispatch_text','_termin_web_host_dispatch_focus_lost','_termin_web_visual_scene_render','_termin_web_visual_scene_error','_termin_web_chart2d_create','_termin_web_chart2d_set_data','_termin_web_chart2d_set_range','_termin_web_chart2d_resize','_termin_web_chart2d_pointer','_termin_web_chart2d_wheel','_termin_web_chart2d_range','_termin_web_chart2d_render','_termin_web_chart2d_destroy','_termin_web_chart2d_error','_termin_web_chart3d_create','_termin_web_chart3d_set_surface','_termin_web_chart3d_resize','_termin_web_chart3d_pointer','_termin_web_chart3d_wheel','_termin_web_chart3d_fit','_termin_web_chart3d_reset','_termin_web_chart3d_camera','_termin_web_chart3d_render','_termin_web_chart3d_destroy','_termin_web_chart3d_error','_termin_web_render_smoke_start','_termin_web_render_smoke_status','_termin_web_render_smoke_error','_termin_web_render_smoke_resize']"
+    "-sEXPORTED_FUNCTIONS=['${TERMIN_WEB_EXPORTED_FUNCTIONS_ARG}']"
     "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','FS','ccall','getExceptionMessage','HEAPU8']"
 )
 # Link example gameplay only into its own Wasm module. Both modules share the
@@ -178,22 +208,27 @@ add_custom_command(OUTPUT "${TERMIN_WEB_GRAPHICS_PACKAGE}"
 add_custom_target(termin_web_graphics_package DEPENDS "${TERMIN_WEB_GRAPHICS_PACKAGE}")
 add_dependencies(termin_web_core termin_web_graphics_package)
 
-set(TERMIN_WEB_CHART3D_PAGE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Termin-Chart3D.html")
 set(TERMIN_WEB_HTML_PACKER "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_web_html.py")
 set(TERMIN_WEB_HTML_LOADER "${CMAKE_CURRENT_SOURCE_DIR}/tools/standalone-loader.js")
-add_custom_command(OUTPUT "${TERMIN_WEB_CHART3D_PAGE}"
-    COMMAND "${TERMIN_HOST_PYTHON}" "${TERMIN_WEB_HTML_PACKER}"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/chart3d.html" "${TERMIN_WEB_CHART3D_PAGE}"
-    DEPENDS termin_web_core "${TERMIN_WEB_HTML_PACKER}" "${TERMIN_WEB_HTML_LOADER}" "${TERMIN_WEB_GRAPHICS_PACKAGE}"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/chart3d.html"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-chart3d.mjs"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-chart.mjs"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-core.mjs"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-assets.mjs"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-host.mjs"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-input.mjs"
-    VERBATIM)
-add_custom_target(termin_web_chart3d_standalone DEPENDS "${TERMIN_WEB_CHART3D_PAGE}")
+function(termin_web_chart_demo dimension)
+    set(name "chart${dimension}d")
+    set(source "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${name}.html")
+    set(output "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Termin-Chart${dimension}D.html")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${TERMIN_HOST_PYTHON}" "${TERMIN_WEB_HTML_PACKER}" "${source}" "${output}"
+        DEPENDS termin_web_core "${TERMIN_WEB_HTML_PACKER}" "${TERMIN_WEB_HTML_LOADER}"
+            "${TERMIN_WEB_GRAPHICS_PACKAGE}" "${source}"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-${name}.mjs"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-chart.mjs"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-core.mjs"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-assets.mjs"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-host.mjs"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/termin-web-input.mjs"
+        VERBATIM)
+    add_custom_target(termin_web_${name}_standalone DEPENDS "${output}")
+endfunction()
+termin_web_chart_demo(2)
+termin_web_chart_demo(3)
 
 set(TERMIN_WEB_FIXTURE_PACKAGES)
 foreach(TERMIN_WEB_FIXTURE
@@ -290,7 +325,8 @@ termin_web_scene_demo(physics Termin-PhysicsScene "${TERMIN_WEB_PHYSICS_PACKAGE}
 termin_web_scene_demo(ui Termin-UiScene "${TERMIN_WEB_UI_PACKAGE}" termin_web_core)
 add_custom_target(termin_web_standalone_demos)
 add_dependencies(termin_web_standalone_demos
-    termin_web_chart3d_standalone termin_web_interactive_scene termin_web_physics_scene termin_web_ui_scene
+    termin_web_chart2d_standalone termin_web_chart3d_standalone
+    termin_web_interactive_scene termin_web_physics_scene termin_web_ui_scene
     termin_web_bathyscaphe_scene termin_web_salvage_scene)
 
 add_custom_target(termin_web_core_node_smoke
@@ -304,7 +340,8 @@ add_custom_target(termin_web_core_node_smoke
 add_custom_target(termin_web_core_browser_smoke
     # Snap Chromium has a private /tmp. Put the temporary profile and
     # standalone pages under the build tree shared with the test driver.
-    COMMAND "${CMAKE_COMMAND}" -E env "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}"
+    # The nested target directory can exceed Chromium's UNIX socket path limit.
+    COMMAND "${CMAKE_COMMAND}" -E env "TMPDIR=${CMAKE_BINARY_DIR}"
         "${TERMIN_HOST_PYTHON}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_smoke.py"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"

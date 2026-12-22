@@ -41,6 +41,18 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        bool scientificSmoke = e.Args.Contains("--smoke-scientific", StringComparer.OrdinalIgnoreCase);
+        if (scientificSmoke || e.Args.Contains("--scientific", StringComparer.OrdinalIgnoreCase))
+        {
+            var gallery = new ScientificPlotsWindow();
+            MainWindow = gallery;
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
+            gallery.Show();
+            if (scientificSmoke)
+                gallery.StartSmoke();
+            return;
+        }
+
         if (e.Args.Contains("--heatmap2d", StringComparer.OrdinalIgnoreCase) ||
             e.Args.Contains("--smoke-heatmap2d", StringComparer.OrdinalIgnoreCase))
         {

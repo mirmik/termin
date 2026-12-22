@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <limits>
 
 #include <tcbase/tc_log.hpp>
 #include <tgfx2/font_atlas.hpp>
@@ -23,8 +24,9 @@ namespace tcplot {
             PlotAxisTicks2D result;
             result.values = axes::nice_ticks(lo, hi, max_ticks);
             result.labels.reserve(result.values.size());
+            const auto spacing = result.values.size() > 1 ? result.values[1] - result.values[0] : 0.;
             for (double value : result.values)
-                result.labels.push_back(axes::format_tick(value));
+                result.labels.push_back(axes::format_tick(value, spacing));
             return result;
         }
 
@@ -36,14 +38,23 @@ namespace tcplot {
             tc::Log::error("fit_plot_range2d rejected invalid bounds or padding");
             return std::nullopt;
         }
-        const double dx = data_bounds.x_span() > 0.0 ? data_bounds.x_span() : 1.0;
-        const double dy = data_bounds.y_span() > 0.0 ? data_bounds.y_span() : 1.0;
-        return PlotRange2D{
-            data_bounds.x_min() - dx * padding_fraction,
-            data_bounds.x_max() + dx * padding_fraction,
-            data_bounds.y_min() - dy * padding_fraction,
-            data_bounds.y_max() + dy * padding_fraction,
+        const auto axis = [padding_fraction](double lo, double hi) {
+            double padding = (hi - lo) * padding_fraction;
+            if (lo == hi) {
+                // A single visible point must still give a usable projection,
+                // even at zero padding or at a large coordinate offset.
+                const double margin = padding_fraction > 0 ? padding_fraction : .5;
+                padding = std::max(margin, 16 * std::numeric_limits<double>::epsilon() * std::abs(lo));
+            }
+            return std::pair{lo - padding, hi + padding};
         };
+        const auto [left, right] = axis(data_bounds.x_min(), data_bounds.x_max());
+        const auto [bottom, top] = axis(data_bounds.y_min(), data_bounds.y_max());
+        if (!std::isfinite(right - left) || !std::isfinite(top - bottom)) {
+            tc::Log::error("fit_plot_range2d cannot represent the padded range");
+            return std::nullopt;
+        }
+        return PlotRange2D{left, right, bottom, top};
     }
 
     std::optional<PlotRange2D> fit_optional_plot_range2d(std::optional<PlotRange2D> data_bounds,

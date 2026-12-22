@@ -1,7 +1,7 @@
-import createTerminWebCore from "./termin_web_core.mjs?v=20261215-target";
+import createTerminWebCore from "./termin_web_core.mjs?v=20261222-scientific";
 
-import {webAssetUrl} from "./termin-web-assets.mjs?v=20261215-target";
-export {webAssetUrl, TERMIN_WEB_ASSET_REVISION} from "./termin-web-assets.mjs?v=20261215-target";
+import {webAssetUrl} from "./termin-web-assets.mjs?v=20261222-scientific";
+export {webAssetUrl, TERMIN_WEB_ASSET_REVISION} from "./termin-web-assets.mjs?v=20261222-scientific";
 
 export async function createTerminCore(options = {}) {
     const module = await createTerminWebCore({

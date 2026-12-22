@@ -52,6 +52,8 @@ namespace tcplot {
 
         void invalidate_data(bool append_only = false);
         void release_gpu_resources();
+        // Cumulative vertex data submitted to the device, excluding uniforms.
+        std::uint64_t uploaded_bytes() const;
         bool render(tgfx::RenderContext2& context,
                     const PlotFrame2D& frame,
                     const termin::Affine2f& transform,
@@ -111,6 +113,7 @@ namespace tcplot {
         std::span<const double> y() const;
         std::span<const double> scalar() const;
         std::uint64_t revision() const;
+        std::uint64_t uploaded_bytes() const;
         std::optional<PlotNearestPoint2D> nearest(termin::Vec2f pixel, float max_distance_px) const;
 
         std::optional<termin::Bounds2f> local_bounds() const override;

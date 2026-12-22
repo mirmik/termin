@@ -8,6 +8,8 @@ Projects:
   values/events and native parameter editors through a reusable WPF document host.
   Includes a neutral PWS-shaped 24-node/31-edge fixture and installed SDK mode.
 - `PlotDemoApp` - WPF/D3D11 D3DImage hosts for 2D, multi-panel 2D, and 3D plot demos.
+  Run it with `--scientific` to explore [eight scientific plot types](../docs/scientific-plots.md)
+  and compare their variants. The Windows SDK includes the [sample sources](PlotDemoApp/README.md).
   The helix/scatter/surface 3D demo opens in isometric orthographic projection;
   its toolbar restores isometry, switches to perspective, or fits the current view.
   Its retained heatmap example combines a 180×240 uniform scalar grid, transparent

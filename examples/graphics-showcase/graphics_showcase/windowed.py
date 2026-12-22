@@ -27,6 +27,7 @@ _SECTION_TITLES = {
     "tcplot_marker": "Marker",
     "tcplot_helix": "3D Helix",
     "tcplot_surface": "3D Surface",
+    "tcplot_scientific": "Scientific",
     "visual_scene_gallery": "Visual Scene",
     "animated_skinned_glb": "Animated GLB",
     "visual_scene_nodegraph": "Nodegraph",

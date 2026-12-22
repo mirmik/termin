@@ -96,10 +96,15 @@ namespace termin::visual {
         return sink_ != nullptr && sink_->builder != nullptr && sink_->builder->retained_batch(std::move(batch));
     }
 
-    bool GraphicItemPaintContext2D::push_clip_rect(termin::Rect2f rect) {
-        if (sink_ == nullptr || sink_->composition == nullptr) {
+    bool GraphicItemPaintContext2D::push_clip(tgfx::Path2f path, tgfx::FillRule rule) {
+        if (sink_ == nullptr || sink_->composition == nullptr)
             return false;
-        }
+        tgfx::CompositionLayer2D layer;
+        layer.clip = tgfx::CompositionClip2D{std::move(path), rule};
+        return sink_->composition->push(layer);
+    }
+
+    bool GraphicItemPaintContext2D::push_clip_rect(termin::Rect2f rect) {
         tgfx::Path2f path;
         if (!path.move_to({rect.x, rect.y}) || !path.line_to({rect.x + rect.width, rect.y}) ||
             !path.line_to({rect.x + rect.width, rect.y + rect.height}) ||
@@ -107,9 +112,7 @@ namespace termin::visual {
             tc::Log::error("graphic item rejected invalid local clip rectangle");
             return false;
         }
-        tgfx::CompositionLayer2D layer;
-        layer.clip = tgfx::CompositionClip2D{std::move(path), tgfx::FillRule::NonZero};
-        return sink_->composition->push(layer);
+        return push_clip(std::move(path));
     }
 
     bool GraphicItemPaintContext2D::pop_clip() {

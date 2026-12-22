@@ -35,6 +35,24 @@ namespace tcplot::gui_native {
                                           uint32_t rows,
                                           uint32_t columns,
                                           const tc_surface_item3d_style& style);
+        tc_plot_item3d_handle add_mesh(const tc_plot_grid_view& grid,
+                                      const tc_surface_item3d_style& style = tc_plot_mesh_default_style3d());
+        bool surface_style(tc_plot_item3d_handle item, tc_surface_item3d_style& style) const;
+        bool set_surface_style(tc_plot_item3d_handle item, const tc_surface_item3d_style& style);
+        bool set_surface_data(tc_plot_item3d_handle item, std::span<const double> x,
+                              std::span<const double> y, std::span<const double> z,
+                              uint32_t rows, uint32_t columns);
+        bool set_surface_grid_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid);
+        tc_plot_item3d_handle add_waterfall(
+            const tc_plot_grid_view& grid,
+            const tc_plot_profile_selection& selection = {0, 1, nullptr, 0, nullptr, 0},
+            const tc_waterfall_item3d_style& style = tc_plot_waterfall_default_style3d());
+        bool set_waterfall_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid,
+                                const tc_plot_profile_selection* selection = nullptr);
+        bool set_waterfall_selection(tc_plot_item3d_handle item, const tc_plot_profile_selection& selection);
+        bool waterfall_style(tc_plot_item3d_handle item, tc_waterfall_item3d_style& style) const;
+        bool set_waterfall_style(tc_plot_item3d_handle item, const tc_waterfall_item3d_style& style);
+        bool set_waterfall_colors(tc_plot_item3d_handle item, std::span<const tc_visual_color4f> colors);
         bool destroy_item(tc_plot_item3d_handle item);
         void clear();
 
@@ -67,6 +85,7 @@ namespace tcplot::gui_native {
 
         tc_retained_chart3d* chart() const;
         void invalidate();
+        bool invalidate_if(bool changed);
         static void require_equal(std::span<const double> x,
                                   std::span<const double> y,
                                   std::span<const double> z);

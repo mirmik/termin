@@ -20,6 +20,7 @@ EXPECTED_SECTIONS = {
     "tcplot_marker",
     "tcplot_helix",
     "tcplot_surface",
+    "tcplot_scientific",
     "visual_scene_gallery",
     "animated_skinned_glb",
     "visual_scene_nodegraph",

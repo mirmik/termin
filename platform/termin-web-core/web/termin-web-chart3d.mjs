@@ -1,7 +1,9 @@
-import {mountTerminChart, TerminWebChart} from "./termin-web-chart.mjs?v=20261124-srgb1";
+import {
+    chartGrid, chartOptions, chartProfiles, chartText, mountTerminChart, TerminWebChart,
+} from "./termin-web-chart.mjs?v=20261222-scientific";
 import {canvasPoint, normalizedWheelDelta, TerminPointerPhase} from "./termin-web-input.mjs?v=20261124-srgb1";
 
-/** Mount an interactive Cartesian tcplot surface chart in a canvas sized by CSS. */
+/** Mount an interactive Cartesian tcplot surface, mesh or waterfall in a canvas sized by CSS. */
 export async function createTerminChart3D(canvas, options = {}) {
     return mountTerminChart(canvas, options, RetainedChart3D);
 }
@@ -16,20 +18,16 @@ class RetainedChart3D extends TerminWebChart {
 
     initialize({xLabel = "X", yLabel = "Y", zLabel = "Z"}) {
         this.fitNextSurface = true;
-        this.check(this.module.ccall("termin_web_chart3d_create", "number",
-            ["string", "string", "string"], [xLabel, yLabel, zLabel]));
+        this.withBuffers([xLabel, yLabel, zLabel].map(chartText), (...strings) => {
+            this.check(this.module._termin_web_chart3d_create(...strings));
+        });
         this.render();
     }
 
     /** z[row * x.length + column] is the height at (x[column], y[row]). */
     setSurface(x, y, z, {fit = this.fitNextSurface} = {}) {
         this.ensureLive();
-        const columns = x?.length, rows = y?.length;
-        const count = columns * rows;
-        if (!Number.isSafeInteger(columns) || !Number.isSafeInteger(rows) || rows < 2 || columns < 2 ||
-                !Number.isSafeInteger(count) || z?.length !== count) {
-            throw new RangeError("A surface needs at least two coordinates on each axis and x.length * y.length heights");
-        }
+        const {columns, rows, count} = chartGrid(x, y, z);
         this.withDoubles(3 * count, (pointer) => {
             const values = new Float64Array(this.module.HEAPU8.buffer, pointer, 3 * count);
             for (let row = 0; row < rows; row++) {
@@ -43,6 +41,54 @@ class RetainedChart3D extends TerminWebChart {
                 pointer, pointer + bytes, pointer + 2 * bytes, rows, columns, Boolean(fit)));
         });
         this.fitNextSurface = false;
+        this.render();
+    }
+
+    setMesh(x, y, z, {fit = this.fitNextSurface, style} = {}) {
+        this.ensureLive();
+        const {columns, rows, count} = chartGrid(x, y, z);
+        this.withBuffers([x, y, z, style === undefined ? [] : chartOptions(style)], (xp, yp, zp, sp) => {
+            this.check(this.module._termin_web_chart3d_set_mesh(xp, columns, yp, rows, zp, count, sp, Boolean(fit)));
+        });
+        this.fitNextSurface = false;
+        this.render();
+    }
+
+    setWaterfall(x, y, z, options = {}) {
+        this.ensureLive();
+        const {fit = this.fitNextSurface, style} = options;
+        const {columns, rows, count} = chartGrid(x, y, z, 1);
+        const profiles = chartProfiles(options);
+        const select = ["axis", "step", "indices", "coordinates"].some(key => options[key] !== undefined);
+        this.withBuffers([x, y, z, ...profiles.buffers, style === undefined ? [] : chartOptions(style)],
+            (xp, yp, zp, ip, cp, sp) => {
+                this.check(this.module._termin_web_chart3d_set_waterfall(
+                    xp, columns, yp, rows, zp, count, ...profiles.args(ip, cp), select, sp, Boolean(fit)));
+            });
+        this.fitNextSurface = false;
+        this.render();
+    }
+
+    selectProfiles(options = {}) {
+        const profiles = chartProfiles(options);
+        this.withBuffers(profiles.buffers, (ip, cp) => {
+            this.check(this.module._termin_web_chart3d_select_profiles(...profiles.args(ip, cp)));
+        });
+        this.render();
+    }
+
+    setMeshStyle(style) {
+        this.#setStyle(false, style);
+    }
+
+    setWaterfallStyle(style) {
+        this.#setStyle(true, style);
+    }
+
+    #setStyle(waterfall, style) {
+        this.withBuffers([chartOptions(style)], pointer => {
+            this.check(this.module._termin_web_chart3d_set_style(waterfall, pointer));
+        });
         this.render();
     }
 

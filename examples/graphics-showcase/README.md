@@ -14,7 +14,7 @@ sdk-graphics/bin/termin_python -I examples/graphics-showcase/main.py \
 
 On Linux the installed Graphics check builds an external C++ consumer, then
 runs the example from a copy with isolated Python paths. It checks the profile
-boundary, the twelve sections and the PNG. The C++ consumer requires `slangc`
+boundary, the thirteen sections and the PNG. The C++ consumer requires `slangc`
 on `PATH` or `TERMIN_SLANGC`. Supply a new directory to keep the artifacts.
 
 ```bash
@@ -72,6 +72,7 @@ is logged with its name and makes the process fail.
 | `tcplot_marker` | Draggable retained marker with nearest-sample snapping |
 | `tcplot_helix` | Double helix and deterministic 3D scatter |
 | `tcplot_surface` | Sinc surface, Viridis colorbar, wireframe and z scaling |
+| `tcplot_scientific` | Polar, histogram, stem, error bars, waterfall, overlaid cross-sections, contour and mesh |
 | `visual_scene_gallery` | Retained shapes, hierarchy, transforms, opacity, z-order and hit regions |
 | `animated_skinned_glb` | Loaded GLB mesh, two-joint skeleton and sampled animation pose |
 | `visual_scene_nodegraph` | Visual-scene primitives, nodegraph model and projection |
@@ -104,6 +105,17 @@ selection. The frontend opens on an overview and exposes every registry section
 as a tab; it uses `termin.window`, while engine-level `termin.display` remains
 outside this profile. For automated checks, `--frames N` and `--seconds N`
 bound the window lifetime.
+
+Open **Scientific** and choose a plot tab. Use the selector to update the same
+series and **Reset view** to restore its axes or camera. The four field plots
+share a two-peak surface. Three colored rows in the waterfall match the
+overlaid cross-sections. The independent example also captures all 22 variants
+and records the histogram edges, profile coordinates and contour levels.
+
+```bash
+sdk-graphics/bin/termin_python -I graphics/tcplot/examples/demo_scientific.py --plot mesh --seconds 5
+sdk-graphics/bin/termin_python -I graphics/tcplot/examples/demo_scientific.py --capture /tmp/termin-scientific
+```
 
 The initial standalone Python product is Linux-only. A future Windows wheel
 must keep SDL enabled and use the bundled SDL2 DLL; the following no-SDL recipe

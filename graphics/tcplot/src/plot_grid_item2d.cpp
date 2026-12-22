@@ -1,4 +1,5 @@
 #include "tcplot/plot_grid_item2d.hpp"
+#include "tcplot/scientific_series2d.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -129,6 +130,11 @@ namespace tcplot {
         return true;
     }
 
+    void PlotGridItem2D::set_polar_scale(std::shared_ptr<const PolarScale2D> scale) {
+        polar_scale_ = std::move(scale);
+        bump(revision_);
+    }
+
     PlotGridSnapshot2D PlotGridItem2D::snapshot() const {
         return {
             projection_,
@@ -172,6 +178,8 @@ namespace tcplot {
         }
 
         const PlotFrame2D& frame = projection->frame;
+        if (polar_scale_)
+            return polar_scale_->paint(context, frame, style_.color, style_.width_px);
         const auto clip_area = clipped_plot_area(frame);
         if (!clip_area)
             return true;

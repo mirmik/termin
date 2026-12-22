@@ -14,6 +14,55 @@ from termin.plot.gui_native import Plot3D
 from termin.gui_native import OffscreenGuiComposition
 
 
+def test_scientific_plot3d_grid_updates_change_the_frame_in_place():
+    from termin.plot import SrgbColor
+
+    application = OffscreenGuiComposition(width=480, height=360, continuous_rendering=False)
+    plot = Plot3D(application.document)
+    x = np.linspace(-2, 2, 31)
+    y = np.linspace(-1, 1, 13)
+    z = np.cos(x[None, :] * 2.0) * np.sin(y[:, None] * 2.0)
+    red = SrgbColor(1, 0, 0, 1)
+
+    def frame():
+        assert application.render_frame()
+        assert plot.texture_id
+        return application.read_frame_rgba_float().copy()
+
+    def differs(left, right):
+        return np.count_nonzero(np.max(np.abs(left - right), axis=-1) > 0.1) > 100
+
+    try:
+        assert application.document.add_root(plot.handle)
+        mesh = plot.mesh(x, y, z, color=red)
+        plot.show_colorbar(mesh, "z")
+        plot.set_isometric_camera()
+        visible = frame()
+        assert plot.set_surface_mesh(mesh, hidden=False, row_step=7, column_step=10)
+        assert differs(visible, frame())
+        assert plot.set_surface_wireframe(mesh)
+        assert plot.set_surface_grid_data(mesh, x, y, -z)
+        xx, yy = np.meshgrid(x, y)
+        assert plot.set_surface_grid_data(mesh, xx + yy * 0.15, yy, z)
+        assert plot.destroy_item(mesh)
+        assert not plot.set_surface_mesh(mesh)
+        item = plot.waterfall(x, y, z, indices=[0, 6, 12])
+        assert item.scene_id == mesh.scene_id
+        assert plot.set_waterfall_colors(item, [red, red, red])
+        opened = frame()
+        assert plot.set_waterfall_style(item, filled=True, baseline=-1, fill_color=red)
+        assert differs(opened, frame())
+        assert plot.set_waterfall_selection(item, axis="y", coordinates=[-0.1, 1.5])
+        assert plot.set_waterfall_data(item, x, y, z * 0.5)
+        assert plot.set_waterfall_data(item, x, y, z, step=1)
+        assert plot.set_waterfall_colors(item, [red] * len(y))
+        assert plot.destroy_item(item)
+        assert not plot.set_waterfall_style(item, filled=False)
+    finally:
+        application.document.destroy_widget_recursive(plot.handle)
+        application.close()
+
+
 def test_plot3d_widget_exposes_shared_orthographic_camera_state():
     from termin.geombase import CameraProjection
     from termin.plot import OrbitCameraState3D
@@ -121,6 +170,8 @@ def test_plot3d_surface_accepts_read_only_numpy_data():
     try:
         item = plot.surface(x, y, z)
         assert item.scene_id == plot.scene_id
+        assert plot.set_surface_mesh(item)
+        assert plot.mesh(x, y, z).scene_id == plot.scene_id
         assert plot.item_count >= 1
     finally:
         application.document.destroy_widget_recursive(plot.handle)

@@ -7,15 +7,15 @@ widgets.
 
 The runnable installed-SDK example is the
 [`graphics` profile showcase](../../examples/graphics-showcase/README.md). It
-contains the six restored plotting scenarios, renders both widgets
-independently, and embeds them into nodegraph bodies; this README keeps the
-smaller API snippets close to the bridge itself.
+includes a [scientific gallery](../tcplot/examples/demo_scientific.py) with
+22 variants alongside the existing line, scatter and surface examples.
+Both widgets also work inside node graph nodes.
 
 Python consumers import `Plot2D` and `Plot3D` from `termin.plot.gui_native`.
 `termin.plot` provides retained chart primitives, data types and camera math.
 
 The widget runtime type is `termin.gui.Plot2D`. It owns a `TcVisualScene`, a
-plot projection, grid, line and scatter series and annotations, then appends that retained
+plot projection, grid, data series and annotations, then appends that retained
 scene directly to the UI draw list. No intermediate render texture or
 `SceneView` is involved.
 
@@ -51,6 +51,21 @@ target_link_libraries(my_module PRIVATE
 ```cpp
 auto actual = plot.add_line();
 plot.set_line_data(actual, time, coordinate);
+```
+
+The [scientific plots guide](../../docs/interface/plots.md#scientific-plots)
+shows the data shapes and Python methods for Polar, Histogram, Stem, Errorbar,
+overlaid cross-sections and Contour. Each series has a handle with a generation
+counter. Changing the data or style preserves its identity.
+
+```cpp
+const double x[] = {0, 2, 5}, y[] = {-2, 1, 4};
+auto style = tc_plot_stem_default_style2d();
+style.baseline = 1;
+auto samples = plot.add_stem({x, y, 3}, style, "Response");
+style.marker_px = 0;
+plot.set_scientific_style(samples, style);
+plot.remove_scientific(samples);
 ```
 
 The caller owns telemetry retention policy. `append_line_data()` does not

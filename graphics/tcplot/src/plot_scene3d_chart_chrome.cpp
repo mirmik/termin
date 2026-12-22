@@ -122,7 +122,7 @@ namespace tcplot {
                                                        int viewport_height) {
         const auto& surface_style = surface.surface_style;
         if (viewport_width <= 0 || viewport_height <= 0 ||
-            surface_style.colormap == TC_PLOT_COLORMAP3D_SOLID) {
+            !plot_scene3d_uses_colormap(surface_style)) {
             return;
         }
 

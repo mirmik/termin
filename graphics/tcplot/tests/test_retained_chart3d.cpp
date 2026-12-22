@@ -49,6 +49,8 @@ extern "C" {
 
 namespace tcplot::tests {
     void test_retained_chart2d_colors_d3d11(GpuHost& host);
+    void test_scientific_chart3d_cpu();
+    void test_scientific_chart3d_gpu(GpuHost& host);
 }
 
 namespace {
@@ -1122,6 +1124,7 @@ int main(int argc, char** argv) {
         test_orthographic_camera_cpu();
         tcplot::tests::test_spherical_chart_cpu();
         tcplot::tests::test_oriented_spherical_chart_cpu();
+        tcplot::tests::test_scientific_chart3d_cpu();
         test_axis_display_cpu();
         test_background_color_cpu();
         if (cpu_only) {
@@ -1147,6 +1150,7 @@ int main(int argc, char** argv) {
             require(tgfx::backend_is_compiled(tgfx::BackendType::D3D11), "D3D11 backend is unavailable");
             tcplot::GpuHost d3d_host(TCPLOT_TEST_FONT, tgfx::BackendType::D3D11);
             test_spherical_chart_d3d11(d3d_host);
+            tcplot::tests::test_scientific_chart3d_gpu(d3d_host);
             test_color_export(d3d_host, 4);
             tcplot::tests::test_retained_chart2d_colors_d3d11(d3d_host);
             std::printf("spherical Chart3D D3D11 pixels and retained updates test passed\n");
@@ -1160,6 +1164,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const uint32_t supported_msaa_samples = test_texture_sample_support(host);
+        tcplot::tests::test_scientific_chart3d_gpu(host);
         test_color_export(host, static_cast<int>(supported_msaa_samples));
         tc_retained_chart3d* detached = tc_retained_chart3d_create(nullptr);
         require(detached != nullptr, "failed to create detached chart");
@@ -1345,7 +1350,8 @@ int main(int argc, char** argv) {
         termin::RenderItemEncoderCapabilities surface_capabilities{};
         require(
             termin::get_render_item_encoder_capabilities(tcplot::PLOT_RENDER_ITEM_KIND_SURFACE, surface_capabilities) &&
-                surface_capabilities.phase_mask == TC_PHASE_OPAQUE && surface_capabilities.requires_draw_context &&
+                surface_capabilities.phase_mask == (TC_PHASE_OPAQUE | TC_PHASE_DEPTH) &&
+                surface_capabilities.requires_draw_context &&
                 !surface_capabilities.consumes_common_resources,
             "PlotScene3D surface encoder capabilities are invalid");
         termin::RenderItemTaskPlanningContract surface_contract{};

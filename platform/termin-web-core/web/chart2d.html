@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Сигнал во времени · Termin</title>
+    <title>Двумерные графики · Termin</title>
     <style>
         :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; color: #e9eeee; background: #111518; }
         * { box-sizing: border-box; }
@@ -13,7 +13,7 @@
         header { margin-bottom: 18px; }
         h1 { margin: 0; font-size: clamp(23px, 4vw, 36px); font-weight: 600; letter-spacing: -.04em; }
         .controls { display: flex; gap: 8px; flex-wrap: wrap; }
-        button { font: inherit; font-size: 14px; border-radius: 7px; border: 1px solid #495256; padding: 9px 13px;
+        button, select { font: inherit; font-size: 14px; border-radius: 7px; border: 1px solid #495256; padding: 9px 13px;
                  background: #20282c; color: inherit; cursor: pointer; }
         #change-series { background: #b1eddb; color: #103c31; border-color: #b1eddb; }
         :focus-visible { outline: 2px solid white; outline-offset: 3px; }
@@ -27,35 +27,93 @@
 <body>
 <main>
     <header>
-        <h1>Сигнал во времени</h1>
+        <h1 id="chart-name">Сигнал во времени</h1>
         <div class="controls">
+            <select id="display-mode" aria-label="Вид графика" disabled>
+                <option value="line">Линия</option>
+                <option value="polar">Полярный график</option>
+                <option value="histogram">Гистограмма</option>
+                <option value="stem">Отсчёты</option>
+                <option value="errorbar">Погрешности</option>
+                <option value="profiles">Сечения</option>
+                <option value="contour">Изолинии</option>
+            </select>
             <button type="button" id="change-series" disabled>Показать затухание</button>
             <button type="button" id="reset-range" disabled>Сбросить масштаб</button>
         </div>
     </header>
-    <canvas id="termin-canvas" aria-label="График напряжения от времени" aria-describedby="hint status"></canvas>
+    <canvas id="termin-canvas" aria-labelledby="chart-name" aria-describedby="hint status"></canvas>
     <footer>
         <p id="hint">Сдвиг — перетаскивание или стрелки. Масштаб — колесо или клавиши + и −.</p>
         <p id="status" role="status">Загрузка графика…</p>
     </footer>
 </main>
 <script type="module">
-    import {createTerminChart2D} from "./termin-web-chart2d.mjs?v=20261124-srgb1";
+    import {createTerminChart2D} from "./termin-web-chart2d.mjs?v=20261222-scientific";
 
     const canvas = document.querySelector("canvas");
+    const title = document.querySelector("#chart-name");
+    const mode = document.querySelector("#display-mode");
     const change = document.querySelector("#change-series");
     const reset = document.querySelector("#reset-range");
     const status = document.querySelector("#status");
     const state = window.__terminChart2D = {status: "loading", chart: null, backend: "", error: ""};
     const originalRange = {xMin: 0, xMax: 10, yMin: -1.25, yMax: 1.25};
     const x = Float64Array.from({length: 501}, (_, i) => i / 50);
-    let damped = false;
+    const axis = Array.from({length: 61}, (_, i) => (i - 30) / 10);
+    const field = axis.flatMap(y => axis.map(x =>
+        1.4 * Math.exp(-((x + 1.2) ** 2 + (y + .5) ** 2)) + Math.exp(-((x - 1) ** 2 + (y - .6) ** 2))));
+    let alternate = false;
+    let series;
 
-    function updateSignal() {
-        const y = x.map(t => damped ? Math.exp(-t / 4) * Math.cos(3 * t) : Math.sin(2 * t));
-        state.chart.setData(x, y);
-        change.textContent = damped ? "Показать синусоиду" : "Показать затухание";
-        status.textContent = `${damped ? "Затухающая косинусоида" : "Синусоида"} · ${state.backend}`;
+    function updateSignal(fit = false) {
+        const chart = state.chart;
+        const sample = t => alternate ? Math.exp(-t / 4) * Math.cos(3 * t) : Math.sin(2 * t);
+        const draw = (add, arrays, options, style) => {
+            if (series) series.setData(...arrays, options);
+            else series = add.call(chart, ...arrays, {...options, style, legend: mode.value === "profiles"});
+        };
+        const describe = (name, action, summary) => {
+            title.textContent = name;
+            change.textContent = action;
+            status.textContent = `${summary} · ${state.backend}`;
+        };
+        const action = alternate ? "Показать синусоиду" : "Показать затухание";
+        const signal = alternate ? "Затухающая косинусоида" : "Синусоида";
+        if (mode.value === "polar") {
+            const angles = Array.from({length: 360}, (_, i) => i);
+            chart.setPolarAxes({zeroAngleRad: alternate ? Math.PI / 2 : 0, radialMin: 0, radialMax: 1.1});
+            draw(chart.addPolar, [angles, angles.map(a => .18 + .82 * Math.abs(Math.cos(a * Math.PI / 60)))],
+                {units: "degrees", fit: false}, {closed: true, width: 2});
+            describe("Диаграмма направленности", "Повернуть ноль", alternate ? "Ноль сверху" : "Ноль справа");
+        } else if (mode.value === "histogram") {
+            const bins = alternate ? 32 : 16;
+            draw(chart.addHistogram, [x.map(t => Math.sin(2 * t))], {bins, fit: true});
+            describe("Распределение напряжения", alternate ? "16 интервалов" : "32 интервала", "501 измерение");
+        } else if (mode.value === "profiles") {
+            draw(chart.addCrossSections, [axis, axis, field],
+                {axis: alternate ? "y" : "x", coordinates: [-1, 0, 1], fit}, {width: 2});
+            describe("Сечения двух холмов", alternate ? "Вдоль X" : "Вдоль Y", alternate ? "Вдоль Y" : "Вдоль X");
+        } else if (mode.value === "contour") {
+            draw(chart.addContour, [axis, axis, field], {levels: alternate ? 12 : 6, fit}, {labels: true, width: 2});
+            describe("Изолинии двух холмов", alternate ? "6 уровней" : "12 уровней", "Высота по цвету");
+        } else if (mode.value === "stem" || mode.value === "errorbar") {
+            const times = x.filter((_, i) => i % 20 === 0);
+            const values = times.map(sample);
+            if (mode.value === "stem") {
+                draw(chart.addStem, [times, values], {fit}, {width: 2, markerSize: 6});
+                describe("Дискретные отсчёты", action, signal);
+            } else {
+                draw(chart.addErrorbar, [times, values],
+                    {fit, xError: .06, yError: {minus: .08, plus: times.map(t => .1 + .015 * t)}},
+                    {width: 2, capSize: 8, markerSize: 5});
+                describe("Погрешности измерений", action, signal);
+            }
+        } else {
+            if (fit) chart.setRange(originalRange);
+            chart.setData(x, x.map(sample));
+            describe("Сигнал во времени", action, signal);
+        }
     }
     try {
         state.chart = await createTerminChart2D(canvas, {
@@ -65,12 +123,24 @@
         state.backend = state.chart.backend;
         updateSignal();
         state.status = "ready";
-        change.disabled = reset.disabled = false;
+        mode.disabled = change.disabled = reset.disabled = false;
+        mode.addEventListener("change", () => {
+            series?.remove();
+            series = null;
+            state.chart.setData([], []);
+            alternate = false;
+            const labels = {
+                polar: ["", ""], histogram: ["Voltage (V)", "Count"],
+                profiles: ["Position", "Height"], contour: ["X", "Y"],
+            };
+            state.chart.setAxisLabels(...(labels[mode.value] ?? ["Time (s)", "Voltage (V)"]));
+            updateSignal(true);
+        });
         change.addEventListener("click", () => {
-            damped = !damped;
+            alternate = !alternate;
             updateSignal();
         });
-        reset.addEventListener("click", () => state.chart.setRange(originalRange));
+        reset.addEventListener("click", () => updateSignal(true));
     } catch (error) {
         state.status = "error";
         state.error = error.message;

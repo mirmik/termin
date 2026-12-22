@@ -23,11 +23,14 @@
 #include "orbit_camera_state.hpp"
 #include "cartesian_grid3d.hpp"
 #include "plot_scene3d_render_pipeline.hpp"
+#include "retained_styles3d.hpp"
+#include "scientific_series3d.hpp"
 #include "tcplot/gpu_host.hpp"
 #include "tcplot/orbit_camera.hpp"
-#include "tcplot/styles.hpp"
 
 namespace {
+
+    namespace styles3d = tcplot::detail::styles3d;
 
     class RetainedChart3D;
 
@@ -52,166 +55,25 @@ namespace {
         return {0, std::numeric_limits<std::uint32_t>::max(), 0};
     }
 
-    bool finite_color(float r, float g, float b, float a) {
-        return std::isfinite(r) && std::isfinite(g) && std::isfinite(b) && std::isfinite(a);
-    }
-
-    tcplot::SurfaceColorMap colormap(std::uint32_t value) {
-        if (value > static_cast<std::uint32_t>(tcplot::SurfaceColorMap::Solid)) {
-            throw std::invalid_argument("invalid surface colormap");
-        }
-        return static_cast<tcplot::SurfaceColorMap>(value);
-    }
-
-    tc_surface_item3d_style default_surface_style() {
-        return {
-            1.0f,
-            1.0f,
-            1.0f,
-            1.0f,
-            TC_PLOT_COLORMAP3D_VIRIDIS,
-            0,
-            0,
-            0,
-            8,
-            8,
-            1.25f,
-            0.04f,
-            0.04f,
-            0.04f,
-            1.0f,
-        };
-    }
-
-    tc_scatter_item3d_style default_scatter_style() {
-        return {1.0f, 0.35f, 0.15f, 1.0f, 4.0f};
-    }
-
-    tc_line_item3d_style default_line_style() {
-        return {0.12f, 0.47f, 0.71f, 1.0f, 1.5f};
-    }
-
-    tc_grid_item3d_style default_grid_style() {
-        return {
-            0.42f,
-            0.45f,
-            0.52f,
-            1.0f,
-            0.95f,
-            0.24f,
-            0.22f,
-            0.25f,
-            0.86f,
-            0.38f,
-            0.28f,
-            0.48f,
-            1.0f,
-            1,
-        };
-    }
-
-    tc_colorbar3d_style default_colorbar_style() {
-        return {
-            5,
-            18.0f,
-            0.62f,
-            18.0f,
-            8.0f,
-            13.0f,
-            0.80f,
-            0.80f,
-            0.80f,
-            1.0f,
-            0.42f,
-            0.45f,
-            0.52f,
-            1.0f,
-        };
-    }
-
-    void validate(const tc_surface_item3d_style& style) {
-        if (!finite_color(style.color_r, style.color_g, style.color_b, style.color_a) ||
-            !std::isfinite(style.surface_grid_width_px) || style.surface_grid_width_px <= 0 ||
-            !finite_color(style.surface_grid_r, style.surface_grid_g, style.surface_grid_b, style.surface_grid_a) ||
-            style.surface_grid_row_step == 0 || style.surface_grid_col_step == 0) {
-            throw std::invalid_argument("invalid retained surface style");
-        }
-        (void)colormap(style.colormap);
-    }
-
-    void validate(const tc_scatter_item3d_style& style) {
-        if (!finite_color(style.color_r, style.color_g, style.color_b, style.color_a) || !std::isfinite(style.size) ||
-            style.size <= 0) {
-            throw std::invalid_argument("invalid retained scatter style");
-        }
-    }
-
-    void validate(const tc_line_item3d_style& style) {
-        if (!finite_color(style.color_r, style.color_g, style.color_b, style.color_a) ||
-            !std::isfinite(style.thickness) || style.thickness <= 0) {
-            throw std::invalid_argument("invalid retained line style");
-        }
-    }
-
-    void validate(const tc_grid_item3d_style& style) {
-        if (!finite_color(style.grid_r, style.grid_g, style.grid_b, style.grid_a) ||
-            !finite_color(style.x_axis_r, style.x_axis_g, style.x_axis_b, 1.0f) ||
-            !finite_color(style.y_axis_r, style.y_axis_g, style.y_axis_b, 1.0f) ||
-            !finite_color(style.z_axis_r, style.z_axis_g, style.z_axis_b, 1.0f)) {
-            throw std::invalid_argument("invalid retained grid style");
-        }
-    }
-
-    void validate(const tc_colorbar3d_style& style) {
-        if (style.tick_count < 2 || style.tick_count > 32 || !std::isfinite(style.width_px) ||
-            style.width_px <= 0 || !std::isfinite(style.height_ratio) || style.height_ratio <= 0 ||
-            style.height_ratio > 1 || !std::isfinite(style.margin_right_px) || style.margin_right_px < 0 ||
-            !std::isfinite(style.text_gap_px) || style.text_gap_px < 0 || !std::isfinite(style.text_size_px) ||
-            style.text_size_px <= 0 || !finite_color(style.label_r, style.label_g, style.label_b, style.label_a) ||
-            !finite_color(style.border_r, style.border_g, style.border_b, style.border_a)) {
-            throw std::invalid_argument("invalid retained colorbar style");
-        }
-    }
-
-    bool same_style(const tc_surface_item3d_style& left, const tc_surface_item3d_style& right) {
-        return left.color_r == right.color_r && left.color_g == right.color_g && left.color_b == right.color_b &&
-               left.color_a == right.color_a && left.colormap == right.colormap &&
-               left.colormap_reversed == right.colormap_reversed && left.wireframe == right.wireframe &&
-               left.surface_grid_visible == right.surface_grid_visible &&
-               left.surface_grid_row_step == right.surface_grid_row_step &&
-               left.surface_grid_col_step == right.surface_grid_col_step &&
-               left.surface_grid_width_px == right.surface_grid_width_px &&
-               left.surface_grid_r == right.surface_grid_r && left.surface_grid_g == right.surface_grid_g &&
-               left.surface_grid_b == right.surface_grid_b && left.surface_grid_a == right.surface_grid_a;
-    }
-
-    bool same_style(const tc_scatter_item3d_style& left, const tc_scatter_item3d_style& right) {
-        return left.color_r == right.color_r && left.color_g == right.color_g && left.color_b == right.color_b &&
-               left.color_a == right.color_a && left.size == right.size;
-    }
-
-    bool same_style(const tc_line_item3d_style& left, const tc_line_item3d_style& right) {
-        return left.color_r == right.color_r && left.color_g == right.color_g && left.color_b == right.color_b &&
-               left.color_a == right.color_a && left.thickness == right.thickness;
-    }
-
-    bool same_style(const tc_grid_item3d_style& left, const tc_grid_item3d_style& right) {
-        return left.grid_r == right.grid_r && left.grid_g == right.grid_g && left.grid_b == right.grid_b &&
-               left.grid_a == right.grid_a && left.x_axis_r == right.x_axis_r && left.x_axis_g == right.x_axis_g &&
-               left.x_axis_b == right.x_axis_b && left.y_axis_r == right.y_axis_r && left.y_axis_g == right.y_axis_g &&
-               left.y_axis_b == right.y_axis_b && left.z_axis_r == right.z_axis_r && left.z_axis_g == right.z_axis_g &&
-               left.z_axis_b == right.z_axis_b && left.labels_visible == right.labels_visible;
-    }
-
     std::vector<double> copy_values(const double* values, std::size_t count) {
         if (!values || count == 0) {
             throw std::invalid_argument("retained 3D item data must not be empty");
         }
         std::vector<double> result(values, values + count);
-        if (!std::all_of(result.begin(), result.end(), [](double value) { return std::isfinite(value); })) {
-            throw std::invalid_argument("retained 3D item data must be finite");
+        if (!std::all_of(result.begin(), result.end(), [](double value) {
+                return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+            })) {
+            throw std::invalid_argument("retained 3D item data must be finite and fit the GPU range");
         }
         return result;
+    }
+
+    tcplot::detail::SurfaceVertices copy_surface(const double* x, const double* y, const double* z,
+                                                 std::uint32_t rows, std::uint32_t columns,
+                                                 const tc_surface_item3d_style& style) {
+        tcplot::detail::check_surface_dimensions(rows, columns, style);
+        const auto count = static_cast<std::size_t>(rows) * columns;
+        return {copy_values(x, count), copy_values(y, count), copy_values(z, count), rows, columns};
     }
 
     struct SphericalCoordinateFrame {
@@ -277,7 +139,7 @@ namespace {
                 y_label_ = "polar";
                 z_label_ = "r";
             }
-            grid_part_ = add_grid(default_grid_style());
+            grid_part_ = add_grid(styles3d::default_grid_style());
         }
 
         explicit RetainedChart3D(tcplot::GpuHost& host)
@@ -321,28 +183,14 @@ namespace {
             return true;
         }
 
-        tc_plot_item3d_handle add_surface(const double* x,
-                                          const double* y,
-                                          const double* z,
-                                          std::uint32_t rows,
-                                          std::uint32_t columns,
-                                          const tc_surface_item3d_style& style) {
+        template <class Prepare>
+        tc_plot_item3d_handle add_surface(const tc_surface_item3d_style& style, Prepare prepare) {
             if (spherical_)
                 throw std::invalid_argument("Cartesian surfaces require a Cartesian chart");
-            if (rows < 2 || columns < 2) {
-                throw std::invalid_argument("retained surface requires at least a 2x2 grid");
-            }
-            const std::size_t count = static_cast<std::size_t>(rows) * columns;
-            validate(style);
-            std::vector<double> copied_x = copy_values(x, count);
-            std::vector<double> copied_y = copy_values(y, count);
-            std::vector<double> copied_z = copy_values(z, count);
+            styles3d::validate(style);
+            auto vertices = prepare(style);
             Slot& slot = allocate(TC_PLOT_ITEM3D_SURFACE);
-            slot.x = std::move(copied_x);
-            slot.y = std::move(copied_y);
-            slot.z = std::move(copied_z);
-            slot.rows = rows;
-            slot.columns = columns;
+            assign_surface(slot, std::move(vertices));
             slot.surface_style = style;
             invalidate_render(slot);
             invalidate_grid_geometry();
@@ -356,10 +204,12 @@ namespace {
                                                    const tc_surface_item3d_style& style) {
             if (!spherical_)
                 throw std::invalid_argument("spherical surfaces require a spherical chart");
+            if (tcplot::detail::is_mesh(style.wireframe))
+                throw std::invalid_argument("row and column meshes require a Cartesian surface");
             if (rows < 2 || columns < (close_azimuth ? 3u : 2u) ||
                 columns == std::numeric_limits<uint32_t>::max())
                 throw std::invalid_argument("invalid spherical surface dimensions");
-            validate(style);
+            styles3d::validate(style);
             Slot prepared;
             prepared.azimuths = copy_values(azimuths, columns);
             prepared.polar_angles = copy_values(polar_angles, rows);
@@ -409,7 +259,7 @@ namespace {
                                           const double* z,
                                           std::size_t count,
                                           const tc_scatter_item3d_style& style) {
-            validate(style);
+            styles3d::validate(style);
             std::vector<double> copied_x = copy_values(x, count);
             std::vector<double> copied_y = copy_values(y, count);
             std::vector<double> copied_z = copy_values(z, count);
@@ -429,7 +279,7 @@ namespace {
             if (count < 2) {
                 throw std::invalid_argument("retained line requires at least two points");
             }
-            validate(style);
+            styles3d::validate(style);
             std::vector<double> copied_x = copy_values(x, count);
             std::vector<double> copied_y = copy_values(y, count);
             std::vector<double> copied_z = copy_values(z, count);
@@ -444,35 +294,91 @@ namespace {
             return handle(slot);
         }
 
-        bool set_surface_data(tc_plot_item3d_handle handle,
-                              const double* x,
-                              const double* y,
-                              const double* z,
-                              std::uint32_t rows,
-                              std::uint32_t columns) {
+        template <class Prepare>
+        bool set_surface_data(tc_plot_item3d_handle handle, Prepare prepare) {
             Slot* slot = resolve(handle, TC_PLOT_ITEM3D_SURFACE);
             if (!slot)
                 return false;
             if (slot->spherical_surface)
                 throw std::invalid_argument("spherical surface geometry must be updated with radii");
-            if (rows < 2 || columns < 2) {
-                throw std::invalid_argument("retained surface requires at least a 2x2 grid");
-            }
-            const std::size_t count = static_cast<std::size_t>(rows) * columns;
-            std::vector<double> copied_x = copy_values(x, count);
-            std::vector<double> copied_y = copy_values(y, count);
-            std::vector<double> copied_z = copy_values(z, count);
-
-            slot->x = std::move(copied_x);
-            slot->y = std::move(copied_y);
-            slot->z = std::move(copied_z);
-            slot->rows = rows;
-            slot->columns = columns;
+            assign_surface(*slot, prepare(slot->surface_style));
             ++slot->geometry_revision;
             ++slot->render_revision;
             slot->gpu_revision = 0;
             invalidate_grid_geometry();
             return true;
+        }
+
+        tc_plot_item3d_handle add_waterfall(tcplot::GridView grid, tcplot::ProfileSelection selection,
+                                             const tc_waterfall_item3d_style& style) {
+            if (spherical_)
+                throw std::invalid_argument("waterfalls require a Cartesian chart");
+            styles3d::validate(style);
+            auto prepared = std::make_unique<tcplot::detail::WaterfallData>();
+            prepared->style = style;
+            prepared->set_data(grid, selection);
+            Slot& slot = allocate(TC_PLOT_ITEM3D_WATERFALL);
+            slot.waterfall = std::move(prepared);
+            invalidate_render(slot);
+            invalidate_grid_geometry();
+            fit_camera();
+            return handle(slot);
+        }
+
+        void set_waterfall_data(tc_plot_item3d_handle handle, tcplot::GridView grid,
+                                const tc_plot_profile_selection* selection) {
+            Slot& slot = require_waterfall(handle);
+            auto& waterfall = *slot.waterfall;
+            waterfall.set_data(grid, selection ? tcplot::profile_selection(*selection) : waterfall.selection());
+            ++slot.geometry_revision;
+            invalidate_render(slot);
+            invalidate_grid_geometry();
+        }
+
+        void set_waterfall_selection(tc_plot_item3d_handle handle, tcplot::ProfileSelection selection) {
+            Slot& slot = require_waterfall(handle);
+            auto& waterfall = *slot.waterfall;
+            waterfall.select({waterfall.x, waterfall.y, waterfall.z}, selection);
+            ++slot.geometry_revision;
+            invalidate_render(slot);
+            invalidate_grid_geometry();
+        }
+
+        void set_waterfall_style(tc_plot_item3d_handle handle, const tc_waterfall_item3d_style& style) {
+            Slot& slot = require_waterfall(handle);
+            styles3d::validate(style);
+            const auto& previous = slot.waterfall->style;
+            if (styles3d::same_style(style, previous))
+                return;
+            const auto& geometry = *slot.waterfall->geometry;
+            if (!tcplot::detail::waterfall_fits(geometry.samples.size(), geometry.profiles.size(), style.filled))
+                throw std::invalid_argument("waterfall draw stream exceeds the transient upload ABI");
+            if (style.filled != previous.filled || (style.filled && style.baseline != previous.baseline))
+                invalidate_grid_geometry();
+            slot.waterfall->style = style;
+            ++slot.style_revision;
+            invalidate_render(slot);
+        }
+
+        tc_waterfall_item3d_style waterfall_style(tc_plot_item3d_handle handle) const {
+            const Slot* slot = resolve(handle, TC_PLOT_ITEM3D_WATERFALL);
+            if (!slot)
+                throw std::invalid_argument("invalid waterfall handle");
+            return slot->waterfall->style;
+        }
+
+        void set_waterfall_colors(tc_plot_item3d_handle handle, std::span<const tc_visual_color4f> colors) {
+            Slot& slot = require_waterfall(handle);
+            if (!colors.empty() && colors.size() != slot.waterfall->geometry->profiles.size())
+                throw std::invalid_argument("waterfall requires one color per selected profile");
+            for (const auto& color : colors)
+                styles3d::validate_profile_color(color);
+            auto& previous = slot.waterfall->colors;
+            if (std::equal(previous.begin(), previous.end(), colors.begin(), colors.end(), styles3d::same_color))
+                return;
+            previous.assign(colors.begin(), colors.end());
+            ++slot.style_revision;
+            invalidate_render(slot);
         }
 
         bool set_scatter_data(
@@ -515,7 +421,7 @@ namespace {
         }
 
         tc_plot_item3d_handle add_grid(const tc_grid_item3d_style& style) {
-            validate(style);
+            styles3d::validate(style);
             Slot& slot = allocate(TC_PLOT_ITEM3D_GRID);
             slot.grid_style = style;
             invalidate_render(slot);
@@ -526,8 +432,12 @@ namespace {
             Slot* slot = resolve(handle, TC_PLOT_ITEM3D_SURFACE);
             if (!slot)
                 return false;
-            validate(style);
-            if (same_style(slot->surface_style, style))
+            styles3d::validate(style);
+            if (slot->spherical_surface && tcplot::detail::is_mesh(style.wireframe))
+                throw std::invalid_argument("row and column meshes require a Cartesian surface");
+            if (!slot->spherical_surface)
+                tcplot::detail::check_surface_dimensions(slot->rows, slot->columns, style);
+            if (styles3d::same_style(slot->surface_style, style))
                 return true;
             slot->surface_style = style;
             ++slot->style_revision;
@@ -540,8 +450,8 @@ namespace {
             Slot* slot = resolve(handle, TC_PLOT_ITEM3D_SCATTER);
             if (!slot)
                 return false;
-            validate(style);
-            if (same_style(slot->scatter_style, style))
+            styles3d::validate(style);
+            if (styles3d::same_style(slot->scatter_style, style))
                 return true;
             slot->scatter_style = style;
             ++slot->style_revision;
@@ -554,8 +464,8 @@ namespace {
             Slot* slot = resolve(handle, TC_PLOT_ITEM3D_LINE);
             if (!slot)
                 return false;
-            validate(style);
-            if (same_style(slot->line_style, style))
+            styles3d::validate(style);
+            if (styles3d::same_style(slot->line_style, style))
                 return true;
             slot->line_style = style;
             ++slot->style_revision;
@@ -568,8 +478,8 @@ namespace {
             Slot* slot = resolve(handle, TC_PLOT_ITEM3D_GRID);
             if (!slot)
                 return false;
-            validate(style);
-            if (same_style(slot->grid_style, style))
+            styles3d::validate(style);
+            if (styles3d::same_style(slot->grid_style, style))
                 return true;
             slot->grid_style = style;
             ++slot->style_revision;
@@ -614,18 +524,18 @@ namespace {
             Slot* slot = resolve(item);
             if (!slot)
                 return false;
-            const bool affected_bounds = slot->kind == TC_PLOT_ITEM3D_SURFACE || slot->kind == TC_PLOT_ITEM3D_SCATTER ||
-                                         slot->kind == TC_PLOT_ITEM3D_LINE;
+            const bool affected_bounds = slot->kind != TC_PLOT_ITEM3D_GRID;
+            free_.push_back(item.index);
             if (same(grid_part_, item))
                 grid_part_ = invalid_item();
-            slot->x.clear();
-            slot->y.clear();
-            slot->z.clear();
-            slot->alive = false;
-            ++slot->generation;
-            if (slot->generation == 0)
-                ++slot->generation;
-            free_.push_back(item.index);
+            // Release large grids even if the slot is subsequently reused for
+            // a tiny series. Existing snapshots own their own immutable data.
+            Slot empty;
+            empty.index = item.index;
+            empty.generation = item.generation + 1;
+            if (empty.generation == 0)
+                ++empty.generation;
+            *slot = std::move(empty);
             if (affected_bounds) {
                 invalidate_grid_geometry();
                 fit_camera();
@@ -665,7 +575,7 @@ namespace {
         bool set_colorbar(tc_plot_item3d_handle surface, std::string label, const tc_colorbar3d_style& style) {
             if (!resolve(surface, TC_PLOT_ITEM3D_SURFACE))
                 return false;
-            validate(style);
+            styles3d::validate(style);
             colorbar_surface_ = surface;
             colorbar_label_ = std::move(label);
             colorbar_style_ = style;
@@ -952,10 +862,26 @@ namespace {
             tc_scatter_item3d_style scatter_style{};
             tc_line_item3d_style line_style{};
             tc_grid_item3d_style grid_style{};
+            std::unique_ptr<tcplot::detail::WaterfallData> waterfall;
             mutable std::shared_ptr<const tcplot::PlotScene3DItemRenderData> published_render_data;
             mutable std::uint64_t published_geometry_revision = 0;
             mutable std::uint64_t published_style_revision = 0;
         };
+
+        static void assign_surface(Slot& slot, tcplot::detail::SurfaceVertices vertices) {
+            slot.x = std::move(vertices.x);
+            slot.y = std::move(vertices.y);
+            slot.z = std::move(vertices.z);
+            slot.rows = vertices.rows;
+            slot.columns = vertices.columns;
+        }
+
+        Slot& require_waterfall(tc_plot_item3d_handle handle) {
+            Slot* slot = resolve(handle, TC_PLOT_ITEM3D_WATERFALL);
+            if (!slot)
+                throw std::invalid_argument("invalid waterfall handle");
+            return *slot;
+        }
 
         Slot& allocate(tc_plot_item3d_kind kind) {
             std::uint32_t index;
@@ -968,19 +894,8 @@ namespace {
                 free_.pop_back();
             }
             Slot& slot = slots_[index];
-            slot.spherical_surface = false;
-            slot.close_azimuth = false;
-            slot.azimuths.clear();
-            slot.polar_angles.clear();
             slot.alive = true;
             slot.kind = kind;
-            slot.geometry_revision = 1;
-            slot.style_revision = 1;
-            slot.render_revision = 1;
-            slot.gpu_revision = 0;
-            slot.published_render_data.reset();
-            slot.published_geometry_revision = 0;
-            slot.published_style_revision = 0;
             return slot;
         }
 
@@ -1106,6 +1021,21 @@ namespace {
             }
             bool found = false;
             for (const Slot& slot : slots_) {
+                if (slot.alive && slot.kind == TC_PLOT_ITEM3D_WATERFALL) {
+                    const auto& waterfall = *slot.waterfall;
+                    if (waterfall.has_samples) {
+                        for (int axis = 0; axis < 3; ++axis) {
+                            lo[axis] = std::min(lo[axis], waterfall.bounds_min[axis]);
+                            hi[axis] = std::max(hi[axis], waterfall.bounds_max[axis]);
+                        }
+                        if (waterfall.style.filled) {
+                            lo[2] = std::min(lo[2], waterfall.style.baseline);
+                            hi[2] = std::max(hi[2], waterfall.style.baseline);
+                        }
+                        found = true;
+                    }
+                    continue;
+                }
                 if (!slot.alive || (slot.kind != TC_PLOT_ITEM3D_SURFACE && slot.kind != TC_PLOT_ITEM3D_SCATTER &&
                                     slot.kind != TC_PLOT_ITEM3D_LINE)) {
                     continue;
@@ -1207,7 +1137,7 @@ namespace {
         tc_plot_item3d_handle grid_part_ = invalid_item();
         tc_plot_item3d_handle colorbar_surface_ = invalid_item();
         std::string colorbar_label_;
-        tc_colorbar3d_style colorbar_style_ = default_colorbar_style();
+        tc_colorbar3d_style colorbar_style_ = styles3d::default_colorbar_style();
         tcplot::OrbitCamera camera_;
         bool shading_ = true;
         float shading_strength_ = 0.38f;
@@ -1263,6 +1193,9 @@ namespace {
                 break;
             case TC_PLOT_ITEM3D_LINE:
                 render_kind = tcplot::PLOT_RENDER_ITEM_KIND_LINE;
+                break;
+            case TC_PLOT_ITEM3D_WATERFALL:
+                render_kind = tcplot::PLOT_RENDER_ITEM_KIND_WATERFALL;
                 break;
             default:
                 tc::Log::error("[PlotScene3DRenderItemSource] unsupported retained item kind %u",
@@ -1326,6 +1259,12 @@ namespace {
                                        slot.index);
                         return false;
                     }
+                } else if (slot.kind == TC_PLOT_ITEM3D_WATERFALL) {
+                    data->waterfall = slot.waterfall->geometry;
+                    data->waterfall_style = slot.waterfall->style;
+                    data->profile_colors = slot.waterfall->colors;
+                    if (!tcplot::build_plot_scene3d_waterfall_draw_stream(*data))
+                        return false;
                 }
                 slot.published_render_data = std::move(data);
                 slot.published_geometry_revision = slot.geometry_revision;
@@ -1389,7 +1328,8 @@ namespace tcplot {
     const PlotScene3DRenderItemPayload* plot_scene3d_render_item_payload(const tc_render_item& item) noexcept {
         if (item.source.domain_id != PLOT_RENDER_ITEM_SOURCE_DOMAIN || item.source.adapter_data == 0 ||
             (item.kind != PLOT_RENDER_ITEM_KIND_SURFACE && item.kind != PLOT_RENDER_ITEM_KIND_SCATTER &&
-             item.kind != PLOT_RENDER_ITEM_KIND_GRID && item.kind != PLOT_RENDER_ITEM_KIND_LINE)) {
+             item.kind != PLOT_RENDER_ITEM_KIND_GRID && item.kind != PLOT_RENDER_ITEM_KIND_LINE &&
+             item.kind != PLOT_RENDER_ITEM_KIND_WATERFALL)) {
             return nullptr;
         }
         const auto* payload = reinterpret_cast<const PlotScene3DRenderItemPayload*>(item.source.adapter_data);
@@ -1400,7 +1340,8 @@ namespace tcplot {
             (item.kind == PLOT_RENDER_ITEM_KIND_SURFACE && payload->item->kind == TC_PLOT_ITEM3D_SURFACE) ||
             (item.kind == PLOT_RENDER_ITEM_KIND_SCATTER && payload->item->kind == TC_PLOT_ITEM3D_SCATTER) ||
             (item.kind == PLOT_RENDER_ITEM_KIND_GRID && payload->item->kind == TC_PLOT_ITEM3D_GRID) ||
-            (item.kind == PLOT_RENDER_ITEM_KIND_LINE && payload->item->kind == TC_PLOT_ITEM3D_LINE);
+            (item.kind == PLOT_RENDER_ITEM_KIND_LINE && payload->item->kind == TC_PLOT_ITEM3D_LINE) ||
+            (item.kind == PLOT_RENDER_ITEM_KIND_WATERFALL && payload->item->kind == TC_PLOT_ITEM3D_WATERFALL);
         return kind_matches ? payload : nullptr;
     }
 
@@ -1441,7 +1382,7 @@ tc_plot_item3d_handle tc_retained_chart3d_add_spherical_surface(
     int close_azimuth, const tc_surface_item3d_style* style) {
     if (!chart)
         return invalid_item();
-    const auto resolved = style ? *style : default_surface_style();
+    const auto resolved = style ? *style : styles3d::default_surface_style();
     return logged("add_spherical_surface", invalid_item(), [&] {
         return chart->value.add_spherical_surface(azimuths, columns, polar_angles, rows, radii,
                                                   close_azimuth != 0, resolved);
@@ -1513,9 +1454,12 @@ tc_plot_item3d_handle tc_retained_chart3d_add_surface(tc_retained_chart3d* chart
                                                       const tc_surface_item3d_style* style) {
     if (!chart)
         return invalid_item();
-    const auto resolved = style ? *style : default_surface_style();
-    return logged(
-        "add_surface", invalid_item(), [&] { return chart->value.add_surface(x, y, z, rows, columns, resolved); });
+    const auto resolved = style ? *style : styles3d::default_surface_style();
+    return logged("add_surface", invalid_item(), [&] {
+        return chart->value.add_surface(resolved, [&](const auto& current) {
+            return copy_surface(x, y, z, rows, columns, current);
+        });
+    });
 }
 
 int tc_retained_chart3d_surface_set_data(tc_retained_chart3d* chart,
@@ -1527,8 +1471,107 @@ int tc_retained_chart3d_surface_set_data(tc_retained_chart3d* chart,
                                          uint32_t columns) {
     if (!chart)
         return 0;
-    return logged(
-        "surface_set_data", 0, [&] { return chart->value.set_surface_data(surface, x, y, z, rows, columns) ? 1 : 0; });
+    return logged("surface_set_data", 0, [&] {
+        return chart->value.set_surface_data(surface, [&](const auto& current) {
+            return copy_surface(x, y, z, rows, columns, current);
+        }) ? 1 : 0;
+    });
+}
+
+tc_surface_item3d_style tc_plot_mesh_default_style3d(void) {
+    return styles3d::default_mesh_style();
+}
+
+tc_plot_item3d_handle tc_retained_chart3d_add_mesh(
+    tc_retained_chart3d* chart, const tc_plot_grid_view* grid, const tc_surface_item3d_style* style) {
+    return logged("add_mesh", invalid_item(), [&] {
+        if (!chart || !grid)
+            throw std::invalid_argument("a mesh requires a chart and a grid");
+        const auto resolved = style ? *style : tc_plot_mesh_default_style3d();
+        if (!tcplot::detail::is_mesh(resolved.wireframe))
+            throw std::invalid_argument("add_mesh requires a mesh mode");
+        return chart->value.add_surface(resolved, [&](const auto& current) {
+            return tcplot::detail::expand_surface_grid(tcplot::grid_view(*grid), current);
+        });
+    });
+}
+
+int tc_retained_chart3d_surface_set_grid_data(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle surface, const tc_plot_grid_view* grid) {
+    return logged("surface_set_grid_data", 0, [&] {
+        if (!chart || !grid || !chart->value.set_surface_data(surface, [&](const auto& current) {
+                return tcplot::detail::expand_surface_grid(tcplot::grid_view(*grid), current);
+            }))
+            throw std::invalid_argument("expected a live Cartesian surface and a grid");
+        return 1;
+    });
+}
+
+tc_waterfall_item3d_style tc_plot_waterfall_default_style3d(void) {
+    return styles3d::default_waterfall_style();
+}
+
+tc_plot_item3d_handle tc_retained_chart3d_add_waterfall(
+    tc_retained_chart3d* chart, const tc_plot_grid_view* grid, const tc_plot_profile_selection* selection,
+    const tc_waterfall_item3d_style* style) {
+    return logged("add_waterfall", invalid_item(), [&] {
+        if (!chart || !grid)
+            throw std::invalid_argument("a waterfall requires a chart and a grid");
+        return chart->value.add_waterfall(tcplot::grid_view(*grid),
+                                          selection ? tcplot::profile_selection(*selection) : tcplot::ProfileSelection{},
+                                          style ? *style : tc_plot_waterfall_default_style3d());
+    });
+}
+
+int tc_retained_chart3d_waterfall_set_data(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_plot_grid_view* grid,
+    const tc_plot_profile_selection* selection) {
+    return logged("waterfall_set_data", 0, [&] {
+        if (!chart || !grid)
+            throw std::invalid_argument("a waterfall requires a chart and a grid");
+        chart->value.set_waterfall_data(item, tcplot::grid_view(*grid), selection);
+        return 1;
+    });
+}
+
+int tc_retained_chart3d_waterfall_set_selection(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_plot_profile_selection* selection) {
+    return logged("waterfall_set_selection", 0, [&] {
+        if (!chart || !selection)
+            throw std::invalid_argument("a waterfall requires a chart and a selection");
+        chart->value.set_waterfall_selection(item, tcplot::profile_selection(*selection));
+        return 1;
+    });
+}
+
+int tc_retained_chart3d_waterfall_set_style(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_waterfall_item3d_style* style) {
+    return logged("waterfall_set_style", 0, [&] {
+        if (!chart || !style)
+            throw std::invalid_argument("a waterfall requires a chart and a style");
+        chart->value.set_waterfall_style(item, *style);
+        return 1;
+    });
+}
+
+int tc_retained_chart3d_waterfall_get_style(
+    const tc_retained_chart3d* chart, tc_plot_item3d_handle item, tc_waterfall_item3d_style* style) {
+    return logged("waterfall_get_style", 0, [&] {
+        if (!chart || !style)
+            throw std::invalid_argument("a waterfall requires a chart and an output style");
+        *style = chart->value.waterfall_style(item);
+        return 1;
+    });
+}
+
+int tc_retained_chart3d_waterfall_set_colors(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_visual_color4f* colors, size_t count) {
+    return logged("waterfall_set_colors", 0, [&] {
+        if (!chart)
+            throw std::invalid_argument("a waterfall requires a chart");
+        chart->value.set_waterfall_colors(item, tcplot::checked_plot_span(colors, count));
+        return 1;
+    });
 }
 
 int tc_retained_chart3d_surface_set_style(tc_retained_chart3d* chart,
@@ -1553,7 +1596,7 @@ tc_plot_item3d_handle tc_retained_chart3d_add_scatter(tc_retained_chart3d* chart
                                                       const tc_scatter_item3d_style* style) {
     if (!chart)
         return invalid_item();
-    const auto resolved = style ? *style : default_scatter_style();
+    const auto resolved = style ? *style : styles3d::default_scatter_style();
     return logged("add_scatter", invalid_item(), [&] { return chart->value.add_scatter(x, y, z, count, resolved); });
 }
 
@@ -1591,7 +1634,7 @@ tc_plot_item3d_handle tc_retained_chart3d_add_line(tc_retained_chart3d* chart,
                                                    const tc_line_item3d_style* style) {
     if (!chart)
         return invalid_item();
-    const auto resolved = style ? *style : default_line_style();
+    const auto resolved = style ? *style : styles3d::default_line_style();
     return logged("add_line", invalid_item(), [&] { return chart->value.add_line(x, y, z, count, resolved); });
 }
 
@@ -1623,7 +1666,7 @@ int tc_retained_chart3d_line_get_style(const tc_retained_chart3d* chart,
 tc_plot_item3d_handle tc_retained_chart3d_add_grid(tc_retained_chart3d* chart, const tc_grid_item3d_style* style) {
     if (!chart)
         return invalid_item();
-    const auto resolved = style ? *style : default_grid_style();
+    const auto resolved = style ? *style : styles3d::default_grid_style();
     return logged("add_grid", invalid_item(), [&] { return chart->value.add_grid(resolved); });
 }
 
@@ -1655,7 +1698,7 @@ int tc_retained_chart3d_set_colorbar(tc_retained_chart3d* chart,
                                      const tc_colorbar3d_style* style) {
     if (!chart)
         return 0;
-    const tc_colorbar3d_style resolved = style ? *style : default_colorbar_style();
+    const tc_colorbar3d_style resolved = style ? *style : styles3d::default_colorbar_style();
     return logged("set_colorbar", 0, [&] {
         return chart->value.set_colorbar(surface, label ? label : "", resolved) ? 1 : 0;
     });

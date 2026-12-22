@@ -12,6 +12,7 @@
 #include <tgfx2/handles.hpp>
 
 #include "conversion_helpers.hpp"
+#include "scientific_chart3d_bindings.hpp"
 #include <termin/camera/camera_projection.hpp>
 #include "tcplot/gpu_host.hpp"
 #include "tcplot/retained_chart3d.h"
@@ -67,7 +68,7 @@ namespace tcplot_bindings {
                     tc_retained_chart3d_add_scatter(chart_, x.data(), y.data(), z.data(), x.size(), &style));
             }
 
-            tc_plot_item3d_handle add_surface(nb::ndarray<double, nb::c_contig, nb::device::cpu> x,
+            tc_plot_item3d_handle add_flat_surface(nb::ndarray<double, nb::c_contig, nb::device::cpu> x,
                                               nb::ndarray<double, nb::c_contig, nb::device::cpu> y,
                                               nb::ndarray<double, nb::c_contig, nb::device::cpu> z,
                                               std::uint32_t rows,
@@ -94,39 +95,63 @@ namespace tcplot_bindings {
                 style.surface_grid_g = 0.05f;
                 style.surface_grid_b = 0.05f;
                 style.surface_grid_a = 1.0f;
+                return add_surface({x.data(), x.size()}, {y.data(), y.size()}, {z.data(), z.size()}, rows, columns, style);
+            }
+
+            tc_plot_item3d_handle add_surface(std::span<const double> x, std::span<const double> y,
+                                             std::span<const double> z, uint32_t rows, uint32_t columns,
+                                             const tc_surface_item3d_style& style) {
                 return require_handle(
                     tc_retained_chart3d_add_surface(chart_, x.data(), y.data(), z.data(), rows, columns, &style));
             }
 
-            bool set_surface_grid(tc_plot_item3d_handle item,
-                                  bool visible,
-                                  std::uint32_t row_step,
-                                  std::uint32_t column_step,
-                                  nb::object color,
-                                  float width_px) {
-                tc_surface_item3d_style style{};
-                if (!tc_retained_chart3d_surface_get_style(chart_, item, &style)) {
-                    return false;
-                }
-                const auto resolved = resolve_color(color, 0);
-                style.surface_grid_visible = visible ? 1u : 0u;
-                style.surface_grid_row_step = row_step;
-                style.surface_grid_col_step = column_step;
-                style.surface_grid_r = resolved.r;
-                style.surface_grid_g = resolved.g;
-                style.surface_grid_b = resolved.b;
-                style.surface_grid_a = resolved.a;
-                style.surface_grid_width_px = width_px;
+            tc_plot_item3d_handle add_mesh(const tc_plot_grid_view& grid, const tc_surface_item3d_style& style) {
+                return require_handle(tc_retained_chart3d_add_mesh(chart_, &grid, &style));
+            }
+
+            bool surface_style(tc_plot_item3d_handle item, tc_surface_item3d_style& style) const {
+                return tc_retained_chart3d_surface_get_style(chart_, item, &style) != 0;
+            }
+
+            bool set_surface_style(tc_plot_item3d_handle item, const tc_surface_item3d_style& style) {
                 return tc_retained_chart3d_surface_set_style(chart_, item, &style) != 0;
             }
 
-            bool set_surface_wireframe(tc_plot_item3d_handle item, bool enabled) {
-                tc_surface_item3d_style style{};
-                if (!tc_retained_chart3d_surface_get_style(chart_, item, &style)) {
-                    return false;
-                }
-                style.wireframe = enabled ? 1u : 0u;
-                return tc_retained_chart3d_surface_set_style(chart_, item, &style) != 0;
+            bool set_surface_grid_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid) {
+                return tc_retained_chart3d_surface_set_grid_data(chart_, item, &grid) != 0;
+            }
+
+            bool set_surface_data(tc_plot_item3d_handle item, std::span<const double> x,
+                                  std::span<const double> y, std::span<const double> z,
+                                  uint32_t rows, uint32_t columns) {
+                return tc_retained_chart3d_surface_set_data(chart_, item, x.data(), y.data(), z.data(), rows, columns);
+            }
+
+            tc_plot_item3d_handle add_waterfall(const tc_plot_grid_view& grid,
+                                               const tc_plot_profile_selection& selection,
+                                               const tc_waterfall_item3d_style& style) {
+                return require_handle(tc_retained_chart3d_add_waterfall(chart_, &grid, &selection, &style));
+            }
+
+            bool set_waterfall_data(tc_plot_item3d_handle item, const tc_plot_grid_view& grid,
+                                    const tc_plot_profile_selection* selection) {
+                return tc_retained_chart3d_waterfall_set_data(chart_, item, &grid, selection) != 0;
+            }
+
+            bool set_waterfall_selection(tc_plot_item3d_handle item, const tc_plot_profile_selection& selection) {
+                return tc_retained_chart3d_waterfall_set_selection(chart_, item, &selection) != 0;
+            }
+
+            bool waterfall_style(tc_plot_item3d_handle item, tc_waterfall_item3d_style& style) const {
+                return tc_retained_chart3d_waterfall_get_style(chart_, item, &style) != 0;
+            }
+
+            bool set_waterfall_style(tc_plot_item3d_handle item, const tc_waterfall_item3d_style& style) {
+                return tc_retained_chart3d_waterfall_set_style(chart_, item, &style) != 0;
+            }
+
+            bool set_waterfall_colors(tc_plot_item3d_handle item, std::span<const tc_visual_color4f> colors) {
+                return tc_retained_chart3d_waterfall_set_colors(chart_, item, colors.data(), colors.size()) != 0;
             }
 
             void set_colorbar(tc_plot_item3d_handle surface,
@@ -351,11 +376,14 @@ namespace tcplot_bindings {
             .value("Radius", TC_PLOT_AXIS3D_RADIUS);
 
         nb::class_<tc_plot_item3d_handle>(m, "PlotItem3DHandle")
+            .def(nb::init<uint64_t, uint32_t, uint32_t>())
             .def_prop_ro("scene_id", [](const tc_plot_item3d_handle& value) { return value.scene_id; })
             .def_prop_ro("index", [](const tc_plot_item3d_handle& value) { return value.index; })
             .def_prop_ro("generation", [](const tc_plot_item3d_handle& value) { return value.generation; });
 
-        nb::class_<PythonRetainedChart3D>(m, "RetainedChart3D")
+        nb::class_<PythonRetainedChart3D> chart(m, "RetainedChart3D");
+        bind_scientific_chart3d(chart, [](PythonRetainedChart3D& self) -> auto& { return self; });
+        chart
             .def(nb::init<>())
             .def_prop_rw("camera", &PythonRetainedChart3D::camera, &PythonRetainedChart3D::set_camera)
             .def("fit_camera", &PythonRetainedChart3D::fit_camera)
@@ -378,7 +406,7 @@ namespace tcplot_bindings {
                  nb::arg("color") = nb::none(),
                  nb::arg("size") = 4.0f)
             .def("add_surface",
-                 &PythonRetainedChart3D::add_surface,
+                 &PythonRetainedChart3D::add_flat_surface,
                  nb::arg("x"),
                  nb::arg("y"),
                  nb::arg("z"),
@@ -387,15 +415,6 @@ namespace tcplot_bindings {
                  nb::arg("color") = nb::none(),
                  nb::arg("colormap") = tcplot::SurfaceColorMap::Jet,
                  nb::arg("wireframe") = false)
-            .def("set_surface_grid",
-                 &PythonRetainedChart3D::set_surface_grid,
-                 nb::arg("item"),
-                 nb::arg("visible"),
-                 nb::arg("row_step"),
-                 nb::arg("column_step"),
-                 nb::arg("color"),
-                 nb::arg("width_px") = 1.5f)
-            .def("set_surface_wireframe", &PythonRetainedChart3D::set_surface_wireframe)
             .def("set_colorbar",
                  &PythonRetainedChart3D::set_colorbar,
                  nb::arg("surface"),

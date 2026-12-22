@@ -44,6 +44,16 @@ int main() {
     assert(near(degenerate->y_max(), -1.95));
     assert(!fit_plot_range2d({0.0, std::numeric_limits<double>::infinity(), 0.0, 1.0}));
     assert(!fit_plot_range2d({2.0, 1.0, 0.0, 1.0}));
+    const auto unpadded = fit_plot_range2d({1e20, 1e20, 0, 0}, 0.0);
+    assert(unpadded && unpadded->x_min() < 1e20 && unpadded->x_max() > 1e20 && unpadded->y_span() > 0);
+    const auto epoch = make_plot_axis_ticks2d(1'700'000'000., 1'700'000'002., 800, 80);
+    assert(epoch && epoch->labels.size() > 2);
+    for (std::size_t i = 1; i < epoch->labels.size(); ++i)
+        assert(epoch->labels[i] != epoch->labels[i - 1] && epoch->values[i] > epoch->values[i - 1]);
+    const auto pico = make_plot_axis_ticks2d(1e-15, 2e-15, 800, 80);
+    assert(pico && pico->values.size() > 1 && pico->values.front() > 0);
+    const auto adjacent = make_plot_axis_ticks2d(1e20, std::nextafter(1e20, 2e20), 800, 80);
+    assert(adjacent && adjacent->values.size() == 2 && adjacent->labels[0] != adjacent->labels[1]);
     const auto empty = fit_optional_plot_range2d(std::nullopt);
     assert(empty);
     assert(near(empty->x_min(), -0.05));

@@ -4,6 +4,60 @@ import pytest
 from termin.plot import PlotAxis3D, RetainedChart3D, SrgbColor
 
 
+def test_mesh_and_waterfall_before_gpu_attachment():
+    from termin.plot import SurfaceColorMap
+
+    chart = RetainedChart3D()
+    x = np.arange(5, dtype=np.float64)
+    y = np.array([-1.0, 0.0, 1.5])
+    z = x[None, :] ** 2 + y[:, None]
+    z.setflags(write=False)
+    tint = SrgbColor(0.25, 0.6, 0.8, 1.0)
+    with pytest.raises(ValueError):
+        chart.add_mesh(x, y, z.T)
+    mesh = chart.add_mesh(x, y, z, color=tint, row_step=2)
+    chart.set_colorbar(mesh, "height")
+    assert chart.set_surface_wireframe(mesh)
+    assert chart.set_surface_mesh(mesh, hidden=False, colormap=SurfaceColorMap.Plasma)
+    assert chart.set_surface_mesh(mesh, False)
+    assert chart.set_surface_grid_data(mesh, x, y, z.ravel())
+    assert not chart.set_surface_mesh(mesh, column_step=0)
+    xx, yy = np.meshgrid(x, y)
+    xx += yy * 0.25
+    bent = chart.add_mesh(xx, yy, z)
+    assert chart.set_surface_grid_data(bent, xx, yy, -z)
+    with pytest.raises(ValueError):
+        chart.set_surface_grid_data(bent, xx, yy.T, z)
+    oversized = z.copy()
+    oversized[0, 0] = 1e80
+    assert not chart.set_surface_grid_data(bent, xx, yy, oversized)
+    with pytest.raises(RuntimeError):
+        chart.add_surface(xx.ravel(), yy.ravel(), oversized.ravel(), *z.shape)
+    assert chart.destroy_item(bent)
+    with pytest.raises(ValueError):
+        chart.add_waterfall(x, y, z, axis="z")
+    waterfall = chart.add_waterfall(x, y, z, axis="y", coordinates=[0.0, 2.5], filled=True)
+    assert waterfall.scene_id == mesh.scene_id
+    before = chart.camera.distance
+    assert not chart.set_waterfall_selection(waterfall, indices=[0, 9])
+    assert not chart.set_waterfall_colors(waterfall, [tint])
+    assert chart.set_waterfall_colors(waterfall, [tint, tint])
+    assert chart.set_waterfall_colors(waterfall, [])
+    assert chart.set_waterfall_style(waterfall, baseline=-10, fill_color=tint)
+    assert chart.set_waterfall_selection(waterfall, axis="y", indices=[4, 1])
+    assert not chart.set_waterfall_data(waterfall, x[:2], y, z[:, :2].copy())
+    assert chart.set_waterfall_data(waterfall, x[:2], y, z[:, :2].copy(), axis="x", step=2)
+    assert chart.set_waterfall_data(waterfall, x, y, z)
+    assert chart.set_waterfall_colors(waterfall, [tint] * 2)
+    assert chart.set_waterfall_data(waterfall, x, y, z, step=1)
+    assert chart.set_waterfall_colors(waterfall, [tint] * 3)
+    assert chart.camera.distance == before
+    assert not chart.set_surface_mesh(waterfall)
+    assert not chart.set_waterfall_style(mesh, filled=True)
+    assert chart.destroy_item(mesh) and chart.destroy_item(waterfall)
+    assert not chart.set_waterfall_selection(waterfall)
+
+
 def test_orthographic_camera_roundtrip_and_isometric_preset_without_gpu():
     from termin.geombase import CameraProjection
 

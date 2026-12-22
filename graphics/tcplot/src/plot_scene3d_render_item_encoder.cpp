@@ -1,6 +1,7 @@
 #include "plot_scene3d_render_item_encoder.hpp"
 #include "orbit_camera_state.hpp"
 #include "cartesian_grid3d.hpp"
+#include "scientific_series3d.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <span>
 
 #include <tcbase/tc_log.hpp>
 #include <termin/camera/orbit_camera.hpp>
@@ -20,6 +22,7 @@
 #include <tgfx2/render_context.hpp>
 
 #include "tcplot/axes.hpp"
+#include "tcplot/styles.hpp"
 
 extern "C" {
 #include <tgfx/resources/tc_shader_registry.h>
@@ -29,7 +32,8 @@ namespace tcplot {
     namespace {
 
         constexpr const char* kPlot3DShaderUuid = "termin-engine-tcplot-3d";
-        constexpr uint32_t kPlot3DFloatsPerVertex = 19;
+        using detail::kPlot3DFloatsPerVertex;
+        using detail::kMaxVertices;
 
         struct Plot3DDrawData {
             float mvp[16];
@@ -73,7 +77,7 @@ namespace tcplot {
             vertices.push_back(grid_color.g);
             vertices.push_back(grid_color.b);
             vertices.push_back(grid_color.a);
-            vertices.push_back(style.surface_grid_visible != 0 ? 1.0f : 0.0f);
+            vertices.push_back(style.wireframe == TC_PLOT_SURFACE3D_FILLED && style.surface_grid_visible ? 1.0f : 0.0f);
             vertices.push_back(std::max(style.surface_grid_width_px, 0.1f));
             vertices.push_back(static_cast<float>(data.columns - 1));
             vertices.push_back(static_cast<float>(data.rows - 1));
@@ -110,29 +114,13 @@ namespace tcplot {
             }
         }
 
-        bool is_encoded_plot_item_kind(uint32_t kind) {
-            return kind == PLOT_RENDER_ITEM_KIND_SURFACE || kind == PLOT_RENDER_ITEM_KIND_SCATTER ||
-                   kind == PLOT_RENDER_ITEM_KIND_GRID || kind == PLOT_RENDER_ITEM_KIND_LINE;
-        }
-
-        bool payload_kind_matches_item(const tc_render_item& item, const PlotScene3DRenderItemPayload& payload) {
-            if (!payload.item) {
-                return false;
-            }
-            return (item.kind == PLOT_RENDER_ITEM_KIND_SURFACE && payload.item->kind == TC_PLOT_ITEM3D_SURFACE) ||
-                   (item.kind == PLOT_RENDER_ITEM_KIND_SCATTER && payload.item->kind == TC_PLOT_ITEM3D_SCATTER) ||
-                   (item.kind == PLOT_RENDER_ITEM_KIND_GRID && payload.item->kind == TC_PLOT_ITEM3D_GRID) ||
-                   (item.kind == PLOT_RENDER_ITEM_KIND_LINE && payload.item->kind == TC_PLOT_ITEM3D_LINE);
-        }
-
         termin::RenderItemTaskRejection plan_plot_scene3d_shader(const termin::RenderItemTaskPlanningRequest& request,
                                                                  termin::RenderItemTaskShaderPlan& out_plan,
                                                                  const char*& out_detail,
                                                                  void*) {
             const PlotScene3DRenderItemPayload* payload =
                 request.item ? plot_scene3d_render_item_payload(*request.item) : nullptr;
-            if (!request.item || !is_encoded_plot_item_kind(request.item->kind) || !payload ||
-                !payload_kind_matches_item(*request.item, *payload)) {
+            if (!payload) {
                 out_detail = "item has no matching immutable PlotScene3D payload";
                 return termin::RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -189,7 +177,8 @@ namespace tcplot {
                 const tc_surface_item3d_style& style = data.surface_style;
                 const termin::LinearColor surface_color =
                     termin::srgb_to_linear({style.color_r, style.color_g, style.color_b, style.color_a});
-                draw.params[2] = style.wireframe == 0 ? (data.spherical_surface ? 2.0f : 1.0f) : 0.0f;
+                draw.params[2] = style.wireframe == TC_PLOT_SURFACE3D_WIREFRAME ? 0.0f
+                                  : (data.spherical_surface ? 2.0f : 1.0f);
                 draw.params[3] = static_cast<float>(style.colormap) + (style.colormap_reversed != 0 ? 100.0f : 0.0f);
                 draw.surface_color[0] = surface_color.r;
                 draw.surface_color[1] = surface_color.g;
@@ -217,6 +206,33 @@ namespace tcplot {
             return true;
         }
 
+        // Fill curtains or prime the depth buffer with the complete original
+        // surface. A slope bias keeps the matching line samples visible even
+        // when they land just inside the rasterized triangle.
+        bool draw_triangles(tgfx::RenderContext2& context, std::span<const float> vertices,
+                            const tgfx::VertexLayoutDesc& layout, tc_phase_mask phase) {
+            if (vertices.empty() || vertices.size() % (3 * kPlot3DFloatsPerVertex) != 0 ||
+                vertices.size() > kMaxVertices * kPlot3DFloatsPerVertex) {
+                tc::Log::error("[PlotScene3D] invalid occluder stream");
+                return false;
+            }
+            const bool depth_only = phase == TC_PHASE_DEPTH;
+            context.set_depth_write(phase != TC_PHASE_TRANSPARENT);
+            context.set_depth_test(true);
+            context.set_depth_func(tgfx::CompareOp::Less);
+            context.set_blend(phase == TC_PHASE_TRANSPARENT);
+            context.set_depth_bias(true, 1.0f, 1.0f);
+            if (depth_only)
+                context.set_color_mask(false, false, false, false);
+            context.draw_transient_arrays(vertices.data(), static_cast<uint32_t>(vertices.size() * sizeof(float)),
+                                          static_cast<uint32_t>(vertices.size() / kPlot3DFloatsPerVertex),
+                                          layout, tgfx::PrimitiveTopology::TriangleList);
+            if (depth_only)
+                context.set_color_mask(true, true, true, true);
+            context.set_depth_bias(false);
+            return true;
+        }
+
         bool encode_surface(tgfx::RenderContext2& context,
                             const tc_render_item& item,
                             const termin::RenderItemDrawSubmitRequest& request,
@@ -226,9 +242,9 @@ namespace tcplot {
                 tc::Log::error("[%s] PlotScene3D surface encoder received item kind %u", pass_name, item.kind);
                 return false;
             }
-            if (request.phase != TC_PHASE_OPAQUE || request.material_phase) {
+            if ((request.phase != TC_PHASE_OPAQUE && request.phase != TC_PHASE_DEPTH) || request.material_phase) {
                 tc::Log::error("[%s] PlotScene3D surface encoder requires "
-                               "opaque no-material submission",
+                               "opaque or depth-only no-material submission",
                                pass_name);
                 return false;
             }
@@ -266,9 +282,12 @@ namespace tcplot {
             }
 
             context.set_cull(tgfx::CullMode::None);
+            const bool hidden = style.wireframe == TC_PLOT_SURFACE3D_MESH_HIDDEN;
+            if (request.phase == TC_PHASE_DEPTH)
+                return hidden && draw_triangles(context, data.triangle_vertices, layout, request.phase);
             context.set_depth_write(style.wireframe == 0);
-            context.set_depth_test(style.wireframe == 0);
-            context.set_depth_func(tgfx::CompareOp::Less);
+            context.set_depth_test(style.wireframe == 0 || hidden);
+            context.set_depth_func(hidden ? tgfx::CompareOp::LessEqual : tgfx::CompareOp::Less);
             // Wireframe lines blend over the already rendered chart geometry.
             context.set_blend(style.wireframe != 0);
             context.draw_transient_arrays(data.draw_vertices.data(),
@@ -399,18 +418,24 @@ namespace tcplot {
                          const termin::RenderItemDrawSubmitRequest& request,
                          void*) {
             const char* pass_name = request.debug_pass_name ? request.debug_pass_name : "PlotScene3DLine";
-            if (item.kind != PLOT_RENDER_ITEM_KIND_LINE || request.phase != TC_PHASE_OPAQUE || request.material_phase ||
+            const bool waterfall = item.kind == PLOT_RENDER_ITEM_KIND_WATERFALL;
+            if ((!waterfall && item.kind != PLOT_RENDER_ITEM_KIND_LINE) ||
+                (request.phase != TC_PHASE_OPAQUE && !(waterfall && request.phase == TC_PHASE_TRANSPARENT)) ||
+                request.material_phase ||
                 !request.device || !request.draw_context || request.draw_context->viewport_width <= 0 ||
                 request.draw_context->viewport_height <= 0) {
                 tc::Log::error("[%s] invalid retained line submission", pass_name);
                 return false;
             }
             const PlotScene3DRenderItemPayload* payload = plot_scene3d_render_item_payload(item);
-            if (!payload || !payload->item || payload->item->kind != TC_PLOT_ITEM3D_LINE) {
+            if (!payload) {
                 tc::Log::error("[%s] malformed retained line payload", pass_name);
                 return false;
             }
             const PlotScene3DItemRenderData& data = *payload->item;
+            // An entirely missing set of profiles still represents a valid table.
+            if (waterfall && data.draw_vertex_count == 0 && data.draw_vertices.empty() && data.triangle_vertices.empty())
+                return true;
             if (data.draw_vertex_count == 0 ||
                 data.draw_vertices.size() != static_cast<size_t>(data.draw_vertex_count) * kPlot3DFloatsPerVertex ||
                 data.draw_vertices.size() > std::numeric_limits<uint32_t>::max() / sizeof(float)) {
@@ -422,9 +447,22 @@ namespace tcplot {
                 return false;
             }
             context.set_cull(tgfx::CullMode::None);
+            if (request.phase == TC_PHASE_TRANSPARENT) {
+                const auto index = item.source.subobject_id;
+                if (index >= data.translucent_curtains.size()) {
+                    tc::Log::error("[%s] invalid translucent curtain index %u", pass_name, index);
+                    return false;
+                }
+                const auto& range = data.translucent_curtains[index];
+                const auto triangles = std::span<const float>(data.triangle_vertices).subspan(range.offset, range.count);
+                return draw_triangles(context, triangles, layout, request.phase);
+            }
+            if (waterfall && !data.triangle_vertices.empty() && data.waterfall_style.fill_color.a >= 1.0f &&
+                !draw_triangles(context, data.triangle_vertices, layout, request.phase))
+                return false;
             context.set_depth_write(true);
             context.set_depth_test(true);
-            context.set_depth_func(tgfx::CompareOp::Less);
+            context.set_depth_func(waterfall ? tgfx::CompareOp::LessEqual : tgfx::CompareOp::Less);
             context.set_blend(true);
             context.draw_transient_arrays(data.draw_vertices.data(),
                                           static_cast<uint32_t>(data.draw_vertices.size() * sizeof(float)),
@@ -438,6 +476,7 @@ namespace tcplot {
 
     void build_plot_scene3d_surface_draw_stream(PlotScene3DItemRenderData& data) {
         data.draw_vertices.clear();
+        data.triangle_vertices.clear();
         data.draw_vertex_count = 0;
         if (data.kind != TC_PLOT_ITEM3D_SURFACE || data.rows < 2 || data.columns < 2) {
             return;
@@ -449,15 +488,53 @@ namespace tcplot {
             return;
         }
 
-        const size_t vertices_per_cell = data.surface_style.wireframe != 0 ? 12u : 6u;
+        const auto& style = data.surface_style;
+        const bool mesh = detail::is_mesh(style.wireframe);
+        const bool wireframe = style.wireframe == TC_PLOT_SURFACE3D_WIREFRAME;
+        const size_t vertices_per_cell = wireframe ? 12u : 6u;
         const size_t cell_count = static_cast<size_t>(data.rows - 1) * (data.columns - 1);
-        const size_t max_float_count = std::numeric_limits<uint32_t>::max() / sizeof(float);
-        if (cell_count > max_float_count / (vertices_per_cell * kPlot3DFloatsPerVertex)) {
+        if (style.wireframe != TC_PLOT_SURFACE3D_MESH && cell_count > kMaxVertices / vertices_per_cell) {
             tc::Log::error("[PlotScene3DSurface] draw stream exceeds the "
                            "transient upload ABI");
             return;
         }
-        data.draw_vertices.reserve(cell_count * vertices_per_cell * kPlot3DFloatsPerVertex);
+        if (mesh) {
+            const auto rs = style.surface_grid_row_step;
+            const auto cs = style.surface_grid_col_step;
+            if (!rs || !cs || data.spherical_surface) {
+                tc::Log::error("[PlotScene3DMesh] expected a Cartesian grid and positive strides");
+                return;
+            }
+            // Thinning chooses entire polylines. Keep every sample of each
+            // chosen line, plus both boundaries even for non-divisible strides.
+            const auto edges = detail::mesh_edges(data.rows, data.columns, style);
+            if (edges > kMaxVertices / 2) {
+                tc::Log::error("[PlotScene3DMesh] line stream exceeds the transient upload ABI");
+                return;
+            }
+            data.draw_vertices.reserve(2 * edges * kPlot3DFloatsPerVertex);
+            for (uint32_t row = 0; row < data.rows; ++row) {
+                if (row % rs && row != data.rows - 1)
+                    continue;
+                for (uint32_t column = 1; column < data.columns; ++column) {
+                    append_surface_vertex(data.draw_vertices, data, row, column - 1);
+                    append_surface_vertex(data.draw_vertices, data, row, column);
+                }
+            }
+            for (uint32_t column = 0; column < data.columns; ++column) {
+                if (column % cs && column != data.columns - 1)
+                    continue;
+                for (uint32_t row = 1; row < data.rows; ++row) {
+                    append_surface_vertex(data.draw_vertices, data, row - 1, column);
+                    append_surface_vertex(data.draw_vertices, data, row, column);
+                }
+            }
+            data.draw_vertex_count = static_cast<uint32_t>(2 * edges);
+            if (style.wireframe == TC_PLOT_SURFACE3D_MESH)
+                return;
+        }
+        auto& stream = mesh ? data.triangle_vertices : data.draw_vertices;
+        stream.reserve(cell_count * vertices_per_cell * kPlot3DFloatsPerVertex);
         const auto same_position = [&](size_t i, size_t j) {
             return data.x[i] == data.x[j] && data.y[i] == data.y[j] && data.z[i] == data.z[j];
         };
@@ -480,7 +557,7 @@ namespace tcplot {
                         const double vx = data.x[c] - data.x[a], vy = data.y[c] - data.y[a], vz = data.z[c] - data.z[a];
                         if (std::hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) == 0.0)
                             continue;
-                        if (data.surface_style.wireframe != 0) {
+                        if (wireframe) {
                             for (size_t edge = 0; edge < 3; ++edge) {
                                 append_surface_vertex(data.draw_vertices, data, triangle[edge][0], triangle[edge][1]);
                                 append_surface_vertex(data.draw_vertices, data, triangle[(edge + 1) % 3][0], triangle[(edge + 1) % 3][1]);
@@ -492,7 +569,7 @@ namespace tcplot {
                     }
                     continue;
                 }
-                if (data.surface_style.wireframe != 0) {
+                if (wireframe) {
                     const uint32_t edge_vertices[12][2] = {
                         {row, column},
                         {row, column + 1},
@@ -508,7 +585,7 @@ namespace tcplot {
                         {row, column + 1},
                     };
                     for (const auto& vertex : edge_vertices) {
-                        append_surface_vertex(data.draw_vertices, data, vertex[0], vertex[1]);
+                        append_surface_vertex(stream, data, vertex[0], vertex[1]);
                     }
                 } else {
                     const uint32_t triangle_vertices[6][2] = {
@@ -520,12 +597,89 @@ namespace tcplot {
                         {row + 1, column},
                     };
                     for (const auto& vertex : triangle_vertices) {
-                        append_surface_vertex(data.draw_vertices, data, vertex[0], vertex[1]);
+                        append_surface_vertex(stream, data, vertex[0], vertex[1]);
                     }
                 }
             }
         }
         data.draw_vertex_count = static_cast<uint32_t>(data.draw_vertices.size() / kPlot3DFloatsPerVertex);
+    }
+
+    bool build_plot_scene3d_waterfall_draw_stream(PlotScene3DItemRenderData& data) {
+        data.draw_vertices.clear();
+        data.triangle_vertices.clear();
+        data.translucent_curtains.clear();
+        data.draw_vertex_count = 0;
+        if (data.kind != TC_PLOT_ITEM3D_WATERFALL || !data.waterfall || data.waterfall->samples.size() < 2 ||
+            (!data.profile_colors.empty() && data.profile_colors.size() != data.waterfall->profiles.size())) {
+            tc::Log::error("[PlotScene3DWaterfall] invalid profiles or colors");
+            return false;
+        }
+        const auto& geometry = *data.waterfall;
+        const auto& style = data.waterfall_style;
+        const auto& samples = geometry.samples;
+        if (!detail::waterfall_fits(samples.size(), geometry.profiles.size(), style.filled)) {
+            tc::Log::error("[PlotScene3DWaterfall] draw stream exceeds the transient upload ABI");
+            return false;
+        }
+        const size_t segments = geometry.profiles.size() * (samples.size() - 1);
+        data.draw_vertices.reserve(2 * segments * kPlot3DFloatsPerVertex);
+        const bool fill = style.filled && style.fill_color.a > 0.0f;
+        if (fill)
+            data.triangle_vertices.reserve(6 * segments * kPlot3DFloatsPerVertex);
+        const bool along_x = geometry.axis == ProfileAxis::AlongX;
+        for (size_t index = 0; index < geometry.profiles.size(); ++index) {
+            const auto& profile = geometry.profiles[index];
+            if (profile.values.size() != samples.size()) {
+                tc::Log::error("[PlotScene3DWaterfall] mismatched profile and sample counts");
+                return false;
+            }
+            auto color = style.color;
+            if (!data.profile_colors.empty()) {
+                color = data.profile_colors[index];
+            } else if (style.cycle_colors) {
+                const auto c = styles::cycle_color(static_cast<uint32_t>(index));
+                color = {c.r, c.g, c.b, c.a};
+            }
+            const auto vertex = [&](std::vector<float>& stream, double u, double z, tc_visual_color4f c) {
+                append_line_vertex(stream, static_cast<float>(along_x ? u : profile.coordinate),
+                                   static_cast<float>(along_x ? profile.coordinate : u), static_cast<float>(z),
+                                   c.r, c.g, c.b, c.a);
+            };
+            const auto curtain = [&](double u, double z) {
+                vertex(data.triangle_vertices, u, z, style.fill_color);
+            };
+            const auto first = data.triangle_vertices.size();
+            for (size_t i = 1; i < samples.size(); ++i) {
+                const double a = profile.values[i - 1], b = profile.values[i];
+                if (std::isnan(a) || std::isnan(b))
+                    continue;
+                const double u = samples[i - 1], v = samples[i];
+                vertex(data.draw_vertices, u, a, color);
+                vertex(data.draw_vertices, v, b, color);
+                if (!fill)
+                    continue;
+                // At a baseline crossing the curtain consists of two triangles
+                // meeting at a point. A regular quad would fold over itself.
+                const double base = style.baseline;
+                const bool crosses = (a < base && b > base) || (a > base && b < base);
+                const double pivot = crosses ? std::lerp(u, v, (base - a) / (b - a)) : v;
+                if (a != base) {
+                    curtain(u, a);
+                    curtain(u, base);
+                    curtain(pivot, base);
+                }
+                if (b != base) {
+                    curtain(crosses ? pivot : u, crosses ? base : a);
+                    curtain(v, base);
+                    curtain(v, b);
+                }
+            }
+            if (style.fill_color.a < 1.0f && data.triangle_vertices.size() != first)
+                data.translucent_curtains.push_back({profile.coordinate, first, data.triangle_vertices.size() - first});
+        }
+        data.draw_vertex_count = static_cast<uint32_t>(data.draw_vertices.size() / kPlot3DFloatsPerVertex);
+        return true;
     }
 
     void build_plot_scene3d_scatter_draw_stream(PlotScene3DItemRenderData& data) {
@@ -706,12 +860,14 @@ namespace tcplot {
             descriptor.plan_task_shader = plan_plot_scene3d_shader;
             descriptor.debug_name = "PlotScene3DSurface";
             descriptor.capabilities = capabilities;
+            descriptor.capabilities.phase_mask |= TC_PHASE_DEPTH;
             if (!termin::register_render_item_draw_encoder(PLOT_RENDER_ITEM_KIND_SURFACE, descriptor)) {
                 tc::Log::error("[PlotScene3DSurface] failed to "
                                "register RenderItem encoder");
             }
 
             descriptor.encode = encode_scatter;
+            descriptor.capabilities = capabilities;
             descriptor.debug_name = "PlotScene3DScatter";
             if (!termin::register_render_item_draw_encoder(PLOT_RENDER_ITEM_KIND_SCATTER, descriptor)) {
                 tc::Log::error("[PlotScene3DScatter] failed to "
@@ -730,6 +886,12 @@ namespace tcplot {
             if (!termin::register_render_item_draw_encoder(PLOT_RENDER_ITEM_KIND_LINE, descriptor)) {
                 tc::Log::error("[PlotScene3DLine] failed to "
                                "register RenderItem encoder");
+            }
+
+            descriptor.debug_name = "PlotScene3DWaterfall";
+            descriptor.capabilities.phase_mask |= TC_PHASE_TRANSPARENT;
+            if (!termin::register_render_item_draw_encoder(PLOT_RENDER_ITEM_KIND_WATERFALL, descriptor)) {
+                tc::Log::error("[PlotScene3DWaterfall] failed to register RenderItem encoder");
             }
         });
     }

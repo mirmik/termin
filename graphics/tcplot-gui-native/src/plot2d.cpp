@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -11,6 +12,7 @@
 
 #include <tcbase/tc_log.hpp>
 #include <tcplot/plot_grid_item2d.hpp>
+#include <tcplot/chart_interaction2d.hpp>
 #include <tcplot/plot_annotations2d.hpp>
 #include <tcplot/plot_data.hpp>
 #include <tcplot/plot_layout2d.hpp>
@@ -73,9 +75,23 @@ namespace tcplot::gui_native {
     } // namespace
 
     struct Plot2D::Impl {
+        struct Series {
+            SeriesHandle handle;
+            std::string name;
+            bool legend;
+        };
+        struct View {
+            PlotRange2D range;
+            bool auto_fit;
+        };
+        std::vector<Series> scientific;
+        std::shared_ptr<PolarScale2D> scale = std::make_shared<PolarScale2D>();
+        std::optional<View> cartesian;
+        std::optional<PlotRange2D> configured_polar;
         termin::visual::TcVisualScene scene;
         PlotProjection2D projection;
         termin::visual::GraphicItemHandle grid_handle = tc_graphic_item_handle_invalid();
+        termin::visual::GraphicItemHandle polar_labels = tc_graphic_item_handle_invalid();
         std::vector<termin::visual::GraphicItemHandle> line_handles;
         std::vector<termin::visual::GraphicItemHandle> scatter_handles;
         PlotData data;
@@ -88,8 +104,28 @@ namespace tcplot::gui_native {
         std::string y_label;
         bool auto_fit = true;
 
+        ScientificSeriesItem2D& resolve(SeriesHandle handle) {
+            auto* item = resolve_scientific_series2d(scene, handle);
+            if (!item)
+                throw std::invalid_argument("stale or foreign Plot2D series handle");
+            return *item;
+        }
+
+        bool has_cartesian_series() const {
+            return !line_handles.empty() || !scatter_handles.empty() || (!cartesian && !scientific.empty());
+        }
+
+        void require_cartesian() const {
+            if (cartesian)
+                throw std::invalid_argument("remove polar curves before adding Cartesian series");
+        }
+
         Impl()
             : scene(tc_visual_scene_create()) {
+            scale->font_uri = "ui://default-font";
+            scale->font_size = label_font_size;
+            scale->foreground = styles::label_color();
+            scale->background = styles::plot_area_bg();
             if (!scene.valid()) {
                 throw std::runtime_error("Plot2D failed to create its visual scene");
             }
@@ -224,6 +260,7 @@ namespace tcplot::gui_native {
     }
 
     std::size_t Plot2D::add_line(PlotLineSeriesStyle2D style) {
+        impl_->require_cartesian();
         const auto handle = adopt_plot_line_series_item2d(impl_->scene, impl_->projection, {}, {}, {}, style);
         if (!handle) {
             tc::Log::error("[Plot2D] failed to add line series");
@@ -295,6 +332,7 @@ namespace tcplot::gui_native {
     }
 
     std::size_t Plot2D::add_scatter(PlotScatterSeriesStyle2D style) {
+        impl_->require_cartesian();
         const auto handle = adopt_plot_scatter_series_item2d(impl_->scene, impl_->projection, {}, {}, style);
         if (!handle) {
             tc::Log::error("[Plot2D] failed to add scatter series");
@@ -340,6 +378,108 @@ namespace tcplot::gui_native {
         }
         update_chart_layout();
         invalidate_chart();
+    }
+
+    Plot2D::SeriesHandle Plot2D::add_scientific(const ScientificData2D& data, const ScientificStyle2D& style,
+                                                std::string name, bool legend) {
+        const bool polar = std::holds_alternative<tc_plot_polar_data2d>(data);
+        if (polar && impl_->has_cartesian_series())
+            throw std::invalid_argument("remove Cartesian series before adding a polar curve");
+        if (!polar)
+            impl_->require_cartesian();
+        auto item = std::make_unique<ScientificSeriesItem2D>(impl_->projection, data, style, impl_->scale);
+        item->set_z_order(item->kind() == TC_CHART_SERIES_HISTOGRAM_2D ? 5 : 50);
+        const auto handle = impl_->scene.adopt(std::move(item));
+        if (!handle)
+            throw std::runtime_error("Plot2D failed to add scientific series");
+        try {
+            impl_->scientific.push_back({*handle, std::move(name), legend});
+        } catch (...) {
+            impl_->scene.destroy(*handle);
+            throw;
+        }
+        if (polar && !impl_->cartesian) {
+            impl_->cartesian = Impl::View{impl_->range, impl_->auto_fit};
+            impl_->auto_fit = !impl_->configured_polar;
+            if (impl_->configured_polar)
+                impl_->range = *impl_->configured_polar;
+        }
+        refresh_series();
+        return *handle;
+    }
+
+    const ScientificSeriesItem2D& Plot2D::scientific(SeriesHandle handle) const {
+        return impl_->resolve(handle);
+    }
+
+    void Plot2D::set_scientific_data(SeriesHandle handle, const ScientificData2D& data) {
+        impl_->resolve(handle).set_data(data);
+        refresh_series();
+    }
+
+    void Plot2D::set_scientific_style(SeriesHandle handle, const ScientificStyle2D& style) {
+        impl_->resolve(handle).set_style(style);
+        refresh_series();
+    }
+
+    void Plot2D::set_profile(SeriesHandle handle, std::size_t index, const char* name,
+                             const tc_plot_profile_style2d* style) {
+        impl_->resolve(handle).set_profile(index, name, style);
+        refresh_series();
+    }
+
+    bool Plot2D::scientific_visible(SeriesHandle handle) const {
+        return impl_->resolve(handle).visible();
+    }
+
+    void Plot2D::set_scientific_visible(SeriesHandle handle, bool visible) {
+        impl_->resolve(handle).set_visible(visible);
+        refresh_series();
+    }
+
+    void Plot2D::remove_scientific(SeriesHandle handle) {
+        impl_->resolve(handle);
+        const auto it = std::find_if(impl_->scientific.begin(), impl_->scientific.end(),
+                                     [&](const auto& entry) { return entry.handle.index == handle.index; });
+        if (it == impl_->scientific.end() || !impl_->scene.destroy(handle))
+            throw std::runtime_error("Plot2D failed to remove series");
+        impl_->scientific.erase(it);
+        refresh_series();
+    }
+
+    void Plot2D::clear_scientific() {
+        for (const auto& entry : impl_->scientific)
+            impl_->scene.destroy(entry.handle);
+        impl_->scientific.clear();
+        refresh_series();
+    }
+
+    void Plot2D::refresh_series() {
+        if (impl_->scientific.empty() && impl_->cartesian) {
+            impl_->range = impl_->cartesian->range;
+            impl_->auto_fit = impl_->cartesian->auto_fit;
+            impl_->cartesian.reset();
+        }
+        if (impl_->auto_fit)
+            update_auto_range();
+        update_chart_layout();
+        invalidate_chart();
+    }
+
+    void Plot2D::set_polar_axes(const tc_plot_polar_axes2d& axes) {
+        if (impl_->has_cartesian_series())
+            throw std::invalid_argument("polar axes cannot be applied to Cartesian data");
+        impl_->scale->configure(axes);
+        impl_->configured_polar = PlotRange2D{0, 2 * std::numbers::pi, axes.radial_min, axes.radial_max};
+        if (impl_->cartesian) {
+            impl_->range = *impl_->configured_polar;
+            impl_->auto_fit = false;
+            refresh_series();
+        }
+    }
+
+    tc_plot_polar_axes2d Plot2D::polar_axes() const {
+        return impl_->scale->snapshot(impl_->cartesian ? impl_->range : impl_->configured_polar.value_or(PlotRange2D{}));
     }
 
     PlotAnnotationHandle Plot2D::create_data_marker(double x,
@@ -390,6 +530,40 @@ namespace tcplot::gui_native {
     void Plot2D::layout(tc_ui_document_handle document, tc_ui_rect rect) {
         NativeWidget::layout(document, rect);
         update_chart_layout();
+    }
+
+    void Plot2D::paint_legend(tc_ui_document_handle document, tc_ui_paint_context* context, tc_ui_rect area) {
+        std::vector<PlotLegendEntry2D> rows;
+        float width = 0;
+        for (const auto& entry : impl_->scientific) {
+            if (!entry.legend)
+                continue;
+            const auto& item = scientific(entry.handle);
+            if (!item.visible())
+                continue;
+            for (auto& row : item.legend_entries(entry.name)) {
+                width = std::max(width, text_width(document, row.name, label_font_size));
+                rows.push_back(std::move(row));
+            }
+        }
+        if (rows.empty() || area.height < 30)
+            return;
+        constexpr float step = label_font_size + 6;
+        const auto count = std::min(rows.size(), static_cast<std::size_t>((area.height - 12) / step));
+        const float left = std::max(area.x, area.x + area.width - 44 - width);
+        const float top = area.y + 5;
+        auto fill = ui_color(styles::plot_area_bg());
+        fill.a = .93f;
+        tc_ui_painter_push_clip(context, area);
+        tc_ui_painter_fill_rect(context, {left, top, width + 39, step * count + 6}, fill);
+        for (std::size_t i = 0; i < count; ++i) {
+            const float y = top + 3 + (i + .5f) * step;
+            const auto c = rows[i].color;
+            tc_ui_painter_draw_line(context, {left + 6, y}, {left + 26, y}, {c.r, c.g, c.b, c.a}, 2);
+            tc_ui_painter_draw_text(context, rows[i].name.c_str(), {left + 32, y + label_font_size * .35f},
+                                    label_font_size, ui_color(styles::label_color()));
+        }
+        tc_ui_painter_pop_clip(context);
     }
 
     void Plot2D::paint(tc_ui_document_handle document, tc_ui_paint_context* context) {
@@ -444,8 +618,22 @@ namespace tcplot::gui_native {
             }
         }
 
-        const tc_ui_srgb_color axis = ui_color(styles::axis_color());
+        paint_legend(document, context, global_area);
         const tc_ui_srgb_color label = ui_color(styles::label_color());
+        if (!impl_->title.empty()) {
+            const float width = text_width(document, impl_->title, title_font_size);
+            tc_ui_painter_draw_text(context,
+                                    impl_->title.c_str(),
+                                    {widget_bounds.x + (widget_bounds.width - width) * 0.5f, widget_bounds.y + 17.0f},
+                                    title_font_size,
+                                    label);
+        }
+        if (impl_->cartesian) {
+            tc_ui_painter_pop_clip(context);
+            return;
+        }
+
+        const tc_ui_srgb_color axis = ui_color(styles::axis_color());
         tc_ui_painter_draw_line(context,
                                 {global_area.x, global_area.y + global_area.height},
                                 {global_area.x + global_area.width, global_area.y + global_area.height},
@@ -481,14 +669,6 @@ namespace tcplot::gui_native {
                 context, text.c_str(), {global_area.x - width - 7.0f, y + 3.0f}, tick_font_size, label);
         }
 
-        if (!impl_->title.empty()) {
-            const float width = text_width(document, impl_->title, title_font_size);
-            tc_ui_painter_draw_text(context,
-                                    impl_->title.c_str(),
-                                    {widget_bounds.x + (widget_bounds.width - width) * 0.5f, widget_bounds.y + 17.0f},
-                                    title_font_size,
-                                    label);
-        }
         if (!impl_->x_label.empty()) {
             const float width = text_width(document, impl_->x_label, label_font_size);
             tc_ui_painter_draw_text(
@@ -512,6 +692,19 @@ namespace tcplot::gui_native {
     tc_ui_event_result Plot2D::pointer_event(tc_ui_document_handle document, const tc_ui_pointer_event* event) {
         if (event == nullptr) {
             return TC_UI_EVENT_IGNORED;
+        }
+        if (event->type == TC_UI_POINTER_WHEEL && !impl_->scientific.empty()) {
+            const auto rect = bounds();
+            const auto x = event->x - rect.x, y = event->y - rect.y;
+            const auto zoomed = impl_->cartesian
+                ? impl_->scale->zoom(impl_->frame, x, y, event->wheel_y)
+                : ChartInteraction2D{}.wheel(impl_->frame, x, y, event->wheel_y, false);
+            if (!zoomed)
+                return TC_UI_EVENT_IGNORED;
+            impl_->auto_fit = false;
+            impl_->range = *zoomed;
+            refresh_series();
+            return TC_UI_EVENT_HANDLED;
         }
         termin::visual::PointerEventKind2D kind;
         switch (event->type) {
@@ -559,10 +752,11 @@ namespace tcplot::gui_native {
         const tc_ui_rect widget_bounds = bounds();
         const float width = widget_bounds.width > 0.0f ? widget_bounds.width : preferred_width;
         const float height = widget_bounds.height > 0.0f ? widget_bounds.height : preferred_height;
-        const float left = impl_->y_label.empty() ? 48.0f : 58.0f;
+        const bool polar = impl_->cartesian.has_value();
+        const float left = polar ? 12.0f : impl_->y_label.empty() ? 48.0f : 58.0f;
         const float top = impl_->title.empty() ? 12.0f : 28.0f;
         const float right = 12.0f;
-        const float bottom = impl_->x_label.empty() ? 28.0f : 42.0f;
+        const float bottom = polar ? 12.0f : impl_->x_label.empty() ? 28.0f : 42.0f;
         const float plot_width = std::max(1.0f, width - left - right);
         const float plot_height = std::max(1.0f, height - top - bottom);
         const PlotRect2D viewport{0.0f, 0.0f, width, height};
@@ -572,10 +766,13 @@ namespace tcplot::gui_native {
             tc::Log::error("[Plot2D] failed to update projection");
             return;
         }
-        const auto ticks = make_plot_ticks2d(impl_->frame);
+        const auto ticks = polar ? std::optional{PlotTicks2D{}} : make_plot_ticks2d(impl_->frame);
         if (ticks) {
             impl_->ticks = *ticks;
             if (auto* grid = resolve_plot_grid_item2d(impl_->scene, impl_->grid_handle)) {
+                grid->set_polar_scale(polar ? impl_->scale : nullptr);
+                update_polar_labels2d(impl_->scene, impl_->projection, polar ? impl_->scale : nullptr,
+                                      impl_->polar_labels, 60);
                 grid->set_ticks(impl_->ticks.x.values, impl_->ticks.y.values);
             }
         }
@@ -623,8 +820,23 @@ namespace tcplot::gui_native {
                 has_data = true;
             }
         }
-        const auto fitted = fit_optional_plot_range2d(
-            has_data ? std::optional<PlotRange2D>{PlotRange2D{x_min, x_max, y_min, y_max}} : std::nullopt, 0.05);
+        for (const auto& entry : impl_->scientific) {
+            const auto& plot = impl_->resolve(entry.handle);
+            const auto range = plot.data_bounds();
+            if (!plot.visible() || !range)
+                continue;
+            x_min = std::min(x_min, range->x_min());
+            x_max = std::max(x_max, range->x_max());
+            y_min = std::min(y_min, range->y_min());
+            y_max = std::max(y_max, range->y_max());
+            has_data = true;
+        }
+        const auto bounds = has_data ? std::optional{PlotRange2D{x_min, x_max, y_min, y_max}} : std::nullopt;
+        if (impl_->cartesian) {
+            impl_->range = PolarScale2D::fit(bounds);
+            return;
+        }
+        const auto fitted = fit_optional_plot_range2d(bounds);
         if (fitted) {
             impl_->range = *fitted;
         }

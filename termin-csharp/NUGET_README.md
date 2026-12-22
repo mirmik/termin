@@ -26,6 +26,17 @@ The package supplies the managed assemblies, the `win-x64` native dependency
 closure, and the precompiled D3D11 shader resources. Applications do not need a
 Termin SDK checkout at runtime.
 
+## Scientific plots
+
+`Chart2D` provides polar curves, histograms, stems, error bars, overlaid
+cross-sections and contours. Use `PlotGridData` to share a rectangular field
+between cross-sections, contours, `RetainedChart3D.Scene.AddWaterfall` and
+`RetainedChart3D.Scene.AddMesh`. Each series supports retained data and style
+updates. Mesh draws the original rows and columns. Select `PlotSurfaceMode3D.Wireframe`
+to display triangle diagonals as well.
+
+## Node graphs
+
 `NativeNodeGraph` wraps the native authoring graph. `NativeNodeGraphView` embeds
 its typed parameter widgets in `NativeUiDocument`; WPF uses the reusable
 `NativeDocumentHost` with the same D3D11 `GpuHost` as charts. Graph execution and

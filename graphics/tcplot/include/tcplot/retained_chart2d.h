@@ -28,6 +28,12 @@ typedef enum tc_chart_series_kind2d {
     TC_CHART_SERIES_LINE_2D = 1,
     TC_CHART_SERIES_SCATTER_2D = 2,
     TC_CHART_SERIES_HEATMAP_2D = 3,
+    TC_CHART_SERIES_POLAR_2D = 4,
+    TC_CHART_SERIES_HISTOGRAM_2D = 5,
+    TC_CHART_SERIES_STEM_2D = 6,
+    TC_CHART_SERIES_ERRORBAR_2D = 7,
+    TC_CHART_SERIES_CROSS_SECTIONS_2D = 8,
+    TC_CHART_SERIES_CONTOUR_2D = 9,
 } tc_chart_series_kind2d;
 
 typedef enum tc_chart_y_axis2d {

@@ -1,4 +1,5 @@
 #include "tcplot/plot_series_item2d.hpp"
+#include "tcplot/plot_segments2d.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@ namespace tcplot {
         constexpr const char* kLineItemType = "tcplot.PlotLineSeriesItem2D";
         constexpr const char* kScatterItemType = "tcplot.PlotScatterSeriesItem2D";
         constexpr const char* kLineShader = "termin-engine-tcplot-2d-line";
+        constexpr const char* kSegmentShader = "termin-engine-tcplot-2d-segments";
         constexpr const char* kStyledLineShader = "termin-engine-tcplot-2d-styled-line";
         constexpr const char* kScatterShader = "termin-engine-tcplot-2d-scatter";
 
@@ -34,6 +36,14 @@ namespace tcplot {
             float color[4];
         };
         static_assert(sizeof(LinePush) == 80);
+
+        struct SegmentPush {
+            float matrix[16];
+            float color[4];
+            float view[4];
+            float offsets[4];
+        };
+        static_assert(sizeof(SegmentPush) == 112);
 
         struct StyledLinePush {
             float matrix[16];
@@ -63,9 +73,25 @@ namespace tcplot {
             return std::isfinite(color.r) && std::isfinite(color.g) && std::isfinite(color.b) && std::isfinite(color.a);
         }
 
-        bool finite_values(std::span<const double> values) {
-            return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
-        }
+        // A float cannot distinguish two timestamps one second apart at a
+        // Unix epoch of 1.7e9. Store offsets from a stable point in each VBO.
+        // Its projection is evaluated in double precision for every frame.
+        struct VertexOrigin {
+            double x = 0;
+            double y = 0;
+
+            bool fits(double px, double py) const {
+                constexpr double limit = std::numeric_limits<float>::max();
+                return std::abs(px - x) <= limit && std::abs(py - y) <= limit;
+            }
+
+            float local_x(double px) const {
+                return static_cast<float>(px - x);
+            }
+            float local_y(double py) const {
+                return static_cast<float>(py - y);
+            }
+        };
 
         bool valid_line_style(PlotLineSeriesStyle2D style) {
             const auto line_style = static_cast<int>(style.line_style);
@@ -83,13 +109,26 @@ namespace tcplot {
             return finite_color(style.color) && std::isfinite(style.diameter_px) && style.diameter_px > 0.0f;
         }
 
-        bool valid_line_data(std::span<const double> x, std::span<const double> y, std::span<const double> scalar) {
-            return x.size() == y.size() && (scalar.empty() || scalar.size() == x.size()) && finite_values(x) &&
-                   finite_values(y) && finite_values(scalar);
+        bool valid_positions(std::span<const double> x,
+                             std::span<const double> y,
+                             std::optional<VertexOrigin> existing = {}) {
+            if (x.size() != y.size())
+                return false;
+            if (x.empty())
+                return true;
+            const auto origin = existing.value_or(VertexOrigin{x.front(), y.front()});
+            for (std::size_t i = 0; i < x.size(); ++i)
+                if (!origin.fits(x[i], y[i]))
+                    return false;
+            return true;
         }
 
-        bool valid_scatter_data(std::span<const double> x, std::span<const double> y) {
-            return x.size() == y.size() && finite_values(x) && finite_values(y);
+        bool valid_line_data(std::span<const double> x,
+                             std::span<const double> y,
+                             std::span<const double> scalar,
+                             std::optional<VertexOrigin> existing = {}) {
+            return (scalar.empty() || scalar.size() == x.size()) && valid_positions(x, y, existing) &&
+                   std::all_of(scalar.begin(), scalar.end(), [](double value) { return std::isfinite(value); });
         }
 
         void bump(std::uint64_t& revision) {
@@ -146,6 +185,7 @@ namespace tcplot {
         void data_to_clip(const PlotFrame2D& frame,
                           const termin::Affine2f& transform,
                           termin::Rect2f viewport,
+                          VertexOrigin origin,
                           float out[16]) {
             std::memset(out, 0, sizeof(float) * 16);
             out[10] = 1.0f;
@@ -154,8 +194,8 @@ namespace tcplot {
             const auto& range = frame.range();
             const double sx = area.width() / range.x_span();
             const double sy = -area.height() / range.y_span();
-            const double cx = area.x() - sx * range.x_min();
-            const double cy = area.bottom() - sy * range.y_min();
+            const double cx = area.x() + sx * (origin.x - range.x_min());
+            const double cy = area.bottom() + sy * (origin.y - range.y_min());
             const double px_x = transform.m00 * sx;
             const double px_y = transform.m01 * sy;
             const double px_c = transform.m00 * cx + transform.m01 * cy + transform.tx;
@@ -262,85 +302,277 @@ namespace tcplot {
             return count == 0 ? std::vector<double>{} : std::vector<double>{values, values + count};
         }
 
+        // gpu_count is the valid prefix of the current stream. Replacing the
+        // data or the vertex format discards that prefix. An append preserves
+        // it, except for the last join that gains a new neighbour.
+        struct LineBuffer {
+            tgfx::IRenderDevice* device = nullptr;
+            tgfx::BufferHandle vbo{};
+            std::uint32_t capacity = 0;
+            std::uint32_t gpu_count = 0;
+            std::uint32_t stride = 0;
+            std::uint64_t uploaded_bytes = 0;
+
+            LineBuffer() = default;
+            LineBuffer(const LineBuffer&) = delete;
+            LineBuffer& operator=(const LineBuffer&) = delete;
+            ~LineBuffer() {
+                release();
+            }
+
+            void release() {
+                if (device && vbo)
+                    device->destroy(vbo);
+                device = nullptr;
+                vbo = {};
+                capacity = gpu_count = stride = 0;
+            }
+
+            bool ensure_capacity(tgfx::IRenderDevice& target, std::uint32_t wanted, std::uint32_t byte_stride) {
+                if (device == &target && stride == byte_stride && wanted <= capacity)
+                    return true;
+                // Buffer byte lengths must also fit in the D3D11 and wasm32 ABIs.
+                const std::uint32_t limit = std::numeric_limits<std::uint32_t>::max() / byte_stride;
+                if (wanted > limit)
+                    return false;
+                std::uint32_t next = 256;
+                while (next < wanted)
+                    next = std::min(next * 2, limit);
+                tgfx::BufferDesc desc;
+                desc.size = static_cast<std::uint64_t>(next) * byte_stride;
+                desc.usage = tgfx::BufferUsage::Vertex | tgfx::BufferUsage::CopyDst;
+                const auto replacement = target.create_buffer(desc);
+                if (!replacement)
+                    return false;
+                release();
+                device = &target;
+                vbo = replacement;
+                capacity = next;
+                stride = byte_stride;
+                return true;
+            }
+
+            template <typename T> void upload(std::uint32_t first, const std::vector<T>& values) {
+                const auto size = values.size() * sizeof(T);
+                device->upload_buffer(vbo,
+                                      {reinterpret_cast<const std::uint8_t*>(values.data()), size},
+                                      static_cast<std::uint64_t>(first) * stride);
+                uploaded_bytes += size;
+                gpu_count = first + static_cast<std::uint32_t>(size / stride);
+            }
+        };
+
+        // The first record contains four (endpoint, side) corners. Binding
+        // the same VBO at two offsets avoids a second allocation per series.
+        // Every following record supplies one pair of endpoints and either
+        // their local pixel offsets or the previous and next polyline points.
+        using SegmentRecord = std::array<float, 8>;
+        constexpr SegmentRecord kStripCorners{0, -1, 0, 1, 1, -1, 1, 1};
+
+        bool draw_segments(tgfx::RenderContext2& context,
+                           const PlotFrame2D& frame,
+                           const termin::Affine2f& transform,
+                           float opacity,
+                           std::optional<termin::Rect2f> clip_rect,
+                           VertexOrigin origin,
+                           const LineBuffer& buffer,
+                           tc_shader_handle& handle,
+                           SrgbColor color,
+                           float width,
+                           bool connected) {
+            termin::Tgfx2ShaderView shader;
+            if (!termin::builtin_shader_resolve_tgfx2(kSegmentShader, &handle, buffer.device, &shader)) {
+                tc::Log::error("tcplot failed to prepare %s", kSegmentShader);
+                return false;
+            }
+            const auto viewport = transformed_viewport(frame, transform);
+            if (viewport.width <= 0 || viewport.height <= 0)
+                return true;
+            set_draw_area(context, viewport, clip_rect);
+            context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+            context.use_shader_resource_layout(shader.resolved_shader);
+            constexpr tgfx::VertexLayoutDesc layouts[] = {
+                {2 * sizeof(float), 1, {{0, tgfx::VertexFormat::Float2, 0, "POSITION"}}},
+                {sizeof(SegmentRecord),
+                 2,
+                 {{1, tgfx::VertexFormat::Float4, 0, "SEGMENT"},
+                  {2, tgfx::VertexFormat::Float4, 4 * sizeof(float), "SEGMENTEXTRA"}},
+                 true},
+            };
+            context.set_vertex_layouts(layouts, 2);
+            context.set_topology(tgfx::PrimitiveTopology::TriangleStrip);
+            SegmentPush push{};
+            data_to_clip(frame, transform, viewport, origin, push.matrix);
+            write_linear_color(push.color, color, opacity);
+            push.view[0] = viewport.width;
+            push.view[1] = viewport.height;
+            push.view[2] = width;
+            push.view[3] = connected ? 1.0f : 0.0f;
+            push.offsets[0] = transform.m00 * frame.pixel_scale();
+            push.offsets[1] = transform.m01 * frame.pixel_scale();
+            push.offsets[2] = transform.m10 * frame.pixel_scale();
+            push.offsets[3] = transform.m11 * frame.pixel_scale();
+            context.bind_uniform_data("tcplot2d_segments_draw", &push, sizeof(push));
+            context.draw_arrays_instanced(buffer.vbo, 0, buffer.vbo, sizeof(kStripCorners), 4, buffer.gpu_count - 1);
+            return true;
+        }
+
     } // namespace
 
-    struct PlotLineSeriesGpu2D::Impl {
-        tgfx::IRenderDevice* device = nullptr;
-        tc_shader_handle line_shader = tc_shader_handle_invalid();
-        tc_shader_handle styled_shader = tc_shader_handle_invalid();
-        tgfx::BufferHandle vbo{};
-        std::uint32_t capacity = 0;
-        std::uint32_t gpu_count = 0;
-        std::uint32_t floats_per_vertex = 0;
-        bool full_dirty = true;
-        bool append_only = false;
-        bool styled_uploaded = false;
-        double styled_cumulative_end = 0.0;
+    class PlotSegments2D::Batch final : public tgfx::RetainedDrawBatch2D {
+    public:
+        explicit Batch(PlotProjection2D projection_value)
+            : projection(projection_value) {}
 
-        void release() {
-            if (device && vbo)
-                device->destroy(vbo);
-            device = nullptr;
-            vbo = {};
-            capacity = 0;
-            gpu_count = 0;
-            floats_per_vertex = 0;
-            full_dirty = true;
-            append_only = false;
-            styled_uploaded = false;
-            styled_cumulative_end = 0.0;
-        }
-
-        bool ensure_capacity(tgfx::IRenderDevice& target, std::uint32_t wanted, std::uint32_t stride_floats) {
-            if (floats_per_vertex != 0 && floats_per_vertex != stride_floats) {
-                if (vbo)
-                    target.destroy(vbo);
-                vbo = {};
-                capacity = 0;
-                gpu_count = 0;
-                full_dirty = true;
-                styled_uploaded = false;
-                styled_cumulative_end = 0.0;
+        bool draw(tgfx::RenderContext2& context, const tgfx::RetainedDrawState2D& draw_state) override {
+            if (draw_state.unsupported_clip) {
+                tc::Log::error("PlotSegments2D requires a rectangular retained clip");
+                return false;
             }
-            if (wanted <= capacity && vbo)
+            const auto view = projection.snapshot();
+            if (!view) {
+                tc::Log::error("PlotSegments2D projection is stale");
+                return false;
+            }
+            if (records.size() < 2)
                 return true;
-            std::uint32_t next = capacity ? capacity * 2 : 256;
-            while (next < wanted)
-                next *= 2;
-            if (vbo)
-                target.destroy(vbo);
-            tgfx::BufferDesc desc;
-            desc.size = static_cast<std::uint64_t>(next) * stride_floats * sizeof(float);
-            desc.usage = tgfx::BufferUsage::Vertex | tgfx::BufferUsage::CopyDst;
-            vbo = target.create_buffer(desc);
-            capacity = vbo ? next : 0;
-            floats_per_vertex = vbo ? stride_floats : 0;
-            gpu_count = 0;
-            full_dirty = true;
-            styled_uploaded = false;
-            styled_cumulative_end = 0.0;
-            return static_cast<bool>(vbo);
+            const auto count = static_cast<std::uint32_t>(records.size());
+            if (!buffer.ensure_capacity(context.device(), count, sizeof(SegmentRecord))) {
+                tc::Log::error("PlotSegments2D failed to allocate VBO");
+                return false;
+            }
+            if (buffer.gpu_count != count)
+                buffer.upload(0, records);
+            return draw_segments(context,
+                                 view->frame,
+                                 draw_state.transform,
+                                 draw_state.opacity,
+                                 intersect_clip(std::nullopt, draw_state),
+                                 origin,
+                                 buffer,
+                                 shader,
+                                 color,
+                                 thickness_px * view->frame.pixel_scale(),
+                                 false);
         }
+
+        PlotProjection2D projection;
+        VertexOrigin origin;
+        SrgbColor color{};
+        float thickness_px = 1.0f;
+        std::vector<SegmentRecord> records;
+        LineBuffer buffer;
+        tc_shader_handle shader = tc_shader_handle_invalid();
+    };
+
+    PlotSegments2D::PlotSegments2D(PlotProjection2D projection)
+        : batch_(std::make_shared<Batch>(projection)) {
+        if (!projection.valid())
+            throw std::invalid_argument("invalid PlotSegments2D projection");
+    }
+
+    bool PlotSegments2D::set_data(std::span<const PlotSegment2D> segments) {
+        constexpr auto max_records = std::numeric_limits<std::uint32_t>::max() / sizeof(SegmentRecord);
+        if (segments.size() >= max_records) {
+            tc::Log::error("PlotSegments2D rejected oversized data");
+            return false;
+        }
+        std::vector<SegmentRecord> records;
+        records.reserve(segments.size() + 1);
+        records.push_back(kStripCorners);
+        VertexOrigin origin;
+        for (const auto& s : segments) {
+            if (records.size() == 1)
+                origin = {s.x0, s.y0};
+            if (!origin.fits(s.x0, s.y0) || !origin.fits(s.x1, s.y1) || !std::isfinite(s.dx0_px) ||
+                !std::isfinite(s.dy0_px) || !std::isfinite(s.dx1_px) || !std::isfinite(s.dy1_px)) {
+                tc::Log::error("PlotSegments2D rejected non-finite or out-of-range data");
+                return false;
+            }
+            if (s.x0 == s.x1 && s.y0 == s.y1 && s.dx0_px == s.dx1_px && s.dy0_px == s.dy1_px)
+                continue;
+            records.push_back({origin.local_x(s.x0),
+                               origin.local_y(s.y0),
+                               origin.local_x(s.x1),
+                               origin.local_y(s.y1),
+                               s.dx0_px,
+                               s.dy0_px,
+                               s.dx1_px,
+                               s.dy1_px});
+        }
+        // A pure translation changes only the uniform, even if the caller
+        // supplied a completely new input array.
+        batch_->origin = origin;
+        if (records != batch_->records) {
+            batch_->records.swap(records);
+            batch_->buffer.gpu_count = 0;
+        }
+        return true;
+    }
+
+    bool PlotSegments2D::set_style(SrgbColor color, float thickness_px) {
+        if (!finite_color(color) || !std::isfinite(thickness_px) || thickness_px <= 0.0f) {
+            tc::Log::error("PlotSegments2D rejected invalid style");
+            return false;
+        }
+        batch_->color = color;
+        batch_->thickness_px = thickness_px;
+        return true;
+    }
+
+    bool PlotSegments2D::set_projection(PlotProjection2D projection) {
+        if (!projection.valid() || projection.handle().scene_id != batch_->projection.handle().scene_id) {
+            tc::Log::error("PlotSegments2D rejected stale or cross-scene projection");
+            return false;
+        }
+        batch_->projection = projection;
+        return true;
+    }
+
+    bool PlotSegments2D::paint(termin::visual::GraphicItemPaintContext2D& context) const {
+        const auto view = batch_->projection.snapshot();
+        if (!view) {
+            tc::Log::error("PlotSegments2D projection is stale");
+            return false;
+        }
+        const auto area = clipped_plot_area(view->frame);
+        if (!area || batch_->records.size() < 2)
+            return true;
+        if (!context.push_clip_rect({area->x(), area->y(), area->width(), area->height()}))
+            return false;
+        const bool painted = context.retained_batch(batch_);
+        const bool popped = context.pop_clip();
+        return painted && popped;
+    }
+
+    std::uint64_t PlotSegments2D::uploaded_bytes() const {
+        return batch_->buffer.uploaded_bytes;
+    }
+
+    struct PlotLineSeriesGpu2D::Impl {
+        LineBuffer buffer;
+        tc_shader_handle line_shader = tc_shader_handle_invalid();
+        tc_shader_handle segment_shader = tc_shader_handle_invalid();
+        tc_shader_handle styled_shader = tc_shader_handle_invalid();
+        double styled_cumulative_end = 0.0;
     };
 
     PlotLineSeriesGpu2D::PlotLineSeriesGpu2D()
         : impl_(std::make_unique<Impl>()) {}
-    PlotLineSeriesGpu2D::~PlotLineSeriesGpu2D() {
-        release_gpu_resources();
-    }
+    PlotLineSeriesGpu2D::~PlotLineSeriesGpu2D() = default;
 
     void PlotLineSeriesGpu2D::invalidate_data(bool append_only) {
-        impl_->append_only = append_only && !impl_->full_dirty;
-        impl_->full_dirty = !append_only || impl_->full_dirty;
-        if (!append_only) {
-            impl_->styled_uploaded = false;
-            impl_->styled_cumulative_end = 0.0;
-        }
+        if (!append_only)
+            impl_->buffer.gpu_count = 0;
     }
 
     void PlotLineSeriesGpu2D::release_gpu_resources() {
         if (impl_)
-            impl_->release();
+            impl_->buffer.release();
+    }
+
+    std::uint64_t PlotLineSeriesGpu2D::uploaded_bytes() const {
+        return impl_->buffer.uploaded_bytes;
     }
 
     bool PlotLineSeriesGpu2D::render(tgfx::RenderContext2& context,
@@ -361,44 +593,78 @@ namespace tcplot {
             return false;
         }
         const bool styled = !scalar.empty() || style.line_style != LineStyle::Solid;
-        if (impl_->device != &context.device())
-            impl_->release();
-        impl_->device = &context.device();
+        const auto point_count = static_cast<std::uint32_t>(x.size());
+        const VertexOrigin origin{x.front(), y.front()};
+        auto& buffer = impl_->buffer;
+        // Native line strips have a fixed 1 px width. For other widths,
+        // expand a segment per instance and share the joins in the shader.
+        // The default solid line therefore needs 32 bytes per sample, with
+        // no duplicate sides, scalar values, or cumulative dash lengths.
+        if (!styled && style.thickness_px != 1.0f) {
+            if (!buffer.ensure_capacity(context.device(), point_count, sizeof(SegmentRecord))) {
+                tc::Log::error("PlotLineSeriesGpu2D failed to allocate segment VBO");
+                return false;
+            }
+            if (buffer.gpu_count != point_count) {
+                const std::uint32_t first =
+                    buffer.gpu_count >= 2 && buffer.gpu_count < point_count ? buffer.gpu_count - 1 : 0;
+                std::vector<SegmentRecord> records;
+                records.reserve(point_count - first);
+                if (first == 0)
+                    records.push_back(kStripCorners);
+                for (std::uint32_t i = std::max(first, 1u); i < point_count; ++i) {
+                    const auto previous = i >= 2 ? i - 2 : 0;
+                    const auto next = std::min(i + 1, point_count - 1);
+                    records.push_back({origin.local_x(x[i - 1]),
+                                       origin.local_y(y[i - 1]),
+                                       origin.local_x(x[i]),
+                                       origin.local_y(y[i]),
+                                       origin.local_x(x[previous]),
+                                       origin.local_y(y[previous]),
+                                       origin.local_x(x[next]),
+                                       origin.local_y(y[next])});
+                }
+                buffer.upload(first, records);
+            }
+            return draw_segments(context,
+                                 frame,
+                                 transform,
+                                 opacity,
+                                 clip_rect,
+                                 origin,
+                                 buffer,
+                                 impl_->segment_shader,
+                                 style.color,
+                                 style.thickness_px,
+                                 true);
+        }
         // The device owns shader caching and can retire its handles after a
         // source or artifact revision. Resolve them for each draw, not per VBO.
         const char* uuid = styled ? kStyledLineShader : kLineShader;
         auto& handle = styled ? impl_->styled_shader : impl_->line_shader;
         termin::Tgfx2ShaderView shader;
-        if (!termin::builtin_shader_resolve_tgfx2(uuid, &handle, impl_->device, &shader)) {
+        if (!termin::builtin_shader_resolve_tgfx2(uuid, &handle, &context.device(), &shader)) {
             tc::Log::error("PlotLineSeriesGpu2D failed to prepare %s", uuid);
             return false;
         }
         const auto viewport = transformed_viewport(frame, transform);
         set_draw_area(context, viewport, clip_rect);
 
-        const std::uint32_t point_count = static_cast<std::uint32_t>(x.size());
         if (!styled) {
-            if (!impl_->ensure_capacity(context.device(), point_count, 2)) {
+            if (!buffer.ensure_capacity(context.device(), point_count, 2 * sizeof(float))) {
                 tc::Log::error("PlotLineSeriesGpu2D failed to allocate VBO");
                 return false;
             }
-            const std::uint32_t first = impl_->full_dirty ? 0 : std::min(impl_->gpu_count, point_count);
+            const std::uint32_t first = buffer.gpu_count <= point_count ? buffer.gpu_count : 0;
             if (first < point_count) {
                 std::vector<float> values;
                 values.reserve(static_cast<std::size_t>(point_count - first) * 2);
                 for (std::uint32_t index = first; index < point_count; ++index) {
-                    values.push_back(static_cast<float>(x[index]));
-                    values.push_back(static_cast<float>(y[index]));
+                    values.push_back(origin.local_x(x[index]));
+                    values.push_back(origin.local_y(y[index]));
                 }
-                context.device().upload_buffer(
-                    impl_->vbo,
-                    std::span<const std::uint8_t>{reinterpret_cast<const std::uint8_t*>(values.data()),
-                                                  values.size() * sizeof(float)},
-                    static_cast<std::uint64_t>(first) * 2 * sizeof(float));
+                buffer.upload(first, values);
             }
-            impl_->gpu_count = point_count;
-            impl_->full_dirty = false;
-            impl_->append_only = false;
 
             context.bind_shader(shader.vertex_shader, shader.fragment_shader);
             context.use_shader_resource_layout(shader.resolved_shader);
@@ -408,28 +674,27 @@ namespace tcplot {
             context.set_vertex_layout(layout);
             context.set_topology(tgfx::PrimitiveTopology::LineStrip);
             LinePush push{};
-            data_to_clip(frame, transform, viewport, push.matrix);
+            data_to_clip(frame, transform, viewport, origin, push.matrix);
             write_linear_color(push.color, style.color, opacity);
             context.bind_uniform_data("tcplot2d_line_draw", &push, sizeof(push));
-            context.draw_arrays(impl_->vbo, impl_->gpu_count);
+            context.draw_arrays(buffer.vbo, buffer.gpu_count);
             return true;
         }
 
-        const std::uint32_t vertex_count = point_count * 2;
-        if (!impl_->ensure_capacity(context.device(), vertex_count, 10)) {
+        if (point_count > std::numeric_limits<std::uint32_t>::max() / 2 ||
+            !buffer.ensure_capacity(context.device(), point_count * 2, 10 * sizeof(float))) {
             tc::Log::error("PlotLineSeriesGpu2D failed to allocate styled VBO");
             return false;
         }
-        if (!impl_->styled_uploaded || impl_->full_dirty || impl_->gpu_count != vertex_count) {
-            const bool tail_update = impl_->append_only && impl_->styled_uploaded && !impl_->full_dirty &&
-                                     impl_->gpu_count >= 2 && impl_->gpu_count < vertex_count &&
-                                     (impl_->gpu_count % 2) == 0;
-            const std::uint32_t first_point = tail_update ? impl_->gpu_count / 2 - 1 : 0;
+        const std::uint32_t vertex_count = point_count * 2;
+        if (buffer.gpu_count != vertex_count) {
+            const bool tail_update = buffer.gpu_count >= 2 && buffer.gpu_count < vertex_count;
+            const std::uint32_t first_point = tail_update ? buffer.gpu_count / 2 - 1 : 0;
             std::vector<float> vertices;
             vertices.reserve(static_cast<std::size_t>(point_count - first_point) * 2 * 10);
             double cumulative = tail_update ? impl_->styled_cumulative_end : 0.0;
             for (std::uint32_t index = first_point; index < point_count; ++index) {
-                if (index > first_point || (!tail_update && index > 0)) {
+                if (index > first_point) {
                     const double dx = x[index] - x[index - 1];
                     const double dy = y[index] - y[index - 1];
                     cumulative += std::sqrt(dx * dx + dy * dy);
@@ -440,12 +705,12 @@ namespace tcplot {
                 for (float side : {-1.0f, 1.0f}) {
                     vertices.insert(vertices.end(),
                                     {
-                                        static_cast<float>(x[previous]),
-                                        static_cast<float>(y[previous]),
-                                        static_cast<float>(x[index]),
-                                        static_cast<float>(y[index]),
-                                        static_cast<float>(x[next]),
-                                        static_cast<float>(y[next]),
+                                        origin.local_x(x[previous]),
+                                        origin.local_y(y[previous]),
+                                        origin.local_x(x[index]),
+                                        origin.local_y(y[index]),
+                                        origin.local_x(x[next]),
+                                        origin.local_y(y[next]),
                                         side,
                                         scalar_value,
                                         static_cast<float>(cumulative),
@@ -453,16 +718,8 @@ namespace tcplot {
                                     });
                 }
             }
-            context.device().upload_buffer(
-                impl_->vbo,
-                std::span<const std::uint8_t>{reinterpret_cast<const std::uint8_t*>(vertices.data()),
-                                              vertices.size() * sizeof(float)},
-                static_cast<std::uint64_t>(first_point) * 2 * 10 * sizeof(float));
-            impl_->gpu_count = vertex_count;
-            impl_->styled_uploaded = true;
+            buffer.upload(first_point * 2, vertices);
             impl_->styled_cumulative_end = cumulative;
-            impl_->full_dirty = false;
-            impl_->append_only = false;
         }
 
         context.bind_shader(shader.vertex_shader, shader.fragment_shader);
@@ -476,7 +733,7 @@ namespace tcplot {
         context.set_vertex_layout(layout);
         context.set_topology(tgfx::PrimitiveTopology::TriangleStrip);
         StyledLinePush push{};
-        data_to_clip(frame, transform, viewport, push.matrix);
+        data_to_clip(frame, transform, viewport, origin, push.matrix);
         write_linear_color(push.color, style.color, opacity);
         push.params[0] = style.thickness_px;
         push.params[1] = static_cast<float>(style.line_style);
@@ -491,7 +748,7 @@ namespace tcplot {
         push.viewport[2] = style.line_style == LineStyle::Dot ? style.thickness_px : style.dash_px;
         push.viewport[3] = style.gap_px;
         context.bind_uniform_data("tcplot2d_styled_line_draw", &push, sizeof(push));
-        context.draw_arrays(impl_->vbo, impl_->gpu_count);
+        context.draw_arrays(buffer.vbo, buffer.gpu_count);
         return true;
     }
 
@@ -545,7 +802,7 @@ namespace tcplot {
                                         PlotScatterSeriesStyle2D style) {
         if (x.empty())
             return true;
-        if (!valid_scatter_data(x, y) || !valid_scatter_style(style) ||
+        if (!valid_positions(x, y) || !valid_scatter_style(style) ||
             x.size() > std::numeric_limits<std::uint32_t>::max() || !std::isfinite(opacity) || opacity < 0.0f ||
             opacity > 1.0f) {
             tc::Log::error("PlotScatterSeriesGpu2D rejected invalid render state");
@@ -570,6 +827,7 @@ namespace tcplot {
                 impl_->corners,
                 std::span<const std::uint8_t>{reinterpret_cast<const std::uint8_t*>(corners.data()), sizeof(corners)});
         }
+        const VertexOrigin origin{x.front(), y.front()};
         const auto wanted = static_cast<std::uint32_t>(x.size());
         if (wanted > impl_->capacity) {
             std::uint32_t next = impl_->capacity ? impl_->capacity * 2 : 256;
@@ -592,8 +850,8 @@ namespace tcplot {
             std::vector<float> values;
             values.reserve(x.size() * 2);
             for (std::size_t index = 0; index < x.size(); ++index) {
-                values.push_back(static_cast<float>(x[index]));
-                values.push_back(static_cast<float>(y[index]));
+                values.push_back(origin.local_x(x[index]));
+                values.push_back(origin.local_y(y[index]));
             }
             impl_->device->upload_buffer(
                 impl_->instances,
@@ -617,7 +875,7 @@ namespace tcplot {
             std::vector<tgfx::VertexBufferLayout>{std::move(corners_layout), std::move(instance_layout)});
         context.set_topology(tgfx::PrimitiveTopology::TriangleList);
         ScatterPush push{};
-        data_to_clip(frame, transform, viewport, push.matrix);
+        data_to_clip(frame, transform, viewport, origin, push.matrix);
         write_linear_color(push.color, style.color, opacity);
         push.params[0] = viewport.width;
         push.params[1] = viewport.height;
@@ -776,14 +1034,43 @@ namespace tcplot {
 
     bool
     PlotLineSeriesItem2D::append(std::span<const double> x, std::span<const double> y, std::span<const double> scalar) {
-        if (!valid_line_data(x, y, scalar) || (!state_->scalar.empty() && scalar.size() != x.size()) ||
+        std::optional<VertexOrigin> origin;
+        if (!state_->x.empty())
+            origin = VertexOrigin{state_->x.front(), state_->y.front()};
+        if (!valid_line_data(x, y, scalar, origin) || (!state_->scalar.empty() && scalar.size() != x.size()) ||
             (state_->scalar.empty() && !scalar.empty() && !state_->x.empty())) {
             tc::Log::error("PlotLineSeriesItem2D rejected inconsistent append");
             return false;
         }
-        state_->x.insert(state_->x.end(), x.begin(), x.end());
-        state_->y.insert(state_->y.end(), y.begin(), y.end());
-        state_->scalar.insert(state_->scalar.end(), scalar.begin(), scalar.end());
+        // Allocate every growing column before mutating any of them. Keep
+        // the replaced storage alive through the last copy, since callers
+        // can pass this item's own x(), y(), or scalar() spans to append.
+        struct Column {
+            std::vector<double>& values;
+            std::span<const double> tail;
+            std::vector<double> replacement{};
+        };
+        Column columns[]{{state_->x, x}, {state_->y, y}, {state_->scalar, scalar}};
+        for (auto& [values, tail, replacement] : columns) {
+            if (tail.size() > values.max_size() - values.size()) {
+                tc::Log::error("PlotLineSeriesItem2D rejected oversized append");
+                return false;
+            }
+            const auto size = values.size() + tail.size();
+            if (size > values.capacity()) {
+                replacement.reserve(std::max(size, values.size() * 2));
+                replacement.insert(replacement.end(), values.begin(), values.end());
+            }
+        }
+        for (auto& [values, tail, replacement] : columns) {
+            if (tail.empty())
+                continue;
+            if (replacement.capacity())
+                values.swap(replacement);
+            const auto first = values.size();
+            values.resize(first + tail.size());
+            std::copy(tail.begin(), tail.end(), values.begin() + first);
+        }
         state_->gpu.invalidate_data(true);
         bump(state_->revision);
         return true;
@@ -816,6 +1103,9 @@ namespace tcplot {
     }
     std::uint64_t PlotLineSeriesItem2D::revision() const {
         return state_->revision;
+    }
+    std::uint64_t PlotLineSeriesItem2D::uploaded_bytes() const {
+        return state_->gpu.uploaded_bytes();
     }
     std::optional<PlotNearestPoint2D> PlotLineSeriesItem2D::nearest(termin::Vec2f pixel, float max_distance_px) const {
         return nearest_point(state_->projection, state_->x, state_->y, pixel, max_distance_px);
@@ -864,7 +1154,7 @@ namespace tcplot {
                                                      PlotScatterSeriesStyle2D style)
         : NativeGraphicItem2D(kScatterItemType),
           state_(std::make_shared<State>(projection, std::move(x), std::move(y), style)) {
-        if (!projection.valid() || !valid_scatter_data(state_->x, state_->y) || !valid_scatter_style(style)) {
+        if (!projection.valid() || !valid_positions(state_->x, state_->y) || !valid_scatter_style(style)) {
             throw std::invalid_argument("invalid PlotScatterSeriesItem2D state");
         }
         batch_ = std::make_shared<ScatterRetainedBatch>(state_);
@@ -883,7 +1173,7 @@ namespace tcplot {
     }
 
     bool PlotScatterSeriesItem2D::set_data(std::vector<double> x, std::vector<double> y) {
-        if (!valid_scatter_data(x, y)) {
+        if (!valid_positions(x, y)) {
             tc::Log::error("PlotScatterSeriesItem2D rejected invalid data");
             return false;
         }

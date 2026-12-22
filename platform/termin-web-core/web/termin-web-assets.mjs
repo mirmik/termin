@@ -1,4 +1,4 @@
-export const TERMIN_WEB_ASSET_REVISION = "20261215-target";
+export const TERMIN_WEB_ASSET_REVISION = "20261222-scientific";
 
 export function webAssetUrl(file, relativePath = file) {
     const embedded = globalThis.document?.getElementById(`termin-web-asset-${file}`);

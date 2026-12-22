@@ -74,8 +74,8 @@ float3 viridis(float t) {
     float3 c8 = float3(0.478, 0.821, 0.318);
     float3 c9 = float3(0.741, 0.873, 0.150);
     float x = t * 9.0;
-    int i = int(floor(x));
-    float f = frac(x);
+    int i = min(int(floor(x)), 8);
+    float f = x - float(i);
     if (i <= 0) return lerp(c0, c1, f);
     if (i == 1) return lerp(c1, c2, f);
     if (i == 2) return lerp(c2, c3, f);
@@ -97,8 +97,8 @@ float3 plasma(float t) {
     float3 c5 = float3(0.994, 0.704, 0.184);
     float3 c6 = float3(0.940, 0.975, 0.131);
     float x = t * 6.0;
-    int i = int(floor(x));
-    float f = frac(x);
+    int i = min(int(floor(x)), 5);
+    float f = x - float(i);
     if (i <= 0) return lerp(c0, c1, f);
     if (i == 1) return lerp(c1, c2, f);
     if (i == 2) return lerp(c2, c3, f);

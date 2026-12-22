@@ -15,15 +15,13 @@ from termin.window import WindowManager, WindowedGraphicsSession, quit_sdl
 
 
 def _font_path() -> Path:
-    font = (
-        Path(sys.executable).resolve().parent.parent
-        / "share"
-        / "termin"
-        / "fonts"
-        / "DroidSans.ttf"
+    # The Graphics wheel publishes its bundled font through TERMIN_UI_FONT.
+    configured = os.environ.get("TERMIN_UI_FONT")
+    font = Path(configured) if configured else (
+        Path(sys.executable).resolve().parent.parent / "share" / "termin" / "fonts" / "DroidSans.ttf"
     )
     if not font.is_file():
-        raise FileNotFoundError(f"tcplot example requires the SDK font: {font}")
+        raise FileNotFoundError(f"tcplot example requires a UI font: {font}")
     return font
 
 
@@ -38,6 +36,9 @@ def run_demo(
     title: str,
     make_widget: Callable,
     size: tuple[int, int] = (900, 700),
+    *,
+    second_limit: float | None = None,
+    close_widget: Callable | None = None,
 ) -> None:
     """Run one example through termin.window and GuiWindowAdapter."""
 
@@ -47,6 +48,7 @@ def run_demo(
     window_manager = None
     document = None
     adapter = None
+    root = None
     try:
         graphics_session = WindowedGraphicsSession.create_native()
         window_manager = WindowManager(graphics_session)
@@ -65,7 +67,7 @@ def run_demo(
             raise RuntimeError("failed to attach tcplot example root")
 
         adapter.request_repaint()
-        limit = _second_limit()
+        limit = _second_limit() if second_limit is None else second_limit
         started = time.monotonic()
         while not adapter.should_close:
             window_manager.pump_events()
@@ -77,9 +79,11 @@ def run_demo(
                     raise RuntimeError("tcplot example failed to render")
             else:
                 time.sleep(0.01)
-            if limit and time.monotonic() - started >= limit:
+            if (second_limit is not None or limit > 0) and time.monotonic() - started >= limit:
                 break
     finally:
+        if root is not None and close_widget is not None:
+            close_widget(root)
         if adapter is not None:
             adapter.close()
         if document is not None:

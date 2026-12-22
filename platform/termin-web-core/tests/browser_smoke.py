@@ -3,27 +3,31 @@ import argparse
 import base64
 import functools
 import gzip
-import hashlib
 import http.server
 import json
 import math
 import os
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
-import zlib
-from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import pairwise
 from pathlib import Path
-from urllib.parse import urlparse
+
+# Python's isolated mode and file-based imports omit this script's directory.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from termin_web_checks.charts import check_chart, check_chart3d, check_standalone_chart2d, check_standalone_chart3d
+from termin_web_checks.devtools import (
+    DevToolsSocket, analyze_png, chart_screenshot, console_diagnostics, decode_png, evaluate, offline_page,
+)
 
 
 SUCCESS_MARKER = "TERMIN_WEB_CORE_SMOKE_PASSED"
@@ -73,7 +77,8 @@ def artifact_measurements(output_directory: str) -> dict:
         "artifact_gzip_bytes": sum(item["gzip_bytes"] for item in primary),
         "standalone_html_bytes": {
             name: (root / name).stat().st_size for name in (
-                "Termin-Chart3D.html", "Termin-InteractiveScene.html", "Termin-PhysicsScene.html", "Termin-UiScene.html",
+                "Termin-Chart2D.html", "Termin-Chart3D.html",
+                "Termin-InteractiveScene.html", "Termin-PhysicsScene.html", "Termin-UiScene.html",
                 "Termin-Bathyscaphe.html", "Termin-Salvage.html",
             )
         },
@@ -112,116 +117,6 @@ def available_port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
-
-
-class DevToolsSocket:
-    def __init__(self, url: str):
-        parsed = urlparse(url)
-        self.socket = socket.create_connection((parsed.hostname, parsed.port), timeout=5)
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        path = parsed.path or "/"
-        if parsed.query:
-            path += f"?{parsed.query}"
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {parsed.hostname}:{parsed.port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        self.socket.sendall(request.encode("ascii"))
-        response = self._receive_until(b"\r\n\r\n")
-        expected = base64.b64encode(hashlib.sha1(
-            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
-        ).digest())
-        if not response.startswith(b"HTTP/1.1 101") or expected not in response:
-            raise RuntimeError(f"DevTools WebSocket handshake failed: {response!r}")
-        self.next_id = 1
-        self.events: list[dict] = []
-
-    def _receive_exactly(self, size: int) -> bytes:
-        chunks = bytearray()
-        while len(chunks) < size:
-            chunk = self.socket.recv(size - len(chunks))
-            if not chunk:
-                raise RuntimeError("DevTools WebSocket closed unexpectedly")
-            chunks.extend(chunk)
-        return bytes(chunks)
-
-    def _receive_until(self, marker: bytes) -> bytes:
-        data = bytearray()
-        while marker not in data:
-            chunk = self.socket.recv(4096)
-            if not chunk:
-                raise RuntimeError("DevTools WebSocket closed during handshake")
-            data.extend(chunk)
-        return bytes(data)
-
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
-        mask = os.urandom(4)
-        size = len(payload)
-        header = bytearray([0x80 | opcode])
-        if size < 126:
-            header.append(0x80 | size)
-        elif size <= 0xFFFF:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", size))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", size))
-        header.extend(mask)
-        header.extend(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-        self.socket.sendall(header)
-
-    def _receive_json(self) -> dict:
-        while True:
-            first, second = self._receive_exactly(2)
-            opcode = first & 0x0F
-            size = second & 0x7F
-            if size == 126:
-                size = struct.unpack("!H", self._receive_exactly(2))[0]
-            elif size == 127:
-                size = struct.unpack("!Q", self._receive_exactly(8))[0]
-            masked = bool(second & 0x80)
-            mask = self._receive_exactly(4) if masked else b""
-            payload = self._receive_exactly(size)
-            if masked:
-                payload = bytes(
-                    byte ^ mask[index % 4] for index, byte in enumerate(payload)
-                )
-            if opcode == 0x8:
-                raise RuntimeError("DevTools WebSocket sent a close frame")
-            if opcode == 0x9:
-                self._send_frame(0xA, payload)
-                continue
-            if opcode == 0x1:
-                return json.loads(payload.decode("utf-8"))
-
-    def call(self, method: str, params: dict | None = None) -> dict:
-        message_id = self.next_id
-        self.next_id += 1
-        message = {"id": message_id, "method": method}
-        if params is not None:
-            message["params"] = params
-        self._send_frame(0x1, json.dumps(message).encode("utf-8"))
-        while True:
-            response = self._receive_json()
-            if response.get("id") != message_id:
-                self.events.append(response)
-                continue
-            if "error" in response:
-                raise RuntimeError(f"DevTools {method} failed: {response['error']}")
-            result = response.get("result", {})
-            if method == "Page.navigate" and result.get("errorText"):
-                raise RuntimeError(f"Cannot open {params['url']}: {result['errorText']}")
-            return result
-
-    def close(self) -> None:
-        try:
-            self._send_frame(0x8, b"")
-        finally:
-            self.socket.close()
 
 
 def wait_for_page(debug_port: int, page_url: str, timeout: float = 30.0) -> dict:
@@ -371,127 +266,6 @@ def wait_for_visual_scene_example(devtools: DevToolsSocket, timeout: float = 30.
     raise RuntimeError("VisualScene2D example did not reach ready state")
 
 
-def decode_png(content: bytes) -> tuple[int, int, int, list[bytearray]]:
-    if not content.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise RuntimeError("DevTools canvas screenshot is not a PNG")
-    offset = 8
-    width = height = color_type = bit_depth = interlace = 0
-    compressed = bytearray()
-    while offset + 12 <= len(content):
-        size = struct.unpack("!I", content[offset:offset + 4])[0]
-        kind = content[offset + 4:offset + 8]
-        payload = content[offset + 8:offset + 8 + size]
-        offset += 12 + size
-        if kind == b"IHDR":
-            width, height, bit_depth, color_type, _compression, _filter, interlace = struct.unpack(
-                "!IIBBBBB", payload
-            )
-        elif kind == b"IDAT":
-            compressed.extend(payload)
-        elif kind == b"IEND":
-            break
-    channels = {2: 3, 6: 4}.get(color_type)
-    if bit_depth != 8 or channels is None or interlace != 0:
-        raise RuntimeError(
-            f"unsupported screenshot PNG layout: depth={bit_depth} color={color_type} interlace={interlace}"
-        )
-    raw = zlib.decompress(compressed)
-    stride = width * channels
-    previous = bytearray(stride)
-    rows: list[bytearray] = []
-    cursor = 0
-    for _row in range(height):
-        filter_type = raw[cursor]
-        cursor += 1
-        scanline = bytearray(raw[cursor:cursor + stride])
-        cursor += stride
-        for index in range(stride):
-            left = scanline[index - channels] if index >= channels else 0
-            up = previous[index]
-            upper_left = previous[index - channels] if index >= channels else 0
-            if filter_type == 1:
-                scanline[index] = (scanline[index] + left) & 0xFF
-            elif filter_type == 2:
-                scanline[index] = (scanline[index] + up) & 0xFF
-            elif filter_type == 3:
-                scanline[index] = (scanline[index] + ((left + up) // 2)) & 0xFF
-            elif filter_type == 4:
-                estimate = left + up - upper_left
-                distances = (abs(estimate - left), abs(estimate - up), abs(estimate - upper_left))
-                predictor = (left, up, upper_left)[distances.index(min(distances))]
-                scanline[index] = (scanline[index] + predictor) & 0xFF
-            elif filter_type != 0:
-                raise RuntimeError(f"unsupported PNG filter {filter_type}")
-        rows.append(scanline)
-        previous = scanline
-    return width, height, channels, rows
-
-
-def analyze_png(
-    content: bytes,
-    probes: dict[str, tuple[int, int]] | None = None,
-) -> dict:
-    width, height, channels, rows = decode_png(content)
-    bright_pixels = 0
-    colors: set[tuple[int, int, int]] = set()
-    channel_min = [255, 255, 255]
-    channel_max = [0, 0, 0]
-    pixel_bytes = bytearray()
-    for row in rows:
-        pixel_bytes.extend(row)
-        for offset in range(0, len(row), channels):
-            red, green, blue = row[offset:offset + 3]
-            if max(red, green, blue) > 120:
-                bright_pixels += 1
-            for index, value in enumerate((red, green, blue)):
-                channel_min[index] = min(channel_min[index], value)
-                channel_max[index] = max(channel_max[index], value)
-            colors.add((red >> 4, green >> 4, blue >> 4))
-    metrics = {
-        "width": width,
-        "height": height,
-        "bright_pixels": bright_pixels,
-        "quantized_colors": len(colors),
-        "channel_min": channel_min,
-        "channel_max": channel_max,
-        "pixel_sha256": hashlib.sha256(pixel_bytes).hexdigest(),
-    }
-    if probes:
-        sampled = {}
-        for name, (x, y) in probes.items():
-            if x < 0 or y < 0 or x >= width or y >= height:
-                raise RuntimeError(f"PNG probe {name} is outside {width}x{height}: {(x, y)}")
-            offset = x * channels
-            sampled[name] = list(rows[y][offset:offset + 3])
-        metrics["probes"] = sampled
-    return metrics
-
-
-def console_diagnostics(devtools: DevToolsSocket) -> list[str]:
-    messages: list[str] = []
-    seen: set[str] = set()
-    for event in devtools.events:
-        if event.get("method") != "Runtime.consoleAPICalled":
-            continue
-        args = event.get("params", {}).get("args", [])
-        text = " ".join(str(arg.get("value", arg.get("description", ""))) for arg in args)
-        if text and text not in seen:
-            seen.add(text)
-            messages.append(text)
-    return messages[-100:]
-
-
-def evaluate(devtools: DevToolsSocket, expression: str):
-    response = devtools.call("Runtime.evaluate", {
-        "expression": expression, "returnByValue": True, "awaitPromise": True,
-    })
-    if "exceptionDetails" in response:
-        details = response["exceptionDetails"]
-        description = details.get("exception", {}).get("description") or details["text"]
-        raise RuntimeError(f"Page script failed: {description}")
-    return response["result"].get("value")
-
-
 def check_viewer_density(devtools: DevToolsSocket) -> list[dict]:
     """Keep the CSS extent fixed. A screenshot could trigger an unrelated resize."""
     measurements = []
@@ -603,291 +377,6 @@ def check_viewer_device_loss(devtools: DevToolsSocket) -> dict:
     if len(loss_logs) != 1:
         raise RuntimeError(f"Expected a single WebGPU device loss across unload and reload: {loss_logs}")
     return loss
-
-
-def chart_screenshot(devtools: DevToolsSocket, width_fraction: float = 1.0, *, selector: str = "canvas") -> tuple[dict, bytes]:
-    # Synchronize with a scheduled chart redraw and Chromium's compositor.
-    evaluate(devtools, "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
-    bounds = evaluate(devtools, f"""(() => {{
-        const c = document.querySelector({json.dumps(selector)}), r = c.getBoundingClientRect();
-        return {{x:r.x, y:r.y, width:r.width, height:r.height, bufferWidth:c.width, bufferHeight:c.height}};
-    }})()""")
-    screenshot = devtools.call("Page.captureScreenshot", {
-        "format": "png",
-        "clip": {"x": round(bounds["x"] + bounds["width"] * (1 - width_fraction) / 2),
-                 "y": round(bounds["y"]), "width": round(bounds["width"] * width_fraction),
-                 "height": round(bounds["height"]), "scale": 1},
-        "captureBeyondViewport": True,
-    })
-    return bounds, base64.b64decode(screenshot["data"])
-
-
-def chart_frame(devtools: DevToolsSocket) -> dict:
-    # The central half of the canvas contains both the plotted series and the X-axis caption.
-    bounds, png = chart_screenshot(devtools, width_fraction=0.5)
-    width, height, channels, rows = decode_png(png)
-    series_rows = []
-    series_colors = Counter()
-    plot_colors = Counter()
-    caption_pixels = 0
-    for y, row in enumerate(rows):
-        if height // 10 < y < height * 9 // 10:
-            if y % 7 == 0:
-                plot_colors.update(tuple(row[i:i + 3]) for i in range(0, len(row), channels * 7))
-            # The native line is teal; axes, grids, and label glyphs are gray.
-            teal = sum(1 for i in range(0, len(row), channels)
-                       if row[i + 1] > 120 and row[i + 1] > row[i] + 45 and row[i + 2] > row[i] + 35)
-            if teal >= width * 0.75:
-                series_rows.append(y)
-                series_colors.update(tuple(row[i:i + 3]) for i in range(0, len(row), channels))
-        if height - 26 <= y < height - 5:
-            caption_pixels += sum(1 for i in range(0, len(row), channels)
-                                  if min(row[i:i + 3]) > 130)
-    if not series_rows or caption_pixels < 12:
-        raise RuntimeError(f"RetainedChart2D native pixel probes failed: "
-                           f"{bounds=}, {series_rows=}, {caption_pixels=}; console={console_diagnostics(devtools)}")
-    color = series_colors.most_common(1)[0][0]
-    background = plot_colors.most_common(1)[0][0]
-    for feature, sampled, expected in (
-        ("line", color, (15, 209, 168)), ("plot background", background, (31, 33, 41)),
-    ):
-        if max(abs(a - b) for a, b in zip(sampled, expected, strict=True)) > 3:
-            raise RuntimeError(f"RetainedChart2D {feature} sRGB mismatch: expected {expected}, got {sampled}")
-    return {"bounds": bounds, "line_y": sum(series_rows) / len(series_rows),
-            "line_rgb": color, "plot_rgb": background, "caption_pixels": caption_pixels}
-
-
-def open_chart(devtools: DevToolsSocket, url: str, backend: str | None, name: str) -> str:
-    chart_url = f"{url}?backend={backend}" if backend else url
-    devtools.call("Page.navigate", {"url": chart_url})
-    state = None
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        state = evaluate(devtools, f"""(() => {{
-            const page = globalThis.__termin{name};
-            return page && {{url:location.href, status:page.status, backend:page.backend, error:page.error}};
-        }})()""")
-        if state and state["url"] == chart_url and state["status"] in ("ready", "error"):
-            break
-        time.sleep(0.05)
-    expected = (backend,) if backend else ("webgpu", "webgl2")
-    if not state or state["url"] != chart_url or state["status"] != "ready" or state["backend"] not in expected:
-        raise RuntimeError(f"Retained{name} failed to initialize on {backend}: {state}; "
-                           f"console={console_diagnostics(devtools)}")
-    return f"globalThis.__termin{name}.chart"
-
-
-def check_chart(devtools: DevToolsSocket, url: str, backend: str) -> dict:
-    chart = open_chart(devtools, url, backend, "Chart2D")
-    initial = evaluate(devtools, f"{chart}.getRange()")
-    x_min, x_max = initial["xMin"], initial["xMax"]
-    y_span = initial["yMax"] - initial["yMin"]
-    if not (x_max > x_min and y_span > 0):
-        raise RuntimeError(f"Invalid initial chart range: {initial}")
-
-    frames = []
-    for fraction in (0.75, 0.25):
-        y = initial["yMin"] + fraction * y_span
-        evaluate(devtools, f"{chart}.setData(new Float64Array([{x_min},{x_max}]), [{y},{y}]); true")
-        frames.append(chart_frame(devtools))
-    bounds = frames[1]["bounds"]
-    if frames[1]["line_y"] - frames[0]["line_y"] < bounds["height"] * 0.25:
-        raise RuntimeError(f"Replacing the chart series didn't move it down the plot: {frames}")
-
-    x, y = bounds["x"] + bounds["width"] * 0.55, bounds["y"] + bounds["height"] * 0.45
-    devtools.call("Input.dispatchMouseEvent", {
-        "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": -100,
-    })
-    zoomed = chart_frame(devtools)
-    zoom_range = evaluate(devtools, f"{chart}.getRange()")
-    zoom_span = zoom_range["xMax"] - zoom_range["xMin"]
-    if not (0 < zoom_span < x_max - x_min) or abs(zoomed["line_y"] - frames[1]["line_y"]) < 2:
-        raise RuntimeError(f"Wheel zoom failed: {initial=}, {zoom_range=}, {zoomed=}")
-
-    for action, dx, dy, buttons in (
-        ("mousePressed", 0, 0, 4), ("mouseMoved", 36, -18, 4), ("mouseReleased", 36, -18, 0),
-    ):
-        devtools.call("Input.dispatchMouseEvent", {
-            "type": action, "x": x + dx, "y": y + dy, "button": "middle", "buttons": buttons,
-        })
-    panned = chart_frame(devtools)
-    pan_range = evaluate(devtools, f"{chart}.getRange()")
-    if (not math.isclose(pan_range["xMax"] - pan_range["xMin"], zoom_span)
-        or pan_range["xMin"] >= zoom_range["xMin"] or panned["line_y"] >= zoomed["line_y"] - 5):
-        raise RuntimeError(f"Pointer pan failed: {zoom_range=}, {pan_range=}, {panned=}")
-
-    width, height = round(bounds["width"] * 0.85), round(bounds["height"] * 0.8)
-    evaluate(devtools, f"""Object.assign(document.querySelector('canvas').style,
-        {{ width:'{width}px', height:'{height}px' }}); true""")
-    resized = chart_frame(devtools)
-    if (resized["bounds"]["bufferWidth"], resized["bounds"]["bufferHeight"]) != (width, height):
-        raise RuntimeError(f"Chart framebuffer did not follow CSS resize to {width}x{height}: {resized}")
-    invalid_range_error = evaluate(devtools, f"""(async () => {{
-        await {chart}.dispose();
-        const canvas = document.querySelector('canvas');
-        canvas.removeAttribute('id');
-        const {{createTerminChart2D}} = await import('./termin-web-chart2d.mjs');
-        const remounted = await createTerminChart2D(canvas, {{backend:'{backend}'}});
-        const before = remounted.getRange();
-        let invalidRangeError;
-        try {{
-            remounted.setRange({{...before, xMin:before.xMax}});
-        }} catch (error) {{
-            invalidRangeError = error;
-        }}
-        if (!(invalidRangeError instanceof Error) || !/range/i.test(invalidRangeError.message))
-            throw new Error('Invalid chart range did not produce an actionable JS Error: ' + invalidRangeError);
-        if (JSON.stringify(remounted.getRange()) !== JSON.stringify(before))
-            throw new Error('Invalid chart range changed the previous range');
-        remounted.setData([0, 1], [0, 1]);
-        await remounted.dispose();
-        if (canvas.id) throw new Error('Chart disposal left its generated canvas ID behind');
-        return invalidRangeError.message;
-    }})()""")
-    return {"series_frames": frames, "zoom_range": zoom_range, "pan_range": pan_range,
-            "resized": resized, "invalid_range_error": invalid_range_error}
-
-
-def surface_frame(devtools: DevToolsSocket, *, check_axes: bool = False) -> tuple[dict, list[tuple[int, ...]]]:
-    bounds, png = chart_screenshot(devtools)
-    width, height, channels, rows = decode_png(png)
-    samples = [tuple(row[i:i + 3]) for row in rows[::4] for i in range(0, width * channels, channels * 4)]
-    # The native mesh uses a colormap. Grid lines, axes, labels and background are neutral.
-    surface = [rgb for rgb in samples if max(rgb) - min(rgb) > 35]
-    bins = {tuple(c >> 4 for c in rgb) for rgb in surface}
-    if len(surface) < len(samples) * 0.02 or len(bins) < 6:
-        raise RuntimeError(f"Missing 3D surface in {width}x{height} canvas: {len(surface)} colored samples, "
-                           f"{len(bins)} colors; console={console_diagnostics(devtools)}")
-    metrics = {"bounds": bounds, "mesh_samples": len(surface), "mesh_colors": len(bins)}
-    if check_axes:
-        background = Counter(samples).most_common(1)[0][0]
-        if max(abs(a - b) for a, b in zip(background, (20, 23, 28), strict=True)) > 3:
-            raise RuntimeError(f"RetainedChart3D background sRGB mismatch: {background}")
-        # The default 3D grid is blue-gray; its tick and axis glyphs are brighter and neutral.
-        grid = sum(90 <= r <= 125 and 0 < g - r < 14 and 10 < b - r < 33 for r, g, b in samples)
-        glyphs = sum(min(rgb) >= 148 and max(rgb) - min(rgb) < 8 for rgb in samples)
-        if grid < 30 or glyphs < 4:
-            raise RuntimeError(f"Missing native 3D axes or labels in {width}x{height}: {grid=}, {glyphs=}")
-        metrics.update(grid_samples=grid, glyph_samples=glyphs, background=background)
-    return metrics, samples
-
-
-def surface_change(before: list, after: list, action: str) -> int:
-    changed = sum(max(abs(a - b) for a, b in zip(first, second, strict=True)) > 24
-                  for first, second in zip(before, after, strict=True))
-    if changed < len(before) * 0.01:
-        raise RuntimeError(f"RetainedChart3D {action} changed just {changed} of {len(before)} sampled pixels")
-    return changed
-
-
-def check_chart3d(devtools: DevToolsSocket, url: str, backend: str) -> dict:
-    chart = open_chart(devtools, url, backend, "Chart3D")
-    first, original = surface_frame(devtools, check_axes=True)
-    invalid_errors = evaluate(devtools, f"""(() => {{
-        const errors = [];
-        for (const z of [[0, 1, 2], [0, 1, Infinity, 0]]) {{
-            try {{ {chart}.setSurface([0, 1], [0, 1], z); }}
-            catch (error) {{ if (error instanceof Error && error.message) errors.push(error.message); }}
-        }}
-        {chart}.render();
-        return errors;
-    }})()""")
-    _, after_invalid = surface_frame(devtools)
-    if len(invalid_errors) != 2 or after_invalid != original:
-        raise RuntimeError(f"Invalid 3D surface input was accepted or changed the previous frame: {invalid_errors}")
-
-    # A non-square replacement grid exercises the layout of the packed axis and elevation data.
-    evaluate(devtools, f"""(() => {{
-        const x = Float64Array.from({{length: 31}}, (_, i) => (i - 15) / 7);
-        const y = Array.from({{length: 17}}, (_, j) => (j - 8) / 5);
-        {chart}.setSurface(x, y, y.flatMap(v => Array.from(x, u => Math.sin(2*u + v) + 0.5*v)), {{fit:true}});
-    }})()""")
-    updated, replacement = surface_frame(devtools)
-    replaced_pixels = surface_change(original, replacement, "data replacement")
-    camera = evaluate(devtools, f"{chart}.getCamera()")
-    bounds = updated["bounds"]
-    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
-    for action, dx, dy, buttons in (
-        ("mousePressed", 0, 0, 1), ("mouseMoved", 62, -28, 1), ("mouseReleased", 62, -28, 0),
-    ):
-        devtools.call("Input.dispatchMouseEvent", {
-            "type": action, "x": x + dx, "y": y + dy, "button": "left", "buttons": buttons,
-        })
-    _, orbited = surface_frame(devtools)
-    after_orbit = evaluate(devtools, f"{chart}.getCamera()")
-    if all(math.isclose(camera[k], after_orbit[k]) for k in ("azimuth", "elevation")):
-        raise RuntimeError(f"Pointer drag did not orbit the camera: {camera} -> {after_orbit}")
-    orbit_pixels = surface_change(replacement, orbited, "orbit")
-
-    devtools.call("Input.dispatchMouseEvent", {
-        "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": -160,
-    })
-    _, zoomed = surface_frame(devtools)
-    after_zoom = evaluate(devtools, f"{chart}.getCamera()")
-    if not (0 < after_zoom["distance"] < after_orbit["distance"]):
-        raise RuntimeError(f"Wheel did not zoom the camera: {after_orbit} -> {after_zoom}")
-    zoom_pixels = surface_change(orbited, zoomed, "zoom")
-
-    width, height = round(bounds["width"] * 0.85), round(bounds["height"] * 0.8)
-    evaluate(devtools, f"""Object.assign(document.querySelector('canvas').style,
-        {{ width:'{width}px', height:'{height}px' }}); true""")
-    resized, _ = surface_frame(devtools)
-    if (resized["bounds"]["bufferWidth"], resized["bounds"]["bufferHeight"]) != (width, height):
-        raise RuntimeError(f"3D chart framebuffer did not follow CSS resize to {width}x{height}: {resized}")
-
-    evaluate(devtools, f"""(async () => {{
-        await {chart}.dispose();
-        const canvas = document.querySelector('canvas');
-        canvas.removeAttribute('id');
-        const {{createTerminChart3D}} = await import('./termin-web-chart3d.mjs');
-        const again = await createTerminChart3D(canvas, {{backend:'{backend}'}});
-        again.setSurface([0, 1, 2], [0, 1], [0, 1, 0, -1, 0, 1]);
-        globalThis.__terminChart3D.chart = again;
-    }})()""")
-    remounted, _ = surface_frame(devtools)
-    evaluate(devtools, f"""(async () => {{
-        await {chart}.dispose();
-        if (document.querySelector('canvas').id) throw Error('Chart disposal left a generated canvas ID');
-    }})()""")
-    return {"initial": first, "replacement": updated, "resized": resized, "remounted": remounted,
-            "invalid_errors": invalid_errors, "replaced_pixels": replaced_pixels,
-            "orbit_pixels": orbit_pixels, "zoom_pixels": zoom_pixels}
-
-
-@contextmanager
-def offline_page(devtools: DevToolsSocket, artifact: Path):
-    with tempfile.TemporaryDirectory(prefix="termin-offline-") as folder:
-        # The delivered file has no sibling JS, Wasm or shader package to load.
-        page = Path(folder) / f"Проверка {artifact.name}"
-        shutil.copyfile(artifact, page)
-        timeout = devtools.socket.gettimeout()
-        devtools.socket.settimeout(30)
-        devtools.call("Network.enable")
-        try:
-            devtools.call("Network.setCacheDisabled", {"cacheDisabled": True})
-            devtools.call("Network.emulateNetworkConditions", {
-                "offline": True, "latency": 0, "downloadThroughput": 0, "uploadThroughput": 0,
-            })
-            yield page.as_uri()
-        finally:
-            devtools.call("Network.emulateNetworkConditions", {
-                "offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
-            })
-            devtools.call("Network.setCacheDisabled", {"cacheDisabled": False})
-            devtools.call("Network.disable")
-            devtools.socket.settimeout(timeout)
-
-
-def check_standalone_chart3d(devtools: DevToolsSocket, artifact: Path) -> dict:
-    with offline_page(devtools, artifact) as url:
-        chart = open_chart(devtools, url, None, "Chart3D")
-        before, wave = surface_frame(devtools, check_axes=True)
-        evaluate(devtools, "document.querySelector('#change-surface').click()")
-        after, saddle = surface_frame(devtools)
-        changed = surface_change(wave, saddle, "offline example button")
-        backend = evaluate(devtools, f"{chart}.backend")
-        evaluate(devtools, f"{chart}.dispose()")
-        return {"backend": backend, "initial": before, "replacement": after, "changed_samples": changed}
 
 
 def dispatch_gesture(devtools: DevToolsSocket, touch: bool, start: tuple, *moves: tuple):
@@ -1840,6 +1329,8 @@ def main() -> int:
             report["retained_chart3d"] = {}
             for backend in ("webgpu", "webgl2"):
                 report["retained_chart3d"][backend] = check_chart3d(devtools, chart3d_url, backend)
+            report["standalone_chart2d"] = check_standalone_chart2d(
+                devtools, Path(args.output_directory) / "Termin-Chart2D.html")
             report["standalone_chart3d"] = check_standalone_chart3d(
                 devtools, Path(args.output_directory) / "Termin-Chart3D.html")
             interactive = Path(args.output_directory) / "Termin-InteractiveScene.html"

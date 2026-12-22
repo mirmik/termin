@@ -71,6 +71,7 @@ function Copy-PlotD3D11ShaderPack {
         "termin-engine-immediate",
         "termin-engine-tcplot-3d",
         "termin-engine-tcplot-2d-line",
+        "termin-engine-tcplot-2d-segments",
         "termin-engine-tcplot-2d-styled-line",
         "termin-engine-tcplot-2d-scatter",
         "termin-engine-tcplot-2d-heatmap",
@@ -251,6 +252,14 @@ foreach ($sampleFile in @("NativeNodeGraphWpf.csproj", "Program.cs", "README.md"
 $fixtureDestination = Join-Path $CsharpSdk "fixtures"
 New-Item -ItemType Directory -Force -Path $fixtureDestination | Out-Null
 Copy-Item -LiteralPath (Join-Path $ScriptDir "termin-csharp\fixtures\pws.json") -Destination $fixtureDestination -Force
+
+# Copy the source files only. The installed sample resolves the packaged DLLs
+# and native resources via -p:TerminSdkRoot without requiring a source checkout.
+$plotDemoDestination = Join-Path $CsharpSdk "examples\PlotDemoApp"
+New-Item -ItemType Directory -Force -Path $plotDemoDestination | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $ScriptDir "termin-csharp\examples\PlotDemoApp") -File |
+    Where-Object { $_.Name -eq "PlotDemoApp.csproj" -or $_.Extension -in @(".cs", ".xaml", ".md") } |
+    Copy-Item -Destination $plotDemoDestination -Force
 
 # Shader sources and backend artifacts used by tgfx2 renderers and tcplot.
 $requiredShareFiles = @(

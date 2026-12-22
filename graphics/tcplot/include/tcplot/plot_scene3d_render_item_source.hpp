@@ -14,6 +14,7 @@
 
 #include "tcplot/retained_chart3d.h"
 #include "tcplot/axes.hpp"
+#include "tcplot/scientific_data.hpp"
 #include "tcplot/tcplot_api.h"
 
 namespace tcplot {
@@ -25,9 +26,26 @@ namespace tcplot {
     inline constexpr uint32_t PLOT_RENDER_ITEM_KIND_SCATTER = 0x54500002u;
     inline constexpr uint32_t PLOT_RENDER_ITEM_KIND_GRID = 0x54500003u;
     inline constexpr uint32_t PLOT_RENDER_ITEM_KIND_LINE = 0x54500004u;
+    inline constexpr uint32_t PLOT_RENDER_ITEM_KIND_WATERFALL = 0x54500005u;
 
     // ASCII "tcplot3d" encoded as a stable adapter-owned 64-bit domain id.
     inline constexpr uint64_t PLOT_RENDER_ITEM_SOURCE_DOMAIN = UINT64_C(0x7463706c6f743364);
+
+    struct PlotWaterfallGeometry3D {
+        ProfileAxis axis = ProfileAxis::AlongX;
+        std::vector<double> samples;
+        std::vector<Profile> profiles;
+    };
+
+    struct PlotWaterfallCurtain3D {
+        double coordinate;
+        std::size_t offset;
+        std::size_t count;
+    };
+
+    inline bool plot_scene3d_uses_colormap(const tc_surface_item3d_style& style) {
+        return style.wireframe != TC_PLOT_SURFACE3D_WIREFRAME && style.colormap != TC_PLOT_COLORMAP3D_SOLID;
+    }
 
     // Immutable CPU draw data shared by snapshots until its retained inputs
     // change. Surface/scatter inputs are item-local; grid geometry also depends on
@@ -48,6 +66,9 @@ namespace tcplot {
         tc_scatter_item3d_style scatter_style{};
         tc_line_item3d_style line_style{};
         tc_grid_item3d_style grid_style{};
+        std::shared_ptr<const PlotWaterfallGeometry3D> waterfall;
+        tc_waterfall_item3d_style waterfall_style{};
+        std::vector<tc_visual_color4f> profile_colors;
         std::array<bool, 3> grid_back_high{};
 
         // Encoder-ready immutable stream. The layout is the builtin tcplot3d
@@ -56,6 +77,12 @@ namespace tcplot {
         // owning device-lifetime buffers in a snapshot.
         std::vector<float> draw_vertices;
         uint32_t draw_vertex_count = 0;
+        // Optional depth prepass for hidden-line meshes, or profile curtains
+        // for waterfalls. The primary stream remains a list of unique edges.
+        std::vector<float> triangle_vertices;
+        // Ranges in triangle_vertices, in floats. The frame can sort translucent
+        // curtains without mutating geometry shared with an older snapshot.
+        std::vector<PlotWaterfallCurtain3D> translucent_curtains;
     };
 
     struct PlotAxis3DDisplay {

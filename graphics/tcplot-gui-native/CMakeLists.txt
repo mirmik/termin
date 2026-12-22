@@ -89,9 +89,11 @@ if(TERMIN_BUILD_PYTHON)
     find_package(Python 3.14 COMPONENTS Interpreter Development.Module REQUIRED)
     find_package(nanobind CONFIG REQUIRED)
     nanobind_add_module(_plot_gui_native NB_SHARED
+        python/bindings/scientific2d.cpp
         python/bindings/tcplot_gui_native_module.cpp)
     target_link_libraries(_plot_gui_native PRIVATE tcplot_gui_native)
     target_include_directories(_plot_gui_native PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tcplot/python/bindings
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     if(COMMAND termin_set_rpath_python)
         termin_set_rpath_python(_plot_gui_native)
@@ -99,7 +101,9 @@ if(TERMIN_BUILD_PYTHON)
     install(TARGETS _plot_gui_native DESTINATION lib/python/termin/plot/gui_native)
     install(FILES
         python/termin/plot/gui_native/__init__.py
+        python/termin/plot/gui_native/_scientific.py
         python/termin/plot/gui_native/gallery.py
+        python/termin/plot/gui_native/scientific_gallery.py
         DESTINATION lib/python/termin/plot/gui_native)
 endif()
 

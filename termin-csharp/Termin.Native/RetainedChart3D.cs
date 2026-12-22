@@ -25,6 +25,15 @@ public enum PlotItemKind3D : uint
     Scatter = 2,
     Grid = 3,
     Line = 4,
+    Waterfall = 5,
+}
+
+public enum PlotSurfaceMode3D : uint
+{
+    Filled,
+    Wireframe,
+    Mesh,
+    MeshHidden,
 }
 
 public enum PlotColorMap3D : uint
@@ -117,7 +126,7 @@ public readonly struct SurfaceItemStyle3D
     public readonly float ColorA;
     public readonly PlotColorMap3D ColorMap;
     private readonly uint _colorMapReversed;
-    private readonly uint _wireframe;
+    public readonly PlotSurfaceMode3D Mode;
     private readonly uint _surfaceGridVisible;
     public readonly uint SurfaceGridRowStep;
     public readonly uint SurfaceGridColumnStep;
@@ -150,7 +159,7 @@ public readonly struct SurfaceItemStyle3D
         ColorA = colorA;
         ColorMap = colorMap;
         _colorMapReversed = colorMapReversed ? 1u : 0u;
-        _wireframe = wireframe ? 1u : 0u;
+        Mode = wireframe ? PlotSurfaceMode3D.Wireframe : PlotSurfaceMode3D.Filled;
         _surfaceGridVisible = surfaceGridVisible ? 1u : 0u;
         SurfaceGridRowStep = surfaceGridRowStep;
         SurfaceGridColumnStep = surfaceGridColumnStep;
@@ -162,8 +171,25 @@ public readonly struct SurfaceItemStyle3D
     }
 
     public bool ColorMapReversed => _colorMapReversed != 0;
-    public bool Wireframe => _wireframe != 0;
+    public bool Wireframe => Mode == PlotSurfaceMode3D.Wireframe;
     public bool SurfaceGridVisible => _surfaceGridVisible != 0;
+
+    private SurfaceItemStyle3D(SurfaceItemStyle3D source, PlotSurfaceMode3D mode)
+    {
+        this = source;
+        Mode = mode;
+    }
+
+    /// <summary>Changes geometry without changing the color or grid settings.</summary>
+    public SurfaceItemStyle3D WithMode(PlotSurfaceMode3D mode) => new(this, mode);
+
+    /// <summary>Draws the original row and column edges, without triangle diagonals.</summary>
+    public static SurfaceItemStyle3D Mesh(
+        bool hideBackEdges = true, uint rowStep = 1, uint columnStep = 1,
+        PlotColorMap3D colorMap = PlotColorMap3D.Viridis) =>
+        new SurfaceItemStyle3D(colorMap: colorMap, surfaceGridRowStep: rowStep,
+            surfaceGridColumnStep: columnStep).WithMode(
+                hideBackEdges ? PlotSurfaceMode3D.MeshHidden : PlotSurfaceMode3D.Mesh);
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -460,7 +486,7 @@ public abstract class SurfaceRef3D : PlotItemRef3D
 
 }
 
-public sealed class SurfaceItemRef3D : SurfaceRef3D
+public sealed partial class SurfaceItemRef3D : SurfaceRef3D
 {
     internal SurfaceItemRef3D(
         RetainedChart3D chart,
@@ -623,7 +649,7 @@ public sealed class GridItemRef3D : PlotItemRef3D
     }
 }
 
-public sealed class PlotScene3D
+public sealed partial class PlotScene3D
 {
     private readonly RetainedChart3D _chart;
 
@@ -1208,7 +1234,7 @@ public sealed class RetainedChart3D : IDisposable
     }
 }
 
-internal static class RetainedChart3DNative
+internal static partial class RetainedChart3DNative
 {
     private const string Dll = NativeLibraryNames.Plot;
 

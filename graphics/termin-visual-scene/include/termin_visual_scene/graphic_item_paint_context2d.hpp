@@ -45,6 +45,7 @@ namespace termin::visual {
                    tgfx::DrawTextureSampling2D sampling = tgfx::DrawTextureSampling2D::Linear);
         bool custom_batch(std::string key, termin::Bounds2f local_bounds);
         bool retained_batch(std::shared_ptr<tgfx::RetainedDrawBatch2D> batch);
+        bool push_clip(tgfx::Path2f path, tgfx::FillRule rule = tgfx::FillRule::NonZero);
         bool push_clip_rect(termin::Rect2f rect);
         bool pop_clip();
 

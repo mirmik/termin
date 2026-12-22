@@ -5,6 +5,8 @@
 в документ есть отдельный [пакет виджетов](../../tcplot-gui-native/README.md).
 
 - [График, его данные и область просмотра](../../../docs/interface/plots.md)
+- [Восемь научных графиков и примеры Python](../../../docs/interface/plots.md#scientific-plots)
+- [Галерея с 22 вариантами](../examples/demo_scientific.py) · [C# и WPF](../../../termin-csharp/docs/scientific-plots.md) · [JavaScript](../../../docs/platform/web-charts.md)
 - [Пространственные графики](../../../docs/interface/plots3d.md)
 - [Куда приехала кабина](../../../docs/interface/cabins.md) — один ряд измерений на двух графиках в узлах схемы
 - [Module Map](../../../docs/modules.md#tcplot)
@@ -24,6 +26,45 @@
 - Implementation в `src/`.
 - Python bindings в `python/bindings/`.
 - Пакет Python `termin.plot` в `python/termin/plot/`.
+
+## Научные графики
+
+[scientific_data.hpp](../include/tcplot/scientific_data.hpp) содержит
+вычисления, которые можно вызывать без окна и GPU. `PolarProjection`
+переводит угол и радиус в пиксели и обратно. `histogram` и
+`histogram_from_counts` возвращают границы, количества и высоты.
+`extract_profiles` и `extract_contours` читают прямоугольное поле
+`GridView{x, y, z}`, где `z[j * x.size() + i]` соответствует узлу
+`(x[i], y[j])`. В 3D ту же сетку принимают `tc_retained_chart3d_add_mesh`
+и `tc_retained_chart3d_add_waterfall` из [retained_chart3d.h](../include/tcplot/retained_chart3d.h).
+
+В [scientific_series2d.h](../include/tcplot/scientific_series2d.h)
+семейство `tc_retained_chart2d_add_*` возвращает дескриптор
+`tc_chart_series_handle2d`. Все массивы достаточно держать до возврата
+из вызова. Передача `NULL` вместо стиля при создании выбирает стандартный
+стиль. Запросы копирования с `NULL` и нулевой ёмкостью возвращают
+необходимое число элементов.
+
+```c
+#include <tcplot/scientific_series2d.h>
+
+tc_chart_series_handle2d add_response(tc_retained_chart2d* chart) {
+    const double x[] = {0, 2, 5};
+    const double y[] = {-2, 1, 4};
+    const tc_plot_stem_data2d data = {x, y, 3};
+    tc_plot_stem_style2d style = tc_plot_stem_default_style2d();
+    style.baseline = 1;
+    return tc_retained_chart2d_add_stem(chart, "Response", true, &data, &style);
+}
+```
+
+Для того же ряда доступны `tc_retained_chart2d_stem_set_data`,
+`tc_retained_chart2d_stem_set_style`, `tc_retained_chart2d_series_set_visible`,
+`tc_retained_chart2d_scientific_nearest` и `tc_retained_chart2d_remove_semantic_series`.
+У группы сечений один дескриптор на все кривые. Отдельные профили
+адресуются по индексу в результате выборки. В `Plot2D` C++ те же
+описания данных и стилей принимают `add_polar`, `add_histogram`,
+`add_stem`, `add_errorbar`, `add_cross_sections` и `add_contour`.
 
 ## C++ API
 

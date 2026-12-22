@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\Termin.Native\Termin.Native.csproj" />
+    <Compile Include="..\examples\PlotDemoApp\ScientificPlots.cs" Link="ScientificPlots.cs" />
   </ItemGroup>
 
   <PropertyGroup>

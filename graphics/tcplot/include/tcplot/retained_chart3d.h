@@ -6,6 +6,7 @@
 
 #include <termin_visual_scene/tc_builtin_items2d.h>
 
+#include "tcplot/scientific_data.h"
 #include "tcplot/tcplot_api.h"
 
 #ifdef __cplusplus
@@ -34,7 +35,8 @@ typedef enum tc_plot_item3d_kind {
     TC_PLOT_ITEM3D_SURFACE = 1,
     TC_PLOT_ITEM3D_SCATTER = 2,
     TC_PLOT_ITEM3D_GRID = 3,
-    TC_PLOT_ITEM3D_LINE = 4
+    TC_PLOT_ITEM3D_LINE = 4,
+    TC_PLOT_ITEM3D_WATERFALL = 5
 } tc_plot_item3d_kind;
 
 typedef enum tc_plot_colormap3d {
@@ -46,6 +48,15 @@ typedef enum tc_plot_colormap3d {
     TC_PLOT_COLORMAP3D_SOLID = 5
 } tc_plot_colormap3d;
 
+// A mesh uses the original rows and columns. MESH_HIDDEN suppresses edges
+// behind the sampled surface. WIREFRAME includes triangle diagonals.
+typedef enum tc_surface_mode3d {
+    TC_PLOT_SURFACE3D_FILLED = 0,
+    TC_PLOT_SURFACE3D_WIREFRAME = 1,
+    TC_PLOT_SURFACE3D_MESH = 2,
+    TC_PLOT_SURFACE3D_MESH_HIDDEN = 3
+} tc_surface_mode3d;
+
 typedef struct tc_surface_item3d_style {
     float color_r;
     float color_g;
@@ -53,7 +64,7 @@ typedef struct tc_surface_item3d_style {
     float color_a;
     uint32_t colormap;
     uint32_t colormap_reversed;
-    uint32_t wireframe;
+    uint32_t wireframe; // tc_surface_mode3d. The original 0/1 modes retain their ABI.
     uint32_t surface_grid_visible;
     uint32_t surface_grid_row_step;
     uint32_t surface_grid_col_step;
@@ -63,6 +74,14 @@ typedef struct tc_surface_item3d_style {
     float surface_grid_b;
     float surface_grid_a;
 } tc_surface_item3d_style;
+
+typedef struct tc_waterfall_item3d_style {
+    tc_visual_color4f color;
+    tc_visual_color4f fill_color;
+    double baseline;
+    uint32_t filled;
+    uint32_t cycle_colors;
+} tc_waterfall_item3d_style;
 
 typedef struct tc_scatter_item3d_style {
     float color_r;
@@ -196,6 +215,14 @@ TCPLOT_API int tc_retained_chart3d_surface_set_data(tc_retained_chart3d* chart,
                                                     const double* z,
                                                     uint32_t rows,
                                                     uint32_t columns);
+TCPLOT_API tc_surface_item3d_style tc_plot_mesh_default_style3d(void);
+// The grid contains 1D axes and row-major Z. A null style selects a mesh
+// with hidden edges and unit strides. An explicit style must use a mesh mode.
+// The returned item is an ordinary Cartesian surface and can change modes.
+TCPLOT_API tc_plot_item3d_handle tc_retained_chart3d_add_mesh(
+    tc_retained_chart3d* chart, const tc_plot_grid_view* grid, const tc_surface_item3d_style* style);
+TCPLOT_API int tc_retained_chart3d_surface_set_grid_data(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle surface, const tc_plot_grid_view* grid);
 // radii[row * columns + column], columns index azimuth, rows index polar angle.
 // Both angle axes must be strictly increasing; polar angles lie in [0, pi].
 // Closed azimuth requires >=3 columns and span <2*pi (omit repeated endpoint).
@@ -252,6 +279,26 @@ TCPLOT_API int tc_retained_chart3d_line_set_style(tc_retained_chart3d* chart,
 TCPLOT_API int tc_retained_chart3d_line_get_style(const tc_retained_chart3d* chart,
                                                   tc_plot_item3d_handle line,
                                                   tc_line_item3d_style* style);
+
+TCPLOT_API tc_waterfall_item3d_style tc_plot_waterfall_default_style3d(void);
+// All grid and selection data is copied. A null selection on creation takes
+// all rows. On data replacement it preserves the previous selection.
+TCPLOT_API tc_plot_item3d_handle tc_retained_chart3d_add_waterfall(
+    tc_retained_chart3d* chart, const tc_plot_grid_view* grid, const tc_plot_profile_selection* selection,
+    const tc_waterfall_item3d_style* style);
+TCPLOT_API int tc_retained_chart3d_waterfall_set_data(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_plot_grid_view* grid,
+    const tc_plot_profile_selection* selection);
+TCPLOT_API int tc_retained_chart3d_waterfall_set_selection(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_plot_profile_selection* selection);
+TCPLOT_API int tc_retained_chart3d_waterfall_set_style(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_waterfall_item3d_style* style);
+TCPLOT_API int tc_retained_chart3d_waterfall_get_style(
+    const tc_retained_chart3d* chart, tc_plot_item3d_handle item, tc_waterfall_item3d_style* style);
+// Overrides the line color of each profile in selection order. A zero count
+// clears overrides. Changing the number of profiles also clears overrides.
+TCPLOT_API int tc_retained_chart3d_waterfall_set_colors(
+    tc_retained_chart3d* chart, tc_plot_item3d_handle item, const tc_visual_color4f* colors, size_t count);
 
 TCPLOT_API tc_plot_item3d_handle tc_retained_chart3d_add_grid(tc_retained_chart3d* chart,
                                                               const tc_grid_item3d_style* style);

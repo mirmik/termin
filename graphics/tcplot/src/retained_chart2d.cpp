@@ -1,4 +1,4 @@
-#include "tcplot/retained_chart2d.h"
+#include "retained_chart2d_internal.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -6,7 +6,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
-#include <span>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,10 +18,8 @@
 #include <termin_visual_scene/tc_visual_scene_item2d.h>
 #include <tgfx2/font_atlas.hpp>
 
-#include "tcplot/chart_interaction2d.hpp"
 #include "tcplot/gpu_host.hpp"
-#include "tcplot/plot_frame2d.hpp"
-#include "tcplot/plot_layout2d.hpp"
+#include "tcplot/plot_grid_item2d.hpp"
 #include "tcplot/plot_heatmap_item2d.hpp"
 #include "tcplot/plot_series_item2d.hpp"
 
@@ -37,10 +35,6 @@ namespace {
     constexpr const char* kHeatmapType = "tcplot.PlotHeatmapItem2D";
 
     std::atomic<uint64_t> next_chart_id{1};
-
-    tc_chart_series_handle2d invalid_series() {
-        return {0, UINT32_MAX, 0};
-    }
 
     bool same(tc_graphic_item_handle a, tc_graphic_item_handle b) {
         return a.scene_id == b.scene_id && a.index == b.index && a.generation == b.generation;
@@ -113,34 +107,19 @@ namespace {
         points.push_back({x1, y1});
     }
 
-    tc_chart2d_theme default_theme() {
-        return {
-            {0.08f, 0.09f, 0.11f, 1.0f},
-            {0.12f, 0.13f, 0.16f, 1.0f},
-            {0.88f, 0.89f, 0.92f, 1.0f},
-            {0.65f, 0.67f, 0.72f, 1.0f},
-            {0.35f, 0.37f, 0.42f, 0.55f, 1.0f},
-            1.0f,
-            12.0f,
-            16.0f,
-            5.0f,
-            6.0f,
-            10.0f,
-            80.0f,
-            50.0f,
-        };
-    }
+} // namespace
 
-    class RetainedChart2D {
-    public:
-        RetainedChart2D(tcplot::GpuHost& host,
-                        tc_visual_scene_handle scene,
-                        bool owns_scene,
-                        tc_plot_rect2d viewport,
-                        tc_plot_range2d range,
-                        std::string font_uri,
-                        float pixel_scale,
-                        tc_chart2d_theme theme)
+namespace tcplot {
+    namespace detail {
+
+        RetainedChart2D::RetainedChart2D(tcplot::GpuHost& host,
+                                         tc_visual_scene_handle scene,
+                                         bool owns_scene,
+                                         tc_plot_rect2d viewport,
+                                         tc_plot_range2d range,
+                                         std::string font_uri,
+                                         float pixel_scale,
+                                         tc_chart2d_theme theme)
             : host_(&host),
               scene_(scene),
               owns_scene_(owns_scene),
@@ -148,7 +127,8 @@ namespace {
               range_(range),
               font_uri_(std::move(font_uri)),
               pixel_scale_(pixel_scale),
-              theme_(theme) {
+              theme_(theme),
+              chart_id_(next_chart_id.fetch_add(1)) {
             if (!tc_visual_scene_is_valid(scene_))
                 throw std::invalid_argument("RetainedChart2D requires a live scene");
             if (!valid_rect(viewport_) || !valid_range(range_) || !std::isfinite(pixel_scale_) ||
@@ -164,34 +144,39 @@ namespace {
             }
         }
 
-        ~RetainedChart2D() {
+        RetainedChart2D::~RetainedChart2D() {
             cleanup();
         }
 
-        tc_visual_scene_handle scene() const {
+        tc_visual_scene_handle RetainedChart2D::scene() const {
             return scene_;
         }
-        tc_plot_projection_handle2d projection() const {
+
+        tc_plot_projection_handle2d RetainedChart2D::projection() const {
             return projection_;
         }
-        tc_plot_range2d range() const {
+
+        tc_plot_range2d RetainedChart2D::range() const {
             return range_;
         }
-        std::pair<double, double> y_axis_range(tc_chart_y_axis2d axis) const {
+
+        std::pair<double, double> RetainedChart2D::y_axis_range(tc_chart_y_axis2d axis) const {
             if (axis == TC_CHART_Y_AXIS_LEFT_2D)
                 return {range_.y_min, range_.y_max};
             if (axis == TC_CHART_Y_AXIS_RIGHT_2D)
                 return {right_y_min_, right_y_max_};
             throw std::invalid_argument("chart Y axis is invalid");
         }
-        tc_chart2d_theme theme() const {
+
+        tc_chart2d_theme RetainedChart2D::theme() const {
             return theme_;
         }
-        tc_chart2d_layout layout() const {
+
+        tc_chart2d_layout RetainedChart2D::layout() const {
             return {viewport_, plot_area_, pixel_scale_, layout_revision_};
         }
 
-        tc_graphic_item_handle part(tc_chart2d_part value) const {
+        tc_graphic_item_handle RetainedChart2D::part(tc_chart2d_part value) const {
             switch (value) {
             case TC_CHART2D_PART_ROOT:
                 return root_;
@@ -243,7 +228,7 @@ namespace {
             return tc_graphic_item_handle_invalid();
         }
 
-        void set_viewport(tc_plot_rect2d viewport, float pixel_scale) {
+        void RetainedChart2D::set_viewport(tc_plot_rect2d viewport, float pixel_scale) {
             if (!valid_rect(viewport) || !std::isfinite(pixel_scale) || pixel_scale <= 0.0f)
                 throw std::invalid_argument("chart viewport is invalid");
             viewport_ = viewport;
@@ -251,14 +236,14 @@ namespace {
             apply_layout();
         }
 
-        void set_range(tc_plot_range2d range) {
+        void RetainedChart2D::set_range(tc_plot_range2d range) {
             if (!valid_range(range))
                 throw std::invalid_argument("chart range is invalid");
             range_ = range;
             apply_layout();
         }
 
-        void set_y_axis_range(tc_chart_y_axis2d axis, double minimum, double maximum) {
+        void RetainedChart2D::set_y_axis_range(tc_chart_y_axis2d axis, double minimum, double maximum) {
             const auto [old_min, old_max] = y_axis_range(axis);
             tc_plot_range2d next{range_.x_min, range_.x_max, minimum, maximum};
             if (!valid_axis_range(minimum, maximum))
@@ -279,17 +264,20 @@ namespace {
             }
         }
 
-        void set_x_range(double x_min, double x_max) {
+        void RetainedChart2D::set_x_range(double x_min, double x_max) {
             if (!std::isfinite(x_min) || !std::isfinite(x_max) || x_max <= x_min)
                 throw std::invalid_argument("chart X range is invalid");
             if (range_.x_min == x_min && range_.x_max == x_max)
                 return;
             range_.x_min = x_min;
             range_.x_max = x_max;
-            apply_x_range();
+            if (cartesian_range_)
+                apply_layout();
+            else
+                apply_x_range();
         }
 
-        void set_frame(tc_plot_rect2d viewport, float pixel_scale, tc_plot_range2d range) {
+        void RetainedChart2D::set_frame(tc_plot_rect2d viewport, float pixel_scale, tc_plot_range2d range) {
             if (!valid_rect(viewport) || !std::isfinite(pixel_scale) || pixel_scale <= 0.0f || !valid_range(range))
                 throw std::invalid_argument("chart frame is invalid");
             viewport_ = viewport;
@@ -298,10 +286,15 @@ namespace {
             apply_layout();
         }
 
-        void fit(double padding_fraction, bool fit_x, bool fit_y) {
+        void RetainedChart2D::fit(double padding_fraction, bool fit_x, bool fit_y) {
             if (!std::isfinite(padding_fraction) || padding_fraction < 0.0)
                 throw std::invalid_argument("chart fit padding is invalid");
             const auto [left, right] = series_bounds();
+            if (cartesian_range_) {
+                if (fit_y)
+                    set_range(c_range(tcplot::PolarScale2D::fit(left, padding_fraction)));
+                return;
+            }
             auto shared = left;
             extend_bounds(shared, right);
             const auto fitted_x = tcplot::fit_optional_plot_range2d(shared, padding_fraction);
@@ -329,14 +322,16 @@ namespace {
             set_range(next);
         }
 
-        bool pointer_down(float x, float y, int button) {
+        bool RetainedChart2D::pointer_down(float x, float y, int button) {
+            if (cartesian_range_)
+                return false;
             const bool consumed = interaction_.pointer_down(frame(), x, y, button);
             if (consumed && has_right_axis())
                 right_interaction_.pointer_down(frame(TC_CHART_Y_AXIS_RIGHT_2D), x, y, button);
             return consumed;
         }
 
-        bool pointer_move(float x, float y) {
+        bool RetainedChart2D::pointer_move(float x, float y) {
             const auto next = interaction_.pointer_move(x, y);
             if (!next)
                 return false;
@@ -344,12 +339,19 @@ namespace {
             return true;
         }
 
-        bool pointer_up(int button) {
+        bool RetainedChart2D::pointer_up(int button) {
             right_interaction_.pointer_up(button);
             return interaction_.pointer_up(button);
         }
 
-        bool wheel(float x, float y, float steps, bool x_only) {
+        bool RetainedChart2D::wheel(float x, float y, float steps, bool x_only) {
+            if (cartesian_range_) {
+                const auto next = scale_->zoom(frame(), x, y, steps);
+                if (!next)
+                    return false;
+                set_range(c_range(*next));
+                return true;
+            }
             const auto next = interaction_.wheel(frame(), x, y, steps, x_only);
             if (!next)
                 return false;
@@ -357,39 +359,41 @@ namespace {
                 set_x_range(next->x_min(), next->x_max());
             } else {
                 const auto right = has_right_axis()
-                    ? right_interaction_.wheel(frame(TC_CHART_Y_AXIS_RIGHT_2D), x, y, steps, false)
-                    : std::nullopt;
+                                       ? right_interaction_.wheel(frame(TC_CHART_Y_AXIS_RIGHT_2D), x, y, steps, false)
+                                       : std::nullopt;
                 apply_navigation(*next, right);
             }
             return true;
         }
 
-        void cancel_interaction() {
+        void RetainedChart2D::cancel_interaction() {
             interaction_.cancel();
             right_interaction_.cancel();
         }
 
-        void set_theme(tc_chart2d_theme theme) {
+        void RetainedChart2D::set_theme(tc_chart2d_theme theme) {
             if (!valid_theme(theme))
                 throw std::invalid_argument("chart theme is invalid");
             theme_ = theme;
             apply_layout();
         }
 
-        void set_title(std::string value) {
+        void RetainedChart2D::set_title(std::string value) {
             title_ = std::move(value);
             apply_layout();
         }
-        void set_x_label(std::string value) {
+
+        void RetainedChart2D::set_x_label(std::string value) {
             x_label_ = std::move(value);
             apply_layout();
         }
-        void set_y_label(std::string value) {
+
+        void RetainedChart2D::set_y_label(std::string value) {
             y_label_ = std::move(value);
             apply_layout();
         }
 
-        void set_right_y_label(std::string value) {
+        void RetainedChart2D::set_right_y_label(std::string value) {
             right_y_label_ = std::move(value);
             if (has_right_axis())
                 apply_layout();
@@ -397,7 +401,7 @@ namespace {
                 enable_right_axis();
         }
 
-        bool replace_part(tc_chart2d_part part_id, tc_graphic_item_handle replacement) {
+        bool RetainedChart2D::replace_part(tc_chart2d_part part_id, tc_graphic_item_handle replacement) {
             PartSlot slot = replaceable_part(part_id);
             if (!slot.handle || !slot.parent || slot.type == nullptr ||
                 tc_graphic_item_handle_is_invalid(replacement) ||
@@ -417,7 +421,7 @@ namespace {
             return true;
         }
 
-        bool remove_part(tc_chart2d_part part_id) {
+        bool RetainedChart2D::remove_part(tc_chart2d_part part_id) {
             PartSlot slot = replaceable_part(part_id);
             if (!slot.handle || tc_graphic_item_handle_is_invalid(*slot.handle))
                 return false;
@@ -426,21 +430,23 @@ namespace {
             return tc_visual_scene_destroy_item(scene_, previous);
         }
 
-        tc_graphic_item_handle add_line(
+        tc_graphic_item_handle RetainedChart2D::add_line(
             const double* x, const double* y, const double* scalar, size_t count, tc_plot_line_style_state2d style) {
             const tc_chart_series_handle2d series = add_named_line("", false, x, y, scalar, count, style);
             const SeriesSlot* slot = resolve_series(series);
             return slot ? slot->item : tc_graphic_item_handle_invalid();
         }
 
-        tc_graphic_item_handle
-        add_scatter(const double* x, const double* y, size_t count, tc_plot_scatter_style_state2d style) {
+        tc_graphic_item_handle RetainedChart2D::add_scatter(const double* x,
+                                                            const double* y,
+                                                            size_t count,
+                                                            tc_plot_scatter_style_state2d style) {
             const tc_chart_series_handle2d series = add_named_scatter("", false, x, y, count, style);
             const SeriesSlot* slot = resolve_series(series);
             return slot ? slot->item : tc_graphic_item_handle_invalid();
         }
 
-        bool remove_series(tc_graphic_item_handle item) {
+        bool RetainedChart2D::remove_series(tc_graphic_item_handle item) {
             for (SeriesSlot& slot : series_) {
                 if (slot.alive && same(slot.item, item))
                     return remove_semantic_series(series_handle(slot));
@@ -452,14 +458,15 @@ namespace {
             return tc_visual_scene_destroy_item(scene_, item);
         }
 
-        tc_chart_series_handle2d add_named_line(std::string name,
-                                                bool show_in_legend,
-                                                const double* x,
-                                                const double* y,
-                                                const double* scalar,
-                                                size_t count,
-                                                tc_plot_line_style_state2d style,
-                                                tc_chart_y_axis2d axis = TC_CHART_Y_AXIS_LEFT_2D) {
+        tc_chart_series_handle2d RetainedChart2D::add_named_line(std::string name,
+                                                                 bool show_in_legend,
+                                                                 const double* x,
+                                                                 const double* y,
+                                                                 const double* scalar,
+                                                                 size_t count,
+                                                                 tc_plot_line_style_state2d style,
+                                                                 tc_chart_y_axis2d axis) {
+            require_cartesian();
             y_axis_range(axis);
             tc_graphic_item_handle item =
                 adopt_series(tc_plot_line_series_item2d_create(scene_, projection_, x, y, scalar, count, style));
@@ -473,7 +480,6 @@ namespace {
                 slot.name = std::move(name);
                 slot.show_in_legend = show_in_legend;
                 slot.axis = axis;
-                create_legend_items(slot);
                 if (axis == TC_CHART_Y_AXIS_RIGHT_2D) {
                     enable_right_axis();
                     if (!tc_plot_line_series_item2d_set_projection(scene_, item, right_projection_))
@@ -489,12 +495,13 @@ namespace {
             }
         }
 
-        tc_chart_series_handle2d add_named_scatter(std::string name,
-                                                   bool show_in_legend,
-                                                   const double* x,
-                                                   const double* y,
-                                                   size_t count,
-                                                   tc_plot_scatter_style_state2d style) {
+        tc_chart_series_handle2d RetainedChart2D::add_named_scatter(std::string name,
+                                                                    bool show_in_legend,
+                                                                    const double* x,
+                                                                    const double* y,
+                                                                    size_t count,
+                                                                    tc_plot_scatter_style_state2d style) {
+            require_cartesian();
             tc_graphic_item_handle item =
                 adopt_series(tc_plot_scatter_series_item2d_create(scene_, projection_, x, y, count, style));
             if (tc_graphic_item_handle_is_invalid(item))
@@ -506,7 +513,6 @@ namespace {
                 slot.item = item;
                 slot.name = std::move(name);
                 slot.show_in_legend = show_in_legend;
-                create_legend_items(slot);
                 update_legend();
                 return series_handle(slot);
             } catch (...) {
@@ -517,20 +523,21 @@ namespace {
             }
         }
 
-        bool series_valid(tc_chart_series_handle2d series) const {
+        bool RetainedChart2D::series_valid(tc_chart_series_handle2d series) const {
             return resolve_series(series) != nullptr;
         }
 
-        tc_chart_series_handle2d add_named_heatmap(std::string name,
-                                                 bool show_in_legend,
-                                                 const double* values,
-                                                 size_t count,
-                                                 uint32_t rows,
-                                                 uint32_t columns,
-                                                 tc_plot_range2d bounds,
-                                                 tc_plot_heatmap_style2d style) {
-            const auto item = tc_plot_heatmap_item2d_create(
-                scene_, projection_, values, count, rows, columns, bounds, style);
+        tc_chart_series_handle2d RetainedChart2D::add_named_heatmap(std::string name,
+                                                                    bool show_in_legend,
+                                                                    const double* values,
+                                                                    size_t count,
+                                                                    uint32_t rows,
+                                                                    uint32_t columns,
+                                                                    tc_plot_range2d bounds,
+                                                                    tc_plot_heatmap_style2d style) {
+            require_cartesian();
+            const auto item =
+                tc_plot_heatmap_item2d_create(scene_, projection_, values, count, rows, columns, bounds, style);
             require(item, "failed to create chart heatmap series");
             SeriesSlot* allocated = nullptr;
             try {
@@ -544,7 +551,6 @@ namespace {
                 slot.item = item;
                 slot.name = std::move(name);
                 slot.show_in_legend = show_in_legend;
-                create_legend_items(slot);
                 update_legend();
                 return series_handle(slot);
             } catch (...) {
@@ -555,7 +561,87 @@ namespace {
             }
         }
 
-        bool set_heatmap_series_style(tc_chart_series_handle2d series, tc_plot_heatmap_style2d style) {
+        tc_chart_series_handle2d RetainedChart2D::add_scientific(std::string name,
+                                                                 bool legend,
+                                                                 const tcplot::ScientificData2D& data,
+                                                                 const tcplot::ScientificStyle2D& style) {
+            const bool polar = std::holds_alternative<tc_plot_polar_data2d>(data);
+            const bool first_polar = polar && !cartesian_range_;
+            if (first_polar && has_series())
+                throw std::invalid_argument("remove Cartesian series before adding a polar curve");
+            if (!polar)
+                require_cartesian();
+            termin::visual::TcVisualScene scene{scene_};
+            auto body = std::make_unique<tcplot::ScientificSeriesItem2D>(
+                tcplot::PlotProjection2D{projection_}, data, style, scale_);
+            const auto kind = body->kind();
+            std::optional<tcplot::PlotRange2D> polar_range;
+            if (first_polar)
+                polar_range = configured_polar_ ? *configured_polar_ : tcplot::PolarScale2D::fit(body->data_bounds());
+            const auto adopted = scene.adopt(std::move(body));
+            if (!adopted)
+                throw std::runtime_error("failed to create scientific series");
+            const auto item = adopt_series(*adopted);
+            require(item, "failed to attach scientific series");
+            SeriesSlot* allocated = nullptr;
+            try {
+                auto& slot = allocate_series(kind);
+                allocated = &slot;
+                slot.item = item;
+                slot.name = std::move(name);
+                slot.show_in_legend = legend;
+                if (first_polar) {
+                    cancel_interaction();
+                    cartesian_range_ = range_;
+                    set_range(c_range(*polar_range));
+                } else {
+                    update_legend();
+                }
+                return series_handle(slot);
+            } catch (...) {
+                if (allocated)
+                    rollback_series_allocation(*allocated);
+                tc_visual_scene_destroy_item(scene_, item);
+                if (first_polar && cartesian_range_)
+                    restore_cartesian();
+                throw;
+            }
+        }
+
+        const tcplot::ScientificSeriesItem2D& RetainedChart2D::scientific(tc_chart_series_handle2d series) const {
+            const auto* slot = resolve_series(series);
+            termin::visual::TcVisualScene scene{scene_};
+            const auto* item = slot ? tcplot::resolve_scientific_series2d(scene, slot->item) : nullptr;
+            if (!item)
+                throw std::invalid_argument("stale, foreign or non-scientific series handle");
+            return *item;
+        }
+
+        std::optional<tc_plot_scientific_hit2d>
+        RetainedChart2D::scientific_nearest(tc_chart_series_handle2d series, float x, float y, float tolerance) const {
+            const auto& plot = scientific(series);
+            termin::visual::TcVisualScene scene{scene_};
+            const auto* item = scene.resolve(plot.handle());
+            if (!item || !scene.effective_visible(*item))
+                return std::nullopt;
+            return plot.nearest(x, y, tolerance);
+        }
+
+        void RetainedChart2D::set_polar_axes(const tc_plot_polar_axes2d& axes) {
+            if (!cartesian_range_ && has_series())
+                throw std::invalid_argument("polar axes cannot be applied to Cartesian data");
+            scale_->configure(axes);
+            configured_polar_ = tcplot::PlotRange2D{0, 2 * std::numbers::pi, axes.radial_min, axes.radial_max};
+            if (cartesian_range_)
+                set_range(c_range(*configured_polar_));
+        }
+
+        tc_plot_polar_axes2d RetainedChart2D::polar_axes() const {
+            return scale_->snapshot(cartesian_range_ ? frame().range()
+                                                     : configured_polar_.value_or(tcplot::PlotRange2D{}));
+        }
+
+        bool RetainedChart2D::set_heatmap_series_style(tc_chart_series_handle2d series, tc_plot_heatmap_style2d style) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot || slot->kind != TC_CHART_SERIES_HEATMAP_2D ||
                 !tc_plot_heatmap_item2d_set_style(scene_, slot->item, style))
@@ -564,7 +650,8 @@ namespace {
             return true;
         }
 
-        bool series_snapshot(tc_chart_series_handle2d series, tc_chart_series_snapshot2d& snapshot) const {
+        bool RetainedChart2D::series_snapshot(tc_chart_series_handle2d series,
+                                              tc_chart_series_snapshot2d& snapshot) const {
             const SeriesSlot* slot = resolve_series(series);
             if (!slot)
                 return false;
@@ -583,12 +670,12 @@ namespace {
             return true;
         }
 
-        const std::string* series_name(tc_chart_series_handle2d series) const {
+        const std::string* RetainedChart2D::series_name(tc_chart_series_handle2d series) const {
             const SeriesSlot* slot = resolve_series(series);
             return slot ? &slot->name : nullptr;
         }
 
-        bool set_series_name(tc_chart_series_handle2d series, std::string name) {
+        bool RetainedChart2D::set_series_name(tc_chart_series_handle2d series, std::string name) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot)
                 return false;
@@ -597,7 +684,7 @@ namespace {
             return true;
         }
 
-        bool set_series_visible(tc_chart_series_handle2d series, bool visible) {
+        bool RetainedChart2D::set_series_visible(tc_chart_series_handle2d series, bool visible) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot || !tc_visual_scene_item_set_visible(scene_, slot->item, visible))
                 return false;
@@ -605,7 +692,7 @@ namespace {
             return true;
         }
 
-        bool set_series_legend_visible(tc_chart_series_handle2d series, bool show) {
+        bool RetainedChart2D::set_series_legend_visible(tc_chart_series_handle2d series, bool show) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot)
                 return false;
@@ -614,7 +701,7 @@ namespace {
             return true;
         }
 
-        bool set_line_series_style(tc_chart_series_handle2d series, tc_plot_line_style_state2d style) {
+        bool RetainedChart2D::set_line_series_style(tc_chart_series_handle2d series, tc_plot_line_style_state2d style) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot || slot->kind != TC_CHART_SERIES_LINE_2D ||
                 !tc_plot_line_series_item2d_set_style(scene_, slot->item, style))
@@ -623,7 +710,8 @@ namespace {
             return true;
         }
 
-        bool set_scatter_series_style(tc_chart_series_handle2d series, tc_plot_scatter_style_state2d style) {
+        bool RetainedChart2D::set_scatter_series_style(tc_chart_series_handle2d series,
+                                                       tc_plot_scatter_style_state2d style) {
             SeriesSlot* slot = resolve_series(series);
             if (!slot || slot->kind != TC_CHART_SERIES_SCATTER_2D ||
                 !tc_plot_scatter_series_item2d_set_style(scene_, slot->item, style))
@@ -632,31 +720,44 @@ namespace {
             return true;
         }
 
-        bool remove_semantic_series(tc_chart_series_handle2d series) {
+        bool RetainedChart2D::remove_semantic_series(tc_chart_series_handle2d series) {
             SeriesSlot* slot = resolve_series_slot(series);
             if (!slot)
                 return false;
             const uint32_t index = slot->index;
-            if (!tc_graphic_item_handle_is_invalid(slot->legend_group))
-                tc_visual_scene_destroy_item(scene_, slot->legend_group);
+            clear_legend(*slot);
             if (!tc_graphic_item_handle_is_invalid(slot->item))
                 tc_visual_scene_destroy_item(scene_, slot->item);
             slot->alive = false;
             slot->item = tc_graphic_item_handle_invalid();
-            slot->legend_group = tc_graphic_item_handle_invalid();
-            slot->legend_swatch = tc_graphic_item_handle_invalid();
-            slot->legend_label = tc_graphic_item_handle_invalid();
             slot->name.clear();
             ++slot->generation;
             if (slot->generation == 0)
                 ++slot->generation;
             free_series_.push_back(index);
-            update_legend();
+            if (cartesian_range_ && !has_series())
+                restore_cartesian();
+            else
+                update_legend();
             return true;
         }
 
-    private:
-        tcplot::PlotFrame2D frame(tc_chart_y_axis2d axis = TC_CHART_Y_AXIS_LEFT_2D) const {
+        bool RetainedChart2D::has_series() const {
+            return std::any_of(series_.begin(), series_.end(), [](const auto& slot) { return slot.alive; });
+        }
+
+        void RetainedChart2D::require_cartesian() const {
+            if (cartesian_range_)
+                throw std::invalid_argument("remove polar curves before adding Cartesian series");
+        }
+
+        void RetainedChart2D::restore_cartesian() {
+            range_ = *cartesian_range_;
+            cartesian_range_.reset();
+            apply_layout();
+        }
+
+        tcplot::PlotFrame2D RetainedChart2D::frame(tc_chart_y_axis2d axis) const {
             const auto [y_min, y_max] = y_axis_range(axis);
             return {
                 {viewport_.x, viewport_.y, viewport_.width, viewport_.height},
@@ -667,11 +768,12 @@ namespace {
             };
         }
 
-        static tc_plot_range2d c_range(const tcplot::PlotRange2D& value) {
+        tc_plot_range2d RetainedChart2D::c_range(const tcplot::PlotRange2D& value) {
             return {value.x_min(), value.x_max(), value.y_min(), value.y_max()};
         }
 
-        void apply_navigation(const tcplot::PlotRange2D& left, const std::optional<tcplot::PlotRange2D>& right) {
+        void RetainedChart2D::apply_navigation(const tcplot::PlotRange2D& left,
+                                               const std::optional<tcplot::PlotRange2D>& right) {
             const tc_plot_range2d next = c_range(left);
             if (!valid_range(next) || (right && !valid_axis_range(right->y_min(), right->y_max())))
                 throw std::invalid_argument("chart navigation range is invalid");
@@ -682,36 +784,7 @@ namespace {
             set_range(next);
         }
 
-        struct YAxisChrome {
-            tc_graphic_item_handle root = tc_graphic_item_handle_invalid();
-            tc_graphic_item_handle path = tc_graphic_item_handle_invalid();
-            tc_graphic_item_handle tick_root = tc_graphic_item_handle_invalid();
-            tc_graphic_item_handle label = tc_graphic_item_handle_invalid();
-            std::vector<tc_graphic_item_handle> tick_labels;
-        };
-
-        struct PartSlot {
-            tc_graphic_item_handle* handle = nullptr;
-            tc_graphic_item_handle* parent = nullptr;
-            const char* type = nullptr;
-            int64_t z_order = 0;
-        };
-
-        struct SeriesSlot {
-            uint32_t index = 0;
-            uint32_t generation = 1;
-            bool alive = false;
-            tc_chart_series_kind2d kind = TC_CHART_SERIES_INVALID_2D;
-            tc_graphic_item_handle item = tc_graphic_item_handle_invalid();
-            std::string name;
-            bool show_in_legend = false;
-            tc_chart_y_axis2d axis = TC_CHART_Y_AXIS_LEFT_2D;
-            tc_graphic_item_handle legend_group = tc_graphic_item_handle_invalid();
-            tc_graphic_item_handle legend_swatch = tc_graphic_item_handle_invalid();
-            tc_graphic_item_handle legend_label = tc_graphic_item_handle_invalid();
-        };
-
-        SeriesSlot& allocate_series(tc_chart_series_kind2d kind) {
+        RetainedChart2D::SeriesSlot& RetainedChart2D::allocate_series(tc_chart_series_kind2d kind) {
             uint32_t index = 0;
             if (free_series_.empty()) {
                 index = static_cast<uint32_t>(series_.size());
@@ -729,14 +802,10 @@ namespace {
             return slot;
         }
 
-        void rollback_series_allocation(SeriesSlot& slot) {
-            if (!tc_graphic_item_handle_is_invalid(slot.legend_group))
-                tc_visual_scene_destroy_item(scene_, slot.legend_group);
+        void RetainedChart2D::rollback_series_allocation(SeriesSlot& slot) {
+            clear_legend(slot);
             slot.alive = false;
             slot.item = tc_graphic_item_handle_invalid();
-            slot.legend_group = tc_graphic_item_handle_invalid();
-            slot.legend_swatch = tc_graphic_item_handle_invalid();
-            slot.legend_label = tc_graphic_item_handle_invalid();
             slot.name.clear();
             ++slot.generation;
             if (slot.generation == 0)
@@ -744,11 +813,11 @@ namespace {
             free_series_.push_back(slot.index);
         }
 
-        tc_chart_series_handle2d series_handle(const SeriesSlot& slot) const {
+        tc_chart_series_handle2d RetainedChart2D::series_handle(const SeriesSlot& slot) const {
             return {chart_id_, slot.index, slot.generation};
         }
 
-        SeriesSlot* resolve_series_slot(tc_chart_series_handle2d series) {
+        RetainedChart2D::SeriesSlot* RetainedChart2D::resolve_series_slot(tc_chart_series_handle2d series) {
             if (series.chart_id != chart_id_ || series.index >= series_.size())
                 return nullptr;
             SeriesSlot& slot = series_[series.index];
@@ -757,46 +826,47 @@ namespace {
             return &slot;
         }
 
-        SeriesSlot* resolve_series(tc_chart_series_handle2d series) {
+        RetainedChart2D::SeriesSlot* RetainedChart2D::resolve_series(tc_chart_series_handle2d series) {
             SeriesSlot* slot = resolve_series_slot(series);
             if (!slot)
                 return nullptr;
             const char* expected = slot->kind == TC_CHART_SERIES_LINE_2D      ? kLineType
                                    : slot->kind == TC_CHART_SERIES_SCATTER_2D ? kScatterType
-                                   : slot->kind == TC_CHART_SERIES_HEATMAP_2D ? kHeatmapType
-                                                                              : nullptr;
+                                   : slot->kind == TC_CHART_SERIES_HEATMAP_2D
+                                       ? kHeatmapType
+                                       : tcplot::ScientificSeriesItem2D::type_name_2d;
             return expected && tc_visual_scene_item_is_type(scene_, slot->item, expected) ? slot : nullptr;
         }
 
-        const SeriesSlot* resolve_series(tc_chart_series_handle2d series) const {
+        const RetainedChart2D::SeriesSlot* RetainedChart2D::resolve_series(tc_chart_series_handle2d series) const {
             return const_cast<RetainedChart2D*>(this)->resolve_series(series);
         }
 
-        void require(tc_graphic_item_handle handle, const char* operation) {
+        void RetainedChart2D::require(tc_graphic_item_handle handle, const char* operation) {
             if (tc_graphic_item_handle_is_invalid(handle))
                 throw std::runtime_error(operation);
         }
 
-        void set_parent(tc_graphic_item_handle child, tc_graphic_item_handle parent) {
+        void RetainedChart2D::set_parent(tc_graphic_item_handle child, tc_graphic_item_handle parent) {
             const size_t index = tc_visual_scene_item_child_count(scene_, parent);
             if (!tc_visual_scene_item_set_parent(scene_, child, parent, index))
                 throw std::runtime_error("failed to adopt chart item");
         }
 
-        tc_graphic_item_handle create_group(tc_graphic_item_handle parent) {
+        tc_graphic_item_handle RetainedChart2D::create_group(tc_graphic_item_handle parent) {
             tc_graphic_item_handle result = tc_visual_group_item2d_create(scene_, parent);
             require(result, "failed to create chart group");
             return result;
         }
 
-        tc_graphic_item_handle create_rect(tc_graphic_item_handle parent, tc_visual_color4f color) {
+        tc_graphic_item_handle RetainedChart2D::create_rect(tc_graphic_item_handle parent, tc_visual_color4f color) {
             tc_graphic_item_handle result =
                 tc_visual_rect_item2d_create(scene_, parent, visual_rect(viewport_), fill(color), nullptr);
             require(result, "failed to create chart rectangle");
             return result;
         }
 
-        tc_graphic_item_handle create_path(tc_graphic_item_handle parent) {
+        tc_graphic_item_handle RetainedChart2D::create_path(tc_graphic_item_handle parent) {
             const std::vector<tc_visual_path_verb2d> verbs = {TC_VISUAL_PATH_MOVE_TO, TC_VISUAL_PATH_LINE_TO};
             const std::vector<tc_vec2f> points = {{0, 0}, {1, 0}};
             tc_visual_stroke_paint2d paint = stroke(theme_.axis_color, 1.0f);
@@ -806,7 +876,8 @@ namespace {
             return result;
         }
 
-        tc_graphic_item_handle create_text(tc_graphic_item_handle parent, tc_visual_text_anchor2d anchor) {
+        tc_graphic_item_handle RetainedChart2D::create_text(tc_graphic_item_handle parent,
+                                                            tc_visual_text_anchor2d anchor) {
             const tc_visual_text_desc2d desc = {" ",
                                                 font_uri_.c_str(),
                                                 {0, 0},
@@ -819,14 +890,25 @@ namespace {
             return result;
         }
 
-        void create_legend_items(SeriesSlot& slot) {
-            slot.legend_group = create_group(legend_root_);
-            slot.legend_swatch = create_path(slot.legend_group);
-            slot.legend_label = create_text(slot.legend_group, TC_VISUAL_TEXT_ANCHOR_LEFT);
-            tc_visual_scene_item_set_z_order(scene_, slot.legend_group, 1);
+        void RetainedChart2D::clear_legend(SeriesSlot& slot, size_t keep) {
+            while (slot.legend_rows.size() > keep) {
+                tc_visual_scene_destroy_item(scene_, slot.legend_rows.back().group);
+                slot.legend_rows.pop_back();
+            }
         }
 
-        tc_visual_stroke_paint2d legend_stroke(const SeriesSlot& slot) const {
+        RetainedChart2D::LegendRow RetainedChart2D::create_legend_row() {
+            const auto group = create_group(legend_root_);
+            try {
+                tc_visual_scene_item_set_z_order(scene_, group, 1);
+                return {group, create_path(group), create_text(group, TC_VISUAL_TEXT_ANCHOR_LEFT)};
+            } catch (...) {
+                tc_visual_scene_destroy_item(scene_, group);
+                throw;
+            }
+        }
+
+        tc_visual_stroke_paint2d RetainedChart2D::legend_stroke(const SeriesSlot& slot) const {
             tc_visual_color4f color = theme_.foreground_color;
             float width = 2.0f * pixel_scale_;
             if (slot.kind == TC_CHART_SERIES_LINE_2D) {
@@ -847,7 +929,8 @@ namespace {
                 termin::visual::TcVisualScene scene{scene_};
                 if (const auto* heatmap = tcplot::resolve_plot_heatmap_item2d(scene, slot.item)) {
                     const auto style = heatmap->style();
-                    const auto swatch = tcplot::styles::colormap(static_cast<tcplot::SurfaceColorMap>(style.colormap), 0.5f);
+                    const auto swatch =
+                        tcplot::styles::colormap(static_cast<tcplot::SurfaceColorMap>(style.colormap), 0.5f);
                     color = {swatch.r, swatch.g, swatch.b, swatch.a};
                 }
             }
@@ -858,7 +941,7 @@ namespace {
             return stroke(color, width);
         }
 
-        void update_legend() {
+        void RetainedChart2D::update_legend() {
             if (tc_graphic_item_handle_is_invalid(legend_root_))
                 return;
             const float scale = pixel_scale_;
@@ -869,24 +952,43 @@ namespace {
             if (!metrics)
                 throw std::runtime_error("failed to measure chart legend");
 
+            struct Row {
+                LegendRow items;
+                std::string name;
+                tc_visual_stroke_paint2d paint;
+            };
+            std::vector<Row> rows;
             float widest_label = 0.0f;
-            size_t visible_count = 0;
-            for (SeriesSlot& slot : series_) {
-                const bool participates = slot.alive && slot.show_in_legend && !slot.name.empty();
-                if (!tc_graphic_item_handle_is_invalid(slot.legend_group) &&
-                    !tc_visual_scene_item_set_visible(scene_, slot.legend_group, participates))
-                    throw std::runtime_error("failed to update legend entry visibility");
-                if (!participates)
-                    continue;
-                const auto measured =
-                    tcplot::measure_plot_text2d(host_->font(), slot.name, theme_.font_size_logical_px, scale);
-                if (!measured)
-                    throw std::runtime_error("failed to measure legend label");
-                widest_label = std::max(widest_label, measured->width);
-                ++visible_count;
+            termin::visual::TcVisualScene scene{scene_};
+            for (auto& slot : series_) {
+                size_t used = 0;
+                const auto add = [&](const std::string& name, tc_visual_stroke_paint2d paint) {
+                    const auto measured =
+                        tcplot::measure_plot_text2d(host_->font(), name, theme_.font_size_logical_px, scale);
+                    if (!measured)
+                        throw std::runtime_error("failed to measure legend label");
+                    widest_label = std::max(widest_label, measured->width);
+                    if (used == slot.legend_rows.size())
+                        slot.legend_rows.push_back(create_legend_row());
+                    rows.push_back({slot.legend_rows[used++], name, paint});
+                };
+                if (slot.alive && slot.show_in_legend) {
+                    if (const auto* plot = tcplot::resolve_scientific_series2d(scene, slot.item)) {
+                        bool shown = false;
+                        if (tc_visual_scene_item_get_visible(scene_, slot.item, &shown) && shown) {
+                            for (const auto& entry : plot->legend_entries(slot.name)) {
+                                const auto c = entry.color;
+                                add(entry.name, stroke({c.r, c.g, c.b, c.a}, 2 * scale));
+                            }
+                        }
+                    } else if (!slot.name.empty()) {
+                        add(slot.name, legend_stroke(slot));
+                    }
+                }
+                clear_legend(slot, used);
             }
-
-            const bool visible = visible_count != 0;
+            const auto visible_count = rows.size();
+            const bool visible = !rows.empty();
             if (!tc_visual_scene_item_set_visible(scene_, legend_root_, visible) ||
                 !tc_visual_scene_item_set_visible(scene_, legend_background_, visible))
                 throw std::runtime_error("failed to update legend visibility");
@@ -904,18 +1006,16 @@ namespace {
             set_rect(legend_background_, {left, top, width, height}, background);
 
             size_t row = 0;
-            for (SeriesSlot& slot : series_) {
-                if (!slot.alive || !slot.show_in_legend || slot.name.empty())
-                    continue;
+            for (const auto& entry : rows) {
                 const float center_y = top + padding + row * row_height + metrics->line_height * 0.5f;
                 const std::vector<tc_visual_path_verb2d> verbs = {TC_VISUAL_PATH_MOVE_TO, TC_VISUAL_PATH_LINE_TO};
                 const std::vector<tc_vec2f> points = {{left + padding, center_y},
                                                       {left + padding + swatch_width, center_y}};
-                tc_visual_stroke_paint2d paint = legend_stroke(slot);
-                if (!tc_visual_path_item2d_set(scene_, slot.legend_swatch, path_view(verbs, points), nullptr, &paint))
+                if (!tc_visual_path_item2d_set(
+                        scene_, entry.items.swatch, path_view(verbs, points), nullptr, &entry.paint))
                     throw std::runtime_error("failed to update legend swatch");
-                set_text_line_center(slot.legend_label,
-                                     slot.name,
+                set_text_line_center(entry.items.label,
+                                     entry.name,
                                      {left + padding + swatch_width + gap, center_y},
                                      metrics->line_height,
                                      font_size,
@@ -924,7 +1024,7 @@ namespace {
             }
         }
 
-        void create_tree() {
+        void RetainedChart2D::create_tree() {
             root_ = create_group(tc_graphic_item_handle_invalid());
             background_ = create_rect(root_, theme_.background_color);
             plot_area_root_ = create_group(root_);
@@ -966,11 +1066,11 @@ namespace {
             tc_visual_scene_item_set_z_order(scene_, overlay_root_, 60);
         }
 
-        bool has_right_axis() const {
+        bool RetainedChart2D::has_right_axis() const {
             return !tc_plot_projection_handle2d_is_invalid(right_projection_);
         }
 
-        void enable_right_axis() {
+        void RetainedChart2D::enable_right_axis() {
             if (has_right_axis())
                 return;
             try {
@@ -995,14 +1095,14 @@ namespace {
             }
         }
 
-        void update_right_projection() {
+        void RetainedChart2D::update_right_projection() {
             const tc_plot_range2d range{range_.x_min, range_.x_max, right_y_min_, right_y_max_};
             const tc_plot_projection_desc2d desc{viewport_, plot_area_, range, plot_area_, pixel_scale_};
             if (!tc_plot_projection2d_update(right_projection_, &desc))
                 throw std::runtime_error("failed to update right chart projection");
         }
 
-        void update_right_y_axis() {
+        void RetainedChart2D::update_right_y_axis() {
             update_right_projection();
             const auto ticks = tcplot::make_plot_axis_ticks2d(
                 right_y_min_, right_y_max_, plot_area_.height, theme_.y_tick_spacing_logical_px, pixel_scale_);
@@ -1013,7 +1113,7 @@ namespace {
             update_y_tick_labels(right_y_axis_, *ticks, tick_line_height_, right_frame, true);
         }
 
-        float measure_axis_text(std::string_view label) const {
+        float RetainedChart2D::measure_axis_text(std::string_view label) const {
             const auto measured =
                 tcplot::measure_plot_text2d(host_->font(), label, theme_.font_size_logical_px, pixel_scale_);
             if (!measured)
@@ -1021,10 +1121,10 @@ namespace {
             return measured->width;
         }
 
-        float right_axis_width(float gap, float tick_length) const {
+        float RetainedChart2D::right_axis_width(float gap, float tick_length) const {
             // Reserve one tick column independent of the current right range so
             // rescaling that axis cannot move the left series in either direction.
-            // format_tick uses at most 11 characters with its current precision.
+            // Reserve twelve columns for common numeric labels.
             float widest_character = 0.0f;
             for (const char glyph : std::string_view{"0123456789-.+e"})
                 widest_character = std::max(widest_character, measure_axis_text(std::string_view{&glyph, 1}));
@@ -1032,7 +1132,7 @@ namespace {
             return widest_character * 12.0f + label_width + tick_length + gap * 2.0f;
         }
 
-        void apply_layout() {
+        void RetainedChart2D::apply_layout() {
             if (!tc_visual_scene_is_valid(scene_))
                 throw std::runtime_error("chart scene is stale");
             const float scale = pixel_scale_;
@@ -1041,6 +1141,12 @@ namespace {
             const float tick_length = theme_.tick_length_logical_px * scale;
             const float tick_font_px = theme_.font_size_logical_px * scale;
             const float title_font_px = theme_.title_font_size_logical_px * scale;
+            const bool polar = cartesian_range_.has_value();
+            scale_->font_uri = font_uri_;
+            scale_->font_size = theme_.font_size_logical_px;
+            const auto fg = theme_.foreground_color, bg = theme_.plot_background_color;
+            scale_->foreground = {fg.r, fg.g, fg.b, fg.a};
+            scale_->background = {bg.r, bg.g, bg.b, bg.a};
             const float provisional_width = std::max(1.0f, viewport_.width - padding * 2.0f);
             const float provisional_height = std::max(1.0f, viewport_.height - padding * 2.0f);
 
@@ -1050,8 +1156,10 @@ namespace {
                 {range_.x_min, range_.x_max, range_.y_min, range_.y_max},
                 {viewport_.x, viewport_.y, viewport_.width, viewport_.height},
                 scale);
-            const auto ticks = tcplot::make_plot_ticks2d(
-                provisional, theme_.x_tick_spacing_logical_px, theme_.y_tick_spacing_logical_px);
+            const auto ticks = polar ? std::optional{tcplot::PlotTicks2D{}}
+                                     : tcplot::make_plot_ticks2d(provisional,
+                                                                 theme_.x_tick_spacing_logical_px,
+                                                                 theme_.y_tick_spacing_logical_px);
             const auto tick_metrics =
                 tcplot::measure_plot_text2d(host_->font(), "Mg", theme_.font_size_logical_px, scale);
             if (!ticks || !tick_metrics)
@@ -1072,10 +1180,11 @@ namespace {
             const float x_label_height = x_label_.empty() ? 0.0f : tick_metrics->line_height + gap;
             const float y_label_width = y_label_.empty() ? 0.0f : measure_axis_text(y_label_) + gap;
 
-            const float left = viewport_.x + padding + y_label_width + widest_y + tick_length + gap * 2.0f;
+            const float left =
+                viewport_.x + padding + (polar ? 0 : y_label_width + widest_y + tick_length + gap * 2.0f);
             const float top = viewport_.y + padding + title_height + (title_height > 0.0f ? gap : 0.0f);
-            const float right = padding + (has_right_axis() ? right_axis_width(gap, tick_length) : 0.0f);
-            const float bottom = padding + tick_length + gap + tick_metrics->line_height + x_label_height;
+            const float right = padding + (!polar && has_right_axis() ? right_axis_width(gap, tick_length) : 0.0f);
+            const float bottom = padding + (polar ? 0 : tick_length + gap + tick_metrics->line_height + x_label_height);
             plot_area_ = {left,
                           top,
                           std::max(1.0f, viewport_.x + viewport_.width - left - right),
@@ -1095,12 +1204,25 @@ namespace {
                                                   {range_.x_min, range_.x_max, range_.y_min, range_.y_max},
                                                   {plot_area_.x, plot_area_.y, plot_area_.width, plot_area_.height},
                                                   scale);
-            const auto exact_ticks = tcplot::make_plot_ticks2d(
-                exact_frame, theme_.x_tick_spacing_logical_px, theme_.y_tick_spacing_logical_px);
+            const auto exact_ticks = polar ? std::optional{tcplot::PlotTicks2D{}}
+                                           : tcplot::make_plot_ticks2d(exact_frame,
+                                                                       theme_.x_tick_spacing_logical_px,
+                                                                       theme_.y_tick_spacing_logical_px);
             if (!exact_ticks)
                 throw std::runtime_error("failed to generate exact chart ticks");
             y_ticks_ = exact_ticks->y;
             if (!tc_graphic_item_handle_is_invalid(grid_)) {
+                termin::visual::TcVisualScene scene{scene_};
+                auto* grid = tcplot::resolve_plot_grid_item2d(scene, grid_);
+                if (!grid)
+                    throw std::runtime_error("chart grid is stale");
+                grid->set_polar_scale(polar ? scale_ : nullptr);
+                tcplot::update_polar_labels2d(scene,
+                                              tcplot::PlotProjection2D{projection_},
+                                              polar ? scale_ : nullptr,
+                                              polar_labels_,
+                                              25,
+                                              plot_area_root_);
                 if (!tc_plot_grid_item2d_set_projection(scene_, grid_, projection_) ||
                     !tc_plot_grid_item2d_set_style(scene_, grid_, theme_.grid_style) ||
                     !tc_plot_grid_item2d_set_ticks(scene_,
@@ -1111,33 +1233,39 @@ namespace {
                                                    exact_ticks->y.values.size()))
                     throw std::runtime_error("failed to update chart grid");
             }
-            set_x_axis(exact_ticks->x, tick_length, exact_frame);
-            set_y_axis(left_y_axis_, exact_ticks->y, exact_frame, false);
-            update_x_tick_labels(exact_ticks->x, exact_frame);
-            update_y_tick_labels(left_y_axis_, exact_ticks->y, tick_line_height_, exact_frame, false);
+            for (auto handle : {x_axis_root_, left_y_axis_.root, right_y_axis_.root}) {
+                if (!tc_graphic_item_handle_is_invalid(handle) &&
+                    !tc_visual_scene_item_set_visible(scene_, handle, !polar))
+                    throw std::runtime_error("failed to change chart axes visibility");
+            }
+            if (!polar) {
+                set_x_axis(exact_ticks->x, tick_length, exact_frame);
+                set_y_axis(left_y_axis_, exact_ticks->y, exact_frame, false);
+                update_x_tick_labels(exact_ticks->x, exact_frame);
+                update_y_tick_labels(left_y_axis_, exact_ticks->y, tick_line_height_, exact_frame, false);
+            }
             set_text_line_top(title_item_,
                               title_,
                               {viewport_.x + viewport_.width * 0.5f, viewport_.y + padding},
                               title_font_px,
                               TC_VISUAL_TEXT_ANCHOR_CENTER);
             set_text_line_top(x_axis_label_item_,
-                              x_label_,
+                              polar ? "" : x_label_,
                               {plot_area_.x + plot_area_.width * 0.5f,
                                viewport_.y + viewport_.height - padding - tick_metrics->line_height},
                               tick_font_px,
                               TC_VISUAL_TEXT_ANCHOR_CENTER);
             set_text_line_center(left_y_axis_.label,
-                                 y_label_,
+                                 polar ? "" : y_label_,
                                  {viewport_.x + padding, plot_area_.y + plot_area_.height * 0.5f},
                                  tick_metrics->line_height,
                                  tick_font_px,
                                  TC_VISUAL_TEXT_ANCHOR_LEFT);
-            if (has_right_axis()) {
+            if (!polar && has_right_axis()) {
                 update_right_y_axis();
                 set_text_line_center(right_y_axis_.label,
                                      right_y_label_,
-                                     {viewport_.x + viewport_.width - padding,
-                                      plot_area_.y + plot_area_.height * 0.5f},
+                                     {viewport_.x + viewport_.width - padding, plot_area_.y + plot_area_.height * 0.5f},
                                      tick_line_height_,
                                      tick_font_px,
                                      TC_VISUAL_TEXT_ANCHOR_RIGHT);
@@ -1146,7 +1274,7 @@ namespace {
             ++layout_revision_;
         }
 
-        void apply_x_range() {
+        void RetainedChart2D::apply_x_range() {
             if (!tc_visual_scene_is_valid(scene_))
                 throw std::runtime_error("chart scene is stale");
 
@@ -1182,18 +1310,18 @@ namespace {
             ++layout_revision_;
         }
 
-        void set_rect(tc_graphic_item_handle item, tc_plot_rect2d rect, tc_visual_color4f color) {
+        void RetainedChart2D::set_rect(tc_graphic_item_handle item, tc_plot_rect2d rect, tc_visual_color4f color) {
             if (tc_graphic_item_handle_is_invalid(item))
                 return;
             if (!tc_visual_rect_item2d_set(scene_, item, visual_rect(rect), fill(color), nullptr))
                 throw std::runtime_error("failed to update chart rectangle");
         }
 
-        void set_text(tc_graphic_item_handle item,
-                      const std::string& text,
-                      tc_vec2f origin,
-                      float size,
-                      tc_visual_text_anchor2d anchor) {
+        void RetainedChart2D::set_text(tc_graphic_item_handle item,
+                                       const std::string& text,
+                                       tc_vec2f origin,
+                                       float size,
+                                       tc_visual_text_anchor2d anchor) {
             if (tc_graphic_item_handle_is_invalid(item))
                 return;
             const bool visible = !text.empty();
@@ -1209,31 +1337,29 @@ namespace {
                 throw std::runtime_error("failed to update chart text");
         }
 
-        // Left/Right anchors use the top of the font's line cell. Center
-        // additionally subtracts half the requested font size in the renderer.
-        // Keep that anchor convention at this boundary; chart layout uses
-        // measured line boxes rather than treating origins as baselines.
-        void set_text_line_top(tc_graphic_item_handle item,
-                               const std::string& text,
-                               tc_vec2f origin,
-                               float size,
-                               tc_visual_text_anchor2d anchor) {
+        void RetainedChart2D::set_text_line_top(tc_graphic_item_handle item,
+                                                const std::string& text,
+                                                tc_vec2f origin,
+                                                float size,
+                                                tc_visual_text_anchor2d anchor) {
             if (anchor == TC_VISUAL_TEXT_ANCHOR_CENTER)
                 origin.y += size * 0.5f;
             set_text(item, text, origin, size, anchor);
         }
 
-        void set_text_line_center(tc_graphic_item_handle item,
-                                  const std::string& text,
-                                  tc_vec2f origin,
-                                  float line_height,
-                                  float size,
-                                  tc_visual_text_anchor2d anchor) {
+        void RetainedChart2D::set_text_line_center(tc_graphic_item_handle item,
+                                                   const std::string& text,
+                                                   tc_vec2f origin,
+                                                   float line_height,
+                                                   float size,
+                                                   tc_visual_text_anchor2d anchor) {
             origin.y -= line_height * 0.5f;
             set_text_line_top(item, text, origin, size, anchor);
         }
 
-        void set_x_axis(const tcplot::PlotAxisTicks2D& ticks, float tick_length, const tcplot::PlotFrame2D& frame) {
+        void RetainedChart2D::set_x_axis(const tcplot::PlotAxisTicks2D& ticks,
+                                         float tick_length,
+                                         const tcplot::PlotFrame2D& frame) {
             tc_visual_stroke_paint2d paint = stroke(theme_.axis_color, theme_.axis_width_logical_px * pixel_scale_);
             if (!tc_graphic_item_handle_is_invalid(x_axis_)) {
                 std::vector<tc_visual_path_verb2d> verbs;
@@ -1258,14 +1384,14 @@ namespace {
             }
         }
 
-        float y_axis_x(bool right) const {
+        float RetainedChart2D::y_axis_x(bool right) const {
             return right ? plot_area_.x + plot_area_.width : plot_area_.x;
         }
 
-        void set_y_axis(const YAxisChrome& axis,
-                        const tcplot::PlotAxisTicks2D& ticks,
-                        const tcplot::PlotFrame2D& frame,
-                        bool right) {
+        void RetainedChart2D::set_y_axis(const YAxisChrome& axis,
+                                         const tcplot::PlotAxisTicks2D& ticks,
+                                         const tcplot::PlotFrame2D& frame,
+                                         bool right) {
             tc_visual_stroke_paint2d paint = stroke(theme_.axis_color, theme_.axis_width_logical_px * pixel_scale_);
             if (!tc_graphic_item_handle_is_invalid(axis.path)) {
                 const float x = y_axis_x(right);
@@ -1282,18 +1408,18 @@ namespace {
             }
         }
 
-        void ensure_tick_pool(std::vector<tc_graphic_item_handle>& pool,
-                              size_t count,
-                              tc_graphic_item_handle parent,
-                              tc_visual_text_anchor2d anchor) {
+        void RetainedChart2D::ensure_tick_pool(std::vector<tc_graphic_item_handle>& pool,
+                                               size_t count,
+                                               tc_graphic_item_handle parent,
+                                               tc_visual_text_anchor2d anchor) {
             while (pool.size() < count)
                 pool.push_back(create_text(parent, anchor));
             for (size_t index = 0; index < pool.size(); ++index)
                 tc_visual_scene_item_set_visible(scene_, pool[index], index < count);
         }
 
-        void update_x_tick_labels(const tcplot::PlotAxisTicks2D& ticks,
-                                  const tcplot::PlotFrame2D& frame) {
+        void RetainedChart2D::update_x_tick_labels(const tcplot::PlotAxisTicks2D& ticks,
+                                                   const tcplot::PlotFrame2D& frame) {
             ensure_tick_pool(x_tick_labels_, ticks.values.size(), x_tick_labels_root_, TC_VISUAL_TEXT_ANCHOR_CENTER);
             const float gap = theme_.gap_logical_px * pixel_scale_;
             const float tick_length = theme_.tick_length_logical_px * pixel_scale_;
@@ -1308,11 +1434,11 @@ namespace {
             }
         }
 
-        void update_y_tick_labels(YAxisChrome& axis,
-                                  const tcplot::PlotAxisTicks2D& ticks,
-                                  float line_height,
-                                  const tcplot::PlotFrame2D& frame,
-                                  bool right) {
+        void RetainedChart2D::update_y_tick_labels(YAxisChrome& axis,
+                                                   const tcplot::PlotAxisTicks2D& ticks,
+                                                   float line_height,
+                                                   const tcplot::PlotFrame2D& frame,
+                                                   bool right) {
             const auto anchor = right ? TC_VISUAL_TEXT_ANCHOR_LEFT : TC_VISUAL_TEXT_ANCHOR_RIGHT;
             ensure_tick_pool(axis.tick_labels, ticks.values.size(), axis.tick_root, anchor);
             const float gap = theme_.gap_logical_px * pixel_scale_;
@@ -1321,16 +1447,12 @@ namespace {
             const float label_x = y_axis_x(right) + (right ? 1.0f : -1.0f) * (tick_length + gap);
             for (size_t index = 0; index < ticks.values.size(); ++index) {
                 const auto p = frame.data_to_pixel(range_.x_min, ticks.values[index]);
-                set_text_line_center(axis.tick_labels[index],
-                                     ticks.labels[index],
-                                     {label_x, p.y},
-                                     line_height,
-                                     font_size,
-                                     anchor);
+                set_text_line_center(
+                    axis.tick_labels[index], ticks.labels[index], {label_x, p.y}, line_height, font_size, anchor);
             }
         }
 
-        PartSlot replaceable_part(tc_chart2d_part part_id) {
+        RetainedChart2D::PartSlot RetainedChart2D::replaceable_part(tc_chart2d_part part_id) {
             switch (part_id) {
             case TC_CHART2D_PART_BACKGROUND:
                 return {&background_, &root_, kRectType, -100};
@@ -1361,7 +1483,7 @@ namespace {
             }
         }
 
-        tc_graphic_item_handle adopt_series(tc_graphic_item_handle item) {
+        tc_graphic_item_handle RetainedChart2D::adopt_series(tc_graphic_item_handle item) {
             if (tc_graphic_item_handle_is_invalid(item))
                 return item;
             const size_t index = tc_visual_scene_item_child_count(scene_, series_root_);
@@ -1372,10 +1494,12 @@ namespace {
             return item;
         }
 
-        std::optional<tcplot::PlotRange2D> series_item_bounds(tc_graphic_item_handle handle) const {
+        std::optional<tcplot::PlotRange2D> RetainedChart2D::series_item_bounds(tc_graphic_item_handle handle) const {
             termin::visual::TcVisualScene owner{scene_};
             if (const auto* heatmap = tcplot::resolve_plot_heatmap_item2d(owner, handle))
                 return heatmap->bounds();
+            if (const auto* plot = tcplot::resolve_scientific_series2d(owner, handle))
+                return plot->data_bounds();
             double x_min = std::numeric_limits<double>::infinity();
             double x_max = -std::numeric_limits<double>::infinity();
             double y_min = std::numeric_limits<double>::infinity();
@@ -1407,8 +1531,8 @@ namespace {
             return tcplot::PlotRange2D{x_min, x_max, y_min, y_max};
         }
 
-        static void extend_bounds(std::optional<tcplot::PlotRange2D>& total,
-                                  const std::optional<tcplot::PlotRange2D>& bounds) {
+        void RetainedChart2D::extend_bounds(std::optional<tcplot::PlotRange2D>& total,
+                                            const std::optional<tcplot::PlotRange2D>& bounds) {
             if (!bounds)
                 return;
             if (!total) {
@@ -1423,12 +1547,7 @@ namespace {
             };
         }
 
-        struct SeriesBounds {
-            std::optional<tcplot::PlotRange2D> left;
-            std::optional<tcplot::PlotRange2D> right;
-        };
-
-        SeriesBounds series_bounds() const {
+        RetainedChart2D::SeriesBounds RetainedChart2D::series_bounds() const {
             SeriesBounds result;
             termin::visual::TcVisualScene scene{scene_};
             for (const SeriesSlot& slot : series_) {
@@ -1441,7 +1560,7 @@ namespace {
             return result;
         }
 
-        void cleanup() {
+        void RetainedChart2D::cleanup() {
             if (has_right_axis()) {
                 tc_plot_projection2d_destroy(right_projection_);
                 right_projection_ = tc_plot_projection_handle2d_invalid();
@@ -1460,480 +1579,5 @@ namespace {
             root_ = tc_graphic_item_handle_invalid();
         }
 
-        tcplot::GpuHost* host_ = nullptr;
-        tc_visual_scene_handle scene_{};
-        bool owns_scene_ = false;
-        tc_plot_rect2d viewport_{};
-        tc_plot_rect2d plot_area_{};
-        tc_plot_range2d range_{};
-        double right_y_min_ = 0.0;
-        double right_y_max_ = 1.0;
-        std::string font_uri_;
-        float pixel_scale_ = 1.0f;
-        float tick_line_height_ = 0.0f;
-        tc_chart2d_theme theme_{};
-        tcplot::PlotAxisTicks2D y_ticks_{};
-        std::string title_;
-        std::string x_label_;
-        std::string y_label_;
-        std::string right_y_label_;
-        uint64_t chart_id_ = next_chart_id.fetch_add(1);
-        uint64_t layout_revision_ = 0;
-        tcplot::ChartInteraction2D interaction_{};
-        tcplot::ChartInteraction2D right_interaction_{};
-        tc_plot_projection_handle2d projection_ = tc_plot_projection_handle2d_invalid();
-        tc_plot_projection_handle2d right_projection_ = tc_plot_projection_handle2d_invalid();
-        tc_graphic_item_handle root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle background_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle plot_area_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle plot_background_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle grid_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle series_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle annotations_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle chrome_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle x_axis_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle x_axis_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle x_tick_labels_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle title_item_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle x_axis_label_item_ = tc_graphic_item_handle_invalid();
-        YAxisChrome left_y_axis_;
-        YAxisChrome right_y_axis_;
-        tc_graphic_item_handle legend_root_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle legend_background_ = tc_graphic_item_handle_invalid();
-        tc_graphic_item_handle overlay_root_ = tc_graphic_item_handle_invalid();
-        std::vector<tc_graphic_item_handle> x_tick_labels_;
-        std::vector<SeriesSlot> series_;
-        std::vector<uint32_t> free_series_;
-    };
-
-    template <typename Result, typename Function>
-    Result logged(const char* operation, Result failure, Function&& function) {
-        try {
-            return function();
-        } catch (const std::exception& error) {
-            tc::Log::error("RetainedChart2D: %s failed: %s", operation, error.what());
-        } catch (...) {
-            tc::Log::error("RetainedChart2D: %s failed with unknown error", operation);
-        }
-        return failure;
-    }
-
-} // namespace
-
-struct tc_retained_chart2d {
-    RetainedChart2D value;
-
-    tc_retained_chart2d(tcplot::GpuHost& host,
-                        tc_visual_scene_handle scene,
-                        bool owns_scene,
-                        tc_plot_rect2d viewport,
-                        tc_plot_range2d range,
-                        std::string font_uri,
-                        float pixel_scale,
-                        tc_chart2d_theme theme)
-        : value(host, scene, owns_scene, viewport, range, std::move(font_uri), pixel_scale, theme) {}
-};
-
-extern "C" {
-
-tc_chart2d_theme tc_retained_chart2d_default_theme(void) {
-    return default_theme();
-}
-
-tc_retained_chart2d* tc_retained_chart2d_create(void* gpu_host,
-                                                tc_plot_rect2d viewport,
-                                                tc_plot_range2d range,
-                                                const char* font_uri,
-                                                float pixel_scale,
-                                                const tc_chart2d_theme* theme) {
-    if (!gpu_host) {
-        tc::Log::error("RetainedChart2D: create requires a live GpuHost");
-        return nullptr;
-    }
-    tc_visual_scene_handle scene = tc_visual_scene_create();
-    if (!tc_visual_scene_is_valid(scene))
-        return nullptr;
-    tc_retained_chart2d* result = logged("create", static_cast<tc_retained_chart2d*>(nullptr), [&] {
-        return new tc_retained_chart2d(*static_cast<tcplot::GpuHost*>(gpu_host),
-                                       scene,
-                                       true,
-                                       viewport,
-                                       range,
-                                       font_uri ? font_uri : "",
-                                       pixel_scale,
-                                       theme ? *theme : default_theme());
-    });
-    if (!result && tc_visual_scene_is_valid(scene))
-        tc_visual_scene_destroy(scene);
-    return result;
-}
-
-tc_retained_chart2d* tc_retained_chart2d_create_in_scene(void* gpu_host,
-                                                         tc_visual_scene_handle scene,
-                                                         tc_plot_rect2d viewport,
-                                                         tc_plot_range2d range,
-                                                         const char* font_uri,
-                                                         float pixel_scale,
-                                                         const tc_chart2d_theme* theme) {
-    if (!gpu_host) {
-        tc::Log::error("RetainedChart2D: create_in_scene requires a live GpuHost");
-        return nullptr;
-    }
-    return logged("create_in_scene", static_cast<tc_retained_chart2d*>(nullptr), [&] {
-        return new tc_retained_chart2d(*static_cast<tcplot::GpuHost*>(gpu_host),
-                                       scene,
-                                       false,
-                                       viewport,
-                                       range,
-                                       font_uri ? font_uri : "",
-                                       pixel_scale,
-                                       theme ? *theme : default_theme());
-    });
-}
-
-void tc_retained_chart2d_destroy(tc_retained_chart2d* chart) {
-    delete chart;
-}
-
-tc_visual_scene_handle tc_retained_chart2d_scene(const tc_retained_chart2d* chart) {
-    return chart ? chart->value.scene() : tc_visual_scene_handle{};
-}
-
-tc_plot_projection_handle2d tc_retained_chart2d_projection(const tc_retained_chart2d* chart) {
-    return chart ? chart->value.projection() : tc_plot_projection_handle2d_invalid();
-}
-
-tc_graphic_item_handle tc_retained_chart2d_part_handle(const tc_retained_chart2d* chart, tc_chart2d_part part) {
-    return chart ? chart->value.part(part) : tc_graphic_item_handle_invalid();
-}
-
-bool tc_retained_chart2d_layout(const tc_retained_chart2d* chart, tc_chart2d_layout* out_layout) {
-    if (!chart || !out_layout)
-        return false;
-    *out_layout = chart->value.layout();
-    return true;
-}
-
-bool tc_retained_chart2d_range(const tc_retained_chart2d* chart, tc_plot_range2d* out_range) {
-    if (!chart || !out_range)
-        return false;
-    *out_range = chart->value.range();
-    return true;
-}
-
-bool tc_retained_chart2d_theme(const tc_retained_chart2d* chart, tc_chart2d_theme* out_theme) {
-    if (!chart || !out_theme)
-        return false;
-    *out_theme = chart->value.theme();
-    return true;
-}
-
-bool tc_retained_chart2d_set_viewport(tc_retained_chart2d* chart, tc_plot_rect2d viewport, float pixel_scale) {
-    return chart && logged("set_viewport", false, [&] {
-               chart->value.set_viewport(viewport, pixel_scale);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_range(tc_retained_chart2d* chart, tc_plot_range2d range) {
-    return chart && logged("set_range", false, [&] {
-               chart->value.set_range(range);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_y_axis_range(const tc_retained_chart2d* chart,
-                                     tc_chart_y_axis2d axis,
-                                     double* out_min,
-                                     double* out_max) {
-    return chart && out_min && out_max && logged("y_axis_range", false, [&] {
-        const auto [minimum, maximum] = chart->value.y_axis_range(axis);
-        *out_min = minimum;
-        *out_max = maximum;
-        return true;
-    });
-}
-
-bool tc_retained_chart2d_set_y_axis_range(tc_retained_chart2d* chart,
-                                         tc_chart_y_axis2d axis,
-                                         double minimum,
-                                         double maximum) {
-    return chart && logged("set_y_axis_range", false, [&] {
-        chart->value.set_y_axis_range(axis, minimum, maximum);
-        return true;
-    });
-}
-
-bool tc_retained_chart2d_set_x_range(tc_retained_chart2d* chart, double x_min, double x_max) {
-    return chart && logged("set_x_range", false, [&] {
-               chart->value.set_x_range(x_min, x_max);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_frame(tc_retained_chart2d* chart,
-                                   tc_plot_rect2d viewport,
-                                   float pixel_scale,
-                                   tc_plot_range2d range) {
-    return chart && logged("set_frame", false, [&] {
-               chart->value.set_frame(viewport, pixel_scale, range);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_fit(tc_retained_chart2d* chart, double padding_fraction) {
-    return chart && logged("fit", false, [&] {
-               chart->value.fit(padding_fraction, true, true);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_fit_x(tc_retained_chart2d* chart, double padding_fraction) {
-    return chart && logged("fit_x", false, [&] {
-               chart->value.fit(padding_fraction, true, false);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_fit_y(tc_retained_chart2d* chart, double padding_fraction) {
-    return chart && logged("fit_y", false, [&] {
-               chart->value.fit(padding_fraction, false, true);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_pointer_down(tc_retained_chart2d* chart, float x, float y, int button) {
-    return chart && logged("pointer_down", false, [&] { return chart->value.pointer_down(x, y, button); });
-}
-
-bool tc_retained_chart2d_pointer_move(tc_retained_chart2d* chart, float x, float y) {
-    return chart && logged("pointer_move", false, [&] { return chart->value.pointer_move(x, y); });
-}
-
-bool tc_retained_chart2d_pointer_up(tc_retained_chart2d* chart, float, float, int button) {
-    return chart && logged("pointer_up", false, [&] { return chart->value.pointer_up(button); });
-}
-
-bool tc_retained_chart2d_wheel(tc_retained_chart2d* chart, float x, float y, float steps, bool x_only) {
-    return chart && logged("wheel", false, [&] { return chart->value.wheel(x, y, steps, x_only); });
-}
-
-void tc_retained_chart2d_cancel_interaction(tc_retained_chart2d* chart) {
-    if (chart)
-        chart->value.cancel_interaction();
-}
-
-bool tc_retained_chart2d_set_theme(tc_retained_chart2d* chart, const tc_chart2d_theme* theme) {
-    return chart && theme && logged("set_theme", false, [&] {
-               chart->value.set_theme(*theme);
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_title(tc_retained_chart2d* chart, const char* utf8) {
-    return chart && logged("set_title", false, [&] {
-               chart->value.set_title(utf8 ? utf8 : "");
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_x_axis_label(tc_retained_chart2d* chart, const char* utf8) {
-    return chart && logged("set_x_axis_label", false, [&] {
-               chart->value.set_x_label(utf8 ? utf8 : "");
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_y_axis_label(tc_retained_chart2d* chart, const char* utf8) {
-    return chart && logged("set_y_axis_label", false, [&] {
-               chart->value.set_y_label(utf8 ? utf8 : "");
-               return true;
-           });
-}
-
-bool tc_retained_chart2d_set_right_y_axis_label(tc_retained_chart2d* chart, const char* utf8) {
-    return chart && logged("set_right_y_axis_label", false, [&] {
-        chart->value.set_right_y_label(utf8 ? utf8 : "");
-        return true;
-    });
-}
-
-bool tc_retained_chart2d_replace_part(tc_retained_chart2d* chart,
-                                      tc_chart2d_part part,
-                                      tc_graphic_item_handle replacement) {
-    return chart && logged("replace_part", false, [&] { return chart->value.replace_part(part, replacement); });
-}
-
-bool tc_retained_chart2d_remove_part(tc_retained_chart2d* chart, tc_chart2d_part part) {
-    return chart && logged("remove_part", false, [&] { return chart->value.remove_part(part); });
-}
-
-tc_graphic_item_handle tc_retained_chart2d_add_line(tc_retained_chart2d* chart,
-                                                    const double* x,
-                                                    const double* y,
-                                                    const double* scalar,
-                                                    size_t point_count,
-                                                    tc_plot_line_style_state2d style) {
-    return chart ? logged("add_line",
-                          tc_graphic_item_handle_invalid(),
-                          [&] { return chart->value.add_line(x, y, scalar, point_count, style); })
-                 : tc_graphic_item_handle_invalid();
-}
-
-tc_graphic_item_handle tc_retained_chart2d_add_scatter(tc_retained_chart2d* chart,
-                                                       const double* x,
-                                                       const double* y,
-                                                       size_t point_count,
-                                                       tc_plot_scatter_style_state2d style) {
-    return chart ? logged("add_scatter",
-                          tc_graphic_item_handle_invalid(),
-                          [&] { return chart->value.add_scatter(x, y, point_count, style); })
-                 : tc_graphic_item_handle_invalid();
-}
-
-bool tc_retained_chart2d_remove_series(tc_retained_chart2d* chart, tc_graphic_item_handle series) {
-    return chart && logged("remove_series", false, [&] { return chart->value.remove_series(series); });
-}
-
-tc_chart_series_handle2d tc_retained_chart2d_add_named_line(tc_retained_chart2d* chart,
-                                                            const char* name_utf8,
-                                                            bool show_in_legend,
-                                                            const double* x,
-                                                            const double* y,
-                                                            const double* scalar,
-                                                            size_t point_count,
-                                                            tc_plot_line_style_state2d style) {
-    return tc_retained_chart2d_add_named_line_on_axis(
-        chart, name_utf8, show_in_legend, x, y, scalar, point_count, style, TC_CHART_Y_AXIS_LEFT_2D);
-}
-
-tc_chart_series_handle2d tc_retained_chart2d_add_named_line_on_axis(tc_retained_chart2d* chart,
-                                                                    const char* name_utf8,
-                                                                    bool show_in_legend,
-                                                                    const double* x,
-                                                                    const double* y,
-                                                                    const double* scalar,
-                                                                    size_t point_count,
-                                                                    tc_plot_line_style_state2d style,
-                                                                    tc_chart_y_axis2d axis) {
-    return chart ? logged("add_named_line_on_axis",
-                          invalid_series(),
-                          [&] {
-                              return chart->value.add_named_line(
-                                  name_utf8 ? name_utf8 : "", show_in_legend, x, y, scalar, point_count, style, axis);
-                          })
-                 : invalid_series();
-}
-
-tc_chart_series_handle2d tc_retained_chart2d_add_named_scatter(tc_retained_chart2d* chart,
-                                                               const char* name_utf8,
-                                                               bool show_in_legend,
-                                                               const double* x,
-                                                               const double* y,
-                                                               size_t point_count,
-                                                               tc_plot_scatter_style_state2d style) {
-    return chart ? logged("add_named_scatter",
-                          invalid_series(),
-                          [&] {
-                              return chart->value.add_named_scatter(
-                                  name_utf8 ? name_utf8 : "", show_in_legend, x, y, point_count, style);
-                          })
-                 : invalid_series();
-}
-
-bool tc_retained_chart2d_series_is_valid(const tc_retained_chart2d* chart, tc_chart_series_handle2d series) {
-    return chart && chart->value.series_valid(series);
-}
-
-tc_chart_series_handle2d tc_retained_chart2d_add_named_heatmap(tc_retained_chart2d* chart,
-                                                           const char* name_utf8,
-                                                           bool show_in_legend,
-                                                           const double* values,
-                                                           size_t value_count,
-                                                           uint32_t rows,
-                                                           uint32_t columns,
-                                                           tc_plot_range2d bounds,
-                                                           tc_plot_heatmap_style2d style) {
-    return chart ? logged("add_named_heatmap", invalid_series(), [&] {
-               return chart->value.add_named_heatmap(name_utf8 ? name_utf8 : "", show_in_legend,
-                                                     values, value_count, rows, columns, bounds, style);
-           })
-                 : invalid_series();
-}
-
-bool tc_retained_chart2d_heatmap_series_set_style(tc_retained_chart2d* chart,
-                                               tc_chart_series_handle2d series,
-                                               tc_plot_heatmap_style2d style) {
-    return chart && logged("heatmap_series_set_style", false, [&] {
-               return chart->value.set_heatmap_series_style(series, style);
-           });
-}
-
-bool tc_retained_chart2d_series_snapshot(const tc_retained_chart2d* chart,
-                                         tc_chart_series_handle2d series,
-                                         tc_chart_series_snapshot2d* out_snapshot) {
-    return chart && out_snapshot && chart->value.series_snapshot(series, *out_snapshot);
-}
-
-size_t tc_retained_chart2d_series_name_copy(const tc_retained_chart2d* chart,
-                                            tc_chart_series_handle2d series,
-                                            char* out_utf8,
-                                            size_t capacity) {
-    if (!chart)
-        return 0;
-    const std::string* name = chart->value.series_name(series);
-    if (!name)
-        return 0;
-    const size_t required = name->size() + 1;
-    if (!out_utf8)
-        return required;
-    if (capacity < required) {
-        tc::Log::error("RetainedChart2D: series_name_copy output is too small");
-        return 0;
-    }
-    std::memcpy(out_utf8, name->c_str(), required);
-    return required;
-}
-
-bool tc_retained_chart2d_series_set_name(tc_retained_chart2d* chart,
-                                         tc_chart_series_handle2d series,
-                                         const char* name_utf8) {
-    return chart && logged("series_set_name", false, [&] {
-               return chart->value.set_series_name(series, name_utf8 ? name_utf8 : "");
-           });
-}
-
-bool tc_retained_chart2d_series_set_visible(tc_retained_chart2d* chart, tc_chart_series_handle2d series, bool visible) {
-    return chart &&
-           logged("series_set_visible", false, [&] { return chart->value.set_series_visible(series, visible); });
-}
-
-bool tc_retained_chart2d_series_set_legend_visible(tc_retained_chart2d* chart,
-                                                   tc_chart_series_handle2d series,
-                                                   bool show_in_legend) {
-    return chart && logged("series_set_legend_visible", false, [&] {
-               return chart->value.set_series_legend_visible(series, show_in_legend);
-           });
-}
-
-bool tc_retained_chart2d_line_series_set_style(tc_retained_chart2d* chart,
-                                               tc_chart_series_handle2d series,
-                                               tc_plot_line_style_state2d style) {
-    return chart &&
-           logged("line_series_set_style", false, [&] { return chart->value.set_line_series_style(series, style); });
-}
-
-bool tc_retained_chart2d_scatter_series_set_style(tc_retained_chart2d* chart,
-                                                  tc_chart_series_handle2d series,
-                                                  tc_plot_scatter_style_state2d style) {
-    return chart && logged("scatter_series_set_style", false, [&] {
-               return chart->value.set_scatter_series_style(series, style);
-           });
-}
-
-bool tc_retained_chart2d_remove_semantic_series(tc_retained_chart2d* chart, tc_chart_series_handle2d series) {
-    return chart &&
-           logged("remove_semantic_series", false, [&] { return chart->value.remove_semantic_series(series); });
-}
-
-} // extern "C"
+    } // namespace detail
+} // namespace tcplot

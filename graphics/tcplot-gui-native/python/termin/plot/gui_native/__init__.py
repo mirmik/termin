@@ -6,12 +6,33 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from termin.plot import OrbitCameraState3D, SrgbColor, SurfaceColorMap, default_colors
+from termin.plot import OrbitCameraState3D, PlotItem3DHandle, SrgbColor, SurfaceColorMap, default_colors
 from termin.plot.gui_native._plot_gui_native import Plot2DAccess, Plot3DAccess
+from termin.plot.gui_native._scientific import (
+    ContourSeries2D,
+    ContourStyle,
+    CrossSections2D,
+    CrossSectionsStyle,
+    ErrorbarSeries2D,
+    ErrorbarStyle,
+    HistogramBin,
+    HistogramSeries2D,
+    HistogramStyle,
+    Plot2DItem,
+    PlotHit2D,
+    PlotProfile2D,
+    PolarAxes,
+    PolarSeries2D,
+    PolarStyle,
+    ScientificPlot2D,
+    Series2D,
+    StemSeries2D,
+    StemStyle,
+)
 
 
-class Plot2D:
-    """Retained line chart widget for ``termin-gui-native`` documents."""
+class Plot2D(ScientificPlot2D):
+    """Retained Cartesian or polar plot for ``termin-gui-native`` documents."""
 
     def __init__(self, document):
         self.widget = document.create_registered_widget("termin.gui.Plot2D")
@@ -105,6 +126,7 @@ class Plot2D:
     def clear(self) -> None:
         self._native.clear_lines()
         self._native.clear_scatters()
+        self._native.clear_scientific()
         self._next_color = 0
 
     def set_title(self, title: str) -> None:
@@ -125,6 +147,13 @@ class Plot3DItem:
     scene_id: int
     index: int
     generation: int
+
+    @classmethod
+    def _from_native(cls, value: PlotItem3DHandle) -> Plot3DItem:
+        return cls(value.scene_id, value.index, value.generation)
+
+    def _handle(self) -> PlotItem3DHandle:
+        return PlotItem3DHandle(self.scene_id, self.index, self.generation)
 
 
 class Plot3D:
@@ -224,6 +253,89 @@ class Plot3D:
             )
         )
 
+    @staticmethod
+    def _grid_arrays(x, y, z):
+        return tuple(np.ascontiguousarray(a, dtype=np.float64) for a in (x, y, z))
+
+    def mesh(
+        self, x, y, z, *, color: SrgbColor | None = None,
+        colormap: SurfaceColorMap | None = None, row_step: int = 1,
+        column_step: int = 1, hidden: bool = True,
+    ) -> Plot3DItem:
+        """Draw rows and columns on a rectangular grid with optional hidden-line removal."""
+        handle = self._native.add_mesh(
+            *self._grid_arrays(x, y, z), color=color, colormap=colormap,
+            row_step=row_step, column_step=column_step, hidden=hidden,
+        )
+        return Plot3DItem._from_native(handle)
+
+    def set_surface_mesh(
+        self, item: Plot3DItem, enabled: bool = True, *,
+        row_step: int | None = None, column_step: int | None = None, hidden: bool | None = None,
+        color: SrgbColor | None = None, colormap: SurfaceColorMap | None = None,
+    ) -> bool:
+        return self._native.set_surface_mesh(
+            item._handle(), enabled, row_step=row_step, column_step=column_step,
+            hidden=hidden, color=color, colormap=colormap,
+        )
+
+    def set_surface_wireframe(self, item: Plot3DItem, enabled: bool = True) -> bool:
+        return self._native.set_surface_wireframe(item._handle(), enabled)
+
+    def set_surface_grid(
+        self, item: Plot3DItem, visible: bool, row_step: int, column_step: int,
+        color: SrgbColor, width_px: float = 1.5,
+    ) -> bool:
+        return self._native.set_surface_grid(
+            item._handle(), visible, row_step, column_step, color, width_px,
+        )
+
+    def set_surface_grid_data(self, item: Plot3DItem, x, y, z) -> bool:
+        return self._native.set_surface_grid_data(item._handle(), *self._grid_arrays(x, y, z))
+
+    def waterfall(
+        self, x, y, z, *, axis: str = "x", step: int = 1, indices=None, coordinates=None,
+        color: SrgbColor | None = None, fill_color: SrgbColor | None = None,
+        baseline: float = 0.0, filled: bool = False, cycle_colors: bool | None = None,
+    ) -> Plot3DItem:
+        """Draw selected profiles in 3D. Axis x follows rows, axis y follows columns."""
+        handle = self._native.add_waterfall(
+            *self._grid_arrays(x, y, z), axis=axis, step=step, indices=indices,
+            coordinates=coordinates, color=color, fill_color=fill_color,
+            baseline=baseline, filled=filled, cycle_colors=cycle_colors,
+        )
+        return Plot3DItem._from_native(handle)
+
+    def set_waterfall_data(
+        self, item: Plot3DItem, x, y, z, *, axis: str | None = None, step: int | None = None,
+        indices=None, coordinates=None,
+    ) -> bool:
+        """Replace the grid, preserving the selection unless a new one is given."""
+        return self._native.set_waterfall_data(
+            item._handle(), *self._grid_arrays(x, y, z), axis=axis, step=step,
+            indices=indices, coordinates=coordinates,
+        )
+
+    def set_waterfall_selection(
+        self, item: Plot3DItem, *, axis: str = "x", step: int = 1, indices=None, coordinates=None,
+    ) -> bool:
+        return self._native.set_waterfall_selection(
+            item._handle(), axis=axis, step=step, indices=indices, coordinates=coordinates,
+        )
+
+    def set_waterfall_style(
+        self, item: Plot3DItem, *, color: SrgbColor | None = None, fill_color: SrgbColor | None = None,
+        baseline: float | None = None, filled: bool | None = None, cycle_colors: bool | None = None,
+    ) -> bool:
+        return self._native.set_waterfall_style(
+            item._handle(), color=color, fill_color=fill_color, baseline=baseline,
+            filled=filled, cycle_colors=cycle_colors,
+        )
+
+    def set_waterfall_colors(self, item: Plot3DItem, colors) -> bool:
+        """Give one SrgbColor per profile in selection order, or an empty list to reset."""
+        return self._native.set_waterfall_colors(item._handle(), colors)
+
     def destroy_item(self, item: Plot3DItem) -> bool:
         return self._native.destroy_item(item.scene_id, item.index, item.generation)
 
@@ -273,4 +385,9 @@ class Plot3D:
         self._native.camera = state
 
 
-__all__ = ["Plot2D", "Plot3D", "Plot3DItem"]
+__all__ = [
+    "Plot2D", "Plot3D", "Plot3DItem", "Plot2DItem", "PlotHit2D", "PlotProfile2D",
+    "PolarAxes", "HistogramBin", "Series2D", "PolarSeries2D", "HistogramSeries2D",
+    "StemSeries2D", "ErrorbarSeries2D", "CrossSections2D", "ContourSeries2D",
+    "PolarStyle", "HistogramStyle", "StemStyle", "ErrorbarStyle", "CrossSectionsStyle", "ContourStyle",
+]

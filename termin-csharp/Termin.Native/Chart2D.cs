@@ -162,6 +162,12 @@ public enum ChartSeriesKind2D
     Line,
     Scatter,
     Heatmap,
+    Polar,
+    Histogram,
+    Stem,
+    ErrorBar,
+    CrossSections,
+    Contour,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -328,7 +334,7 @@ public sealed class ChartHeatmapSeries2D : ChartSeries2D
 /// Layout, ticks, text measurement, projection synchronization and standard
 /// part topology live in tcplot. Scene items remain directly customizable.
 /// </summary>
-public sealed class Chart2D : IDisposable
+public sealed partial class Chart2D : IDisposable
 {
     private readonly GpuHost _host;
     private readonly List<PlotLineSeriesItemRef2D> _lines = new();
@@ -709,6 +715,7 @@ public sealed class Chart2D : IDisposable
             return false;
         _lines.RemoveAll(line => line.Handle.Equals(item.Handle));
         _scatters.RemoveAll(scatter => scatter.Handle.Equals(item.Handle));
+        _semanticSeries.RemoveAll(series => !series.IsValid);
         return true;
     }
 
@@ -1035,14 +1042,14 @@ public sealed class Chart2D : IDisposable
         : throw new InvalidOperationException(
             "Native chart returned an invalid semantic series handle.");
 
-    private static void Require(bool success)
+    internal static void Require(bool success)
     {
         if (!success)
             throw new InvalidOperationException(
                 "Native RetainedChart2D operation was rejected. See native log.");
     }
 
-    private static void ValidateLineData(
+    internal static void ValidateLineData(
         double[] x,
         double[] y,
         double[]? scalar)
@@ -1061,7 +1068,7 @@ public sealed class Chart2D : IDisposable
     }
 }
 
-internal static class Chart2DNative
+internal static partial class Chart2DNative
 {
     private const string Dll = NativeLibraryNames.Plot;
 

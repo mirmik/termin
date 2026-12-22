@@ -13,6 +13,7 @@
 #include "tcplot/tc_plot_grid_item2d.h"
 
 namespace tcplot {
+    struct PolarScale2D;
 
     struct PlotGridStyle2D {
         termin::SrgbColor color{0.3f, 0.3f, 0.3f, 0.5f};
@@ -37,6 +38,7 @@ namespace tcplot {
         bool set_projection(PlotProjection2D projection);
         bool set_ticks(std::vector<double> x_ticks, std::vector<double> y_ticks);
         bool set_style(PlotGridStyle2D style);
+        void set_polar_scale(std::shared_ptr<const PolarScale2D> scale);
         PlotGridSnapshot2D snapshot() const;
 
         std::optional<termin::Bounds2f> local_bounds() const override;
@@ -50,6 +52,7 @@ namespace tcplot {
         std::vector<double> x_ticks_;
         std::vector<double> y_ticks_;
         PlotGridStyle2D style_;
+        std::shared_ptr<const PolarScale2D> polar_scale_;
         std::uint64_t revision_ = 1;
     };
 

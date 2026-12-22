@@ -9,6 +9,11 @@ public partial class MainWindow : Window
         InitializeComponent();
     }
 
+    private void OnOpenScientific(object sender, RoutedEventArgs e)
+    {
+        new ScientificPlotsWindow().Show();
+    }
+
     private void OnOpen3D(object sender, RoutedEventArgs e)
     {
         new Plot3DWindow().Show();

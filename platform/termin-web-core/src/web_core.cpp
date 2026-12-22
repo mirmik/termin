@@ -55,6 +55,7 @@ extern "C" {
 #include "web_graphics_assets.hpp"
 #include "web_chart2d.hpp"
 #include "web_chart3d.hpp"
+#include "web_chart_bridge.hpp"
 #include "web_render_shaders.hpp"
 #include "web_rigid_body_height_trace.hpp"
 #include "web_scene_pick.hpp"
@@ -1294,6 +1295,22 @@ namespace {
     }
 
 } // namespace
+
+namespace termin::web {
+
+    WebChart2D* web_chart2d() {
+        return web_player ? web_player->chart.get() : nullptr;
+    }
+
+    WebChart3D* web_chart3d() {
+        return web_player ? web_player->chart3d.get() : nullptr;
+    }
+
+    int report_chart_error(const char* message) {
+        return chart_failure(message);
+    }
+
+} // namespace termin::web
 
 extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_visual_scene_render() {
     return render_canvas(tgfx::TextureEncoding::Linear, web_visual_scene_error, [](tgfx::TextureHandle target) {

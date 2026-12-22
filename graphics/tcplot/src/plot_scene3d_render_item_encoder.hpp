@@ -10,6 +10,8 @@ namespace tcplot {
 
     void build_plot_scene3d_line_draw_stream(PlotScene3DItemRenderData& data);
 
+    bool build_plot_scene3d_waterfall_draw_stream(PlotScene3DItemRenderData& data);
+
     void build_plot_scene3d_grid_draw_stream(PlotScene3DItemRenderData& data, const PlotScene3DFrameRenderState& frame);
 
     void ensure_plot_scene3d_render_item_encoders_registered();

@@ -132,6 +132,20 @@ def _tcplot_example(application, builder_name: str, facts: dict[str, object]) ->
     return SectionContent(root=root.widget, facts=facts)
 
 
+def _tcplot_scientific(application) -> SectionContent:
+    from termin.plot.gui_native.scientific_gallery import SCENARIOS, ScientificGallery
+
+    gallery = ScientificGallery(application.document, application.request_repaint)
+    if not application.document.add_root(gallery.handle):
+        gallery.close()
+        raise RuntimeError("failed to attach the scientific plot gallery")
+    return SectionContent(
+        root=gallery.widget,
+        cleanup=gallery.close,
+        facts={"variants": {s.key: list(s.variants) for s in SCENARIOS}},
+    )
+
+
 def _tcplot_sine(application) -> SectionContent:
     return _tcplot_example(
         application,
@@ -726,6 +740,13 @@ def section_registry() -> tuple[Section, ...]:
             description="Sinc surface with Viridis mapping, wireframe and z scaling",
             capabilities=("tcplot", "plot3d", "surface", "colormap", "wireframe"),
             build=_tcplot_surface,
+        ),
+        Section(
+            name="tcplot_scientific",
+            description="Eight scientific plots with in-place data and style updates",
+            capabilities=("tcplot", "plot2d", "plot3d", "polar", "histogram", "stem",
+                          "errorbar", "waterfall", "cross-sections", "contour", "mesh"),
+            build=_tcplot_scientific,
         ),
         Section(
             name="visual_scene_gallery",

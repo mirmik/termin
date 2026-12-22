@@ -46,6 +46,12 @@ include(TerminRpath)
 set(TCPLOT_SOURCES
     src/styles.cpp
     src/axes.cpp
+    src/scientific_data.cpp
+    src/contours.cpp
+    src/polar_plot.cpp
+    src/discrete_series2d.cpp
+    src/field_series2d.cpp
+    src/scientific_series2d.cpp
     src/orbit_camera.cpp
     src/plot_data.cpp
     src/plot_frame2d.cpp
@@ -57,6 +63,7 @@ set(TCPLOT_SOURCES
     src/chart_interaction2d.cpp
     src/plot_annotations2d.cpp
     src/retained_chart2d.cpp
+    src/retained_chart2d_api.cpp
     src/retained_multi_chart2d.cpp
     src/retained_scene_renderer2d.cpp
     src/retained_chart3d.cpp
@@ -112,6 +119,11 @@ endif()
 
 if(TERMIN_BUILD_TESTS)
     enable_testing()
+    add_executable(tcplot_scientific_data_test tests/test_scientific_data.cpp)
+    target_link_libraries(tcplot_scientific_data_test PRIVATE tcplot)
+    termin_set_rpath_test(tcplot_scientific_data_test)
+    add_test(NAME tcplot_scientific_data_test COMMAND tcplot_scientific_data_test)
+
     add_executable(tcplot_plot_frame2d_test
         tests/test_plot_frame2d.cpp)
     target_link_libraries(tcplot_plot_frame2d_test PRIVATE
@@ -144,29 +156,37 @@ if(TERMIN_BUILD_TESTS)
     add_test(NAME tcplot_plot_series_item2d_test
         COMMAND tcplot_plot_series_item2d_test)
 
-    add_executable(tcplot_plot_heatmap_item2d_test
-        tests/c_enum_inputs.c
-        tests/test_plot_heatmap_item2d.cpp)
-    target_link_libraries(tcplot_plot_heatmap_item2d_test PRIVATE tcplot)
-    target_compile_definitions(tcplot_plot_heatmap_item2d_test PRIVATE
-        TCPLOT_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/recastnavigation/RecastDemo/Bin/DroidSans.ttf")
-    termin_set_rpath_test(tcplot_plot_heatmap_item2d_test)
-    add_test(NAME tcplot_plot_heatmap_item2d_test COMMAND tcplot_plot_heatmap_item2d_test)
-    if(TARGET termin_shaderc)
-        add_dependencies(tcplot_plot_heatmap_item2d_test termin_shaderc)
+    function(tcplot_add_render_test target prefix)
+        add_executable(${target} ${ARGN})
+        target_link_libraries(${target} PRIVATE tcplot)
+        target_compile_definitions(${target} PRIVATE
+            TCPLOT_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/recastnavigation/RecastDemo/Bin/DroidSans.ttf")
+        termin_set_rpath_test(${target})
+        add_test(NAME ${target} COMMAND ${target})
+        if(NOT TARGET termin_shaderc)
+            return()
+        endif()
+        add_dependencies(${target} termin_shaderc)
         foreach(backend IN ITEMS d3d11 vulkan)
             if((backend STREQUAL "d3d11" AND TGFX2_ENABLE_D3D11) OR
                (backend STREQUAL "vulkan" AND TGFX2_ENABLE_VULKAN))
-                add_test(NAME tcplot_plot_heatmap_${backend}_test
-                    COMMAND tcplot_plot_heatmap_item2d_test --${backend})
-                set_tests_properties(tcplot_plot_heatmap_${backend}_test PROPERTIES
+                set(test_name ${prefix}_${backend}_test)
+                add_test(NAME ${test_name} COMMAND ${target} --${backend})
+                set_tests_properties(${test_name} PROPERTIES
                     SKIP_RETURN_CODE 77 TIMEOUT 30
                     ENVIRONMENT "TERMIN_SHADERC=$<TARGET_FILE:termin_shaderc>;TERMIN_BUILTIN_SHADER_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../termin-graphics/resources/builtin_shaders")
-                termin_add_test_labels(tcplot_plot_heatmap_${backend}_test "termin:capability:${backend}")
-                termin_set_test_build_target(tcplot_plot_heatmap_${backend}_test tcplot_plot_heatmap_item2d_test)
+                termin_add_test_labels(${test_name} "termin:capability:${backend}")
+                termin_set_test_build_target(${test_name} ${target})
             endif()
         endforeach()
-    endif()
+    endfunction()
+
+    tcplot_add_render_test(tcplot_plot_heatmap_item2d_test tcplot_plot_heatmap
+        tests/c_enum_inputs.c tests/test_plot_heatmap_item2d.cpp)
+    tcplot_add_render_test(tcplot_plot_segments2d_test tcplot_plot_segments2d
+        tests/test_plot_segments2d.cpp)
+    tcplot_add_render_test(tcplot_scientific_chart2d_test tcplot_scientific_chart2d
+        tests/test_scientific_chart2d.cpp)
 
     add_executable(tcplot_retained_chart2d_layout_test
         tests/test_retained_chart2d_layout.cpp)
@@ -248,6 +268,7 @@ if(TERMIN_BUILD_TESTS)
             tests/c_enum_inputs.c
             tests/test_retained_chart3d.cpp
             tests/test_spherical_chart3d.cpp
+            tests/test_scientific_chart3d.cpp
             tests/test_retained_chart2d_colors.cpp)
         target_link_libraries(tcplot_retained_chart3d_test PRIVATE
             tcplot)

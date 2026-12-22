@@ -55,6 +55,7 @@ def test_graphics_showcase_has_one_artifact_section_and_documented_registry() ->
         "tcplot_marker",
         "tcplot_helix",
         "tcplot_surface",
+        "tcplot_scientific",
         "visual_scene_gallery",
         "animated_skinned_glb",
         "visual_scene_nodegraph",
@@ -156,7 +157,7 @@ def test_graphics_showcase_tabbed_frontend_builds_and_renders_every_page() -> No
                 composition.graphics,
             )
             tabs, contents = _build_tabbed_showcase(application)
-            assert tabs.page_count == 13
+            assert tabs.page_count == 14
             assert [tabs.page_title(index) for index in range(tabs.page_count)] == [
                 "Overview",
                 "Native UI",
@@ -166,6 +167,7 @@ def test_graphics_showcase_tabbed_frontend_builds_and_renders_every_page() -> No
                 "Marker",
                 "3D Helix",
                 "3D Surface",
+                "Scientific",
                 "Visual Scene",
                 "Animated GLB",
                 "Nodegraph",
@@ -288,6 +290,7 @@ def test_restored_tcplot_example_entry_points_are_complete() -> None:
         "demo_marker.py",
         "demo_3d_helix.py",
         "demo_3d_surface.py",
+        "demo_scientific.py",
     }
     assert {path.name for path in examples.glob("demo_*.py")} == expected
     entry = (examples / "_gallery.py").read_text(encoding="utf-8")

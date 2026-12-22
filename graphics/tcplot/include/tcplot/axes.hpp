@@ -20,6 +20,8 @@ namespace tcplot {
         // large or very small magnitudes and a "%g"-style representation
         // otherwise. Trailing zeros are trimmed.
         TCPLOT_API std::string format_tick(double value);
+        // Keep adjacent ticks distinct even on a narrow interval far from zero.
+        TCPLOT_API std::string format_tick(double value, double spacing);
 
     } // namespace axes
 } // namespace tcplot

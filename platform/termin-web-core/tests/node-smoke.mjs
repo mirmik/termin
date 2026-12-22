@@ -91,6 +91,50 @@ class FakeCanvas extends FakeEventTarget {
     releasePointerCapture() {}
 }
 
+// Exercise the actual JS/Wasm transfer helpers with a small instrumented heap.
+// The browser gate separately verifies the native data, handles and pixels.
+{
+    const {TerminWebChart, chartGrid, chartProfiles, chartResultCount} = await import(
+        pathToFileURL(path.join(outputDirectory, "termin-web-chart.mjs")).href);
+    const calls = [];
+    const module = {
+        HEAPU8: new Uint8Array(128),
+        _malloc(bytes) { calls.push(["allocate", bytes]); return 8; },
+        _free(address) { calls.push(["free", address]); },
+    };
+    const canvas = new FakeCanvas();
+    canvas.style = {};
+    const chart = new TerminWebChart(canvas, {module}, {}, 1);
+    const {buffers, args} = chartProfiles({axis: "y", indices: [1, 0, 3]});
+    chart.withBuffers([...buffers, [1.5], {type: BigUint64Array, data: [1, 2n ** 63n]}], (i, c, x, bins) => {
+        assert.deepEqual(args(i, c), [1, 1, 8, 3, 0, 0]);
+        assert.deepEqual([...new Uint32Array(module.HEAPU8.buffer, i, 3)], [1, 0, 3]);
+        assert.equal(new Float64Array(module.HEAPU8.buffer, x, 1)[0], 1.5);
+        assert.deepEqual([...new BigUint64Array(module.HEAPU8.buffer, bins, 2)], [1n, 2n ** 63n]);
+    });
+    assert.throws(() => chart.withBuffers([[1]], () => { throw Error("rejected by tcplot"); }), /rejected/);
+    assert.throws(() => chart.withBuffers([{type: BigUint64Array, data: [2n ** 64n]}], () => {}), /64-bit/);
+    assert.throws(() => chart.withBuffers([{type: BigUint64Array, data: [2 ** 53]}], () => {}), /64-bit/);
+    assert.throws(() => chart.withBuffers([[1, "bad"]], () => {}), /numeric/);
+    assert.throws(() => chart.withDoubles(1.5, () => {}), /Wasm/);
+    assert.throws(() => chart.withDoubles(2 ** 28, () => {}), /Wasm/);
+    assert.throws(() => chart.withBuffers([new Array(2 ** 27), new Array(2 ** 27)], () => {}), /Wasm/);
+    assert.throws(() => chartGrid(new Array(65536), new Array(65536), []), /row-major/);
+    assert.throws(() => chartGrid(new Array(2 ** 27), new Array(2 ** 27), []), /row-major/);
+    assert.throws(() => chartResultCount(2 ** 26, "levels", 32), /levels/);
+    assert.throws(() => chartProfiles({step: 0}), /step/);
+    assert.throws(() => chartProfiles({indices: [0], coordinates: [0]}), /profiles/);
+    assert.throws(() => chartProfiles({indices: [2 ** 32]}), /index/);
+    assert.deepEqual(calls, [
+        ["allocate", 40], ["free", 8], ["allocate", 8], ["free", 8], ["allocate", 8], ["free", 8],
+        ["allocate", 8], ["free", 8], ["allocate", 16], ["free", 8],
+    ]);
+    module._malloc = () => 0;
+    assert.throws(() => chart.withBuffers([[1]], () => assert.fail("null allocation accepted")), /allocate/);
+    chart.disposed = true;
+    assert.throws(() => chart.withBuffers([[1]], () => {}), /disposed/);
+}
+
 const inputCalls = [];
 const fakeModule = new Proxy({
     ccall(name, returnType, argumentTypes, args) {

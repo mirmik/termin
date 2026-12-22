@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include <tcplot/gpu_host.hpp>
 #include <tcplot/retained_chart2d.h>
@@ -28,7 +29,8 @@ namespace termin::web {
         tcplot::GpuHost host_;
         std::unique_ptr<tc_retained_chart2d, decltype(&tc_retained_chart2d_destroy)> chart_;
         std::unique_ptr<tc_retained_scene_renderer2d, decltype(&tc_retained_scene_renderer2d_destroy)> renderer_;
-        tc_graphic_item_handle line_;
+        std::string series_name_;
+        tc_chart_series_handle2d line_{};
     };
 
 } // namespace termin::web

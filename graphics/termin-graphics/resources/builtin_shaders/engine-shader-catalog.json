@@ -196,6 +196,21 @@
       }
     },
     {
+      "uuid": "termin-engine-tcplot-2d-segments",
+      "name": "Tcplot2DSegmentsVSFS",
+      "language": "slang",
+      "stages": {
+        "vertex": {
+          "path": "termin-engine-tcplot-2d-segments.slang",
+          "entry": "vs_main"
+        },
+        "fragment": {
+          "path": "termin-engine-tcplot-2d-segments.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-tcplot-2d-styled-line",
       "name": "Tcplot2DStyledLineVSFS",
       "language": "slang",

@@ -1,6 +1,8 @@
 #include "plot_scene3d_render_pipeline.hpp"
 
-#include <array>
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,7 @@
 #include <tgfx2/font_atlas.hpp>
 #include <tgfx2/render_context.hpp>
 
+#include "orbit_camera_state.hpp"
 #include "plot_scene3d_chart_chrome.hpp"
 #include "tcplot/gpu_host.hpp"
 #include "tcplot/plot_scene3d_render_item_source.hpp"
@@ -66,7 +69,8 @@ namespace tcplot {
 
         bool is_plot_kind(std::uint32_t kind) {
             return kind == PLOT_RENDER_ITEM_KIND_SURFACE || kind == PLOT_RENDER_ITEM_KIND_GRID ||
-                   kind == PLOT_RENDER_ITEM_KIND_SCATTER || kind == PLOT_RENDER_ITEM_KIND_LINE;
+                   kind == PLOT_RENDER_ITEM_KIND_SCATTER || kind == PLOT_RENDER_ITEM_KIND_LINE ||
+                   kind == PLOT_RENDER_ITEM_KIND_WATERFALL;
         }
 
         bool is_selected_grid(const tc_render_item& item, const PlotScene3DRenderServices& services) {
@@ -94,7 +98,52 @@ namespace tcplot {
             if (kind == PLOT_RENDER_ITEM_KIND_LINE) {
                 return "PlotScene3D line";
             }
+            if (kind == PLOT_RENDER_ITEM_KIND_WATERFALL)
+                return "PlotScene3D waterfall";
             return "PlotScene3D scatter";
+        }
+
+        // All hidden meshes must contribute depth before *any* of their edges
+        // or the other opaque geometry. Translucent curtains blend last.
+        enum class Stage { MeshDepth, SurfaceFill, SurfaceLines, Waterfall, Grid, Line, Scatter, Translucent };
+
+        struct Draw {
+            Stage stage;
+            std::size_t task_index;
+            double depth = 0.0;
+            std::uint32_t curtain_index = 0;
+        };
+
+        Stage opaque_stage(const PlotScene3DItemRenderData& data) {
+            switch (data.kind) {
+            case TC_PLOT_ITEM3D_SURFACE:
+                return data.surface_style.wireframe == TC_PLOT_SURFACE3D_FILLED ? Stage::SurfaceFill
+                                                                                : Stage::SurfaceLines;
+            case TC_PLOT_ITEM3D_WATERFALL: return Stage::Waterfall;
+            case TC_PLOT_ITEM3D_GRID: return Stage::Grid;
+            case TC_PLOT_ITEM3D_LINE: return Stage::Line;
+            default: return Stage::Scatter;
+            }
+        }
+
+        void append_curtains(std::vector<Draw>& draws, std::size_t task_index,
+                             const PlotScene3DRenderItemPayload& payload) {
+            const auto& data = *payload.item;
+            const auto& camera = payload.frame.camera;
+            const auto eye = detail::camera_from_state(camera).eye();
+            const bool along_x = data.waterfall->axis == ProfileAxis::AlongX;
+            const double scale = payload.frame.axis_scale[along_x ? 1 : 0];
+            const double origin = along_x ? eye.y : eye.x;
+            const double direction = (along_x ? camera.target_y : camera.target_x) - origin;
+            for (std::size_t i = 0; i < data.translucent_curtains.size(); ++i) {
+                // For parallel curtain planes every perspective ray sees the
+                // farthest plane first in this order. Orthographic rays all
+                // point the same way, even if the eye is inside the stack.
+                const double delta = data.translucent_curtains[i].coordinate * scale - origin;
+                const double depth = camera.projection_type == TC_CAMERA_PROJECTION3D_ORTHOGRAPHIC
+                    ? delta * direction : std::abs(delta);
+                draws.push_back({Stage::Translucent, task_index, depth, static_cast<std::uint32_t>(i)});
+            }
         }
 
         class PlotScene3DGeometryPass final : public termin::CxxFramePass {
@@ -206,7 +255,6 @@ namespace tcplot {
                 context.ctx2->set_viewport(0, 0, context.render_rect.width, context.render_rect.height);
 
                 termin::RenderItemTaskPlanningContract contract{};
-                contract.phase = TC_PHASE_OPAQUE;
                 contract.material_phase_policy = termin::RenderItemMaterialPhasePolicy::Forbidden;
                 contract.provided_input_mask =
                     termin::render_item_task_input_bit(termin::RenderItemTaskInput::DrawContext);
@@ -214,12 +262,13 @@ namespace tcplot {
                 contract.debug_pass_name = kGeometryPassName;
 
                 termin::RenderContext draw_context;
-                draw_context.phase = TC_PHASE_OPAQUE;
                 draw_context.viewport_width = context.render_rect.width;
                 draw_context.viewport_height = context.render_rect.height;
 
                 termin::RenderTaskList tasks;
                 tasks.reserve(context.render_item_snapshot->item_count());
+                std::vector<Draw> draws;
+                draws.reserve(context.render_item_snapshot->item_count());
                 internal_symbols_.clear();
                 for (std::size_t item_index = 0; item_index < context.render_item_snapshot->item_count();
                      ++item_index) {
@@ -236,58 +285,68 @@ namespace tcplot {
                     planning.item_index = item_index;
                     planning.source_draw_index = item_index;
                     planning.contract = &contract;
-                    const termin::RenderItemTaskPlanningResult result = termin::plan_render_item_task(planning, tasks);
-                    if (!result.accepted()) {
-                        tc::Log::error("[%s] item task planning failed for "
-                                       "object %llu: %s",
-                                       kGeometryPassName,
-                                       static_cast<unsigned long long>(item->source.object_id),
-                                       termin::render_item_task_rejection_name(result.rejection));
+                    const auto plan = [&](tc_phase_mask phase) -> std::optional<std::size_t> {
+                        contract.phase = phase;
+                        draw_context.phase = phase;
+                        const auto result = termin::plan_render_item_task(planning, tasks);
+                        if (!result.accepted()) {
+                            tc::Log::error("[%s] item task planning failed for object %llu: %s",
+                                           kGeometryPassName, static_cast<unsigned long long>(item->source.object_id),
+                                           termin::render_item_task_rejection_name(result.rejection));
+                            report.success = false;
+                            return std::nullopt;
+                        }
+                        auto& task = tasks.at(result.task_index);
+                        task.draw_context = draw_context;
+                        task.debug_name = plot_item_debug_name(item->kind);
+                        return result.task_index;
+                    };
+                    const auto opaque = plan(TC_PHASE_OPAQUE);
+                    if (!opaque)
+                        continue;
+                    // The shader planner validates the immutable payload.
+                    const auto& payload = *plot_scene3d_render_item_payload(*item);
+                    const auto& data = *payload.item;
+                    draws.push_back({opaque_stage(data), *opaque});
+                    internal_symbols_.push_back(tasks.at(*opaque).debug_name);
+                    if (data.kind == TC_PLOT_ITEM3D_SURFACE &&
+                        data.surface_style.wireframe == TC_PLOT_SURFACE3D_MESH_HIDDEN) {
+                        if (const auto depth = plan(TC_PHASE_DEPTH))
+                            draws.push_back({Stage::MeshDepth, *depth});
+                    } else if (!data.translucent_curtains.empty()) {
+                        if (const auto transparent = plan(TC_PHASE_TRANSPARENT))
+                            append_curtains(draws, *transparent, payload);
+                    }
+                }
+                std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) {
+                    return a.stage != b.stage ? a.stage < b.stage : a.depth > b.depth;
+                });
+                for (const auto& draw : draws) {
+                    auto& task = tasks.at(draw.task_index);
+                    termin::RenderItemDrawSubmitRequest submission{};
+                    const auto shader = task.final_shader_read();
+                    submission.shader = shader.get();
+                    submission.shader_handle = task.final_shader;
+                    submission.device = &context.ctx2->device();
+                    submission.draw_context = &task.draw_context;
+                    submission.phase = task.phase;
+                    submission.debug_pass_name = kGeometryPassName;
+                    submission.debug_entity_name = task.debug_name.c_str();
+                    tc_render_item item = *task.item;
+                    item.source.subobject_id = draw.curtain_index;
+                    if (!termin::submit_render_item_draw(*context.ctx2, item, submission)) {
+                        tc::Log::error("[%s] item submission failed for object %llu",
+                                       kGeometryPassName, static_cast<unsigned long long>(item.source.object_id));
                         report.success = false;
                         continue;
                     }
-                    termin::RenderTask& task = tasks.at(result.task_index);
-                    task.draw_context = draw_context;
-                    task.debug_name = plot_item_debug_name(item->kind);
-                    internal_symbols_.push_back(task.debug_name);
-                }
-
-                constexpr std::array<std::uint32_t, 4> draw_order{
-                    PLOT_RENDER_ITEM_KIND_SURFACE,
-                    PLOT_RENDER_ITEM_KIND_GRID,
-                    PLOT_RENDER_ITEM_KIND_LINE,
-                    PLOT_RENDER_ITEM_KIND_SCATTER,
-                };
-                for (const std::uint32_t kind : draw_order) {
-                    for (termin::RenderTask& task : tasks) {
-                        if (!task.item || task.item->kind != kind) {
-                            continue;
-                        }
-                        termin::RenderItemDrawSubmitRequest submission{};
-                        const auto shader = task.final_shader_read();
-                        submission.shader = shader.get();
-                        submission.shader_handle = task.final_shader;
-                        submission.device = &context.ctx2->device();
-                        submission.draw_context = &task.draw_context;
-                        submission.phase = task.phase;
-                        submission.debug_pass_name = kGeometryPassName;
-                        submission.debug_entity_name = task.debug_name.c_str();
-                        if (!termin::submit_render_item_draw(*context.ctx2, *task.item, submission)) {
-                            tc::Log::error("[%s] item submission failed for object %llu",
-                                           kGeometryPassName,
-                                           static_cast<unsigned long long>(task.item->source.object_id));
-                            report.success = false;
-                            continue;
-                        }
-                        report.rendered_items.push_back({
-                            task.item->source.object_id,
-                            task.item->source.generation,
-                        });
-                        context.capture_internal(task.debug_name.c_str(),
-                                                 context.tex2_writes.at(kGeometryResource),
-                                                 context.render_rect.width,
-                                                 context.render_rect.height);
-                    }
+                    if (task.phase != TC_PHASE_OPAQUE)
+                        continue;
+                    report.rendered_items.push_back({item.source.object_id, item.source.generation});
+                    context.capture_internal(task.debug_name.c_str(),
+                                             context.tex2_writes.at(kGeometryResource),
+                                             context.render_rect.width,
+                                             context.render_rect.height);
                 }
                 return report.success;
             }
@@ -389,8 +448,7 @@ namespace tcplot {
                 const bool draw_grid_labels = selected_grid_payload && selected_grid_payload->item &&
                                               selected_grid_payload->item->grid_style.labels_visible != 0;
                 const bool draw_colorbar = colorbar_surface_payload && colorbar_surface_payload->item &&
-                                           colorbar_surface_payload->item->surface_style.colormap !=
-                                               TC_PLOT_COLORMAP3D_SOLID;
+                    plot_scene3d_uses_colormap(colorbar_surface_payload->item->surface_style);
                 const auto input = context.tex2_reads.find(kResolvedResource);
                 const auto output = context.tex2_writes.find(kCompositedResource);
                 if (input == context.tex2_reads.end() || !input->second || output == context.tex2_writes.end() ||

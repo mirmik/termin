@@ -1098,5 +1098,6 @@ TestSphericalChart(host);
 TestAxisDisplaySettings(host);
 TestChart3DBackgroundColor(host);
 TestChart3DCamera(host);
+ScientificPlotChecks.Run(host);
 
 Console.WriteLine("Retained plots, Chart3D display settings and background, spherical Chart3D and annotation bindings passed.");
