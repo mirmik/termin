@@ -115,18 +115,42 @@ def collect_pipeline_materials(scene: Scene, manager, resources) -> None:
             pipeline.collect_materials(manager, resources)
 
 
-@dataclass(frozen=True, slots=True, weakref_slot=True)
+@dataclass(frozen=True, slots=True)
+class _PlaySceneSnapshot:
+    identity: str
+    uuid: str
+    source_path: str
+    data: dict[str, Any]
+    projection: bool
+
+    def populate(self, scene: Scene, owner: ProjectSceneProvider | None) -> None:
+        from termin.prefab.asset import bind_prefab_scene_owner
+
+        if self.projection and owner is not None:
+            bind_prefab_scene_owner(scene, owner)
+        scene.uuid = self.uuid
+        scene.source_path = self.source_path
+        scene.load_from_data(self.data, context=None, update_settings=True)
+        if self.source_path:
+            apply_baked_lighting(scene, self.source_path)
+
+
+@dataclass(slots=True, weakref_slot=True)
 class ProjectSceneProvider:
     """The engine holds this provider for the session. Prefab projections borrow it weakly."""
 
     root: Path
     headless: bool
     include_render_resources: bool
+    play_snapshot: _PlaySceneSnapshot | None = None
 
     def populate(self, identity: str, scene: Scene, cancelled: Callable[[], bool]) -> None:
         from termin.prefab.asset import bind_prefab_scene_owner
 
         if cancelled():
+            return
+        if self.play_snapshot is not None and self.play_snapshot.identity == identity:
+            self.play_snapshot.populate(scene, self)
             return
         document = read_runtime_scene_document(self.root, identity)
         if cancelled():
@@ -149,7 +173,7 @@ def install_project_scene_provider(
     extensions: Sequence[int] | None = None, headless: bool = False,
     include_render_resources: bool = True, background: bool = False,
 ) -> ProjectSceneProvider:
-    """Install a session provider that retains only immutable project configuration."""
+    """Install a session provider. Play can supply a snapshot for the entry identity."""
     from termin.engine import default_scene_extensions
     from termin.glb_adapters.scene_rigs import plan_scene_rigs
     from termin_assets import get_resource_manager
@@ -176,19 +200,24 @@ def install_project_scene_provider(
 def copy_initial_scene(
     engine: EngineCore, source: Scene, identity: str, *, provider: ProjectSceneProvider | None = None,
 ) -> Scene | None:
-    """Start Play from the open document, including edits that have not been saved."""
-    from termin.prefab.asset import bind_prefab_scene_owner, is_prefab_projection
+    """Keep the open document as the source for this identity throughout Play."""
+    from termin.prefab.asset import is_prefab_projection
 
-    def populate(_identity: str, scene: Scene, _cancelled: Callable[[], bool]) -> None:
-        if provider is not None and is_prefab_projection(source):
-            bind_prefab_scene_owner(scene, provider)
-        scene.uuid = source.uuid
-        scene.source_path = source.source_path
-        scene.load_from_data(source.serialize(), context=None, update_settings=True)
-        if scene.source_path:
-            apply_baked_lighting(scene, scene.source_path)
+    snapshot = _PlaySceneSnapshot(
+        identity, source.uuid, source.source_path, source.serialize(), is_prefab_projection(source),
+    )
+    if provider is not None:
+        provider.play_snapshot = snapshot
+    else:
+        def populate(name: str, scene: Scene, cancelled: Callable[[], bool]) -> None:
+            if name != snapshot.identity:
+                raise ValueError(f"No project to load scene {name!r} from")
+            if not cancelled():
+                snapshot.populate(scene, None)
 
-    return engine.load_initial_scene(identity, populate)
+        if not engine.set_scene_load_provider(populate):
+            raise RuntimeError("EngineCore refused the Play scene provider")
+    return engine.load_initial_scene(identity)
 
 
 def _without_render_mount(data: dict[str, Any]) -> dict[str, Any]:

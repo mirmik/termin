@@ -228,9 +228,10 @@ extern "C" {
         auto replaced = kNoSceneToken;
         if (replace) {
             const auto old = context->scenes.find(replace);
-            if (old == context->scenes.end() || old->second == context->primary_scene.load() ||
-                tc_scene_get_mode(scene_from_token(old->second)) != TC_SCENE_MODE_INACTIVE) {
-                tc_log_error("[WorldContext] Replacement requires an inactive session scene '%s'", replace);
+            if (old == context->scenes.end() ||
+                (old->second != context->primary_scene.load() &&
+                 tc_scene_get_mode(scene_from_token(old->second)) != TC_SCENE_MODE_INACTIVE)) {
+                tc_log_error("[WorldContext] Replacement requires the primary or an inactive scene '%s'", replace);
                 return false;
             }
             replaced = old->second;
@@ -264,12 +265,13 @@ extern "C" {
             tc_log_error("[WorldContext] Invalid or active scene request target '%s'", identity);
             return false;
         }
-        const bool ready = primary || (bound && preload && resources.skipped());
+        const bool already_primary = primary && !replace;
+        const bool ready = already_primary || (bound && preload && resources.skipped());
         const auto wake = context->work_callback;
         current = SceneLoadStatus{current.id + 1, identity,
                                   ready ? SceneLoadState::Ready : SceneLoadState::Queued,
                                   preload ? SceneTransitionState::None :
-                                      (primary ? SceneTransitionState::Succeeded : SceneTransitionState::Pending),
+                                      (already_primary ? SceneTransitionState::Succeeded : SceneTransitionState::Pending),
                                   {}, preload};
         // A replacement always needs a private load. Closing the old instance
         // must not cancel the request, even if it has the same identity.
@@ -591,9 +593,9 @@ namespace termin {
             return manager.register_scene_impl(key, scene, previous_owner, generation);
         }
 
-        // Startup components may ask for their world during deserialization.
+        // Initial loads and same-key replacements need a binding before catalog publication.
         // The new scene is still private and has no catalog entry until registration.
-        bool attach_initial_world_context(tc_world_context* context, tc_scene_handle scene) {
+        bool attach_private_world_context(tc_world_context* context, tc_scene_handle scene) {
             if (!tc_world_context_is_valid(context) || !tc_scene_alive(scene) || tc_scene_can_attach(scene) ||
                 !tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_WORLD_CONTEXT)) return false;
             auto* extension = world_context_extension(scene);
@@ -660,6 +662,16 @@ namespace termin {
             if (extension->context) tc_world_context_release(extension->context);
             extension->context = tc_world_context_retain(context);
             extension->generation = context->generation;
+            return true;
+        }
+
+        bool exchange_world_context_scene(tc_world_context* context, const std::string& identity,
+                                          tc_scene_handle from, tc_scene_handle to) noexcept {
+            std::lock_guard lock(context->scenes_mutex);
+            const auto entry = context->scenes.find(identity);
+            if (entry == context->scenes.end() || entry->second != scene_token(from) ||
+                !scene_is_bound_to_context(context, to)) return false;
+            entry->second = scene_token(to);
             return true;
         }
 

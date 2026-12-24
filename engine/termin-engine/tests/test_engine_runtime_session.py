@@ -153,6 +153,11 @@ def test_engine_core_rejects_wrong_python_session_owner_type() -> None:
 
 
 def test_null_session_context_is_transient_and_available_to_python_lifecycle() -> None:
+    from termin.bootstrap import bootstrap_player
+
+    # copy_scene needs the placeholder component even when this file runs alone.
+    bootstrap_player()
+
     class SceneContextProbe(PythonComponent):
         def __init__(self) -> None:
             super().__init__()

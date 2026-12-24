@@ -101,8 +101,12 @@ class ParityProbe(InputComponent):
         context = require_world_context(self.scene, "ParityProbe.update")
         assert context.controller.catalog is runtime.resource_manager
         context.controller.visits += 1
-        if context.controller.visits == 3:
+        if context.controller.visits == 4:
             request_quit(7)
+        elif context.controller.visits == 3:
+            if not context.replace_scene("A.scene", "A.scene"):
+                record("restart failed")
+                request_quit(1)
         else:
             target = "B.scene" if self.entity.name == "A" else "A.scene"
             if not context.transition_to(target):

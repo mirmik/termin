@@ -61,7 +61,10 @@ namespace termin::player {
         }
         // This is the only writer. Concurrent facade readers see one complete
         // snapshot, and no lock is held during input or project callbacks.
-        if (tc_scene_handle_eq(current.scene, primary)) {
+        const auto& mounted = engine.render_topology.viewports(primary);
+        // Rollback can restore the same scene with freshly mounted viewports.
+        if (tc_scene_handle_eq(current.scene, primary) && !mounted.empty() &&
+            tc_viewport_handle_eq(current.viewport, mounted.front())) {
             return;
         }
         const auto key = engine.scene_manager.key_of(primary);
@@ -71,7 +74,7 @@ namespace termin::player {
         if (!engine.render_topology.is_attached(primary)) {
             throw std::runtime_error("primary scene '" + key->identity + "' has no render attachment");
         }
-        const auto viewports = engine.render_topology.viewports(primary);
+        const auto viewports = mounted;
         if (viewports.empty() || !tc_viewport_handle_valid(viewports.front())) {
             throw std::runtime_error("primary scene '" + key->identity + "' has no runtime viewport");
         }

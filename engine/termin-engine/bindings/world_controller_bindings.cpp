@@ -447,7 +447,7 @@ namespace termin::python {
                 "Request a transition, loading the scene if needed. True means accepted.")
             .def("replace_scene", &WorldContext::replace_scene,
                  nb::arg("old_identity"), nb::arg("new_identity"), nb::arg("resources") = SceneResourcePolicy{},
-                 "Load a new scene and discard an inactive session scene. Both identities may be the same.")
+                 "Replace the primary or a retained session-owned scene after activation. Repeat its name to restart.")
             .def("__bool__", &WorldContext::valid)
             .def("__eq__", [](const WorldContext& self, const WorldContext& other) { return self == other; });
 

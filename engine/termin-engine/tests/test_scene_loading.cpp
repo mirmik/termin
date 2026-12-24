@@ -229,6 +229,192 @@ TEST_CASE("Joining a preload before acceptance switches exactly once and preserv
     CHECK_EQ(run.calls.load(), 1);
 }
 
+TEST_CASE("Restart keeps the current primary throughout background loading and retries after failure") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    auto& manager = run.engine.scene_manager;
+    // The test menu is externally owned, including when it is primary.
+    REQUIRE(run.world.replace_scene(menu.identity, menu.identity));
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK_EQ(run.calls.load(), 0);
+
+    REQUIRE(run.world.transition_to(room.identity));
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    const auto old = run.world.primary_scene();
+    tc_scene_set_time_scale(old, 0.0);
+    run.throw_on_load = true;
+    REQUIRE(run.world.replace_scene(room.identity, room.identity));
+    const auto id = run.world.scene_load_status().id;
+    run.dispatch();
+    CHECK(run.world.replace_scene(room.identity, room.identity));
+    CHECK_EQ(run.world.scene_load_status().id, id);
+    CHECK_FALSE(run.world.transition_to(room.identity));
+    CHECK_FALSE(run.world.preload_scene(room.identity));
+    CHECK_FALSE(run.world.replace_scene(room.identity, "other"));
+    CHECK(tc_scene_handle_eq(manager.get_scene(room), old));
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), old));
+    CHECK(run.engine.render_topology.is_attached(old));
+    CHECK(tc_scene_get_mode(old) == TC_SCENE_MODE_PLAY);
+    run.complete();
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), old));
+    CHECK_EQ(tc_scene_time_scale(old), 0.0);
+    CHECK_FALSE(tc_scene_alive(run.seen));
+
+    run.throw_on_load = false;
+    REQUIRE(tc_world_context_replace_scene(run.world.native_handle(), "room", "room", nullptr));
+    CHECK(run.world.scene_load_status().id > id);
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Succeeded);
+    CHECK_FALSE(tc_scene_alive(old));
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+    CHECK_EQ(tc_scene_time_scale(run.seen), 7.0);
+    CHECK(run.engine.render_topology.is_attached(run.seen));
+    CHECK_EQ(run.engine.render_topology.attached_scene_count(), 1u);
+    CHECK_EQ(tc_scene_pool_count(), 2u);
+}
+
+TEST_CASE("Direct entry restart and rename retire only after activation and roll back a refused close") {
+    for (bool same_key : {true, false}) {
+        EngineCore engine;
+        REQUIRE(engine.begin_session());
+        tc_scene_handle loaded = TC_SCENE_HANDLE_INVALID;
+        REQUIRE(engine.set_scene_load_provider([&](const SceneKey& key, tc_scene_handle h, std::stop_token) {
+            loaded = h;
+            tc_scene_set_source_path(h, key.identity.c_str());
+        }, EngineCore::SceneLoadExecution::Inline));
+        auto& manager = engine.scene_manager;
+        const auto initial = engine.load_initial_scene(room.identity);
+        const auto world = WorldContext::from_scene(initial);
+        REQUIRE(world.transition_to(room.identity));
+        engine.tick(0);
+        tc_scene_set_mode(initial, TC_SCENE_MODE_STOP);
+        tc_scene_set_time_scale(initial, 0.5);
+        const SceneKey target{same_key ? "room" : "another", SceneRole::Runtime};
+        int closes = 0;
+        manager.set_on_before_scene_close([&](const SceneKey& key) {
+            if (key != room || !tc_scene_handle_eq(manager.get_scene(key), initial)) return;
+            CHECK(tc_scene_alive(initial));
+            CHECK(tc_scene_handle_eq(world.primary_scene(), loaded));
+            CHECK(tc_scene_get_mode(loaded) == TC_SCENE_MODE_STOP);
+            CHECK(tc_scene_get_mode(initial) == TC_SCENE_MODE_INACTIVE);
+            CHECK_FALSE(manager.unregister_scene(key));
+            if (++closes == 1) throw std::runtime_error("controlled close failure");
+        });
+        REQUIRE(world.replace_scene(room.identity, target.identity));
+        engine.tick(0);
+        CHECK_EQ(closes, 1);
+        CHECK(world.scene_load_status().state == SceneLoadState::Failed);
+        CHECK(world.scene_load_status().transition == SceneTransitionState::Failed);
+        CHECK_EQ(world.scene_load_status().error, std::string("controlled close failure"));
+        CHECK(tc_scene_handle_eq(manager.get_scene(room), initial));
+        CHECK(tc_scene_handle_eq(world.primary_scene(), initial));
+        CHECK(tc_scene_get_mode(initial) == TC_SCENE_MODE_STOP);
+        CHECK_EQ(tc_scene_time_scale(initial), 0.5);
+        CHECK(engine.render_topology.is_attached(initial));
+        CHECK_FALSE(tc_scene_alive(loaded));
+        CHECK(world.scene_identities() == std::vector<std::string>{"room"});
+        CHECK_EQ(engine.runtime_scenes().size(), 1u);
+
+        REQUIRE(world.replace_scene(room.identity, target.identity));
+        engine.tick(0);
+        CHECK_EQ(closes, 2);
+        manager.set_on_before_scene_close({});
+        CHECK(world.scene_load_status().transition == SceneTransitionState::Succeeded);
+        CHECK_FALSE(tc_scene_alive(initial));
+        CHECK(tc_scene_handle_eq(world.primary_scene(), loaded));
+        CHECK(tc_scene_handle_eq(manager.get_scene(target), loaded));
+        CHECK(world.scene_identities() == std::vector<std::string>{target.identity});
+        CHECK_EQ(manager.get_scene_path(target), target.identity);
+        CHECK_EQ(engine.runtime_scenes().size(), 1u);
+        CHECK_EQ(tc_scene_pool_count(), 1u);
+        REQUIRE(engine.end_session());
+        CHECK_FALSE(tc_scene_alive(loaded));
+    }
+}
+
+TEST_CASE("An activation hook that rejects the new mode restores the old binding and presentation") {
+    struct Probe {
+        EngineCore* engine;
+        tc_scene_handle previous;
+        bool observed = false;
+    };
+    tc_component_vtable vtable{};
+    vtable.on_scene_active = [](tc_component* component) {
+        auto& probe = *static_cast<Probe*>(component->body);
+        const auto candidate = component->lifecycle_scene;
+        const auto world = WorldContext::from_scene(candidate);
+        probe.observed = tc_scene_handle_eq(world.primary_scene(), candidate) &&
+                         tc_scene_handle_eq(probe.engine->scene_manager.get_scene(room), candidate) &&
+                         tc_scene_alive(probe.previous) && probe.engine->render_topology.is_attached(probe.previous);
+        tc_scene_set_mode(candidate, TC_SCENE_MODE_STOP);
+    };
+    tc_component component{};
+    tc_component_init(&component, &vtable);
+    EngineCore engine;
+    REQUIRE(engine.begin_session());
+    const auto entry = engine.load_initial_scene(room.identity, [](const SceneKey&, tc_scene_handle, std::stop_token) {});
+    Probe probe{&engine, entry};
+    component.body = &probe;
+    const auto world = WorldContext::from_scene(entry);
+    REQUIRE(world.transition_to(room.identity));
+    engine.tick(0);
+    tc_scene_handle rejected = TC_SCENE_HANDLE_INVALID;
+    REQUIRE(engine.set_scene_load_provider([&](const SceneKey&, tc_scene_handle h, std::stop_token) {
+        rejected = h;
+        tc_scene_register_component(h, &component);
+    }, EngineCore::SceneLoadExecution::Inline));
+    REQUIRE(world.replace_scene(room.identity, room.identity));
+    engine.tick(0);
+    CHECK(probe.observed);
+    CHECK(world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK_FALSE(tc_scene_alive(rejected));
+    CHECK(tc_scene_handle_eq(world.primary_scene(), entry));
+    CHECK(tc_scene_handle_eq(engine.scene_manager.get_scene(room), entry));
+    CHECK(tc_scene_get_mode(entry) == TC_SCENE_MODE_PLAY);
+    CHECK(engine.render_topology.is_attached(entry));
+    CHECK_EQ(engine.render_topology.attached_scene_count(), 1u);
+}
+
+TEST_CASE("Failed render preparation leaves the active instance under its original key") {
+    tc_scene_render_mount_extension_init();
+    EngineCore engine;
+    REQUIRE(engine.begin_session());
+    tc_scene_handle broken = TC_SCENE_HANDLE_INVALID;
+    REQUIRE(engine.set_scene_load_provider([&](const SceneKey&, tc_scene_handle h, std::stop_token) {
+        broken = h;
+        tc_viewport_config viewport;
+        tc_viewport_config_init(&viewport);
+        viewport.name = "Broken";
+        viewport.display_name = "Unavailable";
+        viewport.enabled = true;
+        tc_scene_add_viewport_config(h, &viewport);
+    }, EngineCore::SceneLoadExecution::Inline));
+    engine.rendering_manager.set_display_factory([](const std::string&) { return TC_DISPLAY_HANDLE_INVALID; });
+    const auto entry = engine.load_initial_scene(room.identity, [](const SceneKey&, tc_scene_handle, std::stop_token) {});
+    const auto world = WorldContext::from_scene(entry);
+    REQUIRE(world.transition_to(room.identity));
+    engine.tick(0);
+    REQUIRE(world.replace_scene(room.identity, room.identity));
+    engine.tick(0);
+    CHECK(world.scene_load_status().state == SceneLoadState::Failed);
+    CHECK(world.scene_load_status().transition == SceneTransitionState::Failed);
+    CHECK_FALSE(tc_scene_alive(broken));
+    CHECK(tc_scene_handle_eq(engine.scene_manager.get_scene(room), entry));
+    CHECK(tc_scene_handle_eq(world.primary_scene(), entry));
+    CHECK(tc_scene_get_mode(entry) == TC_SCENE_MODE_PLAY);
+    CHECK(engine.render_topology.is_attached(entry));
+    CHECK_EQ(engine.runtime_scenes().size(), 1u);
+}
+
 TEST_CASE("Replacing a retained room prepares a fresh instance before releasing the old one") {
     Run run;
     run.start();
@@ -240,7 +426,6 @@ TEST_CASE("Replacing a retained room prepares a fresh instance before releasing 
     const auto old = run.world.primary_scene();
     REQUIRE(tc_scene_handle_eq(old, run.seen));
     tc_scene_set_time_scale(old, 3.0);
-    CHECK_FALSE(run.world.replace_scene(room.identity, room.identity));
     REQUIRE(run.world.transition_to(menu.identity));
     run.engine.tick(0);
 

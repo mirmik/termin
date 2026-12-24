@@ -1703,12 +1703,14 @@ def _compose_native_editor(
         return create_selected_world_controller(selection)
 
     if editor_scene_session is not None and render_scene_session is not None and display_workspace is not None:
+        game_connector = EditorGameModeConnector(engine.scene_manager, editor_scene_session)
+        engine.scene_manager.set_on_before_scene_close(game_connector.before_scene_close)
+        project_stage.add_cleanup(
+            "runtime scene close observer", lambda: engine.scene_manager.set_on_before_scene_close(None),
+        )
         game_mode_model = GameModeModel(
             engine=engine,
-            editor_connector=EditorGameModeConnector(
-                engine.scene_manager,
-                editor_scene_session,
-            ),
+            editor_connector=game_connector,
             render_scene_session=render_scene_session,
             get_editor_scene_name=active_scene_name,
             get_project_path=lambda: (

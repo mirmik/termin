@@ -1001,6 +1001,20 @@ def test_play_copy_retains_unsaved_changes_and_scene_file_provenance(tmp_path, m
         assert runtime_entity.name == unsaved.name
         runtime_entity.name = "Changed during Play"
         assert engine.scene_manager.get_scene_path(_runtime_key("Editor")) == scene_path
+        engine.tick(0)
+        model.refresh_primary_scene()
+        world = model._game_session.context
+        for _ in range(2):
+            assert world.replace_scene("Editor", "Editor")
+            engine.tick(0)
+            model.refresh_primary_scene()
+            assert not runtime.is_alive()
+            runtime = world.primary_scene
+            assert model.is_game_ready and model.game_scene_name == "Editor"
+            assert runtime.uuid == editor_scene.uuid and runtime.source_path == scene_path
+            assert runtime.get_entity(unsaved.uuid).name == "Only in authoring memory"
+            runtime.get_entity(unsaved.uuid).name = "Another attempt"
+            assert len(engine.runtime_scenes()) == 1
         model.toggle_game_mode()
         assert editor_scene.is_alive()
         assert unsaved.name == "Only in authoring memory"
@@ -1068,8 +1082,15 @@ def test_play_uses_open_layer_but_transitions_read_saved_documents(tmp_path):
         assert saved.get_entity("tree") is not None
         assert model._game_session.context.transition_to(city.path.name)
         assert activate(city.path.name).equal(runtime)
+        assert model._game_session.context.replace_scene(city.path.name, city.path.name)
+        restarted = activate(city.path.name)
+        assert not runtime.is_alive() and saved.is_alive()
+        assert restarted.uuid == city.uuid and restarted.source_path == str(city.path)
+        assert restarted.get_entity("lamp").name == "Lamp"
+        assert list(restarted.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
+        assert restarted.get_entity("tree") is None
         assert model.set_game_mode(False)
-        assert not runtime.is_alive() and not saved.is_alive()
+        assert not restarted.is_alive() and not saved.is_alive()
         assert editing.scene.equal(scene) and editing.dirty
         assert scene.get_entity("lamp").name == "Lamp" and scene.get_entity("tree") is None
         assert list(scene.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]

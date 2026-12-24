@@ -769,6 +769,14 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
         assert engine.scene_manager.get_mode(second_key) == engine_scene.SceneMode.INACTIVE
         assert not engine.render_topology.is_attached(runtime.scene)
         assert not engine.render_topology.is_attached(second)
+        assert context.replace_scene("Main.scene", "Main.scene")
+        runtime.step(0.0)
+        assert not first.is_alive()
+        assert runtime.scene.equal(context.primary_scene)
+        assert runtime.scene_name == "Main.scene"
+        assert not engine.render_topology.is_attached(runtime.scene)
+        assert len(engine.runtime_scenes()) == 2
+        assert second.is_alive()
     finally:
         runtime.shutdown()
 

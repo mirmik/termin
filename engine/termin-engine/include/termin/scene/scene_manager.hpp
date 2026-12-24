@@ -82,7 +82,8 @@ namespace termin {
             // Zero for external registrations. Unregister ends this ownership,
             // even if the same live handle is later registered again.
             std::uint64_t session_generation = 0;
-            bool closing = false;
+            // Protect the entry from reentrant removal during close or replacement.
+            bool busy = false;
         };
 
         std::unordered_map<SceneKey, SceneRecord, SceneKeyHash> _scenes;
@@ -102,6 +103,7 @@ namespace termin {
         friend struct engine_detail::SceneRegistration;
         void shutdown();
         const SceneKey* registered_key(tc_scene_handle scene) const noexcept;
+        bool take_scene_ownership(tc_scene_handle scene, void* previous_owner);
         bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
                                  std::uint64_t session_generation = 0);
         bool belongs_to_session(tc_scene_handle scene, std::uint64_t generation) const noexcept;

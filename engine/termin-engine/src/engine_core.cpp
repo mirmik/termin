@@ -457,7 +457,7 @@ namespace termin {
                     const auto status = scene_request(_context);
                     const bool discard = registered_here && !status.explicit_preload &&
                                          !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate);
-                    finish_scene_request(_context, request.id, reason, discard);
+                    finish_scene_request(_context, request.id, reason, discard || tc_scene_handle_valid(request.replaced));
                     if (discard && owns(candidate) && scene_is_registered_runtime(request.identity, candidate))
                         _engine.scene_manager.close_scene(candidate);
                 };
@@ -576,22 +576,24 @@ namespace termin {
                         if (!valid_target(request, candidate, job.get()))
                             throw std::runtime_error("target changed during resource upload");
                     }
+                    std::optional<SameKeyReplacement> replacement;
                     if (job) {
-                        // Keep the old scene resumable until the private load and
-                        // resource preparation have succeeded. Retire only the
-                        // captured generation, never a later occupant of its key.
-                        if (tc_scene_handle_valid(request.replaced) && !manager.close_scene(request.replaced))
-                            throw std::runtime_error("failed to close the replaced scene");
-                        candidate = accept(key, *job);
-                        registered_here = true;
+                        if (tc_scene_handle_valid(request.replaced) &&
+                            tc_scene_handle_eq(manager.get_scene(key), request.replaced)) {
+                            replacement.emplace(*this, key, request.replaced, *job);
+                        } else {
+                            candidate = accept(key, *job);
+                            registered_here = true;
+                        }
                     }
                     const bool transition = scene_request_ready(_context, request.id);
                     if (registered_here) manager.notify_work_changed();
                     if (!transition) return;
-                    if (!switch_primary(request, candidate)) {
+                    if (!switch_primary(request, candidate, replacement ? &*replacement : nullptr)) {
                         fail("primary scene transaction failed");
                         return;
                     }
+                    replacement.reset();
                     finish_scene_request(_context, request.id);
                 } catch (const std::exception& e) {
                     fail(e.what());
@@ -715,10 +717,11 @@ namespace termin {
             }
 
             bool can_replace(tc_scene_handle scene) const noexcept {
-                return owns(scene) && scene_is_bound(scene) && scene_is_registered_runtime(scene) &&
-                       tc_scene_get_mode(scene) == TC_SCENE_MODE_INACTIVE &&
-                       !_engine.render_topology.is_attached(scene) &&
-                       !tc_scene_handle_eq(scene, tc_world_context_primary_scene(_context));
+                if (!owns(scene) || !scene_is_bound(scene) || !scene_is_registered_runtime(scene)) return false;
+                const auto mode = tc_scene_get_mode(scene);
+                if (tc_scene_handle_eq(scene, tc_world_context_primary_scene(_context)))
+                    return (mode == TC_SCENE_MODE_PLAY || mode == TC_SCENE_MODE_STOP) && presentation_matches(scene);
+                return mode == TC_SCENE_MODE_INACTIVE && !_engine.render_topology.is_attached(scene);
             }
 
             bool valid_target(const WorldContextSceneRequest& request, tc_scene_handle candidate,
@@ -742,11 +745,74 @@ namespace termin {
                 }
             }
 
-            bool switch_primary(const WorldContextSceneRequest& request, tc_scene_handle candidate) {
-                if (!scene_is_transition_candidate(request.identity, candidate)) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Dropped primary scene request: target must remain registered "
-                           "as RUNTIME, bound to this session, inactive and render-detached");
+            // Keep exactly one public entry per identity. The private record
+            // holds the candidate during render preparation, then the previous
+            // instance until activation succeeds. Neither needs a synthetic key.
+            class SameKeyReplacement {
+            public:
+                SameKeyReplacement(RuntimeSession& session, const SceneKey& key, tc_scene_handle expected,
+                                   SceneLoader::Job& job)
+                    : _manager(session._engine.scene_manager), _context(session._context), _key(key),
+                      _visible(_manager._scenes.at(key)) {
+                    const char* path = tc_scene_get_source_path(job.scene);
+                    _other = {job.scene, path ? path : "", job.generation, true};
+                    session._bound_scenes.reserve(session._bound_scenes.size() + 1);
+                    if (_visible.busy || !tc_scene_handle_eq(_visible.handle, expected) ||
+                        !attach_private_world_context(_context, job.scene) ||
+                        !_manager.take_scene_ownership(job.scene, &job))
+                        throw std::runtime_error("cannot stage replacement under the occupied scene key");
+                    _visible.busy = true;
+                    session._bound_scenes.push_back(std::exchange(job.scene, TC_SCENE_HANDLE_INVALID));
+                }
+
+                SameKeyReplacement(const SameKeyReplacement&) = delete;
+                SameKeyReplacement& operator=(const SameKeyReplacement&) = delete;
+
+                bool exchange() noexcept {
+                    if (!exchange_world_context_scene(_context, _key.identity, _visible.handle, _other.handle))
+                        return false;
+                    std::swap(_visible, _other);
+                    return true;
+                }
+
+                void notify_close() {
+                    // A close observer receives a key and must be able to look
+                    // up the exact retiring handle, even if it throws.
+                    std::swap(_visible, _other);
+                    try {
+                        _manager.invoke_before_scene_close(_key);
+                    } catch (...) {
+                        std::swap(_visible, _other);
+                        throw;
+                    }
+                    std::swap(_visible, _other);
+                }
+
+                ~SameKeyReplacement() {
+                    const auto retired = _other.handle;
+                    if (_manager._before_scene_destroy_guard) _manager._before_scene_destroy_guard(retired);
+                    if (tc_scene_release_owner(retired, &_manager)) tc_scene_free(retired);
+                    _visible.busy = false;
+                    _manager.notify_work_changed();
+                }
+
+            private:
+                SceneManager& _manager;
+                tc_world_context* _context;
+                const SceneKey& _key;
+                SceneManager::SceneRecord& _visible;
+                SceneManager::SceneRecord _other;
+            };
+
+            bool switch_primary(const WorldContextSceneRequest& request, tc_scene_handle candidate,
+                                SameKeyReplacement* replacement) {
+                const auto candidate_valid = [&] {
+                    if (!replacement) return scene_is_candidate_identity(request.identity, candidate);
+                    return scene_is_bound(candidate) && tc_scene_get_mode(candidate) == TC_SCENE_MODE_INACTIVE &&
+                           scene_is_registered_runtime(request.identity, request.replaced);
+                };
+                if (!candidate_valid() || _engine.render_topology.is_attached(candidate)) {
+                    tc_log_error("[RuntimeSession] Transition target is no longer inactive and detached");
                     return false;
                 }
 
@@ -786,45 +852,60 @@ namespace termin {
                         return false;
                     }
                 }
-                if (!scene_is_prepared_candidate(request.identity, candidate)) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Candidate changed during render preparation; rolling it back");
+                if (!candidate_valid() || !presentation_matches(candidate) ||
+                    (tc_scene_handle_valid(request.replaced) && !can_replace(request.replaced))) {
+                    tc_log_error("[RuntimeSession] Scene changed during render preparation");
                     cleanup_candidate(candidate);
                     return false;
                 }
 
-                if (tc_scene_handle_valid(previous)) {
-                    tc_scene_set_mode(previous, TC_SCENE_MODE_INACTIVE);
-                    if (tc_scene_alive(previous) && _engine.render_topology.is_attached(previous)) {
-                        _engine.rendering_manager.detach_scene_full(previous);
+                // Keep the retiring primary's actual viewports and input routers
+                // through activation. A failed restart can resume them in place.
+                const bool retiring_primary = tc_scene_handle_valid(previous) &&
+                                              tc_scene_handle_eq(previous, request.replaced);
+                bool exchanged = false;
+                auto rollback = [&] {
+                    cleanup_candidate(candidate);
+                    if (exchanged && !replacement->exchange())
+                        tc_log_error("[RuntimeSession] Failed to restore the previous scene binding");
+                    restore_previous_primary(previous, active_mode);
+                };
+                try {
+                    if (tc_scene_handle_valid(previous)) {
+                        tc_scene_set_mode(previous, TC_SCENE_MODE_INACTIVE);
+                        if (!retiring_primary && tc_scene_alive(previous) && _engine.render_topology.is_attached(previous))
+                            _engine.rendering_manager.detach_scene_full(previous);
                     }
-                }
+                    if (!candidate_valid() || !presentation_matches(candidate))
+                        throw std::runtime_error("target changed while deactivating the previous primary");
+                    if (replacement) {
+                        if (!replacement->exchange()) throw std::runtime_error("failed to publish the replacement");
+                        exchanged = true;
+                    }
+                    if (!publish_world_context_primary_scene(_context, candidate)) {
+                        tc_log_error("[RuntimeSession] Failed to publish the prepared primary scene");
+                        rollback();
+                        return false;
+                    }
 
-                if (!scene_is_prepared_candidate(request.identity, candidate)) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Candidate changed while deactivating the old primary; rolling back");
-                    cleanup_candidate(candidate);
-                    restore_previous_primary(previous, active_mode);
-                    return false;
-                }
-                if (!publish_world_context_primary_scene(_context, candidate)) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Failed to publish the prepared primary scene; rolling back");
-                    cleanup_candidate(candidate);
-                    restore_previous_primary(previous, active_mode);
-                    return false;
-                }
-
-                tc_scene_set_mode(candidate, active_mode);
-                if (!tc_scene_alive(candidate) ||
-                    !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate) ||
-                    !presentation_matches(candidate) ||
-                    tc_scene_get_mode(candidate) != active_mode) {
-                    tc_log(TC_LOG_ERROR,
-                           "[RuntimeSession] Primary scene activation violated transaction invariants; rolling back");
-                    cleanup_candidate(candidate);
-                    restore_previous_primary(previous, active_mode);
-                    return false;
+                    tc_scene_set_mode(candidate, active_mode);
+                    if (!scene_is_registered_runtime(request.identity, candidate) ||
+                        !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate) ||
+                        !presentation_matches(candidate) || tc_scene_get_mode(candidate) != active_mode) {
+                        tc_log_error("[RuntimeSession] Primary scene activation violated transaction invariants");
+                        rollback();
+                        return false;
+                    }
+                    if (replacement) replacement->notify_close();
+                    if (retiring_primary && _engine.render_topology.is_attached(previous))
+                        _engine.rendering_manager.detach_scene_full(previous);
+                    if (!replacement && tc_scene_handle_valid(request.replaced)) {
+                        if (!can_replace(request.replaced) || !_engine.scene_manager.close_scene(request.replaced))
+                            throw std::runtime_error("failed to retire the replaced scene");
+                    }
+                } catch (...) {
+                    rollback();
+                    throw;
                 }
 
                 if (_render_primary) _engine.scene_manager.request_render();
@@ -845,19 +926,8 @@ namespace termin {
                 return matches;
             }
 
-            bool scene_is_transition_candidate(const std::string& identity,
-                                               tc_scene_handle scene) const noexcept {
-                return scene_is_candidate_identity(identity, scene) &&
-                       !_engine.render_topology.is_attached(scene);
-            }
-
             bool presentation_matches(tc_scene_handle scene) const noexcept {
                 return _engine.render_topology.is_attached(scene) == _render_primary;
-            }
-
-            bool scene_is_prepared_candidate(const std::string& identity,
-                                             tc_scene_handle scene) const noexcept {
-                return scene_is_candidate_identity(identity, scene) && presentation_matches(scene);
             }
 
             bool scene_is_candidate_identity(const std::string& identity,
@@ -1289,7 +1359,7 @@ namespace termin {
                 throw std::runtime_error("initial scene requires a provider, a free key and an empty session");
             auto* context = _runtime_session->context();
             engine_detail::SceneLoader::Job job({0, identity}, tc_world_context_generation(context));
-            if (!engine_detail::attach_initial_world_context(context, job.scene))
+            if (!engine_detail::attach_private_world_context(context, job.scene))
                 throw std::runtime_error("cannot provide the initial WorldContext");
             if (populate) populate(key, job.scene, {});
             else _scene_loader->populate(key, job.scene);

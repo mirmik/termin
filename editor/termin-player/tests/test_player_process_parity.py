@@ -145,10 +145,10 @@ def test_play_and_relocated_desktop_have_same_game_lifecycle(tmp_path: Path, bac
 
     expected = ["PARITY_NATIVE init", "PARITY native 42", "PARITY start"]
     # B is first constructed at the transition. Returning to A reuses the
-    # original instance in the same RuntimeSession.
-    for name, created, software in (("A", 1, True), ("B", 2, False), ("A", 2, True)):
+    # original instance. Restarting A must construct a third probe and rebind input.
+    for name, created, software in (("A", 1, True), ("B", 2, False), ("A", 2, True), ("A", 3, False)):
         expected.extend([
-            f"PARITY active {name} created={created} background={background and name == 'B'}",
+            f"PARITY active {name} created={created} background={background and (name == 'B' or created == 3)}",
             f"PARITY frame {name} {name}.scene same_scene=True {name}View camera={name} dt=True "
             f"fps={target_fps} software={software}",
             f"PARITY input {name} {name}View",

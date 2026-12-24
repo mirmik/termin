@@ -54,6 +54,7 @@ class HeadlessRuntime:
         self.scene_manager = scene_manager
         self.manage_bootstrap = manage_bootstrap
         self._engine = None
+        self._world = None
         self._project_modules_runtime = None
         self._session_started = False
         self._bootstrap_started = False
@@ -176,6 +177,7 @@ class HeadlessRuntime:
             if not self._engine.shutdown():
                 log.error("[HeadlessRuntime] EngineCore shutdown reported lifecycle failures")
         self.scene = None
+        self._world = None
         self._engine = None
 
         close_project_modules(
@@ -242,6 +244,7 @@ class HeadlessRuntime:
         if self._engine is None or self.scene is None:
             raise HeadlessRuntimeError("Cannot activate a headless scene without EngineCore")
         context = require_world_context(self.scene, "HeadlessRuntime initial scene")
+        self._world = context
         # Simulation uses lazy resources for both entry and later transitions.
         if not context.transition_to(self.scene_name):
             raise HeadlessRuntimeError("RuntimeSession rejected the initial headless scene")
@@ -258,14 +261,13 @@ class HeadlessRuntime:
             raise HeadlessRuntimeError("RuntimeSession failed to activate the headless scene")
 
     def _reconcile_primary_scene(self) -> None:
-        from termin.engine import SceneRole, require_world_context
+        from termin.engine import SceneRole
 
-        primary = require_world_context(self.scene, "HeadlessRuntime after tick").primary_scene
+        # A replacement may have destroyed the old scene during this tick.
+        primary = self._world.primary_scene
         if primary is None:
             raise HeadlessRuntimeError("RuntimeSession has no primary scene after tick")
-        current = self.scene.scene_handle()
-        target = primary.scene_handle()
-        if current.index == target.index and current.generation == target.generation:
+        if primary.equal(self.scene):
             return
 
         key = self._engine.scene_manager.key_of(primary)

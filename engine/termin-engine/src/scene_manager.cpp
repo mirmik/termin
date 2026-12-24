@@ -26,7 +26,7 @@ namespace termin {
             std::vector<std::pair<SceneKey, tc_scene_handle>> bindings;
             bindings.reserve(scenes.size());
             for (const auto& [key, record] : scenes) {
-                if (!record.closing) bindings.emplace_back(key, record.handle);
+                if (!record.busy) bindings.emplace_back(key, record.handle);
             }
             return bindings;
         }
@@ -87,24 +87,24 @@ namespace termin {
             return false;
         }
         auto& record = it->second;
-        if (record.closing) {
-            tc_log_error("[SceneManager] close_scene: scene '%s' (%s) is already closing",
+        if (record.busy) {
+            tc_log_error("[SceneManager] close_scene: scene '%s' (%s) is already closing or being replaced",
                          key.identity.c_str(), role_name(key.role));
             return false;
         }
         const tc_scene_handle handle = record.handle;
         // A reference to this entry survives rehash. Its iterator does not.
         const SceneKey registered_key = it->first;
-        record.closing = true;
+        record.busy = true;
         try {
             invoke_before_scene_close(registered_key);
             if (_before_scene_destroy_guard) _before_scene_destroy_guard(handle);
         } catch (...) {
-            record.closing = false;
+            record.busy = false;
             throw;
         }
         if (!tc_scene_release_owner(handle, this)) {
-            _scenes.at(registered_key).closing = false;
+            _scenes.at(registered_key).busy = false;
             return false;
         }
         _scenes.erase(registered_key);
@@ -138,6 +138,12 @@ namespace termin {
         return register_scene_impl(key, scene, nullptr);
     }
 
+    bool SceneManager::take_scene_ownership(tc_scene_handle scene, void* previous_owner) {
+        return tc_scene_register_owner(scene, previous_owner, this, [](void* owner) {
+            static_cast<SceneManager*>(owner)->notify_work_changed();
+        });
+    }
+
     bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
                                            std::uint64_t session_generation) {
         if (_shutting_down) {
@@ -167,9 +173,7 @@ namespace termin {
         // calls, so rollback cannot expose a binding or emit a spurious wake.
         const char* path = tc_scene_get_source_path(scene);
         auto entry = _scenes.emplace(key, SceneRecord{scene, path ? path : "", session_generation}).first;
-        if (!tc_scene_register_owner(scene, previous_owner, this, [](void* owner) {
-                static_cast<SceneManager*>(owner)->notify_work_changed();
-            })) {
+        if (!take_scene_ownership(scene, previous_owner)) {
             _scenes.erase(entry);
             tc_log_error("[SceneManager] failed to take ownership of '%s'", key.identity.c_str());
             return false;
@@ -186,8 +190,8 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return false;
         }
-        if (it->second.closing) {
-            tc_log_error("[SceneManager] unregister_scene: scene '%s' (%s) is closing",
+        if (it->second.busy) {
+            tc_log_error("[SceneManager] unregister_scene: scene '%s' (%s) is closing or being replaced",
                          key.identity.c_str(), role_name(key.role));
             return false;
         }
@@ -209,8 +213,8 @@ namespace termin {
             return false;
         }
         if (source == destination) return true;
-        if (source_it->second.closing || _shutting_down) {
-            tc_log_error("[SceneManager] rekey_scene: scene '%s' (%s) is closing",
+        if (source_it->second.busy || _shutting_down) {
+            tc_log_error("[SceneManager] rekey_scene: scene '%s' (%s) is closing or being replaced",
                          source.identity.c_str(), role_name(source.role));
             return false;
         }

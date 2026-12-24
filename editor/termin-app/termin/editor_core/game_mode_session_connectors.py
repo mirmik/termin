@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from termin.engine import SceneRole
+
 
 class EditorGameModeConnector:
     def __init__(self, scene_manager, session) -> None:
         self._scene_manager = scene_manager
         self._session = session
+
+    def before_scene_close(self, key) -> None:
+        # A restart retires the displayed runtime instance inside the engine
+        # tick, before the next editor poll can present the new primary.
+        attached = self._session.scene
+        if key.role == SceneRole.RUNTIME and attached is not None and attached.equal(self._scene_manager.get_scene(key)):
+            self._session.detach(save_state=False)
 
     def attach_editor_to_scene(
         self,

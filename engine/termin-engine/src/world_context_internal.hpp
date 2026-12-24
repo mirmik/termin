@@ -29,7 +29,7 @@ namespace termin {
             tc_scene_handle replaced = TC_SCENE_HANDLE_INVALID;
         };
 
-        bool attach_initial_world_context(tc_world_context* context, tc_scene_handle scene);
+        bool attach_private_world_context(tc_world_context* context, tc_scene_handle scene);
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
                                       tc_scene_handle scene,
@@ -42,6 +42,8 @@ namespace termin {
         bool scene_request_ready(tc_world_context* context, std::uint64_t id);
         void finish_scene_request(tc_world_context* context, std::uint64_t id, const char* error = nullptr,
                                   bool discarded = false);
+        bool exchange_world_context_scene(tc_world_context* context, const std::string& identity,
+                                          tc_scene_handle from, tc_scene_handle to) noexcept;
         bool unbind_world_context_scene(tc_world_context* context, tc_scene_handle scene) noexcept;
         std::vector<std::string> world_context_scene_identities(const tc_world_context* context);
         WorldContextSceneRequest take_world_context_primary_request(tc_world_context* context);
