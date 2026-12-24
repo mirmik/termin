@@ -28,6 +28,12 @@ Python с библиотеками в `sdk/`. Отдельного профил�
 к каталогу, генерация сцены в контексте проекта и просмотр могут
 исполнять код его модулей. Для такого чтения нужен доверенный проект.
 
+При запуске из исходников и сборке через CLI проект может подключить
+[генератор ресурсов](https://mirmik.github.io/termin/termin-app/source-player/#prepare-resources)
+в `project_settings/prepare_resources.json`. Команды `termin play`
+и `termin build` выполняют его во встроенном Python SDK. Открытие
+проекта через `open_authoring_project` этот шаг пропускает.
+
 ## Контекст на время измерения
 
 `open_authoring_project(path)` принимает путь к файлу `.terminproj`.

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from termin.project.prepare_resources import ResourcePreparationError, prepare_project_resources
 from termin.project_build.android_build import build_android_project
 from termin.project_build.capability_reports import (
     ToolchainCapabilityReport,
@@ -54,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return capabilities_from_args(args)
         if args.command == "desktop":
             return _build_desktop_from_args(args)
-    except ProfileBuildError as exc:
+    except (ProfileBuildError, ResourcePreparationError) as exc:
         print(f"termin profile build: {exc}", file=sys.stderr)
         return exc.exit_code
 
@@ -82,6 +83,8 @@ def build_profile_from_args(args: argparse.Namespace) -> int:
         _print_capability_report(report)
         print("Dry run: build execution skipped.")
         return 0
+    # Validation already preflights project files, before the target pipeline.
+    prepare_project_resources(request.context.project_root)
     validate_resolved_profile_request(request)
     _raise_for_capability_errors(report)
     return execute_profile_build_request(request)

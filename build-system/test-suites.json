@@ -1484,6 +1484,7 @@
         "editor/termin-cli/tests/test_termin_image_diff.py",
         "editor/termin-cli/tests/test_termin_init.py",
         "editor/termin-cli/tests/test_termin_play.py",
+        "editor/termin-cli/tests/test_termin_prepare_resources.py",
         "editor/termin-cli/tests/test_termin_show.py"
       ]
     },

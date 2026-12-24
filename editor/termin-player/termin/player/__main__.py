@@ -17,6 +17,7 @@ from termin.player.monitor_preference import (
     manage_monitor,
     select_monitor,
 )
+from termin.project.prepare_resources import ResourcePreparationError, prepare_project_resources
 
 
 def main():
@@ -182,6 +183,12 @@ def main():
                 file=sys.stderr,
             )
             sys.exit(1)
+
+    try:
+        prepare_project_resources(project_path)
+    except ResourcePreparationError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(exc.exit_code)
 
     # Find scene file
     scene_name = args.scene
