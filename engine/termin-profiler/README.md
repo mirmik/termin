@@ -40,7 +40,9 @@ the exact GPU duration or explicitly says that it is unavailable.
 
 For deterministic window smoke tests the executable accepts `--render-count N` (or
 the `TERMIN_PROFILER_RENDER_COUNT` environment variable) and
-closes after rendering `N` frames.
+closes after rendering `N` frames. In this mode it skips automatic Android
+device discovery so opening the window cannot start an ADB server. Interactive
+sessions still discover devices at startup and on **Refresh Devices**.
 
 ## Headless CLI for agents and automation
 

@@ -90,9 +90,11 @@ if(TERMIN_BUILD_TESTS)
 
     if(TERMIN_PROFILER_BUILD_GUI)
         add_test(NAME termin_profiler_window_smoke COMMAND termin_profiler)
+        # If startup discovery regresses, fail without touching the host's ADB server.
         set_tests_properties(termin_profiler_window_smoke PROPERTIES
             ENVIRONMENT
-                "TERMIN_PROFILER_RENDER_COUNT=2;TERMIN_SDK=${CMAKE_INSTALL_PREFIX}"
+                "TERMIN_PROFILER_RENDER_COUNT=2;TERMIN_SDK=${CMAKE_INSTALL_PREFIX};ADB=${CMAKE_CURRENT_BINARY_DIR}/__unexpected_adb__"
+            FAIL_REGULAR_EXPRESSION "ADB device discovery"
             SKIP_RETURN_CODE 77
         )
         termin_add_test_labels(termin_profiler_window_smoke "termin:capability:window")

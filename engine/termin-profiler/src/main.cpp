@@ -109,7 +109,6 @@ namespace {
             adapter_ = std::make_unique<ui::GuiWindowAdapter>(
                 graphics_->graphics(), document_, renderer, windows_->window(window_));
             build_interface();
-            android_bridge_.refresh_devices();
         }
 
         ~ProfilerApplication() {
@@ -133,6 +132,10 @@ namespace {
         }
 
         int run(std::optional<std::size_t> frame_limit) {
+            // Even listing devices can start a persistent ADB server on the host.
+            if (!frame_limit) {
+                android_bridge_.refresh_devices();
+            }
             while (!windows_->window(window_).should_close() &&
                    (!frame_limit || adapter_->renderer().rendered_frame_count() < *frame_limit)) {
                 windows_->pump_events();
