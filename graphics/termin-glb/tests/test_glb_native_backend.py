@@ -785,16 +785,27 @@ def test_native_material_with_missing_uv_rejected_even_with_textured_neighbour(t
     _assert_direction_build_rejected_without_publication(path, "TEXCOORD_0", "textured PBR")
 
 
-@pytest.mark.parametrize("scene_script", ["static_color_scene.py", "double_sided_scene.py"])
-def test_static_pbr_color_depth_and_shadow_in_sdk(tmp_path, scene_script):
+@pytest.mark.parametrize("scene_script,timeout", [
+    # Cold Slang and lavapipe compilation for textured and untextured variants
+    # can take over three minutes when the CI workers compete for CPU.
+    ("static_color_scene.py", 300),
+    ("double_sided_scene.py", 180),
+])
+def test_static_pbr_color_depth_and_shadow_in_sdk(tmp_path, scene_script, timeout):
     import os
     import subprocess
     import sys
 
-    result = subprocess.run(
-        [sys.executable, "-I", Path(__file__).with_name(scene_script), tmp_path],
-        capture_output=True, text=True, timeout=180, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", Path(__file__).with_name(scene_script), tmp_path],
+            capture_output=True, text=True, timeout=timeout, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
+        )
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even in text mode. Keep the last render
+        # diagnostics visible instead of losing them in pytest's traceback.
+        output = (exc.stdout or b"") + (exc.stderr or b"")
+        pytest.fail(f"{exc}\n{output.decode(errors='replace')}", pytrace=False)
     if result.returncode == 77:
         pytest.skip("Vulkan backend not compiled")
     assert result.returncode == 0, result.stdout + result.stderr

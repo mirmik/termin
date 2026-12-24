@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+from time import monotonic
 
 import numpy as np
 
@@ -121,6 +122,11 @@ class Setup:
 
 
 def run(directory):
+    started = monotonic()
+
+    def report_stage(name):
+        print(f"{monotonic() - started:.2f}s: rendering {name}", flush=True)
+
     setup = Setup()
     row, col = np.indices((HEIGHT, WIDTH))
     x, z = (col + .5 - WIDTH / 2) / 100, (HEIGHT / 2 - row - .5) / 100
@@ -146,6 +152,7 @@ def run(directory):
     with offscreen(WIDTH, HEIGHT, setup) as (resources, frame):
         errors = []
         for path in ("Forward", "Deferred"):
+            report_stage(path)
             pipeline = graph(resources, path, 1, bypass=True)
             try:
                 image = frame(pipeline)
@@ -158,6 +165,7 @@ def run(directory):
                 pipeline.destroy()
 
         # The auxiliary depth pass traverses the same triangles independently.
+        report_stage("depth")
         pipeline = resources.get_pipeline_asset("HomogeneousFog").pipeline
         try:
             pipeline.get_pass("ColorGrading").set_field("method", int(TONEMAP_NONE))
@@ -169,6 +177,7 @@ def run(directory):
             depth = frame(pipeline)[:, :, 0]
             np.testing.assert_array_equal(depth < .7, mask)
             np.testing.assert_allclose(depth, 1 - np.exp(-.2 * np.where(mask, 3., 12.)), atol=.002)
+            report_stage("shadow")
             setup.add_receiver()
             fog.set_field("fog_enabled", False)
             lit = frame(pipeline)
