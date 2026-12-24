@@ -164,10 +164,11 @@ namespace tcplot::tests {
             std::array<double, 201> x;
             std::array<double, 121> y;
             std::vector<double> z;
+            // Keep the highlighted half-unit rows exact even with fused multiply-add.
             for (size_t i = 0; i < x.size(); ++i)
-                x[i] = -5 + i * 0.05;
+                x[i] = (static_cast<double>(i) - 100) / 20;
             for (size_t i = 0; i < y.size(); ++i)
-                y[i] = -3 + i * 0.05;
+                y[i] = (static_cast<double>(i) - 60) / 20;
             const auto square = [](double n) { return n * n; };
             for (double v : y)
                 for (double u : x)
@@ -181,7 +182,7 @@ namespace tcplot::tests {
                     "expected 13 continuous waterfall profiles");
             for (size_t i = 0; i < 13; ++i) {
                 const auto& p = all.item->waterfall->profiles[i];
-                require(p.coordinate == -3 + i * 0.5 &&
+                require(p.coordinate == y[10 * i] && p.values.size() == x.size() &&
                             std::equal(p.values.begin(), p.values.end(), z.begin() + 10 * i * x.size()),
                         "waterfall should reproduce the selected table rows at their real Y coordinates");
             }

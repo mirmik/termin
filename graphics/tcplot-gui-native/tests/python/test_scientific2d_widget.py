@@ -275,11 +275,14 @@ def test_solid_line_width_and_scientific_visibility_in_widget_pixels():
         assert not _red_pixels(app).any()
 
         plot.set_view(0, 4, 0, 4)
+        # Keep the first fill clear of the antialiased Y axis at x=48.
+        # Each data unit spans 150 pixels in the 600-pixel plot area.
         hist = plot.histogram_counts(
-            [0, 1, 3, 4], [1, 2, 0], color=red, outline_width=0, legend=False
+            [0.5, 1.5, 3.5, 4], [1, 2, 0], color=red, outline_width=0, legend=False
         )
         fill = _red_pixels(app)
-        assert fill[327].sum() == 450 and fill[237].sum() == 300
+        np.testing.assert_array_equal(np.flatnonzero(fill[327]), np.arange(123, 573))
+        np.testing.assert_array_equal(np.flatnonzero(fill[237]), np.arange(273, 573))
         with pytest.raises(ValueError):
             hist.set_counts([0, 3, 2], [1, 2])
         np.testing.assert_array_equal(_red_pixels(app), fill)
