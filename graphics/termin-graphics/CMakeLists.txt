@@ -195,6 +195,7 @@ set(TGFX2_SOURCES
     src/tgfx2/tc_shader_bridge.cpp
     src/tgfx2/tc_shader_cache.cpp
     src/tgfx2/tc_texture_cache.cpp
+    src/tgfx2/tc_upload_queue.cpp
     src/tgfx2/texture_pool.cpp
     src/tgfx2/vertex_layout.cpp
 )
@@ -1369,8 +1370,9 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         endif()
         termin_set_rpath_test(tgfx2_d3d11_smoke)
         add_test(NAME tgfx2_d3d11_smoke COMMAND tgfx2_d3d11_smoke)
+        # A cold run compiles the engine shaders with Slang and FXC on the CI host.
         set_tests_properties(tgfx2_d3d11_smoke PROPERTIES
-            TIMEOUT 10
+            TIMEOUT 120
             SKIP_REGULAR_EXPRESSION "D3D11CreateDevice failed|No D3D11")
         if(TARGET termin_shaderc)
             set_property(TEST tgfx2_d3d11_smoke APPEND PROPERTY

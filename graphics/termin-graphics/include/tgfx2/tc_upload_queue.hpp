@@ -32,7 +32,8 @@ namespace tgfx {
             Failed
         };
         using Clock = std::chrono::steady_clock;
-        virtual ~ITcUploadQueue() = default;
+        ITcUploadQueue();
+        virtual ~ITcUploadQueue();
         [[nodiscard]] virtual TcTextureTransfer begin(const tc_texture* source) = 0;
         [[nodiscard]] virtual TcMeshTransfer begin(const tc_mesh* source) = 0;
         // Submit at most one packet. Both kinds share its space, copy limit
