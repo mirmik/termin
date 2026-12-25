@@ -72,6 +72,35 @@ def test_empty_batch_clear_scene_and_degenerate_face():
         np.testing.assert_array_equal(field.directional(points, normals, [0, 0, 1]), np.ones(n))
 
 
+def test_coincident_centroids_and_isolated_faces():
+    # A bin split is impossible within each pile. Also exercise the end bins
+    # of a much larger parent and the parallel-slab ray path.
+    faces = np.array(square(0, 0, 1, 1), np.float32)
+    pile = np.repeat(faces[:1], 257, axis=0)
+    triangles = np.concatenate([pile, pile + [5000, 0, 0], pile - [2, 0, 0]]).astype(np.float32)
+    points = np.array([[-2, -0.5, 0], [0, -0.5, 0], [10, -0.5, 0], [5000, -0.5, 0]], np.float32)
+    field = StaticVisibility(triangles)
+    for direction in ((0, 0, 1), (0.25, 0.1, 1)):
+        np.testing.assert_array_equal(field.directional(points, upward(points), direction), [0, 0, 1, 0])
+
+
+def test_probe_bsp_merges_repeated_subtrees_across_batches():
+    # Each active cell is cut twice. The same three masks occur on both
+    # sides of a batch boundary and repeated walls share their node records.
+    faces = square(0, 0, 0.25, 200) + square(0, 0, 0.75, 200)
+    field = StaticVisibility(np.array(faces, np.float32))
+    shape = (71, 65, 2)
+    data = field.probe_bsp(shape, (0, 0, 0), 1)
+    assert data == field.probe_bsp(shape, (0, 0, 0), 1)
+    count = int(np.prod(shape))
+    roots = np.frombuffer(data, dtype="<u4", count=count).reshape(shape[::-1])
+    assert np.all(roots[1] == 255) and np.all(roots[:, -1] == 255) and np.all(roots[:, :, -1] == 255)
+    nodes = np.frombuffer(data, dtype="<u4", offset=count * 4).reshape(-1, 6)
+    assert len(nodes) == 2
+    np.testing.assert_array_equal(nodes[:, 4:], [[0, 0xf0], [0x0f, 256]])
+    assert np.all(roots[0, :-1, :-1] == 257)
+
+
 @pytest.mark.parametrize("shape", [(3, 3), (3, 3, 2), (4, 2, 3), (2, 3, 3, 1)])
 def test_bad_triangle_shape(shape):
     with pytest.raises(ValueError, match="triangles"):

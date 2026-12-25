@@ -1,3 +1,4 @@
+#include "parallel_probes.hpp"
 #include "static_visibility.hpp"
 
 #include <algorithm>
@@ -96,7 +97,9 @@ namespace termin::bake {
                 for (int k = 0; k < 3; ++k) {
                     if (i & (1 << k))
                         continue;
-                    const auto face = [i](int axis) { return 2 * axis + ((i >> axis) & 1); };
+                    const auto face = [i](int axis) {
+                        return 2 * axis + ((i >> axis) & 1);
+                    };
                     box.edge(i, i | (1 << k), face((k + 1) % 3), face((k + 2) % 3));
                 }
             }
@@ -188,22 +191,39 @@ namespace termin::bake {
             size_t plane;
         };
 
+        using Record = std::array<uint32_t, 6>;
+
+        // Each worker emits postorder records with cell-local references.
+        // Masks (0..255) need no translation when merging into the atlas.
+        struct CellResult {
+            std::vector<Record> records;
+            uint32_t root = 255;
+            bool limited = false;
+
+            uint32_t append(Plane plane, uint32_t left, uint32_t right) {
+                if (left == right)
+                    return left;
+                Record record{0, 0, 0, 0, left, right};
+                for (int k = 0; k < 4; ++k) {
+                    float value = static_cast<float>(k == 3 ? plane.w : plane.n[k]);
+                    record[k] = std::bit_cast<uint32_t>(value == 0 ? 0.0f : value);
+                }
+                records.push_back(record);
+                return first_node + static_cast<uint32_t>(records.size() - 1);
+            }
+        };
+
         // A flat wall often produces the same tree in hundreds of cells.
         // Intern identical serialized subtrees without retaining a second
         // copy of the entire atlas during a large bake.
         struct NodeWriter {
             std::vector<uint8_t>& bytes;
             size_t roots_size;
-            std::map<std::array<uint32_t, 6>, uint32_t> cache;
+            std::map<Record, uint32_t> cache;
 
-            uint32_t append(Plane plane, uint32_t left, uint32_t right) {
-                if (left == right)
-                    return left;
-                std::array<uint32_t, 6> record{0, 0, 0, 0, left, right};
-                for (int k = 0; k < 4; ++k) {
-                    float value = static_cast<float>(k == 3 ? plane.w : plane.n[k]);
-                    record[k] = std::bit_cast<uint32_t>(value == 0 ? 0.0f : value);
-                }
+            uint32_t append(const Record& record) {
+                if (record[4] == record[5])
+                    return record[4];
                 const auto offset = bytes.size();
                 const auto ref = uint32_t(first_node + (offset - roots_size) / 24);
                 auto [it, inserted] = cache.emplace(record, ref);
@@ -217,6 +237,20 @@ namespace termin::bake {
                 if (cache.size() == 65536)
                     cache.clear();
                 return ref;
+            }
+
+            uint32_t merge(const CellResult& result) {
+                std::array<uint32_t, max_splits> refs;
+                const auto resolve = [&](uint32_t ref) {
+                    return ref < first_node ? ref : refs[ref - first_node];
+                };
+                for (size_t i = 0; i < result.records.size(); ++i) {
+                    Record record = result.records[i];
+                    record[4] = resolve(record[4]);
+                    record[5] = resolve(record[5]);
+                    refs[i] = append(record);
+                }
+                return resolve(result.root);
             }
         };
 
@@ -239,7 +273,7 @@ namespace termin::bake {
             Vec3 base;
             Vec3 extent;
             std::array<Vec3, 8> probes;
-            NodeWriter& writer;
+            CellResult& writer;
             std::vector<Plane> planes;
             std::vector<Edge> edges;
             std::vector<Polygon> shadows;
@@ -376,8 +410,11 @@ namespace termin::bake {
                             std::copy_n(node.path.begin(), node.depth, child.path.begin());
                             child.path[node.depth] = side == 0 ? plane : Plane{-plane.n, -plane.w};
                         }
-                        split(node.region, distances, 6 + node.depth,
-                              tree[node.first_child].region, tree[node.first_child + 1].region);
+                        split(node.region,
+                              distances,
+                              6 + node.depth,
+                              tree[node.first_child].region,
+                              tree[node.first_child + 1].region);
                         break;
                     }
                     if (!node.first_child)
@@ -424,51 +461,82 @@ namespace termin::bake {
         NodeWriter writer{bytes, roots, {}};
         for (size_t i = 0; i < roots; i += 4)
             put(bytes, i, 255);
-        auto tree = std::make_unique<Tree>();
-        (*tree)[0].region = unit_cube();
         // Use the very same float32 lattice as the ray tracer. Even
         // sub-ulp gaps would skip a wall coincident with a grid plane.
         const auto axes = probe_axes(shape, origin, spacing, 0);
         const auto upper = [&](int k, int i) -> double {
             return shape[k] > 1 ? axes[k][i + 1] : double(axes[k][i]) + spacing;
         };
+        const size_t nx = std::max(1, shape.x - 1);
+        const size_t ny = std::max(1, shape.y - 1);
+        const size_t cells = nx * ny * std::max(1, shape.z - 1);
+        // Keep only a bounded window of unmerged records (at most 24 MiB).
+        constexpr size_t batch = 4096, chunk = 4;
+        struct Scratch {
+            std::unique_ptr<Tree> tree;
+            std::vector<const Triangle*> faces;
+        };
+        std::vector<Scratch> scratch(probe_workers(std::min(batch, cells), chunk));
         size_t limited = 0;
-        for (int z = 0; z < std::max(1, shape.z - 1); ++z)
-            for (int y = 0; y < std::max(1, shape.y - 1); ++y)
-                for (int x = 0; x < std::max(1, shape.x - 1); ++x) {
-                    const Vec3 base{axes[0][x], axes[1][y], axes[2][z]};
-                    Vec3 end{upper(0, x), upper(1, y), upper(2, z)};
-                    Cell cell{*this, base, end - base, {}, writer, {}, {}, {}};
-                    end.z = float(end.z) + bias;
-                    const Vec3 bounds = cell.local(end);
-                    for (size_t i = 0; i < nodes_.size();) {
-                        const auto& node = nodes_[i];
-                        if (node.lower.x > end.x || node.lower.y > end.y || node.lower.z > end.z ||
-                            node.upper.x < base.x || node.upper.y < base.y || node.upper.z < base.z) {
-                            i = node.escape;
-                            continue;
-                        }
-                        for (uint32_t j = 0; j < node.count; ++j) {
-                            const auto& t = triangles_[node.first + j];
-                            cell.add(cell.local(t.a.to_double()),
-                                     cell.local(t.b.to_double()),
-                                     cell.local(t.c.to_double()),
-                                     bounds);
-                        }
-                        ++i;
-                    }
-                    if (cell.planes.empty())
+        for (size_t first = 0; first < cells; first += batch) {
+            std::vector<CellResult> results(std::min(batch, cells - first));
+            parallel_for_probes(results.size(), chunk, [&](size_t offset, size_t worker) {
+                const size_t index = first + offset;
+                const int x = int(index % nx), y = int(index / nx % ny), z = int(index / (nx * ny));
+                const Vec3 base{axes[0][x], axes[1][y], axes[2][z]};
+                Vec3 end{upper(0, x), upper(1, y), upper(2, z)};
+                auto& result = results[offset];
+                Cell cell{*this, base, end - base, {}, result, {}, {}, {}};
+                end.z = float(end.z) + bias;
+                const Vec3 bounds = cell.local(end);
+                auto& [tree, faces] = scratch[worker];
+                faces.clear();
+                for (size_t i = 0; i < nodes_.size();) {
+                    const auto& node = nodes_[i];
+                    if (node.lower.x > end.x || node.lower.y > end.y || node.lower.z > end.z || node.upper.x < base.x ||
+                        node.upper.y < base.y || node.upper.z < base.z) {
+                        i = node.escape;
                         continue;
-                    for (size_t i = 0; i < 8; ++i) {
-                        cell.probes[i] = {axes[0][std::min(shape.x - 1, x + int(i & 1))],
-                                          axes[1][std::min(shape.y - 1, y + int((i >> 1) & 1))],
-                                          axes[2][std::min(shape.z - 1, z + int(i >> 2))] + bias};
                     }
-                    cell.silhouettes();
-                    const uint32_t ref = cell.build(*tree);
-                    put(bytes, 4 * ((size_t(z) * shape.y + y) * shape.x + x), ref);
-                    limited += cell.limited;
+                    for (uint32_t j = 0; j < node.count; ++j)
+                        faces.push_back(&triangles_[node.first + j]);
+                    ++i;
                 }
+                std::sort(faces.begin(), faces.end(), [](const Triangle* a, const Triangle* b) {
+                    return a->probe_rank < b->probe_rank;
+                });
+                for (const Triangle* t : faces)
+                    cell.add(cell.local(t->a.to_double()),
+                             cell.local(t->b.to_double()),
+                             cell.local(t->c.to_double()),
+                             bounds);
+                if (cell.planes.empty())
+                    return;
+                for (size_t i = 0; i < 8; ++i) {
+                    cell.probes[i] = {axes[0][std::min(shape.x - 1, x + int(i & 1))],
+                                      axes[1][std::min(shape.y - 1, y + int((i >> 1) & 1))],
+                                      axes[2][std::min(shape.z - 1, z + int(i >> 2))] + bias};
+                }
+                if (!tree) {
+                    tree = std::make_unique<Tree>();
+                    (*tree)[0].region = unit_cube();
+                }
+                cell.silhouettes();
+                result.root = cell.build(*tree);
+                result.limited = cell.limited;
+            });
+            // The intern cache, node numbers and file bytes follow grid order,
+            // regardless of the order in which the workers finished.
+            for (size_t offset = 0; offset < results.size(); ++offset) {
+                const auto& result = results[offset];
+                limited += result.limited;
+                if (result.root == 255)
+                    continue;
+                const size_t index = first + offset;
+                const size_t row = index / (nx * ny) * shape.y + index / nx % ny;
+                put(bytes, 4 * (row * shape.x + index % nx), writer.merge(result));
+            }
+        }
         if (limited)
             tc::Log::warn("[StaticVisibility] Probe BSP split budget reached in %zu cells", limited);
         return bytes;

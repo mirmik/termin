@@ -48,6 +48,12 @@ namespace termin::bake {
         }
 
         bool intersects_bounds(Vec3 origin, Vec3 inverse, double radius, Vec3f lower, Vec3f upper) {
+            if (inverse.x != 0 && inverse.y != 0 && inverse.z != 0) {
+                const Vec3 a = (lower.to_double() - origin).cwise_product(inverse);
+                const Vec3 b = (upper.to_double() - origin).cwise_product(inverse);
+                return std::max(0.0, a.cwise_min(b).max_component()) <=
+                       std::min(radius, a.cwise_max(b).min_component());
+            }
             double near_t = 0, far_t = radius;
             for (int i = 0; i < 3; ++i) {
                 if (inverse[i] == 0) {
@@ -289,35 +295,121 @@ namespace termin::bake {
                 throw std::invalid_argument("non-finite vertex in triangle " + std::to_string(i));
             triangles_.push_back(t);
         }
-        if (triangle_count)
-            build(0, static_cast<uint32_t>(triangle_count));
+        if (triangle_count) {
+            order_probe_faces(0, static_cast<uint32_t>(triangle_count));
+            build(0, static_cast<uint32_t>(triangle_count), 0);
+        }
     }
 
-    void StaticVisibility::build(uint32_t begin, uint32_t end) {
-        Node node{triangles_[begin].a, triangles_[begin].a, begin, end - begin, 0};
-        for (uint32_t i = begin; i < end; ++i) {
-            const auto& t = triangles_[i];
-            node.lower = node.lower.cwise_min(t.a).cwise_min(t.b).cwise_min(t.c);
-            node.upper = node.upper.cwise_max(t.a).cwise_max(t.b).cwise_max(t.c);
+    // The BSP uses a limited number of cuts per cell. Keep its spatial
+    // priority (longest-axis median order) independent of ray BVH layout.
+    void StaticVisibility::order_probe_faces(uint32_t begin, uint32_t end) {
+        if (end - begin <= 4) {
+            for (uint32_t i = begin; i < end; ++i)
+                triangles_[i].probe_rank = i;
+            return;
+        }
+        auto box = triangles_[begin].bounds();
+        for (uint32_t i = begin + 1; i < end; ++i)
+            box = box.merge(triangles_[i].bounds());
+        const Vec3 extent = box.max_point.to_double() - box.min_point.to_double();
+        int axis = extent.y > extent.x ? 1 : 0;
+        if (extent.z > extent[axis])
+            axis = 2;
+        const auto middle = begin + (end - begin) / 2;
+        std::nth_element(
+            triangles_.begin() + begin,
+            triangles_.begin() + middle,
+            triangles_.begin() + end,
+            [axis](const Triangle& a, const Triangle& b) { return a.center_sum()[axis] < b.center_sum()[axis]; });
+        order_probe_faces(begin, middle);
+        order_probe_faces(middle, end);
+    }
+
+    namespace {
+        // Bin centroids but score the complete triangle bounds. A median cut
+        // through terrain can otherwise leave large overlapping subtrees.
+        constexpr int bin_count = 12;
+
+        struct Bin {
+            AABBf bounds;
+            uint32_t count = 0;
+
+            void add(AABBf box, uint32_t n) {
+                if (n) {
+                    bounds = count ? bounds.merge(box) : box;
+                    count += n;
+                }
+            }
+
+            double cost() const {
+                if (!count)
+                    return 0;
+                return count * AABB(bounds.min_point.to_double(), bounds.max_point.to_double()).surface_area();
+            }
+        };
+    } // namespace
+
+    void StaticVisibility::build(uint32_t begin, uint32_t end, unsigned depth) {
+        AABBf box = triangles_[begin].bounds();
+        const Vec3 first = triangles_[begin].center_sum();
+        AABB centers{first, first};
+        for (uint32_t i = begin + 1; i < end; ++i) {
+            box = box.merge(triangles_[i].bounds());
+            centers.extend(triangles_[i].center_sum());
         }
         const size_t index = nodes_.size();
-        nodes_.push_back(node);
-        if (node.count > 4) {
-            const Vec3 extent = node.upper.to_double() - node.lower.to_double();
-            int axis = extent.y > extent.x ? 1 : 0;
-            if (extent.z > extent[axis])
-                axis = 2;
-            auto center_sum = [axis](const Triangle& t) {
-                return static_cast<double>(t.a[axis]) + t.b[axis] + t.c[axis];
+        const uint32_t count = end - begin;
+        nodes_.push_back({box.min_point, box.max_point, begin, count, 0});
+        if (count > 4) {
+            const Vec3 extent = centers.size();
+            const Vec3 scale{extent.x > 0 ? bin_count / extent.x : 0,
+                             extent.y > 0 ? bin_count / extent.y : 0,
+                             extent.z > 0 ? bin_count / extent.z : 0};
+            const auto bin = [&](Vec3 c, int axis) {
+                return std::min(bin_count - 1, int((c[axis] - centers.min_point[axis]) * scale[axis]));
             };
-            const auto middle = begin + node.count / 2;
-            std::nth_element(triangles_.begin() + begin,
-                             triangles_.begin() + middle,
-                             triangles_.begin() + end,
-                             [&](const Triangle& a, const Triangle& b) { return center_sum(a) < center_sum(b); });
+            int axis = -1, cut = 0;
+            // Bound recursion even if every cut peels off a single outlier.
+            if (depth < 48) {
+                std::array<std::array<Bin, bin_count>, 3> bins{};
+                for (uint32_t i = begin; i < end; ++i) {
+                    const auto c = triangles_[i].center_sum();
+                    const auto b = triangles_[i].bounds();
+                    for (int k = 0; k < 3; ++k)
+                        bins[k][bin(c, k)].add(b, 1);
+                }
+                double best = std::numeric_limits<double>::infinity();
+                for (int k = 0; k < 3; ++k) {
+                    if (extent[k] == 0)
+                        continue;
+                    Bin left, right;
+                    std::array<double, bin_count> suffix;
+                    for (int j = bin_count - 1; j > 0; --j) {
+                        right.add(bins[k][j].bounds, bins[k][j].count);
+                        suffix[j] = right.cost();
+                    }
+                    for (int j = 0; j < bin_count - 1; ++j) {
+                        left.add(bins[k][j].bounds, bins[k][j].count);
+                        const double cost = left.cost() + suffix[j + 1];
+                        if (cost < best) {
+                            best = cost;
+                            axis = k;
+                            cut = j;
+                        }
+                    }
+                }
+            }
+            uint32_t middle = begin + count / 2;
+            if (axis >= 0) {
+                const auto pivot = std::partition(triangles_.begin() + begin,
+                                                  triangles_.begin() + end,
+                                                  [&](const Triangle& t) { return bin(t.center_sum(), axis) <= cut; });
+                middle = static_cast<uint32_t>(pivot - triangles_.begin());
+            }
             nodes_[index].count = 0;
-            build(begin, middle);
-            build(middle, end);
+            build(begin, middle, depth + 1);
+            build(middle, end, depth + 1);
         }
         nodes_[index].escape = static_cast<uint32_t>(nodes_.size());
     }
@@ -333,9 +425,10 @@ namespace termin::bake {
                            direction.y == 0 ? 0 : 1 / direction.y,
                            direction.z == 0 ? 0 : 1 / direction.z};
         bool found = false;
+        double bounds_radius = radius;
         for (size_t i = 0; i < nodes_.size();) {
             const Node& node = nodes_[i];
-            if (!intersects_bounds(origin, inverse, radius, node.lower, node.upper)) {
+            if (!intersects_bounds(origin, inverse, bounds_radius, node.lower, node.upper)) {
                 i = node.escape;
                 continue;
             }
@@ -361,6 +454,9 @@ namespace termin::bake {
                     continue;
                 *nearest = {&t, distance, u, v};
                 radius = distance;
+                // Slab and triangle distances round differently. Let coincident
+                // faces reach the exact distance/source tie-break above.
+                bounds_radius = distance * (1 + 8 * std::numeric_limits<double>::epsilon());
                 found = true;
             }
             ++i;
@@ -417,6 +513,9 @@ namespace termin::bake {
         Vec3 point, Vec3 origin, Vec3 normal, Vec3 face, std::span<const Light> lights, double radius) const {
         Vec3 sum{};
         for (const Light& light : lights) {
+            if (light.type != LightType::Directional && light.range && *light.range > 0 &&
+                (light.position - point).norm_squared() > *light.range * *light.range)
+                continue;
             // Sample attenuation at the actual surface. Only the visibility
             // ray is offset so that nearby lights keep the correct distance.
             const LightSample sample = light.sample(point);

@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from time import perf_counter
 
 from termin.base import log
 from termin.player._lighting_artifact import Lighting, settings_for
@@ -179,6 +180,7 @@ def bake_lighting(
     lightmap_density: float | None = None, lightmap_probes=(),
 ) -> dict:
     """Run in a dedicated SDK Python process. The result is the CLI's JSON report."""
+    started = perf_counter()
     source = Path(scene).expanduser()
     report = {"file": str(source), "diagnostics": []}
     try:
@@ -227,13 +229,16 @@ def bake_lighting(
             if prepared is None:
                 return report
             geometry, triangles, layout = prepared
+            timings = {"prepare": perf_counter() - started}
             surfaces = None
             if triangles is not None and settings["bounces"]:
+                surface_start = perf_counter()
                 surfaces = rasterize(project_file.parent, geometry.batches, settings["quality"], force=force, report=report)
+                timings["surfaces"] = perf_counter() - surface_start
             geometry.batches.clear()
         if triangles is not None:
             values, sh, lightmap, bsp, local = trace_lighting(
-                geometry, report["grid"], settings, surfaces, triangles, layout, volumes)
+                geometry, report["grid"], settings, surfaces, triangles, layout, volumes, timings=timings)
             result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky,
                               sh=sh, lights=geometry.lights.manifest, lightmap=lightmap, bsp=bsp, volumes=local)
             report.update(result.summary())
@@ -245,7 +250,11 @@ def bake_lighting(
         if lightmap_probes:
             report["lightmap_probes"] = [result.lightmap.sample(geometry.objects, *args) for args in lightmap_probes]
         if status == "baked":
+            write_start = perf_counter()
             result.write(path, before_publish=inputs.verify)
+            timings["write"] = perf_counter() - write_start
+            timings["total"] = perf_counter() - started
+            report["timings_seconds"] = timings
         else:
             inputs.verify()
         report["storage"]["file_bytes"] = path.stat().st_size

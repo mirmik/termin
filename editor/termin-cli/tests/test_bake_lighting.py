@@ -184,8 +184,8 @@ def test_source_change_during_trace_preserves_previous_lighting(layered_scene, i
     before = artifact.read_bytes(), artifact.stat().st_mtime_ns
     trace = baker.trace_lighting
 
-    def mutate_source(*args):
-        result = trace(*args)
+    def mutate_source(*args, **kwargs):
+        result = trace(*args, **kwargs)
         if index == 0:
             data = json.loads(changed.read_bytes())
             data["scene"]["entities"][0]["pose"]["position"][0] += 1
@@ -213,6 +213,9 @@ def test_bake_is_reproducible_and_tracks_only_static_inputs(scene, _bake):
     points = ("--probe", "-3", "0", "1", "--probe", "3", "0", "1", "--probe", "100", "0", "1")
     report = _bake(scene, "--spacing", "0.5", *points)
     assert report["status"] == "baked" and report["ok"]
+    timings = report["timings_seconds"]
+    assert timings["probe_bsp"] == 0 and 0 <= timings["probe_trace"] <= timings["total"]
+    assert "lightmap" not in timings and "surfaces" not in timings
     assert report["static_meshes"] == 6 and report["triangles"] == 72
     assert report["grid"]["size"] == [31, 19, 10]
     assert report["file"] == str(scene) and report["artifact"] == str(artifact)
@@ -669,6 +672,10 @@ with open_authoring_project("Demo.terminproj") as project:
     assert estimate["probe_atlas"]["estimated_without_bsp"] and not path.exists()
     assert estimate["volumes"][0]["grid"]["spacing"] == 0.25
     report = _bake(scene, "--spacing", "1", "--lightmap-density", "2", *args)
+    timings = report["timings_seconds"]
+    for stage in ("prepare", "surfaces", "bvh", "probe_trace", "probe_bsp", "lightmap", "write"):
+        assert 0 <= timings[stage] <= timings["total"]
+    assert "timings_seconds" not in estimate
     assert report["probe_atlas"]["probes"] == report["grid"]["probes"] + report["volumes"][0]["grid"]["probes"]
     assert report["storage"]["file_bytes"] == path.stat().st_size
     assert report["storage"]["gpu_texture_bytes"] > report["probe_atlas"]["gpu_bytes"]
@@ -679,7 +686,9 @@ with open_authoring_project("Demo.terminproj") as project:
     assert max(room["directions"][0]["surface_rgb"]) < 0.1
     assert min(world["directions"][0]["surface_rgb"]) > 0.5
     saved = path.read_bytes()
-    assert _bake(scene, "--check", *args)["probes"] == report["probes"]
+    current = _bake(scene, "--check", *args)
+    assert current["probes"] == report["probes"]
+    assert "timings_seconds" not in current
     assert _bake(scene, "--force", *args)["probes"] == report["probes"] and path.read_bytes() == saved
     data = json.loads(scene.read_bytes())
     door = next(item for item in data["scene"]["entities"] if item["name"] == "Door")

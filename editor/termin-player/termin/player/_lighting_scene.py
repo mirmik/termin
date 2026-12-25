@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import math
+from time import perf_counter
 
 import numpy as np
 
@@ -171,7 +172,8 @@ class Geometry:
         return {"changed_entities": changed, "affected_bounds": union_bounds(boxes)}
 
 
-def _trace_grid(geometry, visibility, surfaces, settings, grid, radius):
+def _trace_grid(geometry, visibility, surfaces, settings, grid, radius, timings):
+    start_time = perf_counter()
     origin = np.asarray(grid["origin"], dtype=np.float32)
     spacing = grid["spacing"]
     nx, ny, nz = grid["size"]
@@ -199,26 +201,32 @@ def _trace_grid(geometry, visibility, surfaces, settings, grid, radius):
     bsp = None
     if sh is not None:
         sh = visibility.filter_indirect(sh.reshape(nz, ny, nx, 4, 3), grid["origin"], spacing, bias=bias)
+    timings["probe_trace"] += perf_counter() - start_time
+    if sh is not None:
+        start_time = perf_counter()
         bsp = visibility.probe_bsp(grid["size"], grid["origin"], spacing, bias=bias)
+        timings["probe_bsp"] += perf_counter() - start_time
     return values.reshape(nz, ny, nx), sh, bsp
 
 
 def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.ndarray | None,
-                   triangles: np.ndarray, layout: Layout | None, volumes=()):
+                   triangles: np.ndarray, layout: Layout | None, volumes, *, timings: dict):
     from termin.lighting import StaticVisibility, trace_lightmap
 
     # A local grid refines only the receiver locations. All rays use the
     # complete BVH, full surface table, lights and at least the world radius.
+    start_time = perf_counter()
     visibility = StaticVisibility(triangles)
+    timings.update(bvh=perf_counter() - start_time, probe_trace=0.0, probe_bsp=0.0)
     radius = math.hypot(*grid["size"]) * grid["spacing"]
-    values, sh, bsp = _trace_grid(geometry, visibility, surfaces, settings, grid, radius)
+    values, sh, bsp = _trace_grid(geometry, visibility, surfaces, settings, grid, radius, timings)
     local = []
     for volume in volumes:
         g = volume.grid
         lo = np.minimum(g["origin"], geometry.bounds["min"])
         hi = np.maximum(np.asarray(g["origin"]) + np.asarray(g["size"]) * g["spacing"], geometry.bounds["max"])
         sky, coefficients, tree = _trace_grid(geometry, visibility, surfaces, settings, g,
-                                              max(radius, math.hypot(*(hi - lo))))
+                                              max(radius, math.hypot(*(hi - lo))), timings)
         local.append(LocalProbes(volume, ProbeField(g, sky, sh=coefficients, bsp=tree)))
     if local:
         # Include the actual visibility tree sizes before tracing the lightmap.
@@ -226,6 +234,7 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
         probe_atlas(grids, "sh1")
     lightmap = None
     if layout is not None:
+        start_time = perf_counter()
         max_scale = max(obj.get("lightmap_scale", 1) for obj in geometry.objects.values())
         pixels, texels, sampling = trace_lightmap(
             visibility, triangles, layout.uv, (layout.width, layout.height), surfaces, geometry.sky,
@@ -236,4 +245,5 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
             occluder_triangles=len(triangles) - len(layout.uv),
         )
         lightmap = Lightmap(layout, pixels, texels, sampling=dict(sampling, revision=SAMPLING_REVISION))
+        timings["lightmap"] = perf_counter() - start_time
     return values, sh, lightmap, bsp, local

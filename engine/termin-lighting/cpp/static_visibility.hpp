@@ -5,7 +5,7 @@
 #include <span>
 #include <vector>
 
-#include <termin/geom/vec3.hpp>
+#include <termin/geom/aabb.hpp>
 #include <termin/lighting/light.hpp>
 
 namespace termin::bake {
@@ -116,6 +116,15 @@ namespace termin::bake {
         struct Triangle {
             Vec3f a, b, c;
             uint32_t source;
+            uint32_t probe_rank = 0;
+
+            AABBf bounds() const {
+                return {a.cwise_min(b).cwise_min(c), a.cwise_max(b).cwise_max(c)};
+            }
+
+            Vec3 center_sum() const {
+                return a.to_double() + b.to_double() + c.to_double();
+            }
         };
         struct Hit {
             const Triangle* triangle;
@@ -134,7 +143,8 @@ namespace termin::bake {
         std::vector<Triangle> triangles_;
         std::vector<Node> nodes_;
 
-        void build(uint32_t begin, uint32_t end);
+        void order_probe_faces(uint32_t begin, uint32_t end);
+        void build(uint32_t begin, uint32_t end, unsigned depth);
         // Without a hit record, stop at the first blocker in traversal order.
         bool trace(Vec3 origin,
                    Vec3 direction,
