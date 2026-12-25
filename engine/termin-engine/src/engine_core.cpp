@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -132,17 +133,40 @@ namespace termin {
 
     namespace engine_detail {
 
+        enum class LoopPhase { Idle, Running, Stopping };
+
         struct EngineLoopState {
             mutable std::mutex mutex;
+            std::condition_variable frame_wait;
             std::optional<EngineLoopClient> client;
             std::uint64_t generation = 0;
-            std::atomic<bool> running{false};
+            std::atomic<LoopPhase> phase{LoopPhase::Idle};
             bool polling = false;
             std::thread::id polling_thread;
             SceneUploadPoller uploads;
             std::unordered_set<tc_resource_load_ticket*> frame_loads;
             std::uint64_t load_generation = 0;
             std::atomic<bool> resources_ready{false};
+
+            bool active() const {
+                return phase.load() != LoopPhase::Idle;
+            }
+
+            bool continue_after_poll(const EngineLoopClient& host) const {
+                // Both poll_events and should_continue can stop or detach.
+                if (phase.load() != LoopPhase::Running || !host.should_continue())
+                    return false;
+                return phase.load() == LoopPhase::Running;
+            }
+
+            // A stop cancels the software FPS wait, but the client still
+            // owns run() until all its callbacks have unwound.
+            void request_stop_locked() {
+                if (phase.load() == LoopPhase::Running) {
+                    phase.store(LoopPhase::Stopping);
+                    frame_wait.notify_one();
+                }
+            }
 
             void forget_frame_loads_locked() {
                 ++load_generation;
@@ -1052,7 +1076,7 @@ namespace termin {
             {
                 std::lock_guard lock(state->mutex);
                 if (state->client && state->generation == _generation) {
-                    state->running.store(false);
+                    state->request_stop_locked();
                     state->forget_frame_loads_locked();
                     wake = state->client->wake;
                     state->client.reset();
@@ -1171,7 +1195,7 @@ namespace termin {
         if (_shutdown) {
             return true;
         }
-        if (is_running()) {
+        if (_loop_state->active()) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Refusing shutdown while the main loop is running");
             return false;
         }
@@ -1311,7 +1335,7 @@ namespace termin {
     }
 
     bool EngineCore::session_mutation_is_safe() const noexcept {
-        if (!is_running()) {
+        if (!_loop_state->active()) {
             return true;
         }
         std::lock_guard lock(_loop_state->mutex);
@@ -1431,7 +1455,7 @@ namespace termin {
         }
 
         std::lock_guard lock(_loop_state->mutex);
-        if (_loop_state->running.load()) {
+        if (_loop_state->active()) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Cannot attach loop client while run() is active");
             throw std::logic_error("cannot attach loop client while EngineCore is running");
         }
@@ -1454,7 +1478,7 @@ namespace termin {
             tc_log(TC_LOG_ERROR, "[EngineCore] Refusing empty frame completion callback");
             throw std::invalid_argument("frame completion callback must not be empty");
         }
-        if (is_running()) {
+        if (_loop_state->active()) {
             tc_log(TC_LOG_ERROR, "[EngineCore] Cannot attach a frame completion callback while run() is active");
             throw std::logic_error("cannot attach a frame completion callback while EngineCore is running");
         }
@@ -1470,12 +1494,17 @@ namespace termin {
     }
 
     void EngineCore::stop() {
-        _loop_state->running.store(false);
-        engine_detail::wake_loop(_loop_state);
+        std::function<void()> wake;
+        {
+            std::lock_guard lock(_loop_state->mutex);
+            _loop_state->request_stop_locked();
+            if (_loop_state->client) wake = _loop_state->client->wake;
+        }
+        if (wake) wake();
     }
 
     bool EngineCore::is_running() const {
-        return _loop_state->running.load();
+        return _loop_state->phase.load() == engine_detail::LoopPhase::Running;
     }
 
     void EngineCore::set_target_fps(double fps) {
@@ -1571,15 +1600,16 @@ namespace termin {
         bool scene_clock_active = false;
         tc_log(TC_LOG_INFO, "[EngineCore] Starting event-driven main loop (FPS limit %.1f)", target_fps);
 
-        while (_loop_state->running.load()) {
+        while (is_running()) {
             {
                 engine_detail::EngineLoopPollScope poll_scope(*_loop_state);
                 client.poll_events();
             }
-            if (!_loop_state->running.load() || !client.should_continue()) break;
+            if (!_loop_state->continue_after_poll(client)) break;
 
             const double now = now_seconds();
             const auto plan = client.plan_work(now);
+            if (!is_running()) break;
             if (plan.next_deadline && !std::isfinite(*plan.next_deadline)) {
                 tc_log(TC_LOG_ERROR, "[EngineCore] Non-finite host work deadline");
                 throw std::invalid_argument("host work deadline must be finite or absent");
@@ -1644,9 +1674,8 @@ namespace termin {
             auto deadline = plan.next_deadline;
             if (frame_demand && (!deadline || next_frame < *deadline)) deadline = next_frame;
             if (!upload_due && upload_pending() && (!deadline || next_upload < *deadline)) deadline = next_upload;
-            if (_loop_state->running.load()) client.wait_until(deadline);
+            if (is_running()) client.wait_until(deadline);
         }
-        _loop_state->running.store(false);
         tc_log(TC_LOG_INFO, "[EngineCore] Event-driven main loop stopped");
     }
 
@@ -1659,7 +1688,7 @@ namespace termin {
         std::shared_ptr<std::function<void()>> frame_completion_callback;
         {
             std::lock_guard lock(_loop_state->mutex);
-            if (_loop_state->running.load()) {
+            if (_loop_state->active()) {
                 tc_log(TC_LOG_ERROR, "[EngineCore] Refusing nested run() call");
                 throw std::logic_error("EngineCore::run() is already active");
             }
@@ -1668,8 +1697,15 @@ namespace termin {
                 throw std::logic_error("EngineCore::run() requires an attached loop client");
             }
             loop_client = *_loop_state->client;
-            _loop_state->running.store(true);
+            _loop_state->phase.store(engine_detail::LoopPhase::Running);
         }
+        struct RunScope {
+            engine_detail::EngineLoopState& state;
+            ~RunScope() {
+                std::lock_guard lock(state.mutex);
+                state.phase.store(engine_detail::LoopPhase::Idle);
+            }
+        } scope{*_loop_state};
         {
             std::lock_guard lock(_frame_completion_state->mutex);
             frame_completion_callback = _frame_completion_state->callback;
@@ -1682,11 +1718,12 @@ namespace termin {
                 run_frame_driven(loop_client, frame_completion_callback);
             }
         } catch (...) {
-            _loop_state->running.store(false);
+            _loop_state->phase.store(engine_detail::LoopPhase::Stopping);
             tc_log(TC_LOG_ERROR, "[EngineCore] Main loop failed");
             loop_client.on_shutdown();
             throw;
         }
+        _loop_state->phase.store(engine_detail::LoopPhase::Stopping);
         loop_client.on_shutdown();
     }
 
@@ -1708,7 +1745,7 @@ namespace termin {
             tc_log(TC_LOG_INFO, "[EngineCore] Starting main loop without FPS limit");
         }
 
-        while (_loop_state->running.load()) {
+        while (is_running()) {
             auto frame_start = clock::now();
             const double configured_target_fps = _target_fps.load();
             if (configured_target_fps != active_target_fps) {
@@ -1748,11 +1785,8 @@ namespace termin {
                     loop_client.poll_events();
                 }
 
-                // Check if should continue
-                if (loop_client.should_continue && !loop_client.should_continue()) {
-                    _loop_state->running.store(false);
+                if (!_loop_state->continue_after_poll(loop_client))
                     break;
-                }
 
                 if (loop_client.before_frame) {
                     loop_client.before_frame(dt);
@@ -1770,7 +1804,7 @@ namespace termin {
             }
 
             EngineFrameFeedback feedback;
-            if (loop_client.wait_for_presentation && _loop_state->running.load()) {
+            if (loop_client.wait_for_presentation && is_running()) {
                 engine_detail::EngineLoopPollScope poll_scope(*_loop_state);
                 feedback = loop_client.wait_for_presentation();
                 if (feedback.resumed) {
@@ -1792,7 +1826,8 @@ namespace termin {
                         1.0 / active_target_fps, feedback.refresh_interval, feedback.ready_interval);
                     scheduled_frame_time += std::chrono::duration_cast<duration>(std::chrono::duration<double>(adjustment));
                 }
-                std::this_thread::sleep_until(scheduled_frame_time);
+                std::unique_lock lock(_loop_state->mutex);
+                _loop_state->frame_wait.wait_until(lock, scheduled_frame_time, [this] { return !is_running(); });
             } else {
                 // With no software limit, presentation (if synchronized) or the
                 // actual workload determines cadence. Keep profiler deadlines

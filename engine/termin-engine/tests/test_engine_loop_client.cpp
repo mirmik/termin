@@ -1,6 +1,7 @@
 #include "guard_main.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <thread>
 #include <tgfx/tgfx_material_handle.hpp>
@@ -61,6 +62,75 @@ TEST_CASE("EngineCore atomically attaches and runs one complete loop client") {
     CHECK_EQ(shutdowns, 1);
     CHECK_FALSE(engine.is_running());
     CHECK(connection.connected());
+}
+
+TEST_CASE("Stopping during poll cancels the frame and reserves run until shutdown returns") {
+    termin::EngineCore engine;
+    int polls = 0, checks = 0, frames = 0, completions = 0, shutdowns = 0;
+    auto connection = engine.attach_loop_client(termin::EngineLoopClient{
+        .poll_events = [&] {
+            if (++polls != 1) return;
+            engine.stop();
+            CHECK_FALSE(engine.is_running());
+            CHECK(throws_as<std::logic_error>([&] { engine.run(); }));
+            CHECK_FALSE(engine.shutdown());
+        },
+        .should_continue = [&] { ++checks; return polls == 1; },
+        .on_shutdown = [&] {
+            if (++shutdowns == 1)
+                CHECK(throws_as<std::logic_error>([&] { engine.run(); }));
+        },
+        .before_frame = [&](double) { ++frames; },
+        .after_frame = [&] { ++frames; },
+    });
+    auto completion = engine.attach_frame_completion_callback([&] { ++completions; });
+    engine.run();
+    CHECK_EQ(polls, 1);
+    CHECK_EQ(checks, 0);
+    CHECK_EQ(frames, 0);
+    CHECK_EQ(completions, 0);
+    CHECK_EQ(shutdowns, 1);
+    engine.run();
+    CHECK_EQ(polls, 2);
+    CHECK_EQ(checks, 1);
+    CHECK_EQ(shutdowns, 2);
+}
+
+TEST_CASE("Stopping or detaching wakes the frame limiter from another thread") {
+    using namespace std::chrono_literals;
+    for (bool detach : {false, true}) {
+        termin::EngineCore engine;
+        engine.set_target_fps(0.5);
+        std::jthread producer;
+        int frames = 0, completions = 0, shutdowns = 0;
+        termin::EngineLoopClientConnection connection;
+        connection = engine.attach_loop_client(termin::EngineLoopClient{
+            .poll_events = [] {},
+            .should_continue = [&] { return frames == 0; },
+            .on_shutdown = [&] { ++shutdowns; },
+            .after_frame = [&] { ++frames; },
+            .wait_for_presentation = [&] {
+                producer = std::jthread([&] {
+                    // Interrupt a two-second frame interval after the host
+                    // has returned from presentation, well before its deadline.
+                    std::this_thread::sleep_for(30ms);
+                    if (detach) connection.detach();
+                    else engine.stop();
+                });
+                return termin::EngineFrameFeedback{};
+            },
+        });
+        auto completion = engine.attach_frame_completion_callback([&] { ++completions; });
+        const auto start = std::chrono::steady_clock::now();
+        engine.run();
+        REQUIRE(producer.joinable());
+        producer.join();
+        CHECK(std::chrono::steady_clock::now() - start < 1s);
+        CHECK_EQ(connection.connected(), !detach);
+        CHECK_EQ(frames, 1);
+        CHECK_EQ(completions, 1);
+        CHECK_EQ(shutdowns, 1);
+    }
 }
 
 TEST_CASE("Frame-driven loop reports dt and releases a failed client for reuse") {

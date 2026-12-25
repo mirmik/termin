@@ -266,10 +266,11 @@ namespace termin {
         // false or stop() is called.
         void run();
 
-        // Stop the run() loop
+        // Request exit and interrupt the frame limiter. A frame already
+        // started finishes normally. Wait for run() to return before reuse.
         void stop();
 
-        // Check if running
+        // False once stop was requested, including while callbacks unwind.
         bool is_running() const;
 
         // Begin one EngineCore-owned world run. The no-argument overload is a

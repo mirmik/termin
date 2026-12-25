@@ -57,20 +57,73 @@ def test_frame_driven_ui_profiling_wraps_poll_only(profiler, include_ui) -> None
 
     def poll():
         with profiler.section("Events"):
-            engine.stop()
+            engine.scene_manager.request_render()
 
     connection = engine.attach_loop_client(EngineLoopClient(
         poll_events=poll, should_continue=lambda: True, on_shutdown=lambda: None,
+        after_frame=engine.stop,
     ))
     engine.run()
     connection.detach()
     frame, = profiler.history
-    assert "SceneManager Tick" in frame.sections
+    assert {"SceneManager Tick", "SceneManager Render"} <= frame.sections.keys()
     assert "Events" not in frame.sections
     assert ("UI" in frame.sections) == include_ui
     if include_ui:
         assert frame.sections["UI"].call_count == 1
         assert set(frame.sections["UI"].children) == {"Events"}
+
+
+@pytest.mark.parametrize("planned, stop_at", [
+    (False, "poll"), (False, "continue"), (True, "poll"), (True, "continue"), (True, "plan"),
+])
+def test_stop_before_frame_skips_update_and_presentation(planned, stop_at) -> None:
+    engine = EngineCore()
+    events = []
+
+    def callback(stage):
+        events.append(stage)
+        if stage == stop_at:
+            engine.stop()
+        return True
+
+    def plan(now):
+        callback("plan")
+        return EngineLoopPlan(frame_requested=True)
+
+    client = EngineLoopClient(
+        poll_events=lambda: callback("poll"),
+        should_continue=lambda: callback("continue"),
+        before_frame=lambda dt: callback("before"),
+        after_frame=lambda: callback("after"),
+        on_shutdown=lambda: callback("shutdown"),
+    )
+    if planned:
+        client.plan_work = plan
+        client.wait_until = lambda deadline: engine.stop()
+        client.wake = lambda: None
+    connection = engine.attach_loop_client(client)
+    engine.run()
+    connection.detach()
+    stages = ["poll", "continue", "plan"]
+    assert events == stages[:stages.index(stop_at) + 1] + ["shutdown"]
+
+
+def test_failed_shutdown_releases_loop_for_another_run() -> None:
+    engine = EngineCore()
+    shutdowns = []
+
+    def shutdown():
+        shutdowns.append(engine.is_running())
+        if len(shutdowns) == 1:
+            raise RuntimeError("failed shutdown")
+
+    connection = engine.attach_loop_client(EngineLoopClient(engine.stop, lambda: True, shutdown))
+    with pytest.raises(RuntimeError, match="failed shutdown"):
+        engine.run()
+    engine.run()
+    assert shutdowns == [False, False]
+    connection.detach()
 
 
 @pytest.mark.parametrize("include_ui", [False, True])
