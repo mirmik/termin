@@ -28,6 +28,13 @@ namespace termin::bake {
 
         using Polygon = std::vector<Vec3>;
 
+        double area(const Polygon& polygon) {
+            double sum = 0;
+            for (size_t i = 2; i < polygon.size(); ++i)
+                sum += (polygon[i - 1] - polygon[0]).cross(polygon[i] - polygon[0]).norm();
+            return 0.5 * sum;
+        }
+
         // Retain the non-positive half-space.
         bool clip(Polygon& polygon, Polygon& next, Plane plane) {
             next.clear();
@@ -74,6 +81,16 @@ namespace termin::bake {
             std::array<Vec3, max_vertices> points;
             std::array<Segment, max_edges> edges;
             int vertices = 0, segments = 0;
+
+            double box_volume() const {
+                Vec3 lo = points[0], hi = points[0];
+                for (int i = 1; i < vertices; ++i) {
+                    lo = lo.cwise_min(points[i]);
+                    hi = hi.cwise_max(points[i]);
+                }
+                const Vec3 size = hi - lo;
+                return size.x * size.y * size.z;
+            }
 
             int vertex(Vec3 p) {
                 if (vertices == max_vertices)
@@ -188,7 +205,15 @@ namespace termin::bake {
 
         struct Edge {
             Vec3 a, b;
-            size_t plane;
+            // Per probe, which sides of this directed edge are covered
+            // in projection? Only a one-sided edge casts a silhouette.
+            unsigned left = 0, right = 0;
+        };
+
+        struct Cut {
+            Plane plane;
+            double priority;
+            Polygon shadow; // Empty for a surface plane.
         };
 
         using Record = std::array<uint32_t, 6>;
@@ -268,15 +293,22 @@ namespace termin::bake {
         };
         using Tree = std::array<Branch, 2 * max_splits + 1>;
 
+        struct Pending {
+            double volume;
+            size_t index;
+            bool operator<(const Pending& other) const {
+                return volume == other.volume ? index > other.index : volume < other.volume;
+            }
+        };
+
         struct Cell {
             const StaticVisibility& field;
             Vec3 base;
             Vec3 extent;
-            std::array<Vec3, 8> probes;
             CellResult& writer;
-            std::vector<Plane> planes;
-            std::vector<Edge> edges;
-            std::vector<Polygon> shadows;
+            std::array<Vec3, 8> probes{}, local_probes{};
+            std::vector<Cut> cuts{};
+            std::vector<Edge> edges{};
             bool limited = false;
 
             Vec3 local(Vec3 p) const {
@@ -284,23 +316,46 @@ namespace termin::bake {
                 return {d.x / extent.x, d.y / extent.y, d.z / extent.z};
             }
 
-            size_t insert_plane(Vec3 normal, Vec3 point) {
-                Vec3 n;
-                if (!normal.try_normalized(n, 1e-12))
-                    return SIZE_MAX;
-                double w = -n.dot(point);
-                for (size_t i = 0; i < planes.size(); ++i) {
-                    const auto& p = planes[i];
-                    const double sign = n.dot(p.n) < 0 ? -1 : 1;
-                    if (std::abs(w - sign * p.w) < eps && (n - p.n * sign).norm() < eps)
-                        return i;
+            void add_face(Plane face, double coverage) {
+                // Crossing a surface can change visibility to several
+                // corners (half the probes on average), a shadow only one.
+                const double priority = coverage * (probes.size() / 2);
+                for (auto& cut : cuts) {
+                    const auto& p = cut.plane;
+                    const double sign = face.n.dot(p.n) < 0 ? -1 : 1;
+                    if (std::abs(face.w - sign * p.w) < eps && (face.n - p.n * sign).norm() < eps) {
+                        cut.priority += priority;
+                        return;
+                    }
                 }
-                if (planes.size() >= max_splits) {
+                if (cuts.size() == max_splits) {
                     limited = true;
-                    return SIZE_MAX;
+                    return;
                 }
-                planes.push_back({n, w});
-                return planes.size() - 1;
+                cuts.push_back({face, priority, {}});
+            }
+
+            void add_edge(Vec3 a, Vec3 b, unsigned left, unsigned right) {
+                // This is a topology test. Merging opposite edges of a
+                // very thin triangle can erase a full-length silhouette.
+                constexpr double match = 1e-10;
+                for (auto& e : edges) {
+                    if ((a - e.a).norm() < match && (b - e.b).norm() < match) {
+                        e.left |= left;
+                        e.right |= right;
+                        return;
+                    }
+                    if ((a - e.b).norm() < match && (b - e.a).norm() < match) {
+                        e.left |= right;
+                        e.right |= left;
+                        return;
+                    }
+                }
+                if (edges.size() == max_splits) {
+                    limited = true;
+                    return;
+                }
+                edges.push_back({a, b, left, right});
             }
 
             // Clip the actual triangle to the hull of the receiver and its
@@ -310,11 +365,21 @@ namespace termin::bake {
                 Polygon polygon{a, b, c};
                 if (!clip_box(polygon, upper))
                     return;
-                const auto id = insert_plane((b - a).cross(c - a), a);
-                if (id == SIZE_MAX)
+                Vec3 normal;
+                if (!(b - a).cross(c - a).try_normalized(normal, 1e-12))
                     return;
-                // Keep only silhouettes inside the cell. Adjacent coplanar
-                // triangles cancel their shared edge (e.g. a quad diagonal).
+                const Plane face{normal, -normal.dot(a)};
+                add_face(face, area(polygon));
+                // Clipping preserves winding. Reversing the input flips
+                // both the face normal and the direction of every edge.
+                unsigned left = 0, right = 0;
+                for (size_t i = 0; i < probes.size(); ++i) {
+                    const double d = face.distance(local_probes[i]);
+                    if (d > 1e-10)
+                        left |= 1u << i;
+                    if (d < -1e-10)
+                        right |= 1u << i;
+                }
                 Vec3 prev = polygon.back();
                 for (Vec3 cur : polygon) {
                     const Vec3 start = prev;
@@ -325,18 +390,8 @@ namespace termin::bake {
                     for (int k = 0; k < 3; ++k)
                         boundary |=
                             (start[k] < eps && cur[k] < eps) || (start[k] > upper[k] - eps && cur[k] > upper[k] - eps);
-                    if (boundary)
-                        continue;
-                    auto it = std::find_if(edges.begin(), edges.end(), [&](const Edge& e) {
-                        return e.plane == id && (((start - e.a).norm() < eps && (cur - e.b).norm() < eps) ||
-                                                 ((cur - e.a).norm() < eps && (start - e.b).norm() < eps));
-                    });
-                    if (it != edges.end())
-                        edges.erase(it);
-                    else if (edges.size() < max_splits)
-                        edges.push_back({start, cur, id});
-                    else
-                        limited = true;
+                    if (!boundary)
+                        add_edge(start, cur, left, right);
                 }
             }
 
@@ -344,35 +399,39 @@ namespace termin::bake {
                 // Visibility can also change when a segment grazes the end
                 // of a finite wall. Project each exposed edge from each probe.
                 for (const auto& e : edges) {
-                    for (auto probe : probes) {
-                        const Vec3 p = local(probe);
-                        Vec3 n;
-                        if (!(e.b - e.a).cross(p - e.a).try_normalized(n, 1e-12))
+                    const unsigned exposed = e.left ^ e.right;
+                    if (!exposed)
+                        continue;
+                    const Vec3 axis = (e.b - e.a).normalized();
+                    for (size_t i = 0; i < probes.size(); ++i) {
+                        if (!(exposed & (1u << i)))
                             continue;
+                        const Vec3 p = local_probes[i];
+                        const Vec3 normal = axis.cross(p - e.a);
                         // Extrude the edge away from p beyond the farthest
-                        // possible receiver, then clip to the unit cell.
-                        const double h = std::abs(planes[e.plane].distance(p));
+                        // possible receiver. Distance to the edge line is
+                        // a lower bound for distance to any point on it.
+                        const double h = normal.norm();
                         if (h < 1e-10)
                             continue;
                         const double scale = (p.norm() + 2) / h;
                         Polygon shadow{e.a, e.b, p + (e.b - p) * scale, p + (e.a - p) * scale};
                         if (!clip_box(shadow, {1, 1, 1}))
                             continue;
-                        if (planes.size() == max_splits) {
+                        if (cuts.size() == max_splits) {
                             limited = true;
                             return;
                         }
-                        planes.push_back({n, -n.dot(e.a)});
-                        shadows.push_back(std::move(shadow));
+                        const Vec3 n = normal / h;
+                        cuts.push_back({{n, -n.dot(e.a)}, area(shadow), std::move(shadow)});
                     }
                 }
             }
 
-            bool crosses_shadow(size_t index, const Branch& branch) const {
-                const size_t first = planes.size() - shadows.size();
-                if (index < first)
+            bool crosses_shadow(const Cut& cut, const Branch& branch) const {
+                if (cut.shadow.empty())
                     return true;
-                Polygon polygon = shadows[index - first], next;
+                Polygon polygon = cut.shadow, next;
                 for (unsigned i = 0; i < branch.depth; ++i)
                     if (!clip(polygon, next, branch.path[i]))
                         return false;
@@ -384,16 +443,22 @@ namespace termin::bake {
             }
 
             uint32_t build(Tree& tree) {
-                // Visit the shallower regions first. Depth-first subdivision
-                // can spend all 256 splits on one side of the very first cut.
+                // Cover large surfaces before small details. Among remaining
+                // regions, spend the split budget on the largest boxes first.
+                std::stable_sort(
+                    cuts.begin(), cuts.end(), [](const Cut& a, const Cut& b) { return a.priority > b.priority; });
+                std::array<Pending, max_splits + 1> queue;
+                queue[0] = {1, 0};
+                size_t pending = 1;
                 size_t count = 1;
-                for (size_t i = 0; i < count; ++i) {
-                    Branch& node = tree[i];
+                while (pending) {
+                    std::pop_heap(queue.begin(), queue.begin() + pending);
+                    Branch& node = tree[queue[--pending].index];
                     node.first_child = 0;
-                    for (size_t j = node.next_plane; j < planes.size(); ++j) {
-                        Plane plane = planes[j];
+                    for (size_t j = node.next_plane; j < cuts.size(); ++j) {
+                        Plane plane = cuts[j].plane;
                         Distances distances;
-                        if (!straddles(node.region, plane, distances) || !crosses_shadow(j, node))
+                        if (!straddles(node.region, plane, distances) || !crosses_shadow(cuts[j], node))
                             continue;
                         if (node.depth == max_depth || count == tree.size()) {
                             limited = true;
@@ -415,6 +480,10 @@ namespace termin::bake {
                               6 + node.depth,
                               tree[node.first_child].region,
                               tree[node.first_child + 1].region);
+                        for (size_t child = node.first_child; child < count; ++child) {
+                            queue[pending++] = {tree[child].region.box_volume(), child};
+                            std::push_heap(queue.begin(), queue.begin() + pending);
+                        }
                         break;
                     }
                     if (!node.first_child)
@@ -437,10 +506,12 @@ namespace termin::bake {
                     center += region.points[i];
                 for (int k = 0; k < 3; ++k)
                     center[k] *= extent[k] / region.vertices;
-                const Vec3 start = base + center;
+                // A probe can lie exactly on a wall. Start the closed
+                // segment there so a hit at t=0 cannot round past t=1.
+                const Vec3 receiver = base + center;
                 uint32_t mask = 0;
                 for (unsigned i = 0; i < 8; ++i)
-                    if (!field.blocked(start, probes[i]))
+                    if (!field.blocked(probes[i], receiver))
                         mask |= 1u << i;
                 return mask;
             }
@@ -486,7 +557,7 @@ namespace termin::bake {
                 const Vec3 base{axes[0][x], axes[1][y], axes[2][z]};
                 Vec3 end{upper(0, x), upper(1, y), upper(2, z)};
                 auto& result = results[offset];
-                Cell cell{*this, base, end - base, {}, result, {}, {}, {}};
+                Cell cell{*this, base, end - base, result};
                 end.z = float(end.z) + bias;
                 const Vec3 bounds = cell.local(end);
                 auto& [tree, faces] = scratch[worker];
@@ -505,18 +576,21 @@ namespace termin::bake {
                 std::sort(faces.begin(), faces.end(), [](const Triangle* a, const Triangle* b) {
                     return a->probe_rank < b->probe_rank;
                 });
-                for (const Triangle* t : faces)
-                    cell.add(cell.local(t->a.to_double()),
-                             cell.local(t->b.to_double()),
-                             cell.local(t->c.to_double()),
-                             bounds);
-                if (cell.planes.empty())
+                if (faces.empty())
                     return;
                 for (size_t i = 0; i < 8; ++i) {
                     cell.probes[i] = {axes[0][std::min(shape.x - 1, x + int(i & 1))],
                                       axes[1][std::min(shape.y - 1, y + int((i >> 1) & 1))],
                                       axes[2][std::min(shape.z - 1, z + int(i >> 2))] + bias};
+                    cell.local_probes[i] = cell.local(cell.probes[i]);
                 }
+                for (const Triangle* t : faces)
+                    cell.add(cell.local(t->a.to_double()),
+                             cell.local(t->b.to_double()),
+                             cell.local(t->c.to_double()),
+                             bounds);
+                if (cell.cuts.empty())
+                    return;
                 if (!tree) {
                     tree = std::make_unique<Tree>();
                     (*tree)[0].region = unit_cube();

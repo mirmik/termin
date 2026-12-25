@@ -203,7 +203,11 @@ def test_bias_cannot_reach_through_masked_face_edge_or_corner(axes):
 
 
 def _colored_planes(grid, faces):
-    field = StaticVisibility(np.ascontiguousarray(np.array(faces, np.float32)[:, :, [2, 0, 1]]))
+    return _colored_geometry(grid, np.array(faces, np.float32)[:, :, [2, 0, 1]])
+
+
+def _colored_geometry(grid, triangles):
+    field = StaticVisibility(np.ascontiguousarray(triangles, dtype=np.float32))
     shape = grid["size"][::-1]
     bsp = field.probe_bsp(grid["size"], grid["origin"], grid["spacing"])
     sh = np.zeros((*shape, 4, 3), np.float32)
@@ -244,6 +248,63 @@ def _first_cell_masks(data, points):
     return refs
 
 
+def test_probe_on_wall_is_blocked_for_every_receiver_region():
+    # The upper +X, -Y probe lies on the triangle at y=0. The second
+    # triangle splits the receivers into regions with different centroids.
+    # A hit rounded past the far endpoint used to expose this probe in one.
+    grid = dict(size=[2, 2, 2], spacing=1, origin=[0, 0, 0], probes=8)
+    data = _colored_geometry(grid, [
+        [[1.7, 0, 0.1], [0.2, 0, 1.2], [1.7, 0, 1.2]],
+        [[0.1, 0.25, -1], [0.1, -2, 2], [0.1, 0.25, 2]],
+    ])
+    points = np.array([[0.05, 0.6, 0.5], [0.05, 0.05, 0.5], [0.8, 0.8, 0.5]])
+    np.testing.assert_array_equal(_first_cell_masks(data, points), [0xdf, 0x55, 0xce])
+
+
+def test_thin_or_duplicate_face_cannot_cancel_wall_silhouette():
+    # Look just below and above the lower edge from both sides. A sliver
+    # one float32 step wide shares that edge with the wall.
+    grid = dict(size=[2, 2, 2], spacing=1, origin=[0, 0, 0], probes=8)
+    a, b = [-1, 0.5, 0.6], [2, 0.5, 0.6]
+    c, d = [-1, 0.5, 2], [2, 0.5, 2]
+    wall = [[a, b, c], [b, d, c]]
+    points = np.array([[0.5, y, z] for y in (0.75, 0.25) for z in (0.86, 0.95)])
+    for extra in ([[a, b, [2, 0.50000006, 0.6]]], [face[::-1] for face in wall]):
+        data = _colored_geometry(grid, wall + extra)
+        np.testing.assert_array_equal(_first_cell_masks(data, points), [0xcf, 0xcc, 0x3f, 0x33])
+
+
+def test_faceted_post_visibility_matches_segment_tests_within_split_budget():
+    # A vertical section of the Room lamp stem, in cell coordinates.
+    # Projecting all shared edges from all corners exhausted the 256 cuts
+    # and gave 172 incorrect masks on this sample.
+    grid = dict(size=[2, 2, 2], spacing=1, origin=[0, 0, 0], probes=8)
+    angles = np.arange(16) * (2 * np.pi / 16)
+    ring = np.column_stack((0.25 + 0.1375 * np.cos(angles), 0.5 + 0.1375 * np.sin(angles))).astype(np.float32)
+    sides = np.array([[[*a, -1], [*b, -1], [*b, 2], [*a, 2]] for a, b in zip(ring, np.roll(ring, -1, axis=0))])
+    data = _colored_geometry(grid, sides[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3, 3))
+    points = np.random.default_rng(42).uniform(0.001, 0.999, (4096, 3))
+
+    # The sides span every possible Z. Intersect the XY segments with
+    # the polygon edges independently of the triangle tracer and BSP.
+    def cross(a, b):
+        return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+    edges = sides[:, 1, :2] - sides[:, 0, :2]
+    start = points[:, None, :2]
+    offset = ring - start
+    expected = np.zeros(len(points), np.uint32)
+    for i, corner in enumerate(((0, 0), (1, 0), (0, 1), (1, 1))):
+        ray = corner - start
+        det = cross(ray, edges)
+        t = cross(offset, edges) / det
+        u = cross(offset, ray) / det
+        blocked = ((t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)).any(axis=1)
+        expected[~blocked] |= 0x11 << i
+    actual = _first_cell_masks(data, points)
+    assert np.count_nonzero(actual != expected) < len(points) // 100
+
+
 def test_bridge_cuts_preserve_probe_visibility():
     # Reduced from ColdRelay's first bridge span. Inferring adjacency from
     # shared faces produced 1120 vertices at depth 12 on these three triangles
@@ -259,7 +320,7 @@ def test_bridge_cuts_preserve_probe_visibility():
     ], np.float32)
     triangles = vertices[[[0, 1, 2], [0, 2, 3], [4, 5, 6]]]
     grid = dict(size=[2, 2, 2], spacing=1, origin=[72, 55, -2], probes=8)
-    data = _colored_planes(grid, triangles[:, :, [1, 2, 0]])
+    data = _colored_geometry(grid, triangles)
     # Include both sides of the first cut. Depth-first subdivision spent
     # the whole budget in one subtree and left the other side unpartitioned.
     points = np.array([[0.025, 0.475, 0.475], [0.25, 0.25, 0.25], [0.5, 0.5, 0.5], [0.5, 0.75, 0.9]])
@@ -274,7 +335,7 @@ def test_oblique_triangle_masks_match_segment_intersections():
     probes[:, 2] += 0.001
     for _ in range(10):
         triangle = rng.uniform(-0.3, 1.3, (1, 3, 3)).astype(np.float32)
-        data = _colored_planes(grid, triangle[:, :, [1, 2, 0]])
+        data = _colored_geometry(grid, triangle)
         points = rng.random((2000, 3))
         # Solve a + u*(b-a) + v*(c-a) = point + t*(probe-point)
         # independently of the bake BVH and its intersection code.
