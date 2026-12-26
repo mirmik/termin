@@ -170,7 +170,7 @@ def test_cubic_rotation_normalizes_only_values_and_rejects_degenerate_value_tran
             times=[0.0, 1.0],
             values=[float(value) for value in range(18)],
         ),
-        _track(path="weights", components=2, values=[0.25, 0.75, 0.5, 0.5]),
+        _track(path="weights", components=2, interpolation="cubic_spline", values=[0.25, 0.75] * 6),
     ],
 )
 def test_unsupported_tracks_are_preserved_exactly_but_sampling_fails(track) -> None:
@@ -180,6 +180,26 @@ def test_unsupported_tracks_are_preserved_exactly_but_sampling_fails(track) -> N
     assert clip.tracks[0] == track
     with pytest.raises(RuntimeError, match="sampling is unsupported"):
         clip.sample_track(0, 0.5)
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "step"])
+def test_weight_sample_uses_all_components_and_clamps_time_only(interpolation) -> None:
+    clip = _clip()
+    clip.set_tps(4.0)
+    first = [-1.0, 0.0, 0.5, 2.0, 0.5, 1.0]
+    last = [1.0, 2.0, 0.5, 1.0, -0.5, 0.0]
+    track = _track(
+        path="weights", components=len(first), interpolation=interpolation,
+        times=[2.0, 6.0], values=first + last,
+    )
+    clip.set_tracks([track])
+    assert clip.sample_track(0, 0.0) == first
+    expected = [0.0, 1.0, 0.5, 1.5, 0.0, 0.5] if interpolation == "linear" else first
+    assert clip.sample_track(0, 1.0) == expected
+    assert clip.sample_track(0, 1.5) == last
+    assert clip.sample_track(0, 99.0) == last
+    assert clip.sample_track(0, 1.0) == expected
+    assert clip.tracks[0] == track
 
 
 def test_legacy_channels_remain_available_and_successful_bulk_replace_is_authoritative() -> None:

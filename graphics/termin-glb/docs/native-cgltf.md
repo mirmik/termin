@@ -184,8 +184,11 @@ selected native animation into owned bulk tracks in one binding call, retaining
 the target node index, interpolation, vec3 scale, and exact cubic/morph payload.
 `AnimationPlayer` resolves these tracks through an exact node-indexed entity
 table, so duplicate names cannot retarget an animation. LINEAR and STEP tracks
-play directly; CUBICSPLINE and morph weights are preserved but fail loudly at
-the sampling boundary until their runtime lowering is implemented.
+play directly, including variable-width morph weights. The native mesh builder
+stores target-major POSITION and NORMAL deltas in mesh-local coordinates
+alongside the mesh defaults. Each node can override these weights independently.
+The renderer applies the weighted deltas before skinning. CUBICSPLINE tracks
+are preserved but rejected at the sampling boundary.
 
 Animation clip names themselves must currently be unique because
 `AnimationPlayer` selects clips by name. The cgltf production bridge rejects a

@@ -123,6 +123,9 @@ typedef struct termin_glb_node_info {
     float rotation[4];
     float scale[3];
     float matrix[16];
+    // Optional node override. Borrowed until document_close, like name.
+    const float* weights;
+    size_t weights_count;
 } termin_glb_node_info;
 
 typedef struct termin_glb_skin_info {

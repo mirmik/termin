@@ -556,6 +556,82 @@ namespace {
         value[2] = y;
     }
 
+    bool read_morph_targets(const cgltf_primitive& primitive, size_t vertex_base, size_t vertex_count,
+                            tc_mesh_data_builder& builder, bool convert_to_z_up, const char* path,
+                            size_t mesh_index, size_t primitive_index, termin_glb_error* error) {
+        for (size_t t = 0; t < primitive.targets_count; ++t) {
+            const auto& target = primitive.targets[t];
+            for (size_t a = 0; a < target.attributes_count; ++a) {
+                const auto& attribute = target.attributes[a];
+                tc_vec3f* deltas = nullptr;
+                if (attribute.type == cgltf_attribute_type_position)
+                    deltas = builder.morph_positions;
+                else if (attribute.type == cgltf_attribute_type_normal)
+                    deltas = builder.morph_normals;
+                else
+                    continue;
+
+                const auto* source = attribute.data;
+                if (!accessor_shape_is(source, cgltf_type_vec3, vertex_count) ||
+                    ((source->buffer_view || source->is_sparse) && !accessor_storage_is_valid(source)) ||
+                    !find_attribute(primitive, attribute.type)) {
+                    set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT,
+                              "%s: mesh[%zu] primitive[%zu] target[%zu] invalid %s accessor or missing base attribute",
+                              path, mesh_index, primitive_index, t, attribute.name);
+                    return false;
+                }
+
+                // cgltf uses the base stride to look up sparse values, but these
+                // are tightly packed even when the base view is interleaved.
+                // Decode each stream once, leaving omitted elements at zero.
+                tc_vec3f* output = deltas + t * builder.vertex_count + vertex_base;
+                cgltf_accessor values = *source;
+                values.is_sparse = false;
+                const auto decode = [&](const cgltf_accessor* indices) {
+                    for (size_t i = 0; i < values.count; ++i) {
+                        const size_t vertex = indices ? cgltf_accessor_read_index(indices, i) : i;
+                        if (vertex >= vertex_count) {
+                            set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT,
+                                      "%s: mesh[%zu] primitive[%zu] target[%zu] invalid sparse index %zu",
+                                      path, mesh_index, primitive_index, t, vertex);
+                            return false;
+                        }
+                        float delta[3];
+                        if (!read_attribute(&values, i, delta, 3, path, mesh_index, primitive_index,
+                                            attribute.name, error) ||
+                            !finite_vertex_components(delta, 3, path, mesh_index, primitive_index,
+                                                      vertex, attribute.name, error))
+                            return false;
+                        if (convert_to_z_up)
+                            convert_vector_to_z_up(delta);
+                        // NORMAL here is a delta. Only the combined normal is normalized.
+                        output[vertex] = load_packed_vector(delta);
+                    }
+                    return true;
+                };
+                if (values.buffer_view && !decode(nullptr))
+                    return false;
+                if (source->is_sparse) {
+                    const auto& sparse = source->sparse;
+                    cgltf_accessor indices{};
+                    indices.type = cgltf_type_scalar;
+                    indices.component_type = sparse.indices_component_type;
+                    indices.count = sparse.count;
+                    indices.offset = sparse.indices_byte_offset;
+                    indices.buffer_view = sparse.indices_buffer_view;
+                    indices.stride = cgltf_component_size(indices.component_type);
+                    values.buffer_view = sparse.values_buffer_view;
+                    values.offset = sparse.values_byte_offset;
+                    values.count = sparse.count;
+                    values.stride = cgltf_calc_size(values.type, values.component_type);
+                    if (!decode(&indices))
+                        return false;
+                }
+            }
+        }
+        return true;
+    }
+
 } // namespace
 
 struct termin_glb_document {
@@ -1100,6 +1176,15 @@ bool termin_glb_document_node_info(const termin_glb_document* document,
     std::memcpy(info->rotation, node.rotation, sizeof(info->rotation));
     std::memcpy(info->scale, node.scale, sizeof(info->scale));
     std::memcpy(info->matrix, node.matrix, sizeof(info->matrix));
+    for (size_t i = 0; i < node.weights_count; ++i) {
+        if (!node.mesh || !std::isfinite(node.weights[i])) {
+            set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: node[%zu] invalid morph weight[%zu]",
+                      document->path.c_str(), node_index, i);
+            return false;
+        }
+    }
+    info->weights = node.weights;
+    info->weights_count = node.weights_count;
     return true;
 }
 
@@ -1497,11 +1582,30 @@ bool termin_glb_document_prepare_mesh(termin_glb_document* document,
     size_t vertex_base = 0;
     size_t index_base = 0;
     std::unordered_map<const cgltf_material*, uint32_t> material_slots;
+    // cgltf_validate has checked equal target counts across all primitives,
+    // as well as both optional weight arrays (mesh defaults and node overrides).
+    const size_t target_count = source_mesh.primitives[0].targets_count;
+    if (target_count && !tc_mesh_data_builder_allocate_morphs(&builder, target_count)) {
+        set_error(error, TERMIN_GLB_ERROR_OUT_OF_MEMORY, "%s: mesh[%zu] cannot allocate %zu morph targets",
+                  document->path.c_str(), mesh_index, target_count);
+        goto cleanup;
+    }
+    for (size_t i = 0; i < source_mesh.weights_count; ++i) {
+        if (!std::isfinite(source_mesh.weights[i])) {
+            set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: mesh[%zu] non-finite morph weight[%zu]",
+                      document->path.c_str(), mesh_index, i);
+            goto cleanup;
+        }
+        builder.morph_weights[i] = source_mesh.weights[i];
+    }
     try {
         for (cgltf_size primitive_index = 0; primitive_index < source_mesh.primitives_count; ++primitive_index) {
             const cgltf_primitive& primitive = source_mesh.primitives[primitive_index];
             const cgltf_accessor* positions = find_attribute(primitive, cgltf_attribute_type_position);
             const size_t vertex_count = positions->count;
+            if (!read_morph_targets(primitive, vertex_base, vertex_count, builder, convert_to_z_up,
+                                    document->path.c_str(), mesh_index, primitive_index, error))
+                goto cleanup;
             const cgltf_accessor* normals = find_attribute(primitive, cgltf_attribute_type_normal);
             const cgltf_accessor* texcoords = find_attribute(primitive, cgltf_attribute_type_texcoord);
             const auto* colors = find_attribute(primitive, cgltf_attribute_type_color);

@@ -1,11 +1,23 @@
 #include <components/mesh_component.hpp>
 #include <core/tc_scene.h>
+#include <geom/tc_vec3f.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <limits>
+#include <span>
 #include <tc_inspect_cpp.hpp>
 #include <tcbase/tc_log.hpp>
 #include <termin/tc_scene.hpp>
 
 namespace termin {
+
+    struct MeshComponent::MorphCache {
+        TcMesh output = TcMesh::adopt(tc_mesh_create(nullptr));
+        tc_mesh_handle source = tc_mesh_handle_invalid();
+        uint32_t version = 0;
+        std::vector<float> weights;
+    };
 
     namespace {
 
@@ -56,6 +68,12 @@ namespace termin {
                     }
                 });
         }
+        if (!inspect.find_field("MeshComponent", "morph_weights")) {
+            inspect.add_with_callbacks<MeshComponent, std::vector<float>>(
+                "MeshComponent", "morph_weights", "Morph Weights", "list[float]",
+                [](MeshComponent* c) -> const auto& { return c->morph_weights(); },
+                [](MeshComponent* c, std::vector<float> weights) { c->set_morph_weights(std::move(weights)); });
+        }
         if (!inspect.find_field("MeshComponent", "mesh_offset_enabled")) {
             inspect.add_with_callbacks<MeshComponent, bool>(
                 "MeshComponent",
@@ -97,6 +115,111 @@ namespace termin {
 
     MeshComponent::MeshComponent()
         : CxxComponent("MeshComponent") {}
+
+    MeshComponent::~MeshComponent() = default;
+
+    void MeshComponent::set_morph_weights(std::vector<float> weights) {
+        if (!std::all_of(weights.begin(), weights.end(), [](float w) { return std::isfinite(w); })) {
+            tc::Log::error("[MeshComponent] non-finite morph weights");
+            return;
+        }
+        _morph_weights = std::move(weights);
+        auto scene = entity().scene();
+        if (scene.valid())
+            scene.request_render();
+    }
+
+    bool MeshComponent::set_animated_morph_weights(const float* weights, size_t count) {
+        if (!weights || !count ||
+            !std::all_of(weights, weights + count, [](float w) { return std::isfinite(w); })) {
+            tc::Log::error("[MeshComponent] invalid animated morph weights");
+            return false;
+        }
+        if (std::equal(weights, weights + count, _animated_morph_weights.begin(), _animated_morph_weights.end()))
+            return true;
+        _animated_morph_weights.assign(weights, weights + count);
+        auto scene = entity().scene();
+        if (scene.valid())
+            scene.request_render();
+        return true;
+    }
+
+    void MeshComponent::reset_animated_morph_weights() {
+        if (_animated_morph_weights.empty())
+            return;
+        _animated_morph_weights.clear();
+        auto scene = entity().scene();
+        if (scene.valid())
+            scene.request_render();
+    }
+
+    // Work in mesh-local space. Skinning sees ordinary interleaved vertices
+    // and unchanged joint indices, bone weights, UVs and material sections.
+    static bool blend_attribute(tc_mesh_data_builder& output, const char* name, const tc_vec3f* deltas,
+                                std::span<const float> weights, bool normalize) {
+        const auto* attribute = tc_vertex_layout_find(&output.layout, name);
+        if (!attribute)
+            return normalize; // A position-only layout has no normals.
+        if (attribute->type != TC_ATTRIB_FLOAT32 || attribute->size != 3 ||
+            attribute->offset + sizeof(tc_vec3f) > output.layout.stride)
+            return false;
+        auto* dst = static_cast<unsigned char*>(output.vertices) + attribute->offset;
+        for (size_t i = 0; i < output.vertex_count; ++i, dst += output.layout.stride) {
+            tc_vec3f base;
+            std::memcpy(&base, dst, sizeof(base));
+            tc_vec3f result = base;
+            for (size_t t = 0; t < weights.size(); ++t) {
+                if (weights[t] != 0)
+                    result = tc_vec3f_add(result, tc_vec3f_scale(deltas[t * output.vertex_count + i], weights[t]));
+            }
+            if (!std::isfinite(result.x) || !std::isfinite(result.y) || !std::isfinite(result.z))
+                return false;
+            if (normalize)
+                result = tc_vec3f_normalized_or(result, base, 1.e-8f);
+            std::memcpy(dst, &result, sizeof(result));
+        }
+        return true;
+    }
+
+    TcMeshRead MeshComponent::morphed_geometry(const tc_mesh& source) {
+        const auto& overrides = _animated_morph_weights.empty() ? _morph_weights : _animated_morph_weights;
+        const std::span<const float> weights = overrides.empty()
+            ? std::span<const float>(source.morph_weights, source.morph_target_count)
+            : std::span<const float>(overrides);
+        if (weights.size() != source.morph_target_count) {
+            tc::Log::error("[MeshComponent] mesh '%s' has %zu morph targets but received %zu weights",
+                           source.header.uuid, source.morph_target_count, weights.size());
+            return {};
+        }
+        if (std::all_of(weights.begin(), weights.end(), [](float w) { return w == 0; }))
+            return TcMeshRead::retain(&source);
+        if (!_morph_cache)
+            _morph_cache = std::make_unique<MorphCache>();
+        auto& cache = *_morph_cache;
+        if (tc_mesh_handle_eq(cache.source, source.handle) && cache.version == source.header.version &&
+            std::equal(weights.begin(), weights.end(), cache.weights.begin(), cache.weights.end()))
+            return cache.output.read();
+
+        // Always start from the retained rest pose, including when seeking
+        // backwards. Older render snapshots may still own the previous output.
+        TcMeshCreateInfo info;
+        info.data = {source.vertices, source.vertex_count, source.indices, source.index_count, &source.layout};
+        info.submeshes = source.submeshes;
+        info.submesh_count = source.submesh_count;
+        info.draw_mode = static_cast<tc_draw_mode>(source.draw_mode);
+        auto draft = TcMeshDraft::from_interleaved(info);
+        auto& data = draft.data;
+        if (!data.vertices || !blend_attribute(data, "position", source.morph_positions, weights, false) ||
+            !blend_attribute(data, "normal", source.morph_normals, weights, true) ||
+            !tc_mesh_data_builder_commit(cache.output.handle, cache.output.version(), &data, nullptr)) {
+            tc::Log::error("[MeshComponent] failed to deform mesh '%s'", source.header.uuid);
+            return {};
+        }
+        cache.source = source.handle;
+        cache.version = source.header.version;
+        cache.weights.assign(weights.begin(), weights.end());
+        return cache.output.read();
+    }
 
     void MeshComponent::on_added() {
         CxxComponent::on_added();
@@ -143,6 +266,8 @@ namespace termin {
     }
 
     void MeshComponent::_set_mesh(const TcMesh& value, bool generated) {
+        if (!tc_mesh_handle_eq(mesh.handle, value.handle))
+            _morph_cache.reset();
         mesh = value;
         _mesh_generated = generated;
         notify_mesh_changed();

@@ -37,6 +37,11 @@ if(COMMAND termin_require_package)
 else()
     find_package(termin_components_skeleton REQUIRED)
 endif()
+if(COMMAND termin_require_package)
+    termin_require_package(termin_components_mesh termin_components_mesh::termin_components_mesh)
+else()
+    find_package(termin_components_mesh REQUIRED)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../../cmake")
 include(TerminRpath)
@@ -69,6 +74,7 @@ target_link_libraries(termin_components_animation PUBLIC
     termin_skeleton::termin_skeleton
     termin_animation::termin_animation
     termin_components_skeleton::termin_components_skeleton
+    PRIVATE termin_components_mesh::termin_components_mesh
 )
 
 include(GNUInstallDirs)

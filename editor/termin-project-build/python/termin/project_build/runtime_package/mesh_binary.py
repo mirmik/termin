@@ -1,4 +1,4 @@
-"""TMS1 files: metadata followed by packed little-endian float32 vertices and uint32 indices."""
+"""TMS1 files with packed little-endian vertices, indices and optional morph arrays."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ def _validate_header(spec: dict[str, Any]) -> None:
     for key in ("vertex_count", "index_count", "stride"):
         if not _integer(spec.get(key), 1, _UINT32_MAX):
             raise ValueError(f"invalid mesh {key}")
+    if not _integer(spec.get("morph_target_count", 0), 0, _UINT32_MAX):
+        raise ValueError("invalid morph target count")
     # Match the fixed-size vertex layout in tgfx_types.h.
     layout = spec.get("layout")
     if not isinstance(layout, list) or not 1 <= len(layout) <= 8:
@@ -71,6 +73,15 @@ def write_mesh(path: Path, spec: dict[str, Any]) -> None:
     vertices = np.ascontiguousarray(header.pop("vertices"), dtype="<f4")
     indices = np.ascontiguousarray(header.pop("indices"), dtype="<u4").reshape(-1)
     header["index_count"] = indices.size
+    morphs = []
+    count = header.get("morph_target_count", 0)
+    if count:
+        for key in ("morph_weights", "morph_positions", "morph_normals"):
+            shape = (count,) if key == "morph_weights" else (count, header["vertex_count"], 3)
+            array = np.ascontiguousarray(header.pop(key, None), dtype="<f4")
+            if array.shape != shape or not np.isfinite(array).all():
+                raise ValueError(f"invalid mesh {key}")
+            morphs.append(array)
     _validate_header(header)
     if vertices.nbytes != header["stride"] * header["vertex_count"]:
         raise ValueError("mesh vertex buffer does not match layout and vertex count")
@@ -86,6 +97,8 @@ def write_mesh(path: Path, spec: dict[str, Any]) -> None:
         stream.write(metadata)
         stream.write(vertices)
         stream.write(indices)
+        for array in morphs:
+            stream.write(array)
 
 
 def read_mesh_header(stream: BinaryIO) -> dict[str, Any]:
@@ -101,6 +114,8 @@ def read_mesh_header(stream: BinaryIO) -> dict[str, Any]:
         raise ValueError("truncated mesh metadata")
     header = json.loads(stream.read(length).decode())
     _validate_header(header)
-    if size - stream.tell() != header["stride"] * header["vertex_count"] + 4 * header["index_count"]:
+    base_size = header["stride"] * header["vertex_count"] + 4 * header["index_count"]
+    morph_size = header.get("morph_target_count", 0) * (4 + 24 * header["vertex_count"])
+    if size - stream.tell() != base_size + morph_size:
         raise ValueError("mesh payload size does not match metadata")
     return header

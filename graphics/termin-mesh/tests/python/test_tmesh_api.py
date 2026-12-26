@@ -247,6 +247,34 @@ def test_tc_mesh_submesh_ranges_and_material_slots():
     assert right.name == "right"
 
 
+def test_morph_inputs_have_distinct_ids_and_readonly_target_major_views():
+    vertices = np.zeros((3, 8), dtype=np.float32)
+    indices = np.arange(3, dtype=np.uint32)
+    layout = termin.mesh.TcVertexLayout.pos_normal_uv()
+    args = (vertices, 3, indices, layout, [])
+    deltas = np.arange(18, dtype=np.float32).reshape(2, 3, 3)
+    weights = np.array([0.25, -0.125], dtype=np.float32)
+    create = termin.mesh.TcMesh.from_interleaved_with_submeshes
+    base = create(*args)
+    morph = create(*args, morph_positions=deltas, morph_weights=weights)
+    zero = create(*args, morph_positions=deltas)
+    assert base.mesh.morph_target_count == 0 and base.mesh.morph_positions is None
+    assert len({morph.uuid, base.uuid, zero.uuid}) == 3
+    assert morph.mesh.morph_target_count == 2
+    assert np.array_equal(morph.mesh.morph_weights, weights)
+    assert np.array_equal(morph.mesh.morph_normals, np.zeros_like(deltas))
+    assert np.array_equal(zero.mesh.morph_weights, np.zeros_like(weights))
+    retained = morph.mesh.morph_positions
+    assert not retained.flags.writeable
+    morph._replace_content(base, morph.version)
+    del morph
+    assert np.array_equal(retained, deltas)
+    with pytest.raises(ValueError, match="morph deltas"):
+        create(*args, morph_normals=deltas[:, :2, :])
+    with pytest.raises(ValueError, match="morph deltas"):
+        termin.mesh.TcMeshDraft.from_interleaved(*args, morph_positions=deltas, morph_weights=weights[:1])
+
+
 def _cube_tc_mesh():
     h = 1.5
     z0 = 0.5

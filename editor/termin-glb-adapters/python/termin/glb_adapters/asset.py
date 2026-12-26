@@ -468,7 +468,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             raise ValueError(f"No geometry for '{key}' in '{self.name}'")
         from termin.mesh import TcMeshDraft
 
-        return TcMeshDraft.from_interleaved(*_glb_mesh_geometry(mesh))
+        return TcMeshDraft.from_interleaved(**_glb_mesh_geometry(mesh))
 
     def prepare_child_texture(self, key: str, child: "TextureAsset", context):
         if self._texture_assets.get(key) is not child:
@@ -579,7 +579,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                         if not target.is_valid or target.uuid != asset.uuid:
                             raise RuntimeError(f"Invalid mesh target for '{key}' in '{self.name}'")
                         expected = target.version
-                        draft = TcMeshDraft.from_interleaved(*build(*args))
+                        draft = TcMeshDraft.from_interleaved(**build(*args))
                         candidate = PreparedMesh(target, expected, draft, key)
                     mesh_assets.append(asset)
                     mesh_candidates.append(candidate)

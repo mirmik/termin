@@ -122,6 +122,14 @@ typedef struct tc_mesh_data_builder {
     size_t vertex_capacity_bytes;
     size_t index_capacity;
     size_t submesh_capacity;
+    // Optional editable targets. Preserve the allocated dimensions.
+    size_t morph_target_count;
+    tc_vec3f* morph_positions;
+    tc_vec3f* morph_normals;
+    float* morph_weights;
+    // Allocation bounds for target-major arrays, owned by termin-mesh.
+    size_t morph_target_capacity;
+    size_t morph_vertex_count;
 } tc_mesh_data_builder;
 
 // Fill a private, initially empty builder. The registry owns its buffers on
@@ -148,6 +156,9 @@ TGFX_API bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
                                             const tc_vertex_layout* layout,
                                             size_t index_count,
                                             size_t submesh_count);
+// After allocate, optionally add zero-filled POSITION/NORMAL deltas and
+// default weights. The resulting dimensions are fixed for this builder.
+TGFX_API bool tc_mesh_data_builder_allocate_morphs(tc_mesh_data_builder* builder, size_t count);
 TGFX_API void tc_mesh_data_builder_discard(tc_mesh_data_builder* builder);
 // Capture expected_version before building. Success consumes buffers,
 // failure leaves them in the builder for discard.

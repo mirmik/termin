@@ -1,4 +1,5 @@
 #include "mesh_internal.h"
+#include <geom/tc_vec3f.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,9 @@ typedef struct mesh_buffers {
     uint32_t version;
     void* vertices;
     uint32_t* indices;
+    tc_vec3f* morph_positions;
+    tc_vec3f* morph_normals;
+    float* morph_weights;
 } mesh_buffers;
 
 typedef struct mesh_version {
@@ -164,6 +168,9 @@ static void dispose_mesh(void* payload) {
             notify_hooks(buffer_hooks, mesh->handle, buffers->version);
         free(buffers->vertices);
         free(buffers->indices);
+        free(buffers->morph_positions);
+        free(buffers->morph_normals);
+        free(buffers->morph_weights);
         free(buffers);
     }
     free((void*)mesh->submeshes);
@@ -426,7 +433,8 @@ bool tc_mesh_get_info(tc_mesh_handle h, tc_mesh_info* out) {
         out->index_count = mesh->index_count;
         out->stride = mesh->layout.stride;
         out->memory_bytes =
-            tc_mesh_vertices_size(mesh) + tc_mesh_indices_size(mesh) + mesh->submesh_count * sizeof(tc_submesh);
+            tc_mesh_vertices_size(mesh) + tc_mesh_indices_size(mesh) + mesh->submesh_count * sizeof(tc_submesh) +
+            mesh->morph_target_count * (2 * mesh->vertex_count * sizeof(tc_vec3f) + sizeof(float));
         tc_mesh_read_release(mesh);
     }
     return true;
@@ -504,6 +512,9 @@ void tc_mesh_data_builder_discard(tc_mesh_data_builder* builder) {
     free(builder->vertices);
     free(builder->indices);
     free(builder->submeshes);
+    free(builder->morph_positions);
+    free(builder->morph_normals);
+    free(builder->morph_weights);
     memset(builder, 0, sizeof(*builder));
 }
 
@@ -582,6 +593,56 @@ bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
     return true;
 }
 
+bool tc_mesh_data_builder_allocate_morphs(tc_mesh_data_builder* builder, size_t count) {
+    if (!builder || !builder->vertices || !builder->vertex_count || !count || builder->morph_target_capacity) {
+        tc_log_error("tc_mesh_data_builder_allocate_morphs: expected vertices and a new nonempty target set");
+        return false;
+    }
+    size_t deltas, bytes;
+    if (!tc_mesh_checked_size_mul(count, builder->vertex_count, &deltas, "tc_mesh: morph delta count") ||
+        !tc_mesh_checked_size_mul(deltas, sizeof(tc_vec3f), &bytes, "tc_mesh: morph delta size"))
+        return false;
+    tc_vec3f* positions = calloc(1, bytes);
+    tc_vec3f* normals = calloc(1, bytes);
+    float* weights = calloc(count, sizeof(float));
+    if (!positions || !normals || !weights) {
+        tc_log_error("tc_mesh: allocation failed for %zu morph targets with %zu vertices", count, builder->vertex_count);
+        free(positions);
+        free(normals);
+        free(weights);
+        return false;
+    }
+    builder->morph_target_count = builder->morph_target_capacity = count;
+    builder->morph_vertex_count = builder->vertex_count;
+    builder->morph_positions = positions;
+    builder->morph_normals = normals;
+    builder->morph_weights = weights;
+    return true;
+}
+
+static bool validate_morphs(const tc_mesh_data_builder* builder) {
+    const size_t count = builder->morph_target_count;
+    if (count != builder->morph_target_capacity ||
+        (count && (builder->morph_vertex_count != builder->vertex_count || !builder->morph_positions ||
+                   !builder->morph_normals || !builder->morph_weights))) {
+        tc_log_error("tc_mesh_data_builder_commit: incomplete morph storage or changed morph dimensions");
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!isfinite(builder->morph_weights[i])) {
+            tc_log_error("tc_mesh_data_builder_commit: nonfinite morph weight at target %zu", i);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < count * builder->vertex_count; ++i) {
+        if (!tc_vec3f_is_finite(builder->morph_positions[i]) || !tc_vec3f_is_finite(builder->morph_normals[i])) {
+            tc_log_error("tc_mesh_data_builder_commit: nonfinite morph delta at element %zu", i);
+            return false;
+        }
+    }
+    return true;
+}
+
 static void normalize_section(tc_submesh* section, const char* default_name) {
     section->name[TC_SUBMESH_NAME_MAX - 1] = '\0';
     if (section->draw_mode != TC_DRAW_LINES)
@@ -656,6 +717,8 @@ static bool prepare_publication(const tc_mesh_publication* item, tc_resource_pub
         return false;
     }
 
+    if (!validate_morphs(builder))
+        return false;
     const char* effective_name = name ? name : (info.name ? info.name : info.uuid);
     for (size_t i = 0; i < builder->submesh_count; ++i) {
         if (!tc_mesh_validate_submesh_range_for_count(
@@ -690,6 +753,13 @@ static bool prepare_publication(const tc_mesh_publication* item, tc_resource_pub
     version->buffers->version = mesh->header.version;
     version->buffers->vertices = builder->vertices;
     version->buffers->indices = builder->indices;
+    version->buffers->morph_positions = builder->morph_positions;
+    version->buffers->morph_normals = builder->morph_normals;
+    version->buffers->morph_weights = builder->morph_weights;
+    mesh->morph_target_count = builder->morph_target_count;
+    mesh->morph_positions = builder->morph_positions;
+    mesh->morph_normals = builder->morph_normals;
+    mesh->morph_weights = builder->morph_weights;
     mesh->vertices = builder->vertices;
     mesh->vertex_count = builder->vertex_count;
     mesh->indices = builder->indices;
@@ -749,7 +819,7 @@ bool tc_mesh_data_builder_commit_batch(const tc_mesh_publication* items, size_t 
         if (success) {
             memset(items[i].builder, 0, sizeof(*items[i].builder));
         } else {
-            // These wrappers only borrowed the three arrays until commit.
+            // These wrappers only borrowed the builder's arrays until commit.
             mesh_version* version = batch[i].payload;
             release_cache(version->data._cache);
             free(version->buffers);
@@ -812,6 +882,11 @@ bool tc_mesh_set_data(tc_mesh_handle h,
 
 bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected, const tc_mesh* source) {
     tc_mesh_data_builder builder;
+    if (source && source->morph_target_count &&
+        (!source->morph_positions || !source->morph_normals || !source->morph_weights)) {
+        tc_log_error("tc_mesh_replace_content: missing morph storage");
+        return false;
+    }
     if (!source || (source->submesh_count && !source->submeshes) || (source->vertex_count && !source->vertices) ||
         (source->index_count && !source->indices) ||
         !tc_mesh_data_builder_allocate(
@@ -826,6 +901,16 @@ bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected, const tc_mesh*
     else if (builder.submesh_count)
         builder.submeshes[0].draw_mode = source->draw_mode;
     builder.draw_mode = source->draw_mode;
+    if (source->morph_target_count) {
+        if (!tc_mesh_data_builder_allocate_morphs(&builder, source->morph_target_count)) {
+            tc_mesh_data_builder_discard(&builder);
+            return false;
+        }
+        const size_t bytes = source->morph_target_count * source->vertex_count * sizeof(tc_vec3f);
+        memcpy(builder.morph_positions, source->morph_positions, bytes);
+        memcpy(builder.morph_normals, source->morph_normals, bytes);
+        memcpy(builder.morph_weights, source->morph_weights, source->morph_target_count * sizeof(float));
+    }
     if (tc_mesh_data_builder_commit(h, expected, &builder, NULL))
         return true;
     tc_mesh_data_builder_discard(&builder);
@@ -898,6 +983,10 @@ static bool edit_sections(const tc_mesh* source, const tc_submesh* sections, siz
     mesh->vertex_count = source->vertex_count;
     mesh->indices = source->indices;
     mesh->index_count = source->index_count;
+    mesh->morph_target_count = source->morph_target_count;
+    mesh->morph_positions = source->morph_positions;
+    mesh->morph_normals = source->morph_normals;
+    mesh->morph_weights = source->morph_weights;
 
     mesh_buffers* buffers = ((const mesh_version*)source)->buffers;
     if (!retain_shared(&buffers->refs))

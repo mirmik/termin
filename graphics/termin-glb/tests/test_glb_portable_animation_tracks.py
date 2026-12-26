@@ -138,6 +138,30 @@ def _write_exact_animation_gltf(path: Path) -> Path:
     return path
 
 
+def test_portable_morph_streams_and_weight_counts(tmp_path):
+    path = _write_exact_animation_gltf(tmp_path / "morph.gltf")
+    doc = json.loads(path.read_text())
+    mesh = doc["meshes"][0]
+    mesh["weights"] = [-0.5, 0.25]
+    doc["nodes"][0]["weights"] = [0.125, 1.0]
+    # Same base attributes, different target order. These cannot share a vertex.
+    mesh["primitives"].append({"attributes": {"POSITION": 0}, "targets": [{"POSITION": 2}, {"POSITION": 1}]})
+    binary = path.parent / "exact-animation.bin"
+    payload = bytearray(binary.read_bytes())
+    struct.pack_into("<3f", payload, doc["bufferViews"][1]["byteOffset"], 1, 2, 3)
+    binary.write_bytes(payload)
+    path.write_text(json.dumps(doc))
+    scene = load_glb_file_normalized(path)
+    assert scene.nodes[0].weights == [.125, 1.]
+    positions = scene.meshes[0].morph_positions
+    np.testing.assert_array_equal(positions, [[[1, -3, 2], [0, 0, 0]], [[0, 0, 0], [1, -3, 2]]])
+    np.testing.assert_array_equal(scene.meshes[0].morph_weights, [-.5, .25])
+    doc["accessors"][7]["count"] = 6
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="morph weight count mismatch"):
+        load_glb_file(path)
+
+
 def test_portable_gltf_preserves_exact_tracks_and_publishes_bulk_payload(tmp_path) -> None:
     scene = load_glb_file(_write_exact_animation_gltf(tmp_path / "exact-animation.gltf"))
 

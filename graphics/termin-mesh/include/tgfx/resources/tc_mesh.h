@@ -79,6 +79,12 @@ typedef struct tc_mesh {
     tc_vertex_layout layout;
     uint8_t draw_mode;                  // tc_draw_mode (TC_DRAW_TRIANGLES or TC_DRAW_LINES)
     struct tc_mesh_query_cache* _cache; // private, shared only for the same buffers and ranges
+    // Local-space deltas, target-major [target][vertex]. A missing semantic
+    // has zero deltas. Mesh defaults apply unless a node overrides them.
+    size_t morph_target_count;
+    const tc_vec3f* morph_positions;
+    const tc_vec3f* morph_normals;
+    const float* morph_weights;
 } tc_mesh;
 
 // ============================================================================

@@ -370,3 +370,72 @@ def test_replacing_node_targets_rebinds_an_already_sampled_track():
 
     assert first.transform.local_position().x == pytest.approx(1.0)
     assert second.transform.local_position().x == pytest.approx(4.0)
+
+
+def test_weight_tracks_follow_source_nodes_and_release_previous_overrides():
+    from termin.mesh.components import MeshComponent
+    from termin.scene import TcScene
+
+    scene = TcScene.create("Morph playback")
+    try:
+        root = scene.create_entity("Root")
+        first = scene.create_entity("Face")
+        second = scene.create_entity("Face")
+        eyes = scene.create_entity("Eyes")
+        face_a, face_b, eyelids = MeshComponent(), MeshComponent(), MeshComponent()
+        face_a.morph_weights = [0.125, 0.25]
+        first.add_component(face_a)
+        second.add_component(face_b)
+        eyes.add_component(eyelids)
+
+        # A channel can be played even before its mesh has been loaded.
+        pose = {
+            "target_node_index": 1, "path": "weights", "interpolation": "linear",
+            "components": 2, "times": [0.0, 4.0], "values": [0.0, 1.0, 1.0, 0.0],
+        }
+        blink = {
+            "target_node_index": 3, "path": "weights", "interpolation": "step",
+            "components": 1, "times": [0.0, 2.0], "values": [0.0, 1.0],
+        }
+        move = {
+            "target_node_index": 1, "path": "translation", "interpolation": "linear",
+            "components": 3, "times": [0.0, 4.0], "values": [0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
+        }
+        smile = TcAnimationClip.publish_tracks("Smile", str(uuid.uuid4()), 2.0, True, [pose, blink, move])
+        idle = TcAnimationClip.publish_tracks("Idle", str(uuid.uuid4()), 2.0, True, [move])
+        player = AnimationPlayer()
+        root.add_component(player)
+        player.node_targets = [second, first, None, eyes]
+        player.clips = [smile, idle]
+        player.play("Smile")
+
+        for t in (1.5, 3.5, -0.5):
+            player.update_bones_at_time(t)
+            assert face_a.animated_morph_weights == pytest.approx([0.75, 0.25])
+            assert face_b.animated_morph_weights == []
+            assert eyelids.animated_morph_weights == [1.0]
+            assert first.transform.local_position().x == pytest.approx(3.0)
+        player.update_bones_at_time(0.5)
+        player.stop()
+        player.start()  # A manually posed imported model can enter the scene paused.
+        assert face_a.animated_morph_weights == pytest.approx([0.25, 0.75])
+        assert eyelids.animated_morph_weights == [0.0]
+        player.play("Idle")
+        assert face_a.animated_morph_weights == []
+        assert face_a.morph_weights == pytest.approx([0.125, 0.25])
+        assert eyelids.animated_morph_weights == []
+
+        player.set_current("Smile")
+        player.update_bones_at_time(1.0)
+        assert face_a.animated_morph_weights == pytest.approx([0.5, 0.5])
+        player.node_targets = [first, second, None, eyes]
+        assert face_a.animated_morph_weights == []
+        player.update_bones_at_time(1.5)
+        assert face_b.animated_morph_weights == pytest.approx([0.75, 0.25])
+        smile.set_tracks([move])
+        player.update_bones_at_time(1.0)
+        assert face_b.animated_morph_weights == []
+        assert eyelids.animated_morph_weights == []
+        assert second.transform.local_position().x == pytest.approx(2.0)
+    finally:
+        scene.destroy()

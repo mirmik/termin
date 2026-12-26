@@ -261,6 +261,34 @@ def test_mesh_export_preserves_storage_order_skinning_and_material_slots(tmp_pat
         assert stream.read() == vertices.astype("<f4").tobytes() + indices.astype("<u4").tobytes()
 
 
+def test_mesh_export_preserves_morph_arrays(tmp_path: Path) -> None:
+    import numpy as np
+    from termin.mesh import TcMesh, TcVertexLayout
+    from termin.project_build.runtime_package.mesh_binary import write_mesh
+    from termin.project_build.runtime_package.meshes import mesh_to_spec
+
+    vertices = np.zeros(24, dtype=np.float32)
+    indices = np.arange(3, dtype=np.uint32)
+    weights = np.array([-.25, .75], dtype=np.float32)
+    positions = np.arange(18, dtype=np.float32).reshape(2, 3, 3)
+    normals = positions * -0.125
+    mesh = TcMesh.from_interleaved_with_submeshes(
+        vertices, 3, indices, TcVertexLayout.pos_normal_uv(), [], "Face", "mesh-export-face",
+        morph_positions=positions, morph_normals=normals, morph_weights=weights,
+    )
+    path = tmp_path / "face.tmesh"
+    write_mesh(path, mesh_to_spec(mesh))
+    with path.open("rb") as stream:
+        assert read_mesh_header(stream)["morph_target_count"] == 2
+        assert stream.read() == b"".join(
+            data.astype(data.dtype.newbyteorder("<")).tobytes()
+            for data in (vertices, indices, weights, positions, normals)
+        )
+    path.write_bytes(path.read_bytes()[:-4])
+    with path.open("rb") as stream, pytest.raises(ValueError, match="payload size"):
+        read_mesh_header(stream)
+
+
 def test_mesh_writer_checks_indices_after_applying_vertex_offset(tmp_path: Path) -> None:
     from termin.project_build.runtime_package.mesh_binary import write_mesh
     from termin.project_build.runtime_package.meshes import fallback_mesh_spec

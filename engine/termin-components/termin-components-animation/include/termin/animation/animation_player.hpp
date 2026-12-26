@@ -17,9 +17,7 @@ namespace termin {
 
     class SkeletonController;
 
-    // AnimationPlayer - plays animation clips on skeleton.
-    //
-    // Stores clips, current clip, time. Updates skeleton bones each frame.
+    // AnimationPlayer drives bone and node transforms and per-node morph weights.
     // Can be controlled externally (playing=false) via update_bones_at_time().
     class TERMIN_COMPONENTS_ANIMATION_API AnimationPlayer : public CxxComponent {
     public:
@@ -49,6 +47,7 @@ namespace termin {
         struct ChannelMapping {
             int bone_index = -1;
             Entity node_entity;
+            bool applied_weights = false;
         };
 
         // Cached target mapping: channel index -> skeleton bone or node entity
@@ -62,6 +61,8 @@ namespace termin {
 
         // Cached samples buffer for reuse
         std::vector<tc_channel_sample> _samples_buffer;
+        // Scratch space shared by weight tracks, sized to the widest target.
+        std::vector<float> _weight_samples;
 
         // Payload replacement is versioned by the animation registry. Mapping
         // and sample storage must follow both target changes and representation
@@ -120,6 +121,7 @@ namespace termin {
         // Component lifecycle
         void start() override;
         void update(float dt) override;
+        void on_removed_from_entity() override;
 
     private:
         // Rebuild clips map from handles
@@ -129,7 +131,8 @@ namespace termin {
         // Find SkeletonController on entity
         void _acquire_skeleton();
 
-        // Build channel target mapping for current clip
+        // Release transient weights before dropping their old target mapping.
+        void _clear_channel_mapping();
         void _build_channel_mapping();
 
         void _apply_current_clip(double t_seconds);

@@ -244,7 +244,7 @@ def mesh_to_spec(handle: Any) -> dict[str, Any]:
     if vertices_buffer is None or indices_buffer is None:
         raise ValueError(f"Mesh '{mesh.uuid}' has no vertex or index data")
 
-    return {
+    spec = {
         "uuid": mesh.uuid,
         "name": mesh.name or mesh.uuid,
         "draw_mode": mesh.draw_mode.name.lower(),
@@ -256,6 +256,14 @@ def mesh_to_spec(handle: Any) -> dict[str, Any]:
         "vertex_count": int(mesh.vertex_count),
         "stride": int(mesh.stride),
     }
+    if mesh.morph_target_count:
+        spec.update(
+            morph_target_count=mesh.morph_target_count,
+            morph_weights=mesh.morph_weights,
+            morph_positions=mesh.morph_positions,
+            morph_normals=mesh.morph_normals,
+        )
+    return spec
 
 
 def mesh_submeshes_to_json(mesh: Any) -> list[dict[str, Any]]:

@@ -1,6 +1,7 @@
 #include <cstring>
 #include <cmath>
 #include <utility>
+#include <components/mesh_component.hpp>
 #include <tc_inspect_cpp.hpp>
 #include <tcbase/tc_log.hpp>
 #include <termin/animation/animation_player.hpp>
@@ -84,19 +85,25 @@ namespace termin {
         _acquire_skeleton();
     }
 
+    void AnimationPlayer::on_removed_from_entity() {
+        _clear_channel_mapping();
+        CxxComponent::on_removed_from_entity();
+    }
+
     void AnimationPlayer::add_clip(const animation::TcAnimationClip& clip) {
         clips.push_back(clip);
         _index_clip(clips.size() - 1);
     }
 
     void AnimationPlayer::set_clips(std::vector<animation::TcAnimationClip> value) {
+        _clear_channel_mapping();
         clips = std::move(value);
         _rebuild_clips_map();
     }
 
     void AnimationPlayer::set_node_targets(std::vector<Entity> value) {
+        _clear_channel_mapping();
         node_targets = std::move(value);
-        _mapped_clip_version = 0;
     }
 
     void AnimationPlayer::_index_clip(size_t index) {
@@ -106,14 +113,17 @@ namespace termin {
         _clips_map[name] = index;
         // A later clip of the same name wins, including after reordering.
         if (_current_clip_name == name) {
+            if (_current_index >= 0)
+                _clear_channel_mapping();
             _current_index = static_cast<int>(index);
-            _mapped_clip_version = 0;
         }
     }
 
     void AnimationPlayer::_rebuild_clips_map() {
         _clips_map.clear();
         _current_index = -1;
+        // start() can follow an explicit seek on a paused player. Keep that
+        // pose until the next sample, when we can also resolve newly added bones.
         _mapped_clip_version = 0;
         for (size_t i = 0; i < clips.size(); ++i)
             _index_clip(i);
@@ -150,15 +160,10 @@ namespace termin {
         }
         _current_clip_name = name;
         auto it = _clips_map.find(name);
-        if (it != _clips_map.end()) {
-            _current_index = (int)it->second;
-            _mapped_clip_version = 0;
-        } else {
-            _current_index = -1;
-            _channel_mappings.clear();
-            _track_mappings.clear();
-            _samples_buffer.clear();
-            _mapped_clip_version = 0;
+        const int index = it != _clips_map.end() ? static_cast<int>(it->second) : -1;
+        if (_current_index != index) {
+            _clear_channel_mapping();
+            _current_index = index;
         }
     }
 
@@ -174,20 +179,31 @@ namespace termin {
 
         int new_index = (int)it->second;
         if (_current_index != new_index || restart) {
+            _clear_channel_mapping();
             time = 0.0;
         }
 
         _current_index = new_index;
         _current_clip_name = name;
-        _mapped_clip_version = 0;
         playing = true;
     }
 
-    void AnimationPlayer::_build_channel_mapping() {
+    void AnimationPlayer::_clear_channel_mapping() {
+        for (auto& mapping : _track_mappings) {
+            if (mapping.applied_weights && mapping.node_entity.valid()) {
+                if (auto* mesh = mapping.node_entity.get_component<MeshComponent>())
+                    mesh->reset_animated_morph_weights();
+            }
+        }
         _channel_mappings.clear();
         _track_mappings.clear();
         _samples_buffer.clear();
+        _weight_samples.clear();
         _mapped_clip_version = 0;
+    }
+
+    void AnimationPlayer::_build_channel_mapping() {
+        _clear_channel_mapping();
 
         if (_current_index < 0 || _current_index >= (int)clips.size()) {
             return;
@@ -224,7 +240,7 @@ namespace termin {
                     static_cast<size_t>(track.target_node_index) < node_targets.size()) {
                     mapping.node_entity = node_targets[static_cast<size_t>(track.target_node_index)];
                 }
-                if (skeleton_controller && mapping.node_entity.valid()) {
+                if (track.path != TC_ANIMATION_PATH_WEIGHTS && skeleton_controller && mapping.node_entity.valid()) {
                     const std::vector<Entity>& bones = skeleton_controller->bone_entities;
                     for (size_t bone_index = 0; bone_index < bones.size(); ++bone_index) {
                         if (bones[bone_index] == mapping.node_entity) {
@@ -233,8 +249,7 @@ namespace termin {
                         }
                     }
                 }
-                if (track.interpolation == TC_ANIMATION_INTERPOLATION_CUBIC_SPLINE ||
-                    track.path == TC_ANIMATION_PATH_WEIGHTS) {
+                if (track.interpolation == TC_ANIMATION_INTERPOLATION_CUBIC_SPLINE) {
                     tc::Log::warn(
                         "[AnimationPlayer::_build_channel_mapping] track %zu target node %d "
                         "is preserved but playback for path=%u interpolation=%u is unsupported",
@@ -247,7 +262,17 @@ namespace termin {
                         "[AnimationPlayer::_build_channel_mapping] no entity for track %zu target node %d",
                         i,
                         track.target_node_index);
+                } else if (track.path == TC_ANIMATION_PATH_WEIGHTS) {
+                    if (_weight_samples.size() < track.values.weights.component_count)
+                        _weight_samples.resize(track.values.weights.component_count);
+                    if (!mapping.node_entity.get_component<MeshComponent>()) {
+                        tc::Log::warn("[AnimationPlayer::_build_channel_mapping] no MeshComponent for "
+                                      "weight track %zu target node %d", i, track.target_node_index);
+                    }
                 }
+                // A diagnostic callback can replace the targets or selection.
+                if (_track_mappings.size() != count)
+                    return;
             }
             if (resolve_animation_version(handle, version)) {
                 _mapped_clip_version = version;
@@ -273,6 +298,8 @@ namespace termin {
                 if (!_channel_mappings[i].node_entity.valid()) {
                     tc::Log::warn("[AnimationPlayer::_build_channel_mapping] no target for channel '%s'",
                                   target_name ? target_name : "<null>");
+                    if (_channel_mappings.size() != count)
+                        return;
                 }
             }
         }
@@ -380,8 +407,28 @@ namespace termin {
                 return;
             }
             const tc_animation_track& track = animation->tracks[i];
-            if (track.interpolation == TC_ANIMATION_INTERPOLATION_CUBIC_SPLINE ||
-                track.path == TC_ANIMATION_PATH_WEIGHTS) {
+            if (track.interpolation == TC_ANIMATION_INTERPOLATION_CUBIC_SPLINE) {
+                continue;
+            }
+
+            ChannelMapping& mapping = _track_mappings[i];
+            if (track.path == TC_ANIMATION_PATH_WEIGHTS) {
+                // A component may have been replaced while its entity stayed alive.
+                if (!mapping.node_entity.valid())
+                    continue;
+                auto* mesh = mapping.node_entity.get_component<MeshComponent>();
+                if (!mesh)
+                    continue;
+                const size_t width = track.values.weights.component_count;
+                if (!tc_animation_track_sample_weights(&track, t_ticks, _weight_samples.data(), width)) {
+                    tc::Log::error("[AnimationPlayer::_apply_tracks_at_time] failed to sample weight track %zu", i);
+                    continue;
+                }
+                if (mesh->set_animated_morph_weights(_weight_samples.data(), width)) {
+                    mapping.applied_weights = true;
+                } else {
+                    tc::Log::error("[AnimationPlayer::_apply_tracks_at_time] failed to apply weight track %zu", i);
+                }
                 continue;
             }
 
@@ -391,7 +438,6 @@ namespace termin {
                 continue;
             }
 
-            const ChannelMapping& mapping = _track_mappings[i];
             if (mapping.bone_index >= 0 && !skeleton_controller) {
                 continue;
             }

@@ -28,6 +28,11 @@ namespace termin {
         const uint32_t* indices = nullptr;
         size_t index_count = 0;
         const tc_vertex_layout* layout = nullptr;
+        // Optional target-major arrays. Missing inputs are zero-filled.
+        size_t morph_target_count = 0;
+        const tc_vec3f* morph_positions = nullptr;
+        const tc_vec3f* morph_normals = nullptr;
+        const float* morph_weights = nullptr;
     };
 
     struct TcMeshCreateInfo {

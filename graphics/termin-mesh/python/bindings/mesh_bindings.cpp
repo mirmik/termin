@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 
+#include "mesh_morphs.hpp"
 #include "tgfx/tgfx_mesh3.hpp"
 #include "tgfx/tgfx_mesh_handle.hpp"
 #include <termin/geom/vec3.hpp>
@@ -29,6 +30,13 @@ namespace {
         TcMeshRead held;
 
         const tc_mesh& read() const { return *held; }
+
+        nb::object morph_array(const void* values, std::initializer_list<size_t> shape) const {
+            if (!values)
+                return nb::none();
+            auto owner = nb::cast(*this, nb::rv_policy::copy);
+            return nb::cast(nb::ndarray<nb::numpy, const float>(static_cast<const float*>(values), shape, owner));
+        }
     };
 
     using MeshInfoList = std::unique_ptr<tc_mesh_info[], decltype(&tc_mesh_free_all_info)>;
@@ -367,6 +375,19 @@ namespace tmesh_bindings {
             .def_prop_ro("vertex_count", [](const MeshDataView& view) { return view.read().vertex_count; })
             .def_prop_ro("index_count", [](const MeshDataView& view) { return view.read().index_count; })
             .def_prop_ro("submesh_count", [](const MeshDataView& view) { return view.read().submesh_count; })
+            .def_prop_ro("morph_target_count", [](const MeshDataView& view) { return view.read().morph_target_count; })
+            .def_prop_ro("morph_positions", [](const MeshDataView& view) {
+                const auto& mesh = view.read();
+                return view.morph_array(mesh.morph_positions, {mesh.morph_target_count, mesh.vertex_count, 3});
+            })
+            .def_prop_ro("morph_normals", [](const MeshDataView& view) {
+                const auto& mesh = view.read();
+                return view.morph_array(mesh.morph_normals, {mesh.morph_target_count, mesh.vertex_count, 3});
+            })
+            .def_prop_ro("morph_weights", [](const MeshDataView& view) {
+                const auto& mesh = view.read();
+                return view.morph_array(mesh.morph_weights, {mesh.morph_target_count});
+            })
             .def_prop_ro("version", [](const MeshDataView& view) { return view.read().header.version; })
             .def_prop_ro("version_key", [](const MeshDataView& view) {
                 const auto& mesh = view.read();
@@ -578,11 +599,15 @@ namespace tmesh_bindings {
                    const tc_vertex_layout& layout,
                    std::string name,
                    std::string uuid_hint,
-                   tc_draw_mode draw_mode) {
+                   tc_draw_mode draw_mode,
+                   const MorphDeltas& morph_positions,
+                   const MorphDeltas& morph_normals,
+                   const MorphWeights& morph_weights) {
                     check_vertex_storage(vertices.nbytes(), vertex_count, layout);
                     TcMeshCreateInfo create_info;
                     create_info.data = TcMeshInterleavedDataView{
                         vertices.data(), vertex_count, indices.data(), indices.size(), &layout};
+                    set_morph_inputs(create_info.data, morph_positions, morph_normals, morph_weights);
                     create_info.name = std::move(name);
                     create_info.uuid_hint = std::move(uuid_hint);
                     create_info.draw_mode = draw_mode;
@@ -594,7 +619,10 @@ namespace tmesh_bindings {
                 nb::arg("layout"),
                 nb::arg("name") = "",
                 nb::arg("uuid") = "",
-                nb::arg("draw_mode") = TC_DRAW_TRIANGLES)
+                nb::arg("draw_mode") = TC_DRAW_TRIANGLES,
+                nb::arg("morph_positions") = nb::none(),
+                nb::arg("morph_normals") = nb::none(),
+                nb::arg("morph_weights") = nb::none())
             .def_static(
                 "from_interleaved_with_submeshes",
                 [](nb::ndarray<nb::c_contig, nb::device::cpu> vertices,
@@ -604,11 +632,15 @@ namespace tmesh_bindings {
                    const std::vector<tc_submesh>& submeshes,
                    std::string name,
                    std::string uuid_hint,
-                   tc_draw_mode draw_mode) {
+                   tc_draw_mode draw_mode,
+                   const MorphDeltas& morph_positions,
+                   const MorphDeltas& morph_normals,
+                   const MorphWeights& morph_weights) {
                     check_vertex_storage(vertices.nbytes(), vertex_count, layout);
                     TcMeshCreateInfo create_info;
                     create_info.data = TcMeshInterleavedDataView{
                         vertices.data(), vertex_count, indices.data(), indices.size(), &layout};
+                    set_morph_inputs(create_info.data, morph_positions, morph_normals, morph_weights);
                     create_info.submeshes = submeshes.data();
                     create_info.submesh_count = submeshes.size();
                     create_info.name = std::move(name);
@@ -623,7 +655,10 @@ namespace tmesh_bindings {
                 nb::arg("submeshes"),
                 nb::arg("name") = "",
                 nb::arg("uuid") = "",
-                nb::arg("draw_mode") = TC_DRAW_TRIANGLES)
+                nb::arg("draw_mode") = TC_DRAW_TRIANGLES,
+                nb::arg("morph_positions") = nb::none(),
+                nb::arg("morph_normals") = nb::none(),
+                nb::arg("morph_weights") = nb::none())
             .def("_same_record", [](const TcMesh& self, const TcMesh& other) {
                 return tc_mesh_handle_eq(self.handle, other.handle) && self.is_valid();
             })

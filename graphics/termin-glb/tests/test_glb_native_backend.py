@@ -599,6 +599,79 @@ def test_native_static_mesh_reads_sparse_position_accessor(tmp_path):
     )
 
 
+def _write_morph_glb(path, *, defaults=None, invalid=False):
+    # Sparse values are packed even though the base vector stride is 16 bytes.
+    binary = (
+        struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+        + struct.pack("<9f", *([0, 0, 1] * 3))
+        + struct.pack("<12f", *([1, 2, 3, 99] * 3))
+        + struct.pack("<2B2x", 0, 2)
+        + struct.pack("<6f", 4, 5, 6, 7, 8, float("nan") if invalid else 9)
+    )
+    base = {"POSITION": 0, "NORMAL": 1}
+    mesh = {"primitives": [
+        {"attributes": base, "targets": [{"POSITION": 2}, {"NORMAL": 2}]},
+        {"attributes": base, "targets": [{"NORMAL": 2}, {"POSITION": 2}]},
+    ]}
+    if defaults is not None:
+        mesh["weights"] = defaults
+    vec3 = {"componentType": 5126, "count": 3, "type": "VEC3"}
+    return _write_glb(path, {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0}, {"mesh": 0, "weights": [0.75, -0.5]}],
+        "meshes": [mesh],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 48, "byteStride": 16},
+            {"buffer": 0, "byteOffset": 120, "byteLength": 2},
+            {"buffer": 0, "byteOffset": 124, "byteLength": 24},
+        ],
+        "accessors": [
+            {**vec3, "bufferView": 0}, {**vec3, "bufferView": 1},
+            {**vec3, "bufferView": 2, "sparse": {
+                "count": 2, "indices": {"bufferView": 3, "componentType": 5121},
+                "values": {"bufferView": 4},
+            }},
+        ],
+    }, binary)
+
+
+@pytest.mark.parametrize("convert", [False, True])
+@pytest.mark.parametrize("defaults", [None, [0.25, 0.5]])
+def test_native_morph_target_ranges_axes_and_node_overrides(tmp_path, convert, defaults):
+    path = _write_morph_glb(tmp_path / "morph.glb", defaults=defaults)
+    document = NativeStaticMeshDocument(path)
+    scene = NativeGLBSceneData(
+        document, convert_to_z_up=convert, blender_z_up_fix=False, normalize_scale=False,
+    )
+    assert scene.nodes[0].weights is None
+    assert scene.nodes[1].weights == [0.75, -0.5]
+    mesh, diagnostics = document.build_mesh_with_diagnostics(0, str(uuid.uuid4()), convert_to_z_up=convert)
+    assert diagnostics.payload_bytes == 6 * (mesh.stride + 4) + 2 * (6 * 2 * 12 + 4)
+    raw = mesh.mesh
+    assert raw.morph_target_count == 2
+    np.testing.assert_array_equal(raw.morph_weights, defaults or [0, 0])
+    delta = np.asarray([[4, 5, 6], [1, 2, 3], [7, 8, 9]])
+    if convert:
+        delta = delta[:, [0, 2, 1]] * [1, -1, 1]
+    expected = np.zeros((2, 6, 3))
+    expected[0, :3] = expected[1, 3:] = delta
+    np.testing.assert_array_equal(raw.morph_positions, expected)
+    np.testing.assert_array_equal(raw.morph_normals, expected[::-1])
+
+
+def test_native_nonfinite_morph_preserves_previous_mesh(tmp_path):
+    good = NativeStaticMeshDocument(_write_morph_glb(tmp_path / "good.glb"))
+    bad = NativeStaticMeshDocument(_write_morph_glb(tmp_path / "bad.glb", invalid=True))
+    mesh = good.build_mesh(0, str(uuid.uuid4()))
+    version = mesh.version
+    with pytest.raises(RuntimeError, match=r"bad\.glb.*POSITION.*non-finite"):
+        bad.build_mesh(0, mesh.uuid)
+    assert mesh.version == version
+    assert mesh.mesh.morph_positions[0, 2, 1] == -9
+
+
 def test_native_static_mesh_decodes_normalized_attributes_and_tangents(tmp_path):
     path = _write_normalized_tangent_glb(tmp_path / "normalized-tangent.glb")
     mesh = NativeStaticMeshDocument(path).build_mesh(
@@ -855,6 +928,43 @@ def test_skinned_color_in_player(tmp_path):
         assert left[0] > .05 and left[2] < .02
         centers.append(np.array(heights))
     assert np.all(np.abs(centers[1] - centers[0]) > 15)
+
+
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_skinned_morphs_in_player(tmp_path, backend):
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("Windowed GLB pixel test requires a desktop or xvfb-run")
+    _write_animated_color_glb(tmp_path / "colors.glb", morphs=True)
+    result = subprocess.run(
+        [sys.executable, Path(__file__).with_name("skinned_color_player.py"), tmp_path, backend],
+        timeout=120, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0 and "[ERROR]" not in output and "playback for path=" not in output, output
+    frames = [np.load(tmp_path / f"frame{i}.npy") for i in range(5)]
+    centers = []
+    for frame in frames:
+        pair = []
+        for half in np.split(frame, 2, axis=1):
+            y, x = np.nonzero(half.max(axis=2) > .05)
+            assert len(x) > 200
+            pair.append([x.mean(), y.mean()])
+        centers.append(pair)
+    centers = np.asarray(centers)
+    # At .75 the left instance has moved .54 units right from x=-.96.
+    # The right one remains at x=.96. Both follow the joint along Z.
+    left, right = centers[:, 0], centers[:, 1]
+    assert left[1, 0] - left[0, 0] > 30
+    np.testing.assert_allclose(left[2, 0] - left[0, 0], (left[1, 0] - left[0, 0]) / 3, atol=1)
+    np.testing.assert_allclose(right[:, 0], right[0, 0], atol=1)
+    assert abs(left[1, 1] - left[0, 1]) > 25
+    np.testing.assert_allclose(left[:, 1], right[:, 1], atol=1)
+    np.testing.assert_allclose(frames[1], frames[3], atol=1.e-5)
+    np.testing.assert_allclose(frames[0], frames[4], atol=1.e-5)
 
 
 def test_native_skinned_mesh_keeps_missing_tangent_generation_policy(tmp_path):

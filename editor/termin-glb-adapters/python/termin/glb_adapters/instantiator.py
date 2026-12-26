@@ -60,9 +60,11 @@ class SceneLike(Protocol):
         ...
 
 
-def _add_mesh_component(entity: Entity, mesh: TcMesh) -> None:
+def _add_mesh_component(entity: Entity, mesh: TcMesh, weights: list[float] | None = None) -> None:
     mesh_component = MeshComponent()
     mesh_component.mesh = mesh
+    if weights is not None:
+        mesh_component.morph_weights = weights
     entity.add_component(mesh_component)
 
 
@@ -196,7 +198,7 @@ def _glb_mesh_to_tc_mesh(glb_mesh: "GLBMeshData", uuid: str = "") -> "TcMesh":
     """
     from termin.mesh import TcMesh
 
-    return TcMesh.from_interleaved_with_submeshes(*_glb_mesh_geometry(glb_mesh), glb_mesh.name, uuid)
+    return TcMesh.from_interleaved_with_submeshes(**_glb_mesh_geometry(glb_mesh), name=glb_mesh.name, uuid=uuid)
 
 
 def _glb_mesh_geometry(glb_mesh: "GLBMeshData"):
@@ -267,7 +269,12 @@ def _glb_mesh_geometry(glb_mesh: "GLBMeshData"):
     # Flatten buffer for TcMesh
     buffer_flat = buffer.ravel().astype(np.float32)
 
-    return buffer_flat, num_verts, indices, layout, _glb_submeshes_to_tc(glb_mesh)
+    return dict(
+        vertices=buffer_flat, vertex_count=num_verts, indices=indices, layout=layout,
+        submeshes=_glb_submeshes_to_tc(glb_mesh),
+        morph_positions=glb_mesh.morph_positions, morph_normals=glb_mesh.morph_normals,
+        morph_weights=glb_mesh.morph_weights,
+    )
 
 
 def _glb_skin_to_tc_skeleton(skin, nodes, uuid: str = "") -> "TcSkeleton":
@@ -355,11 +362,13 @@ class _PendingSkinnedMesh:
         mesh: TcMesh,
         glb_mesh: "GLBMeshData",
         skin_index: int | None,
+        weights: list[float] | None,
     ):
         self.entity = entity
         self.mesh = mesh
         self.glb_mesh = glb_mesh
         self.skin_index = skin_index
+        self.weights = weights
 
 
 def _sampler_identity(texture: "GLBTcTexture") -> tuple[int, int, int, int]:
@@ -1177,11 +1186,11 @@ def _create_entity_from_node(
                 log.info(f"[glb_instantiator] pending skinned mesh={glb_mesh.name} tc_mesh.is_valid={tc_mesh.is_valid} uuid={tc_mesh.uuid}")
                 pending_skinned.append(
                     _PendingSkinnedMesh(
-                        entity, tc_mesh, glb_mesh, node.skin_index
+                        entity, tc_mesh, glb_mesh, node.skin_index, node.weights
                     )
                 )
             else:
-                _add_mesh_component(entity, tc_mesh)
+                _add_mesh_component(entity, tc_mesh, node.weights)
                 renderer = MeshRenderer(material=material_for_mesh(tc_mesh))
                 _apply_glb_material_override_if_present(renderer, glb_mesh, scene_data, texture_lookup)
                 entity.add_component(renderer)
@@ -1450,7 +1459,7 @@ def instantiate_glb(
             )
         skeleton_controller = skeleton_controllers[skin_index]
         log.info(f"[glb_instantiator] creating SkinnedMeshRenderer mesh.is_valid={pending.mesh.is_valid} uuid={pending.mesh.uuid} name={pending.mesh.name}")
-        _add_mesh_component(pending.entity, pending.mesh)
+        _add_mesh_component(pending.entity, pending.mesh, pending.weights)
         renderer = SkinnedMeshRenderer(
             material=base_material,
             skeleton_controller=skeleton_controller,

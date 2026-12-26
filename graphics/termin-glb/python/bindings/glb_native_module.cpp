@@ -89,10 +89,15 @@ namespace {
         nb::dict diagnostics() const {
             const size_t vertex_bytes = builder_.vertex_count * builder_.layout.stride;
             const size_t index_bytes = builder_.index_count * sizeof(uint32_t);
+            const size_t delta_bytes = builder_.morph_target_count * builder_.vertex_count * sizeof(tc_vec3f);
+            const size_t weight_bytes = builder_.morph_target_count * sizeof(float);
             uint64_t hash = fnv1a(builder_.vertices, vertex_bytes);
+            hash = fnv1a(builder_.indices, index_bytes, hash);
+            hash = fnv1a(builder_.morph_positions, delta_bytes, hash);
+            hash = fnv1a(builder_.morph_normals, delta_bytes, hash);
             nb::dict result;
-            result["payload_bytes"] = vertex_bytes + index_bytes;
-            result["payload_hash"] = fnv1a(builder_.indices, index_bytes, hash);
+            result["payload_bytes"] = vertex_bytes + index_bytes + 2 * delta_bytes + weight_bytes;
+            result["payload_hash"] = fnv1a(builder_.morph_weights, weight_bytes, hash);
             return result;
         }
 
@@ -282,6 +287,14 @@ namespace {
                 node["parent_index"] = info.has_parent ? nb::cast(info.parent_index) : nb::none();
                 node["mesh_index"] = info.has_mesh ? nb::cast(info.mesh_index) : nb::none();
                 node["skin_index"] = info.has_skin ? nb::cast(info.skin_index) : nb::none();
+                if (info.weights_count) {
+                    nb::list weights;
+                    for (size_t i = 0; i < info.weights_count; ++i)
+                        weights.append(info.weights[i]);
+                    node["weights"] = std::move(weights);
+                } else {
+                    node["weights"] = nb::none();
+                }
                 node["default_scene_root"] = info.default_scene_root;
                 node["has_matrix"] = info.has_matrix;
                 node["translation"] = nb::make_tuple(

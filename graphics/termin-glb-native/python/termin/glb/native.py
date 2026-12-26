@@ -222,10 +222,9 @@ class NativeGLBDocument:
         """Publish one animation as exact bulk tracks.
 
         This is the runtime bridge for the native discovery format: all keys
-        cross the Python/native boundary in one ``publish_tracks`` call.  STEP and
-        non-uniform vec3 scale remain exact. CUBICSPLINE and morph weights are
-        retained by TcAnimationClip but are deliberately rejected by the
-        player until their runtime lowering exists.
+        cross the Python/native boundary in one ``publish_tracks`` call. STEP,
+        non-uniform vec3 scale, variable-width morph weights and CUBICSPLINE
+        tangents remain exact.
         """
         from termin.animation import TcAnimationClip
 
@@ -857,6 +856,7 @@ class NativeGLBSceneData:
                 children=list(node["children"]),
                 mesh_index=node["mesh_index"],
                 skin_index=node["skin_index"],
+                weights=list(node["weights"]) if node["weights"] is not None else None,
                 translation=node["translation"],
                 rotation=node["rotation"],
                 scale=node["scale"],

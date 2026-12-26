@@ -164,6 +164,19 @@ namespace termin {
                 append(section.draw_mode);
                 append_name(section.name);
             }
+            if (data.morph_target_count) {
+                // Preserve existing IDs for ordinary meshes. Missing inputs
+                // have the same identity as explicitly authored zeroes.
+                auto append_bytes = [&](const void* input, size_t size) {
+                    const auto* bytes = static_cast<const unsigned char*>(input);
+                    for (size_t i = 0; i < size; ++i)
+                        append(bytes ? bytes[i] : 0);
+                };
+                const size_t size = data.morph_target_count * data.vertex_count * sizeof(tc_vec3f);
+                append_bytes(data.morph_positions, size);
+                append_bytes(data.morph_normals, size);
+                append_bytes(data.morph_weights, data.morph_target_count * sizeof(float));
+            }
             char suffix[18];
             std::snprintf(suffix, sizeof(suffix), "-%016llx", static_cast<unsigned long long>(hash));
             return std::string(bytes) + suffix;
@@ -438,6 +451,10 @@ namespace termin {
             data.layout->attrib_count > TC_VERTEX_ATTRIBS_MAX || info.submesh_count > SIZE_MAX / sizeof(tc_submesh) ||
             data.vertex_count > SIZE_MAX / data.layout->stride || data.index_count > SIZE_MAX / sizeof(uint32_t))
             return false;
+        if (data.morph_target_count > SIZE_MAX / sizeof(tc_vec3f) / data.vertex_count) {
+            tc_log_error("[TcMesh] morph array dimensions overflow");
+            return false;
+        }
         return true;
     }
 
@@ -457,6 +474,17 @@ namespace termin {
             std::memcpy(b.submeshes, info.submeshes, info.submesh_count * sizeof(tc_submesh));
         else if (b.submesh_count)
             b.submeshes[0].draw_mode = b.draw_mode;
+        if (data.morph_target_count) {
+            if (!tc_mesh_data_builder_allocate_morphs(&b, data.morph_target_count))
+                return {};
+            const size_t bytes = data.morph_target_count * data.vertex_count * sizeof(tc_vec3f);
+            if (data.morph_positions)
+                std::memcpy(b.morph_positions, data.morph_positions, bytes);
+            if (data.morph_normals)
+                std::memcpy(b.morph_normals, data.morph_normals, bytes);
+            if (data.morph_weights)
+                std::memcpy(b.morph_weights, data.morph_weights, data.morph_target_count * sizeof(float));
+        }
         return builder;
     }
 

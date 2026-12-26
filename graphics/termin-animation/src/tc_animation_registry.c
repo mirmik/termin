@@ -1,5 +1,6 @@
 #include "resources/tc_animation_registry.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1061,11 +1062,15 @@ static size_t find_track_keyframe_index(const tc_animation_track* track, double 
     return lo;
 }
 
-bool tc_animation_track_sample(const tc_animation_track* track,
-                               double t_ticks,
-                               tc_animation_track_sample_result* out_sample) {
-    if (!track || !out_sample || track->key_count == 0 || !track->times) {
-        tc_log_error("tc_animation_track_sample: invalid track or output storage");
+typedef struct {
+    size_t first;
+    size_t second;
+    double alpha;
+} track_sample_interval;
+
+static bool track_interval(const tc_animation_track* track, double t_ticks, track_sample_interval* interval) {
+    if (track->key_count == 0 || !track->times) {
+        tc_log_error("tc_animation_track_sample: missing track timeline");
         return false;
     }
     if (!isfinite(t_ticks)) {
@@ -1080,23 +1085,9 @@ bool tc_animation_track_sample(const tc_animation_track* track,
         tc_log_error("tc_animation_track_sample: CUBIC_SPLINE sampling is unsupported");
         return false;
     }
-    if (track->path == TC_ANIMATION_PATH_WEIGHTS) {
-        tc_log_error("tc_animation_track_sample: morph weights sampling is unsupported");
-        return false;
-    }
-    if (track->path != TC_ANIMATION_PATH_TRANSLATION && track->path != TC_ANIMATION_PATH_ROTATION &&
-        track->path != TC_ANIMATION_PATH_SCALE) {
-        tc_log_error("tc_animation_track_sample: path=%u is invalid", (unsigned)track->path);
-        return false;
-    }
     if (track->interpolation != TC_ANIMATION_INTERPOLATION_LINEAR &&
         track->interpolation != TC_ANIMATION_INTERPOLATION_STEP) {
         tc_log_error("tc_animation_track_sample: interpolation=%u is invalid", (unsigned)track->interpolation);
-        return false;
-    }
-    if ((track->path == TC_ANIMATION_PATH_ROTATION && !track->values.rotation_values) ||
-        (track->path != TC_ANIMATION_PATH_ROTATION && !track->values.vec3_values)) {
-        tc_log_error("tc_animation_track_sample: typed value storage is missing");
         return false;
     }
     for (size_t key = 0; key < track->key_count; ++key) {
@@ -1107,8 +1098,73 @@ bool tc_animation_track_sample(const tc_animation_track* track,
     }
 
     const size_t index = find_track_keyframe_index(track, t_ticks);
-    const bool use_first = track->interpolation == TC_ANIMATION_INTERPOLATION_STEP ||
-                           index >= track->key_count - 1 || t_ticks <= track->times[0];
+    interval->first = interval->second = index;
+    interval->alpha = 0.0;
+    if (track->interpolation == TC_ANIMATION_INTERPOLATION_STEP ||
+        index >= track->key_count - 1 || t_ticks <= track->times[index])
+        return true;
+
+    const double delta = track->times[index + 1] - track->times[index];
+    const double alpha = (t_ticks - track->times[index]) / delta;
+    if (!isfinite(delta) || delta <= 0.0 || !isfinite(alpha)) {
+        tc_log_error("tc_animation_track_sample: interpolation factor is invalid");
+        return false;
+    }
+    interval->second = index + 1;
+    interval->alpha = alpha;
+    return true;
+}
+
+bool tc_animation_track_sample_weights(const tc_animation_track* track,
+                                       double t_ticks,
+                                       float* out_weights,
+                                       size_t component_count) {
+    if (!track || track->path != TC_ANIMATION_PATH_WEIGHTS || !out_weights || !track->values.weights.values ||
+        !component_count || track->values.weights.component_count != component_count ||
+        track->key_count > SIZE_MAX / sizeof(double) / component_count) {
+        tc_log_error("tc_animation_track_sample_weights: invalid track or output layout");
+        return false;
+    }
+    track_sample_interval interval;
+    if (!track_interval(track, t_ticks, &interval))
+        return false;
+
+    const double* first = track->values.weights.values + interval.first * component_count;
+    const double* second = track->values.weights.values + interval.second * component_count;
+    // Validate the entire vector before writing to caller-owned storage.
+    for (size_t i = 0; i < component_count; ++i) {
+        if (!isfinite(first[i]) || !isfinite(second[i]) || fabs(first[i]) > FLT_MAX || fabs(second[i]) > FLT_MAX) {
+            tc_log_error("tc_animation_track_sample_weights: weight is outside the finite float range");
+            return false;
+        }
+    }
+    for (size_t i = 0; i < component_count; ++i)
+        out_weights[i] = (float)tc_detail_lerp_f64_component(first[i], second[i], interval.alpha);
+    return true;
+}
+
+bool tc_animation_track_sample(const tc_animation_track* track,
+                               double t_ticks,
+                               tc_animation_track_sample_result* out_sample) {
+    if (!track || !out_sample) {
+        tc_log_error("tc_animation_track_sample: invalid track or output storage");
+        return false;
+    }
+    if (track->path != TC_ANIMATION_PATH_TRANSLATION && track->path != TC_ANIMATION_PATH_ROTATION &&
+        track->path != TC_ANIMATION_PATH_SCALE) {
+        tc_log_error("tc_animation_track_sample: expected a TRS track, got path=%u", (unsigned)track->path);
+        return false;
+    }
+    track_sample_interval interval;
+    if (!track_interval(track, t_ticks, &interval))
+        return false;
+    if ((track->path == TC_ANIMATION_PATH_ROTATION && !track->values.rotation_values) ||
+        (track->path != TC_ANIMATION_PATH_ROTATION && !track->values.vec3_values)) {
+        tc_log_error("tc_animation_track_sample: typed value storage is missing");
+        return false;
+    }
+    const size_t index = interval.first;
+    const bool use_first = interval.first == interval.second;
     tc_animation_track_sample_result sampled = {0};
     sampled.path = (tc_animation_path)track->path;
 
@@ -1120,11 +1176,8 @@ bool tc_animation_track_sample(const tc_animation_track* track,
                 return false;
             }
         } else {
-            const tc_quat second = track->values.rotation_values[index + 1];
-            const double delta = track->times[index + 1] - track->times[index];
-            const double alpha = (t_ticks - track->times[index]) / delta;
-            if (!isfinite(delta) || delta <= 0.0 || !isfinite(alpha) ||
-                !tc_quat_try_slerp(first, second, alpha, 1.0e-12, &sampled.value.rotation)) {
+            const tc_quat second = track->values.rotation_values[interval.second];
+            if (!tc_quat_try_slerp(first, second, interval.alpha, 1.0e-12, &sampled.value.rotation)) {
                 tc_log_error("tc_animation_track_sample: rotation interpolation has invalid endpoints or factor");
                 return false;
             }
@@ -1138,14 +1191,8 @@ bool tc_animation_track_sample(const tc_animation_track* track,
     if (use_first) {
         vector = first;
     } else {
-        const tc_vec3 second = track->values.vec3_values[index + 1];
-        const double delta = track->times[index + 1] - track->times[index];
-        const double alpha = (t_ticks - track->times[index]) / delta;
-        if (!isfinite(delta) || delta <= 0.0 || !isfinite(alpha)) {
-            tc_log_error("tc_animation_track_sample: interpolation factor is invalid");
-            return false;
-        }
-        vector = tc_vec3_lerp(first, second, alpha);
+        const tc_vec3 second = track->values.vec3_values[interval.second];
+        vector = tc_vec3_lerp(first, second, interval.alpha);
     }
     if (!tc_vec3_is_finite(vector)) {
         tc_log_error("tc_animation_track_sample: interpolation produced a non-finite value");

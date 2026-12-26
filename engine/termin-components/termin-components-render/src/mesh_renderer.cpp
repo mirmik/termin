@@ -754,9 +754,11 @@ namespace termin {
     }
 
     void MeshRenderer::populate_mesh_render_item(tc_render_item& item) {
-        // Only this undeformed producer opts in. SkinnedMeshRenderer overrides
-        // this hook, including when its bone matrices are not available yet.
+        // The CPU morph output has exact bounds but cannot use baked geometry,
+        // static batches or cached shadows, even in the neutral pose.
         item.flags |= TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
+        if (item.payload.mesh.geometry && item.payload.mesh.geometry->morph_target_count)
+            return;
         if (bake_static || static_batching)
             item.flags |= TC_RENDER_ITEM_FLAG_STATIC_SHADOW_CASTER;
         const bool opaque = item.material_phase && item.material_phase->phase == TC_PHASE_OPAQUE;
@@ -891,11 +893,18 @@ namespace termin {
         // Model and deformation payload preparation belongs exclusively to the full collector.
         Mat44f model;
         bool has_model = false;
+        TcMeshRead morphed;
         return visit_material_phases(context, [&](const tc_mesh& mesh, size_t submesh_index,
                                                   const tc_material& selected,
                                                   const tc_material_phase* phase) {
             if (!has_model) {
                 model = get_model_matrix(entity());
+                if (mesh.morph_target_count || !_mesh_component->animated_morph_weights().empty() ||
+                    !_mesh_component->morph_weights().empty()) {
+                    morphed = _mesh_component->morphed_geometry(mesh);
+                    if (!morphed)
+                        return false;
+                }
                 prepare_mesh_render_items();
                 has_model = true;
             }
@@ -916,6 +925,10 @@ namespace termin {
             item.payload.mesh.component_phases = phase_mask_for_geometry(&mesh, &selected);
             item.payload.mesh.submesh_index = submesh_index;
             populate_mesh_render_item(item);
+            if (morphed) {
+                item.payload.mesh.mesh_handle = morphed->handle;
+                item.payload.mesh.geometry = morphed.get();
+            }
             return sink.emit(&item, sink.user_data);
         });
     }

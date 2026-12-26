@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <tc_value.h>
 #include <termin/entity/component.hpp>
@@ -31,7 +33,7 @@ namespace termin {
         tc_vec3 mesh_offset_scale = {1.0, 1.0, 1.0};
 
         MeshComponent();
-        ~MeshComponent() override = default;
+        ~MeshComponent() override;
 
         static void register_type();
 
@@ -54,6 +56,16 @@ namespace termin {
         void set_mesh_by_name(const std::string& name);
         void notify_mesh_changed();
 
+        // Empty node weights inherit the mesh defaults. Animation overrides
+        // only this instance and never changes the serialized rest pose.
+        const std::vector<float>& morph_weights() const { return _morph_weights; }
+        void set_morph_weights(std::vector<float> weights);
+        const std::vector<float>& animated_morph_weights() const { return _animated_morph_weights; }
+        bool set_animated_morph_weights(const float* weights, size_t count);
+        void reset_animated_morph_weights();
+        // Resolve against the retained source publication used for this collection.
+        TcMeshRead morphed_geometry(const tc_mesh& source);
+
         bool mesh_is_generated() const {
             return _mesh_generated;
         }
@@ -70,6 +82,10 @@ namespace termin {
     private:
         bool _mesh_generated = false;
         uint64_t _mesh_revision = 0;
+        std::vector<float> _morph_weights;
+        std::vector<float> _animated_morph_weights;
+        struct MorphCache;
+        std::unique_ptr<MorphCache> _morph_cache;
 
         void _set_mesh(const TcMesh& value, bool generated);
         void _set_mesh_generated_from_serialization(bool generated);

@@ -23,7 +23,7 @@ namespace {
         ]
     })";
 
-    std::vector<uint8_t> binary_mesh(std::string metadata = header) {
+    std::vector<uint8_t> binary_mesh(std::string metadata = header, bool morphs = false) {
         std::vector<uint8_t> bytes{'T', 'M', 'S', '1'};
         auto append = [&](uint32_t word) {
             for (int shift = 0; shift < 32; shift += 8)
@@ -40,6 +40,12 @@ namespace {
         }
         for (uint32_t index : {0u, 1u, 2u, 3u, 4u})
             append(index);
+        if (morphs) {
+            append(std::bit_cast<uint32_t>(-0.25f));
+            append(std::bit_cast<uint32_t>(0.75f));
+            for (int i = 0; i < 2 * 2 * 4 * 3; ++i)
+                append(std::bit_cast<uint32_t>(static_cast<float>(i)));
+        }
         return bytes;
     }
 
@@ -92,6 +98,22 @@ TEST_CASE("RuntimePackageLoader reads TMS1 sections and skin attributes eagerly 
     }
 }
 
+TEST_CASE("RuntimePackageLoader restores target-major morph arrays on a skinned mesh") {
+    const auto root = mesh_package();
+    const auto meta = replace_once(header, R"("index_count":5)", R"("index_count":5,"morph_target_count":2)");
+    write_binary(root / path, binary_mesh(meta, true));
+    auto package = open_on_demand(std::make_shared<CountingReader>(root));
+    REQUIRE(package.ok);
+    auto mesh = termin::TcMeshRead::read_loaded(tc_mesh_find(rig_uuid));
+    REQUIRE(mesh);
+    REQUIRE(mesh->morph_target_count == 2);
+    CHECK_EQ(mesh->morph_weights[0], -0.25f);
+    CHECK_EQ(mesh->morph_weights[1], 0.75f);
+    CHECK_EQ(mesh->morph_positions[4].y, 13.f);
+    CHECK_EQ(mesh->morph_normals[7].z, 47.f);
+    package.destroy();
+}
+
 TEST_CASE("RuntimePackageLoader rejects damaged binary meshes before publication") {
     const auto root = mesh_package();
     auto reject = [&](std::vector<uint8_t> bytes, const char* reason) {
@@ -107,6 +129,8 @@ TEST_CASE("RuntimePackageLoader rejects damaged binary meshes before publication
     reject(binary_mesh(replace_once(header, "float32", "float64")), "unsupported vertex layout");
     reject(binary_mesh(replace_once(header, "triangles", "points")), "draw mode");
     reject(binary_mesh(replace_once(header, "44", "48")), "payload size");
+    reject(binary_mesh(replace_once(header, R"("index_count":5)", R"("index_count":5,"morph_target_count":1)")),
+           "payload size");
     reject(binary_mesh(replace_once(header, R"("vertex_count":4)", R"("vertex_count":4294967295)")), "payload size");
     reject(binary_mesh(replace_once(header, R"("first_index":3)", R"("first_index":4)")), "submesh range");
     auto bytes = binary_mesh();

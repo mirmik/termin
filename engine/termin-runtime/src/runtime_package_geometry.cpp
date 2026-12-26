@@ -134,14 +134,32 @@ namespace termin::runtime::detail {
             const auto indices = mesh_field<uint32_t>(spec, "index_count", context);
             const auto stride = mesh_field<uint16_t>(spec, "stride", context);
             const uint64_t vertex_bytes = uint64_t(vertices) * stride;
+            const uint64_t index_bytes = uint64_t(indices) * sizeof(uint32_t);
+            const auto targets = mesh_field<uint32_t>(spec, "morph_target_count", context);
+            static_assert(sizeof(tc_vec3f) == 3 * sizeof(float));
+            const uint64_t target_bytes = sizeof(float) + uint64_t(vertices) * 2 * sizeof(tc_vec3f);
+            const uint64_t base_bytes = vertex_bytes + index_bytes;
             if (!vertices || !indices || stride != layout.stride ||
-                vertex_bytes + uint64_t(indices) * sizeof(uint32_t) != payload.size()) {
+                base_bytes > payload.size() || (payload.size() - base_bytes) % target_bytes ||
+                (payload.size() - base_bytes) / target_bytes != targets) {
                 throw std::runtime_error(context + " payload size does not match layout and counts");
             }
             if (!tc_mesh_data_builder_allocate(&data, vertices, &layout, indices, submesh_count))
                 throw std::runtime_error("failed to allocate " + context);
-            copy_words(data.vertices, payload.first(static_cast<size_t>(vertex_bytes)));
-            copy_words(data.indices, payload.subspan(static_cast<size_t>(vertex_bytes)));
+            auto consume = [&](void* dest, size_t bytes) {
+                copy_words(dest, payload.first(bytes));
+                payload = payload.subspan(bytes);
+            };
+            consume(data.vertices, static_cast<size_t>(vertex_bytes));
+            consume(data.indices, static_cast<size_t>(index_bytes));
+            if (targets) {
+                if (!tc_mesh_data_builder_allocate_morphs(&data, targets))
+                    throw std::runtime_error("failed to allocate morphs for " + context);
+                const size_t delta_bytes = size_t(targets) * vertices * sizeof(tc_vec3f);
+                consume(data.morph_weights, size_t(targets) * sizeof(float));
+                consume(data.morph_positions, delta_bytes);
+                consume(data.morph_normals, delta_bytes);
+            }
         }
 
         void decode_json_buffers(const nos::trent& spec,

@@ -121,12 +121,17 @@ TC_API tc_animation_handle tc_animation_publish_channels(const char* uuid,
 
 TC_API const tc_animation_track* tc_animation_get_track(const tc_animation* anim, size_t index);
 
-// Sample one supported bulk track at a time expressed in animation ticks.
-// LINEAR and STEP are supported for translation/rotation/scale. CUBIC_SPLINE
-// and weights are preserved exactly but return false with an error log.
+// Sample LINEAR or STEP at a time expressed in animation ticks. CUBIC_SPLINE
+// is preserved but returns false with an error log. The TRS sampler returns
+// a typed value. For morphs pass storage for exactly weights.component_count
+// floats. Neither sampler changes the output on failure.
 TC_API bool tc_animation_track_sample(const tc_animation_track* track,
                                       double t_ticks,
                                       tc_animation_track_sample_result* out_sample);
+TC_API bool tc_animation_track_sample_weights(const tc_animation_track* track,
+                                              double t_ticks,
+                                              float* out_weights,
+                                              size_t component_count);
 
 // Recompute animation duration from the active legacy channels or bulk tracks.
 TC_API void tc_animation_recompute_duration(tc_animation* anim);

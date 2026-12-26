@@ -109,7 +109,10 @@ class GLBMeshData:
                  tangents: Optional[np.ndarray] = None,
                  joint_indices: Optional[np.ndarray] = None,
                  joint_weights: Optional[np.ndarray] = None,
-                 submeshes: Optional[List[GLBSubmeshData]] = None):
+                 submeshes: Optional[List[GLBSubmeshData]] = None,
+                 morph_positions: np.ndarray | None = None,
+                 morph_normals: np.ndarray | None = None,
+                 morph_weights: np.ndarray | None = None):
         self.name = name
         self.vertices = vertices
         self.normals = normals
@@ -120,6 +123,9 @@ class GLBMeshData:
         # Skinning data (N, 4) arrays
         self.joint_indices = joint_indices  # Bone indices per vertex
         self.joint_weights = joint_weights  # Blend weights per vertex
+        self.morph_positions = morph_positions  # [target, vertex, xyz]
+        self.morph_normals = morph_normals
+        self.morph_weights = morph_weights  # Mesh defaults, independent of node overrides
         self.submeshes = submeshes or [
             GLBSubmeshData(name, 0, int(len(indices)), material_index, 0)
         ]
@@ -262,11 +268,12 @@ class GLBNodeData:
     """Node in scene hierarchy."""
     def __init__(self, name: str, children: List[int], mesh_index: Optional[int],
                  translation: np.ndarray, rotation: np.ndarray, scale: np.ndarray,
-                 skin_index: Optional[int] = None):
+                 skin_index: Optional[int] = None, weights: list[float] | None = None):
         self.name = name
         self.children = children
         self.mesh_index = mesh_index
         self.skin_index = skin_index  # Index into skins array
+        self.weights = weights
         self.translation = translation  # [x, y, z]
         self.rotation = rotation        # [x, y, z, w] quaternion
         self.scale = scale              # [x, y, z]
@@ -679,6 +686,26 @@ def _decompose_node_matrix(matrix_values: Any, node_index: int) -> tuple[np.ndar
 
 # ---------- PARSING FUNCTIONS ----------
 
+def _node_morph_count(gltf: dict, index: int) -> int:
+    mesh_index = gltf["nodes"][index].get("mesh")
+    meshes = gltf.get("meshes", [])
+    if not isinstance(mesh_index, int) or not 0 <= mesh_index < len(meshes):
+        raise ValueError(f"node {index} has morph weights without a valid mesh")
+    primitives = meshes[mesh_index].get("primitives", [])
+    if not primitives or not primitives[0].get("targets"):
+        raise ValueError(f"node {index} has weights without morph targets")
+    return len(primitives[0]["targets"])
+
+
+def _read_morph_weights(owner: dict, count: int, label: str) -> np.ndarray | None:
+    if "weights" not in owner:
+        return None
+    weights = np.asarray(owner["weights"], dtype=np.float32)
+    if count == 0 or weights.shape != (count,) or not np.isfinite(weights).all():
+        raise ValueError(f"{label} requires {count} finite morph weights")
+    return weights
+
+
 def _parse_meshes(
     gltf: dict,
     buffers: list[bytes],
@@ -708,6 +735,8 @@ def _parse_meshes(
         has_tangents = False
         has_joints = False
         has_weights = False
+        target_count = len(mesh["primitives"][0].get("targets", [])) if mesh.get("primitives") else 0
+        morph_weights = _read_morph_weights(mesh, target_count, mesh_name)
 
         for prim_idx, primitive in enumerate(mesh.get("primitives", [])):
             primitive_started_at = time.perf_counter()
@@ -801,6 +830,13 @@ def _parse_meshes(
                 if material_name:
                     prim_name = f"{mesh_name}/{material_name}"
 
+            targets = primitive.get("targets", [])
+            if len(targets) != target_count:
+                raise ValueError(f"mesh '{mesh_name}' has inconsistent morph target counts")
+            if normals is None and any("NORMAL" in target for target in targets):
+                raise ValueError(f"mesh '{mesh_name}' has morph normals without a base NORMAL")
+            # Primitives may share base attributes but move their vertices differently.
+            target_key = tuple((target.get("POSITION"), target.get("NORMAL")) for target in targets)
             primitive_records.append({
                 "stream_key": tuple(
                     attributes.get(attribute_name)
@@ -812,7 +848,8 @@ def _parse_meshes(
                         "JOINTS_0",
                         "WEIGHTS_0",
                     )
-                ),
+                ) + target_key,
+                "targets": targets,
                 "vertices": vertices,
                 "normals": normals,
                 "uvs": uvs,
@@ -858,7 +895,8 @@ def _parse_meshes(
         tangent_chunks: list[np.ndarray] = []
         joint_chunks: list[np.ndarray] = []
         weight_chunks: list[np.ndarray] = []
-        stream_offsets: dict[tuple[int | None, ...], int] = {}
+        stream_offsets: dict[tuple, int] = {}
+        morph_streams = []
         vertex_count = 0
         total_source_indices = sum(len(record["indices"]) for record in primitive_records)
         total_source_vertices = sum(len(record["vertices"]) for record in primitive_records)
@@ -882,6 +920,8 @@ def _parse_meshes(
                     )
                 vertex_offset = vertex_count
                 stream_offsets[stream_key] = vertex_offset
+                if target_count:
+                    morph_streams.append((vertex_offset, stream_vertex_count, record["targets"]))
                 vertex_count += stream_vertex_count
 
                 vertex_chunks.append(np.ascontiguousarray(record["vertices"], dtype=np.float32))
@@ -949,6 +989,22 @@ def _parse_meshes(
         joint_weights = combine(weight_chunks, np.dtype(np.float32)) if has_weights else None
         indices = combine(index_chunks, np.dtype(np.uint32))
 
+        morph_positions = morph_normals = None
+        if target_count:
+            morph_positions = np.zeros((target_count, vertex_count, 3), dtype=np.float32)
+            morph_normals = np.zeros_like(morph_positions)
+            if morph_weights is None:
+                morph_weights = np.zeros(target_count, dtype=np.float32)
+            for offset, count, targets in morph_streams:
+                for index, target in enumerate(targets):
+                    for semantic, output in (("POSITION", morph_positions), ("NORMAL", morph_normals)):
+                        if semantic not in target:
+                            continue
+                        delta = _read_float_vertex_attribute(gltf, buffers, target[semantic], semantic)
+                        if delta.shape != (count, 3) or not np.isfinite(delta).all():
+                            raise ValueError(f"mesh '{mesh_name}' invalid morph {index} {semantic}")
+                        output[index, offset:offset + count] = delta
+
         our_mesh_idx = len(scene_data.meshes)
         scene_data.mesh_index_map[mesh_idx].append(our_mesh_idx)
         scene_data.meshes.append(GLBMeshData(
@@ -961,6 +1017,9 @@ def _parse_meshes(
             tangents=tangents,
             joint_indices=joint_indices,
             joint_weights=joint_weights,
+            morph_positions=morph_positions,
+            morph_normals=morph_normals,
+            morph_weights=morph_weights,
             submeshes=submeshes,
         ))
         if trace is not None:
@@ -1128,6 +1187,9 @@ def _parse_nodes(gltf: dict, scene_data: GLBSceneData):
         children = node.get("children", [])
         mesh_index = node.get("mesh")
         skin_index = node.get("skin")
+        weights = None
+        if "weights" in node:
+            weights = _read_morph_weights(node, _node_morph_count(gltf, node_idx), name)
 
         # Transform
         translation = np.array(node.get("translation", [0, 0, 0]), dtype=np.float32)
@@ -1149,6 +1211,7 @@ def _parse_nodes(gltf: dict, scene_data: GLBSceneData):
             children=children,
             mesh_index=mesh_index,
             skin_index=skin_index,
+            weights=weights.tolist() if weights is not None else None,
             translation=translation,
             rotation=rotation,
             scale=scale,
@@ -1304,6 +1367,8 @@ def _parse_animations(gltf: dict, buffers: list[bytes], scene_data: GLBSceneData
                         f"animation {anim_idx} channel {channel_idx} has malformed morph-weight output"
                     )
                 components = int(raw_values.size // tuple_count)
+                if components != _node_morph_count(gltf, node_idx):
+                    raise ValueError(f"animation {anim_idx} channel {channel_idx} morph weight count mismatch")
             else:
                 required_type, components = required_output_types[path]
                 if output_accessor.get("type") != required_type:
@@ -1530,6 +1595,10 @@ def convert_y_up_to_z_up(scene_data: GLBSceneData) -> None:
     # 1. Convert vertex positions, normals, and tangents in all meshes
     for mesh in scene_data.meshes:
         mesh.vertices = convert_positions_batch(mesh.vertices)
+        if mesh.morph_positions is not None:
+            mesh.morph_positions = convert_positions_batch(mesh.morph_positions)
+        if mesh.morph_normals is not None:
+            mesh.morph_normals = convert_positions_batch(mesh.morph_normals)
         if mesh.normals is not None:
             mesh.normals = convert_positions_batch(mesh.normals)
         if mesh.tangents is not None:

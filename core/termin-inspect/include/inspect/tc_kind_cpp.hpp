@@ -250,6 +250,24 @@ namespace tc {
             [](const std::any& v) { return tc_value_float(std::any_cast<float>(v)); },
             decode_float);
 
+        reg.register_kind(
+            "list[float]",
+            [](const std::any& v) {
+                tc_value list = tc_value_list_new();
+                for (float item : std::any_cast<const std::vector<float>&>(v))
+                    tc_value_list_push(&list, tc_value_float(item));
+                return list;
+            },
+            [numeric_channels](const tc_value* v, void*) -> std::any {
+                if (!numeric_channels(v, tc_value_list_size(v)))
+                    return {};
+                std::vector<float> result;
+                result.reserve(v->data.list.count);
+                for (size_t i = 0; i < v->data.list.count; ++i)
+                    result.push_back(static_cast<float>(tc_value_to_double(&v->data.list.items[i])));
+                return result;
+            });
+
         // double
         reg.register_kind(
             "double",

@@ -136,6 +136,38 @@ TEST_CASE("bulk rotation sampling rejects invalid keys and interpolation transac
     CHECK(std::memcmp(&sample, sentinel, sizeof(sample)) == 0);
 }
 
+TEST_CASE("morph sampling validates the full vector and output width before writing") {
+    double times[] = {2.0, 4.0};
+    double values[] = {-1.0, 0.0, 1.0, 3.0};
+    tc_animation_track track{};
+    track.path = TC_ANIMATION_PATH_WEIGHTS;
+    track.interpolation = TC_ANIMATION_INTERPOLATION_LINEAR;
+    track.key_count = 2;
+    track.times = times;
+    track.values.weights = {2, values};
+    float result[] = {9.0f, 9.0f};
+    REQUIRE(tc_animation_track_sample_weights(&track, 3.0, result, 2));
+    CHECK(result[0] == 0.0f);
+    CHECK(result[1] == 1.5f);
+    {
+        LogCapture capture;
+        CHECK_FALSE(tc_animation_track_sample_weights(&track, 2.0, result, 1));
+        CHECK_FALSE(tc_animation_track_sample_weights(&track, 2.0, result, 3));
+        values[3] = std::numeric_limits<double>::max();
+        CHECK_FALSE(tc_animation_track_sample_weights(&track, 4.0, result, 2));
+        values[3] = std::numeric_limits<double>::quiet_NaN();
+        CHECK_FALSE(tc_animation_track_sample_weights(&track, 3.5, result, 2));
+        CHECK(error_log_count == 4);
+    }
+    CHECK(result[0] == 0.0f);
+    CHECK(result[1] == 1.5f);
+
+    track.interpolation = TC_ANIMATION_INTERPOLATION_STEP;
+    REQUIRE(tc_animation_track_sample_weights(&track, 3.5, result, 2));
+    CHECK(result[0] == -1.0f);
+    CHECK(result[1] == 0.0f);
+}
+
 TEST_CASE("typed channel sampling is normalized and transactional") {
     const double half_sqrt2 = std::sqrt(0.5);
     tc_keyframe_vec3 translation_keys[2] = {

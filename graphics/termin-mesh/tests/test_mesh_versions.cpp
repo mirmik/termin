@@ -128,6 +128,56 @@ TEST_CASE("mesh batch retains every builder on rejection and transfers all buffe
     CHECK(matches(held, 1, 1));
 }
 
+TEST_CASE("morph storage follows immutable mesh buffers through rejection, metadata edits and replacement") {
+    tc_mesh_init();
+    auto face = TcMesh::get_or_create("morph-face");
+    const auto layout = tc_vertex_layout_pos_normal();
+    termin::TcMeshDraft draft;
+    auto& b = draft.data;
+    REQUIRE(tc_mesh_data_builder_allocate(&b, 3, &layout, 3, 0));
+    REQUIRE_FALSE(tc_mesh_data_builder_allocate_morphs(&b, SIZE_MAX));
+    REQUIRE(tc_mesh_data_builder_allocate_morphs(&b, 2));
+    CHECK_FALSE(tc_mesh_data_builder_allocate_morphs(&b, 1));
+    CHECK(b.morph_positions[0].x == 0 && b.morph_normals[5].z == 0 && b.morph_weights[1] == 0);
+    b.morph_target_count = 1;
+    CHECK_FALSE(tc_mesh_data_builder_commit(face.handle, 0, &b, nullptr));
+    b.morph_target_count = 2;
+    b.vertex_count = 2;
+    CHECK_FALSE(tc_mesh_data_builder_commit(face.handle, 0, &b, nullptr));
+    b.vertex_count = 3;
+    b.morph_normals[5].z = NAN;
+    CHECK_FALSE(tc_mesh_data_builder_commit(face.handle, 0, &b, nullptr));
+    b.morph_normals[5].z = -0.5f;
+    b.morph_positions[1].x = 0.125f;
+    b.morph_weights[1] = INFINITY;
+    CHECK_FALSE(tc_mesh_data_builder_commit(face.handle, 0, &b, nullptr));
+    b.morph_weights[1] = 0.75f;
+    auto* positions = b.morph_positions;
+    REQUIRE(tc_mesh_data_builder_commit(face.handle, 0, &b, nullptr));
+    CHECK(!b.morph_positions && !b.morph_normals && !b.morph_weights);
+    tc_mesh_info info{};
+    REQUIRE(tc_mesh_get_info(face.handle, &info));
+    CHECK(info.memory_bytes == 3 * layout.stride + 3 * sizeof(uint32_t) + sizeof(tc_submesh) +
+                               12 * sizeof(tc_vec3f) + 2 * sizeof(float));
+    REQUIRE(tc_mesh_set_draw_mode(face.handle, TC_DRAW_LINES));
+    auto held = face.read();
+    REQUIRE(held && held->morph_target_count == 2);
+    CHECK(held->morph_positions == positions);
+    auto copy = TcMesh::get_or_create("morph-face-copy");
+    REQUIRE(tc_mesh_replace_content(copy.handle, 0, held.get()));
+    REQUIRE(publish(face.handle, 2, 1));
+    auto replacement = face.read();
+    REQUIRE(replacement && replacement->morph_target_count == 0 && !replacement->morph_positions);
+    CHECK(held->morph_positions[1].x == 0.125f);
+    auto copied = copy.read();
+    REQUIRE(copied && copied->morph_target_count == 2);
+    CHECK(copied->morph_positions != positions);
+    held = {};
+    CHECK(copied->morph_positions[1].x == 0.125f);
+    CHECK(copied->morph_normals[5].z == -0.5f);
+    CHECK(copied->morph_weights[1] == 0.75f);
+}
+
 TEST_CASE("mesh restart distinguishes stale owner release from a stale read") {
     auto old = TcMesh::get_or_create("restart");
     const auto stale = old.handle;

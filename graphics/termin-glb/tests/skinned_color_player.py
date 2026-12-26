@@ -51,16 +51,32 @@ def write_project(project):
 
 
 class ColorProbe(PlayerRuntime):
-    def capture_poses(self):
+    def capture_poses(self, morph_backend=None):
         asset = GLBAsset(source_path=self.project_path.parent / "colors.glb", name="Colors")
         asset.set_resource_manager(self.resource_manager)
+        if morph_backend:
+            asset.parse_spec({"import_backend": morph_backend})
         assert asset.ensure_loaded()
         model = instantiate_glb(asset, scene=self.scene)
         player = model.animation_player
-        player.play("Move")
-        player.playing = False
-        for index, seconds in enumerate((0.0, 0.75)):
+        poses = [("Move", 0.0), ("Move", 0.75)]
+        if morph_backend:
+            from termin.mesh.components import MeshComponent
+
+            first = player.node_targets[1].get_component(MeshComponent)
+            other = player.node_targets[3].get_component(MeshComponent)
+            assert first.mesh.uuid == other.mesh.uuid
+            assert first.morph_weights == []
+            np.testing.assert_allclose(other.serialize_data()["morph_weights"], [.9, 0])
+            poses = [("Move", 0.0), ("Expression", .75), ("Expression", .25),
+                     ("Expression", .75), ("Move", 0.0)]
+        for index, (name, seconds) in enumerate(poses):
+            player.set_current(name)
+            player.playing = False
             player.update_bones_at_time(seconds)
+            if morph_backend and name == "Expression":
+                assert first.serialize_data()["morph_weights"] == []
+                assert other.animated_morph_weights == []
             # PlayerSession owns the continuous loop. Render each sampled pose
             # explicitly so the probe cannot wait for an obsolete Python hook.
             self.scene.request_render()
@@ -79,7 +95,7 @@ if __name__ == "__main__":
     probe = ColorProbe(path, "Main.scene", width=384, height=256, fullscreen=False)
     try:
         assert probe.initialize()
-        probe.capture_poses()
+        probe.capture_poses(sys.argv[2] if len(sys.argv) > 2 else None)
     finally:
         probe.shutdown()
     raise SystemExit(probe.exit_code)

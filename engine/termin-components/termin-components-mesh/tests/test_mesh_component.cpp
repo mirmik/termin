@@ -75,4 +75,52 @@ TEST_CASE("mesh offset rejects serialized non-finite Euler values and exposes in
     CHECK_FALSE(invalid_matrix.is_finite());
 }
 
+TEST_CASE("Morph blending uses local defaults, recomputes normals, and keeps previous frames immutable") {
+    using namespace termin;
+    const float vertices[] = {0, 0, 0, 0, 0, 1,  1, 0, 0, 0, 0, 1,  0, 1, 0, 0, 0, 1};
+    const uint32_t indices[] = {0, 1, 2};
+    const tc_vec3f positions[6] = {{2, 0, 0}, {}, {}, {0, -2, 0}, {}, {}};
+    const tc_vec3f normals[6] = {{2, 0, 0}, {}, {}, {0, 1, 0}, {}, {}};
+    const float weights[] = {0.5f, 0};
+    const auto layout = tc_vertex_layout_pos_normal();
+    TcMeshCreateInfo info;
+    info.data = {vertices, 3, indices, 3, &layout};
+    info.data.morph_target_count = 2;
+    info.data.morph_positions = positions;
+    info.data.morph_normals = normals;
+    info.data.morph_weights = weights;
+    auto mesh = TcMesh::from_interleaved(info);
+    const auto source = mesh.read();
+    REQUIRE(source);
+    MeshComponent left, right;
+    left.set_mesh(mesh);
+    right.set_mesh(mesh);
+    right.set_morph_weights({0, -1});
+    const auto rest = left.morphed_geometry(*source);
+    const auto other = right.morphed_geometry(*source);
+    REQUIRE(rest && other);
+    CHECK_FALSE(tc_mesh_handle_eq(rest->handle, other->handle));
+    CHECK_EQ(static_cast<const float*>(rest->vertices)[0], 1.f);
+    CHECK_EQ(static_cast<const float*>(other->vertices)[1], 2.f);
+    const float animated[] = {1, 2};
+    REQUIRE(left.set_animated_morph_weights(animated, 2));
+    const auto frame = left.morphed_geometry(*source);
+    REQUIRE(frame);
+    const auto* v = static_cast<const float*>(frame->vertices);
+    CHECK_EQ(v[0], 2.f);
+    CHECK_EQ(v[1], -4.f);
+    CHECK(std::abs(v[3] - 2.f / 3.f) < 1.e-6f);
+    CHECK(std::abs(v[4] - 2.f / 3.f) < 1.e-6f);
+    CHECK(std::abs(v[5] - 1.f / 3.f) < 1.e-6f);
+    auto repeated = left.morphed_geometry(*source);
+    CHECK_EQ(frame.get(), repeated.get());
+    left.reset_animated_morph_weights();
+    const auto reset = left.morphed_geometry(*source);
+    REQUIRE(reset);
+    CHECK_EQ(static_cast<const float*>(reset->vertices)[0], 1.f);
+    CHECK_EQ(static_cast<const float*>(rest->vertices)[1], 0.f);
+    CHECK_EQ(static_cast<const float*>(source->vertices)[0], 0.f);
+    CHECK_EQ(v[1], -4.f);
+}
+
 GUARD_TEST_MAIN();

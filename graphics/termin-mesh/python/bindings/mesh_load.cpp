@@ -7,6 +7,7 @@
 #include <nanobind/stl/vector.h>
 #include <tgfx/tgfx_mesh3.hpp>
 #include <tgfx/tgfx_mesh_handle.hpp>
+#include "mesh_morphs.hpp"
 
 namespace nb = nanobind;
 using namespace termin;
@@ -95,15 +96,20 @@ namespace tmesh_bindings {
             .def_static("from_interleaved",
                 [](nb::ndarray<nb::c_contig, nb::device::cpu> vertices, size_t count,
                    nb::ndarray<uint32_t, nb::c_contig, nb::device::cpu> indices,
-                   const tc_vertex_layout& layout, const std::vector<tc_submesh>& sections) {
+                   const tc_vertex_layout& layout, const std::vector<tc_submesh>& sections,
+                   const MorphDeltas& morph_positions, const MorphDeltas& morph_normals,
+                   const MorphWeights& morph_weights) {
                     if (!layout.stride || count > vertices.nbytes() / layout.stride)
                         throw nb::value_error("mesh draft has insufficient vertex data");
                     TcMeshCreateInfo info;
                     info.data = {vertices.data(), count, indices.data(), indices.size(), &layout};
+                    set_morph_inputs(info.data, morph_positions, morph_normals, morph_weights);
                     info.submeshes = sections.data();
                     info.submesh_count = sections.size();
                     return TcMeshDraft::from_interleaved(info);
-                });
+                }, nb::arg("vertices"), nb::arg("vertex_count"), nb::arg("indices"), nb::arg("layout"),
+                nb::arg("submeshes"), nb::arg("morph_positions") = nb::none(),
+                nb::arg("morph_normals") = nb::none(), nb::arg("morph_weights") = nb::none());
         m.def("tc_mesh_register_loader", [](nb::callable callback, nb::object executor) {
             auto provider = std::make_unique<Provider>(Provider{std::move(callback), std::move(executor)});
             uint64_t token = tc_mesh_register_loader(

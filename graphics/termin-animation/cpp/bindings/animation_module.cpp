@@ -431,10 +431,17 @@ void bind_tc_animation_clip(nb::module_& m) {
         .def(
             "sample_track",
             [](const TcAnimationClip& self, size_t track_index, double t_seconds) -> nb::object {
-                const tc_animation_track* track = self.get_track(track_index);
+                const tc_animation* clip = self.get_loaded();
+                const tc_animation_track* track = clip ? tc_animation_get_track(clip, track_index) : nullptr;
                 if (!track)
                     throw std::out_of_range("animation track index is out of range");
-                const double t_ticks = t_seconds * self.tps();
+                const double t_ticks = t_seconds * clip->tps;
+                if (track->path == TC_ANIMATION_PATH_WEIGHTS) {
+                    std::vector<float> sample(track->values.weights.component_count);
+                    if (!tc_animation_track_sample_weights(track, t_ticks, sample.data(), sample.size()))
+                        throw std::runtime_error("animation weight sampling is unsupported or invalid");
+                    return nb::cast(sample);
+                }
                 tc_animation_track_sample_result sample{};
                 if (!tc_animation_track_sample(track, t_ticks, &sample))
                     throw std::runtime_error("animation track sampling is unsupported for this path/interpolation");

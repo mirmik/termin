@@ -154,7 +154,7 @@ def write_directional_triangle_glb(
     return write_glb(path, document, bytes(binary))
 
 
-def write_animated_color_glb(path):
+def write_animated_color_glb(path, *, morphs=False):
     binary = bytearray()
     views = []
     accessors = []
@@ -184,7 +184,7 @@ def write_animated_color_glb(path):
             attrs["COLOR_0"] = store([(.8, .25, 0)] * 3, "VEC3")
         primitives.append({"attributes": attrs, "material": int(index == 2), "mode": 4})
 
-    return write_glb(path, {
+    document = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [{"name": "Root", "children": [1, 2]},
                   {"name": "Body", "mesh": 0, "skin": 0}, {"name": "Joint"}],
@@ -198,4 +198,20 @@ def write_animated_color_glb(path):
             "interpolation": "LINEAR",
         }], "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}]}],
         "bufferViews": views, "accessors": accessors,
-    }, binary)
+    }
+    if morphs:
+        # Two instances of one skinned triangle. Only the left instance
+        # changes shape. Both follow the same joint vertically.
+        triangle = primitives[0]
+        triangle["attributes"]["POSITION"] = store([(-1.5, -.6, 0), (-.9, -.6, 0), (-1.2, .4, 0)], "VEC3")
+        triangle["targets"] = [{"POSITION": store([(2.4, 0, 0)] * 3, "VEC3")},
+                               {"NORMAL": store([(1, 0, -1)] * 3, "VEC3")}]
+        document["meshes"][0].update(primitives=[triangle], weights=[.1, 0])
+        document["nodes"][0]["children"].append(3)
+        document["nodes"].append({"name": "Other", "mesh": 0, "skin": 0, "weights": [.9, 0]})
+        move = document["animations"][0]
+        document["animations"].append({"name": "Expression", "samplers": [
+            move["samplers"][0],
+            {"input": move["samplers"][0]["input"], "output": store([.1, 0, .4, .8], "SCALAR")},
+        ], "channels": [move["channels"][0], {"sampler": 1, "target": {"node": 1, "path": "weights"}}]})
+    return write_glb(path, document, binary)

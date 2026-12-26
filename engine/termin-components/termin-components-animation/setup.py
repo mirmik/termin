@@ -29,6 +29,7 @@ setup(
     install_requires=[
         "termin-base",
         "termin-animation",
+        "termin-components-mesh",
         "termin-components-skeleton",
         "termin-inspect",
         "termin-nanobind",
