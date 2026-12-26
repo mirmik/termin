@@ -281,7 +281,7 @@ def test_faceted_post_visibility_matches_segment_tests_within_split_budget():
     grid = dict(size=[2, 2, 2], spacing=1, origin=[0, 0, 0], probes=8)
     angles = np.arange(16) * (2 * np.pi / 16)
     ring = np.column_stack((0.25 + 0.1375 * np.cos(angles), 0.5 + 0.1375 * np.sin(angles))).astype(np.float32)
-    sides = np.array([[[*a, -1], [*b, -1], [*b, 2], [*a, 2]] for a, b in zip(ring, np.roll(ring, -1, axis=0))])
+    sides = np.array([[[*a, -1], [*b, -1], [*b, 2], [*a, 2]] for a, b in zip(ring, np.roll(ring, -1, axis=0), strict=True)])
     data = _colored_geometry(grid, sides[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3, 3))
     points = np.random.default_rng(42).uniform(0.001, 0.999, (4096, 3))
 
