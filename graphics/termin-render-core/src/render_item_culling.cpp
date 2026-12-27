@@ -18,7 +18,7 @@ namespace termin {
         void log_invalid_bounds_once() {
             static std::atomic<bool> reported{false};
             if (!reported.exchange(true)) {
-                tc::Log::error("[RenderItemCulling] invalid mesh bounds or non-affine/non-finite model matrix; "
+                tc::Log::error("[RenderItemCulling] invalid mesh bounds, skinning palette or model matrix; "
                                "affected items remain visible (further reports suppressed)");
             }
         }
@@ -62,12 +62,46 @@ namespace termin {
         return true;
     }
 
+    static bool skinned_local_bounds(const tc_mesh_skin_bounds& skin, const tc_render_item_mesh_payload& mesh,
+                                     tc_aabb& out) {
+        if (!mesh.skinning_matrices || !mesh.skinning_matrix_count)
+            return false;
+        if (!skin.joint_count) {
+            out = skin.unweighted;
+            return skin.has_unweighted;
+        }
+
+        // A normalized blend lies in the union's enclosing box. Each joint
+        // needs only the vertices it actually influences in this section.
+        tc_aabb blended;
+        for (uint32_t i = 0; i < skin.joint_count; ++i) {
+            const auto& joint = skin.joints[i];
+            if (joint.joint >= mesh.skinning_matrix_count)
+                return false;
+            const auto bone = Mat44f::from_column_major(mesh.skinning_matrices + 16 * joint.joint);
+            tc_aabb posed;
+            if (!transform_render_item_bounds(joint.bounds, bone, posed))
+                return false;
+            blended = i ? tc_aabb_merge(blended, posed) : posed;
+        }
+        // termin_skinned_position accumulates positive weights without
+        // dividing by their sum. Scale before applying the model translation.
+        if (skin.min_weight_sum != 1.0 || skin.max_weight_sum != 1.0) {
+            const auto scaled = [&blended](double scale) {
+                return tc_aabb_new(tc_vec3_scale(blended.min_point, scale), tc_vec3_scale(blended.max_point, scale));
+            };
+            blended = tc_aabb_merge(scaled(skin.min_weight_sum), scaled(skin.max_weight_sum));
+        }
+        out = skin.has_unweighted ? tc_aabb_merge(blended, skin.unweighted) : blended;
+        return true;
+    }
+
     void update_render_item_world_bounds(tc_render_item& item) {
         item.world_bounds = tc_aabb_zero();
         item.bounds_state = TC_RENDER_ITEM_BOUNDS_UNSUPPORTED;
         const bool skinned = (item.flags & TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES) != 0u;
         const bool supported = skinned
-            ? (item.flags & TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS) != 0u
+            ? (item.flags & TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS) != 0u
             : (item.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS) != 0u;
         if (item.kind != TC_RENDER_ITEM_KIND_MESH || !supported) {
             return;
@@ -77,8 +111,19 @@ namespace termin {
             return;
         }
         const auto mesh = read_render_item_mesh(item.payload.mesh);
+        if (!mesh)
+            return;
         tc_aabb local;
-        if (!mesh || !tc_mesh_get_submesh_bounds(mesh.get(), item.payload.mesh.submesh_index, &local)) {
+        if (skinned) {
+            tc_mesh_skin_bounds skin;
+            if (!tc_mesh_get_submesh_skin_bounds(mesh.get(), item.payload.mesh.submesh_index, &skin))
+                return;
+            if (!skinned_local_bounds(skin, item.payload.mesh, local)) {
+                item.bounds_state = TC_RENDER_ITEM_BOUNDS_INVALID;
+                log_invalid_bounds_once();
+                return;
+            }
+        } else if (!tc_mesh_get_submesh_bounds(mesh.get(), item.payload.mesh.submesh_index, &local)) {
             return;
         }
         const Mat44f model = (item.flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX)

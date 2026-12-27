@@ -38,10 +38,9 @@ typedef enum tc_render_item_flags {
     /* Producer guarantees undeformed mesh positions bound this item. Passes
        must also require a vertex transform contract that preserves bounds. */
     TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS = 1u << 7,
-    /* Explicit approximate culling policy for skinned meshes: use undeformed
-       submesh positions and the model matrix, ignoring the bone pose. This
-       does not guarantee containment of the animated geometry. */
-    TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS = 1u << 8,
+    /* Producer uses the standard linear blend of the captured joint matrices
+       followed by the model transform. Bounds follow the current pose. */
+    TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS = 1u << 8,
     /* This instance has a second UV set named lightmap_uv, mapped into
        the active scene's baked diffuse atlas. */
     TC_RENDER_ITEM_FLAG_LIGHTMAPPED = 1u << 9,

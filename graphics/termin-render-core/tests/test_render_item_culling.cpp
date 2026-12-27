@@ -202,12 +202,26 @@ namespace {
         assert(item.world_bounds.min_point.z == minimum.z && item.world_bounds.max_point.z == maximum.z);
     }
 
-    void test_undeformed_skinned_bounds_policy() {
+    struct SkinVertex {
+        float position[3];
+        float joints[4] = {};
+        float weights[4] = {1};
+    };
+
+    tc_vertex_layout skin_layout() {
+        auto layout = tc_vertex_layout_pos();
+        tc_vertex_layout_add(&layout, "joints", 4, TC_ATTRIB_FLOAT32, 4);
+        tc_vertex_layout_add(&layout, "weights", 4, TC_ATTRIB_FLOAT32, 5);
+        assert(layout.stride == sizeof(SkinVertex));
+        return layout;
+    }
+
+    void test_skinned_bounds_policy() {
         tc_mesh_init();
         const tc_mesh_handle handle = tc_mesh_create("skinned-culling-test");
-        const tc_vertex_layout layout = tc_vertex_layout_pos();
-        float vertices[] = {-1, 0, 0, 1, 0, 0, 0, 2, 0,
-                            10, 0, 0, 12, 0, 0, 10, 2, 0};
+        const tc_vertex_layout layout = skin_layout();
+        SkinVertex vertices[] = {{{-1, 0, 0}}, {{1, 0, 0}}, {{0, 2, 0}},
+                                 {{10, 0, 0}}, {{12, 0, 0}}, {{10, 2, 0}}};
         const uint32_t indices[] = {0, 1, 2, 3, 4, 5};
         const tc_submesh submeshes[] = {
             {.first_index = 0, .index_count = 3},
@@ -222,7 +236,7 @@ namespace {
         source.prototype.kind = TC_RENDER_ITEM_KIND_MESH;
         source.prototype.flags = TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES |
                                  TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX |
-                                 TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS;
+                                 TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS;
         source.prototype.payload.mesh.mesh_handle = handle;
         source.prototype.payload.mesh.skinning_matrices = bone_matrix;
         source.prototype.payload.mesh.skinning_matrix_count = 1;
@@ -242,27 +256,32 @@ namespace {
         assert(snapshot.item(0)->payload.mesh.skinning_matrices == bone_matrix);
         assert(snapshot.item(0)->payload.mesh.skinning_matrix_count == 1);
 
-        // Pose affects rendering, but this explicitly approximate policy never
-        // evaluates bone matrices while computing its culling bounds.
-        bone_matrix[12] = 1000;
+        // A head or hand can enter the camera while the entire bind box
+        // stays outside. The same geometry is reused across both poses.
+        float moved_matrix[16];
+        Mat44f::identity().with_translation({10, 0, 0}).copy_column_major_to(moved_matrix);
+        source.prototype.payload.mesh.skinning_matrices = moved_matrix;
         RenderItemSnapshot moved_pose;
         assert(source.publish(moved_pose, {}));
-        assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
-        assert(moved_pose.item(0)->payload.mesh.skinning_matrices[12] == 1000);
+        assert_bounds(*moved_pose.item(0), {-2, -5, 0.5}, {2, 1, 0.5});
+        assert(moved_pose.item(0)->payload.mesh.skinning_matrices[12] == 10);
+        source.prototype.payload.mesh.skinning_matrices = bone_matrix;
 
         const uint32_t geometry_version = tc_mesh_version(handle);
         const RenderItemCullingView main_camera(Mat44f::identity(), Mat44f::identity());
         const RenderItemCullingView near_cascade(Mat44f::identity().with_translation({-20, 0, 0}), Mat44f::identity());
         const RenderItemCullingView distant_cascade(Mat44f::identity().with_translation({-50, 0, 0}), Mat44f::identity());
         RenderItemCullingCounters main_counters, near_counters, distant_counters;
-        assert(!main_camera.visible(*moved_pose.item(0), main_counters));
-        assert(near_cascade.visible(*moved_pose.item(0), near_counters));
+        assert(!main_camera.visible(*snapshot.item(0), main_counters));
+        assert(main_camera.visible(*moved_pose.item(0), main_counters));
+        assert(near_cascade.visible(*snapshot.item(0), near_counters));
+        assert(!near_cascade.visible(*moved_pose.item(0), near_counters));
         assert(!distant_cascade.visible(*moved_pose.item(0), distant_counters));
-        assert(main_counters.tested == 1 && main_counters.culled == 1);
-        assert(near_counters.tested == 1 && near_counters.culled == 0);
+        assert(main_counters.tested == 2 && main_counters.culled == 1);
+        assert(near_counters.tested == 2 && near_counters.culled == 1);
         assert(distant_counters.tested == 1 && distant_counters.culled == 1);
         assert(tc_mesh_version(handle) == geometry_version);
-        assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
+        assert_bounds(*moved_pose.item(0), {-2, -5, 0.5}, {2, 1, 0.5});
         RenderItemCullingCounters custom_vertex_counters;
         assert(main_camera.visible(*moved_pose.item(0), custom_vertex_counters, false));
         assert(custom_vertex_counters.tested == 0 && custom_vertex_counters.without_bounds == 1);
@@ -273,7 +292,7 @@ namespace {
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {-4, -5, 0.5}, {0, 1, 0.5});
         source.prototype.payload.mesh.submesh_index = 0;
-        vertices[0] = -8;
+        vertices[0].position[0] = -8;
         const auto publish_geometry = [&] {
             tc_mesh_data_builder builder{};
             assert(tc_mesh_data_builder_allocate(&builder, 6, &layout, 6, 2));
@@ -283,11 +302,11 @@ namespace {
             assert(tc_mesh_data_builder_commit(handle, tc_mesh_version(handle), &builder, nullptr));
         };
         publish_geometry();
-        assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
+        assert_bounds(*moved_pose.item(0), {-2, -5, 0.5}, {2, 1, 0.5});
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {18, -5, 0.5}, {36, 1, 0.5});
         // Unpublished edits to producer storage cannot change the active geometry.
-        vertices[0] = -9;
+        vertices[0].position[0] = -9;
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {18, -5, 0.5}, {36, 1, 0.5});
         publish_geometry();
@@ -299,13 +318,13 @@ namespace {
         assert_bounds(*snapshot.item(0), {38, -5, 0.5}, {58, 1, 0.5});
 
         // Custom producers retain their previous unsupported policy until
-        // explicitly choosing the undeformed skinned approximation.
-        source.prototype.flags &= ~TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS;
+        // explicitly choosing the standard skinning transform.
+        source.prototype.flags &= ~TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS;
         source.prototype.flags |= TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_UNSUPPORTED);
         source.prototype.flags &= ~TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
-        source.prototype.flags |= TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS;
+        source.prototype.flags |= TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS;
         source.prototype.flags &= ~TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES;
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_UNSUPPORTED);
@@ -324,7 +343,7 @@ namespace {
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_INVALID);
         assert(main_camera.visible(*snapshot.item(0), invalid_counters));
         Mat44f::identity().copy_column_major_to(source.prototype.model_matrix);
-        vertices[0] = std::numeric_limits<float>::quiet_NaN();
+        vertices[0].position[0] = std::numeric_limits<float>::quiet_NaN();
         publish_geometry();
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_MISSING);
@@ -337,8 +356,65 @@ namespace {
         assert(tc_mesh_release(handle));
         auto retained = *moved_pose.item(0);
         update_render_item_world_bounds(retained);
-        assert_bounds(retained, {18, -5, 0.5}, {22, 1, 0.5});
+        assert_bounds(retained, {-2, -5, 0.5}, {2, 1, 0.5});
         moved_pose.invalidate_keep_capacity();
+        tc_mesh_shutdown();
+    }
+
+    void test_blended_skin_bounds() {
+        tc_mesh_init();
+        const auto handle = tc_mesh_create("blended-culling-test");
+        const auto layout = skin_layout();
+        const SkinVertex vertices[] = {
+            {{0, 0, 0}, {0, 2}, {0.25f, 0.75f}},
+            {{2, 1, 0}, {2}, {2}},
+            {{2, 0, 0}, {0}, {0.5f}},
+            {{-12, 4, 0}, {999}, {0}},
+        };
+        const uint32_t indices[] = {1, 2, 3, 1, 3, 4};
+        const tc_submesh section{.index_count = 6, .vertex_offset = -1};
+        assert(tc_mesh_set_data(handle, vertices, 4, &layout, indices, 6, "blended-culling-test"));
+        assert(tc_mesh_set_submeshes(handle, &section, 1));
+        float bones[3 * 16]{};
+        Mat44f::identity().with_translation({-4, 0, 0}).copy_column_major_to(bones);
+        bones[16] = NAN; // A hole in the palette does not contribute.
+        auto turn = Mat44f::identity().with_translation({6, 0, 0});
+        turn(0, 0) = turn(1, 1) = 0;
+        turn(0, 1) = 1;
+        turn(1, 0) = -1;
+        turn.copy_column_major_to(bones + 32);
+
+        tc_render_item item{};
+        item.kind = TC_RENDER_ITEM_KIND_MESH;
+        item.flags = TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS | TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES |
+                     TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
+        Mat44f::identity().with_translation({3, 0, 0}).copy_column_major_to(item.model_matrix);
+        item.payload.mesh.mesh_handle = handle;
+        item.payload.mesh.skinning_matrices = bones;
+        item.payload.mesh.skinning_matrix_count = 3;
+        update_render_item_world_bounds(item);
+        // Shader positions, including unnormalized weights and the unchanged
+        // vertex. Model translation is applied exactly once, after blending.
+        assert_bounds(item, {-9, 0, 0}, {15, 4, 0});
+        assert(tc_aabb_contains(item.world_bounds, {6.5, 0, 0}));
+        assert(tc_aabb_contains(item.world_bounds, {13, 4, 0}));
+        assert(tc_aabb_contains(item.world_bounds, {2, 0, 0}));
+        assert(tc_aabb_contains(item.world_bounds, {-9, 4, 0}));
+
+        const RenderItemCullingView view(Mat44f::identity().with_translation({100, 0, 0}), Mat44f::identity());
+        RenderItemCullingCounters counters;
+        assert(!view.visible(item, counters));
+        item.payload.mesh.skinning_matrix_count = 2;
+        update_render_item_world_bounds(item);
+        assert(item.bounds_state == TC_RENDER_ITEM_BOUNDS_INVALID && view.visible(item, counters));
+        item.payload.mesh.skinning_matrix_count = 3;
+        bones[32] = NAN;
+        update_render_item_world_bounds(item);
+        assert(item.bounds_state == TC_RENDER_ITEM_BOUNDS_INVALID && view.visible(item, counters));
+        item.payload.mesh.skinning_matrices = nullptr;
+        update_render_item_world_bounds(item);
+        assert(item.bounds_state == TC_RENDER_ITEM_BOUNDS_INVALID && view.visible(item, counters));
+        assert(tc_mesh_release(handle));
         tc_mesh_shutdown();
     }
 
@@ -368,6 +444,7 @@ int main() {
     test_stereo_and_safety();
     test_affine_bounds();
     test_snapshot_refresh();
-    test_undeformed_skinned_bounds_policy();
+    test_skinned_bounds_policy();
+    test_blended_skin_bounds();
     test_diagnostics();
 }

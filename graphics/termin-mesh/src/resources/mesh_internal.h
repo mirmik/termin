@@ -45,3 +45,5 @@ typedef struct tc_mesh_query_cache {
     size_t count;
     bool initialized;
 } tc_mesh_query_cache;
+
+void tc_mesh_free_bounds_entries(tc_mesh_query_cache* cache);

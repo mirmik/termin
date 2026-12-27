@@ -67,6 +67,50 @@ static bool stop_during_scan(void* user) {
     return ++*(unsigned*)user == 3;
 }
 
+GUARD_C_TEST(test_skin_bounds_sparse_joints_and_unweighted_vertices) {
+    tc_mesh_handle h = make_mesh();
+    tc_vertex_layout layout = tc_vertex_layout_pos();
+    tc_vertex_layout_add(&layout, "joints", 4, TC_ATTRIB_FLOAT32, 4);
+    tc_vertex_layout_add(&layout, "weights", 4, TC_ATTRIB_FLOAT32, 5);
+    const float skin[][11] = {
+        {4, 3, 0, 127, 2, 0, 0, 0.25f, 0.75f},
+        {8, 2, 0, 127, 0, 0, 0, 0.5f},
+        {6, 1, 0, 900, 0, 0, 0, -1},
+        {99, 0, 0, 128, 0, 0, 0, 1},
+    };
+    const uint32_t refs[] = {1, 2, 3, 3, 3, 3};
+    const tc_submesh sections[] = {
+        {.first_index = 0, .index_count = 3, .vertex_offset = -1},
+        {.first_index = 3, .index_count = 3},
+    };
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, skin, 4, &layout, refs, 6, NULL));
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, sections, 2));
+    const tc_mesh* mesh = tc_mesh_read(h);
+    unsigned polls = 0;
+    // Cancel with an already allocated first section, then rebuild.
+    GUARD_C_CHECK_FALSE(tc_mesh_prepare_bounds(mesh, stop_during_scan, &polls));
+    GUARD_C_CHECK_FALSE(tc_mesh_bounds_prepared(mesh));
+    GUARD_C_REQUIRE(tc_mesh_prepare_bounds(mesh, NULL, NULL));
+    tc_mesh_skin_bounds bounds;
+    GUARD_C_REQUIRE(tc_mesh_get_submesh_skin_bounds(mesh, 0, &bounds));
+    GUARD_C_REQUIRE(bounds.joint_count == 2);
+    GUARD_C_CHECK_EQ_UINT(2, bounds.joints[0].joint);
+    check_bounds(bounds.joints[0].bounds, 4, 3, 0, 4, 3, 0);
+    GUARD_C_CHECK_EQ_UINT(127, bounds.joints[1].joint);
+    check_bounds(bounds.joints[1].bounds, 4, 2, 0, 8, 3, 0);
+    GUARD_C_CHECK(bounds.has_unweighted);
+    check_bounds(bounds.unweighted, 6, 1, 0, 6, 1, 0);
+    GUARD_C_CHECK(bounds.min_weight_sum == 0.5 && bounds.max_weight_sum == 1);
+    GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_skin_bounds(mesh, 1, &bounds));
+    GUARD_C_CHECK(tc_mesh_validate_submesh_skinning(mesh, 0, 128, 128));
+    GUARD_C_CHECK_FALSE(tc_mesh_validate_submesh_skinning(mesh, 1, 128, 128));
+    tc_mesh_release(h);
+    check_bounds(bounds.joints[1].bounds, 4, 2, 0, 8, 3, 0);
+    tc_mesh_read_release(mesh);
+    tc_mesh_shutdown();
+    return 0;
+}
+
 GUARD_C_TEST(test_prepare_bounds_cancellation_and_replacement) {
     tc_mesh_handle h = make_mesh();
     const tc_vertex_layout layout = tc_vertex_layout_pos();
@@ -294,6 +338,7 @@ GUARD_C_TEST(test_bounds_unavailable_sections_do_not_poison_valid_sections) {
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_bounds_referenced_vertices_and_signed_offsets);
+    GUARD_C_RUN(test_skin_bounds_sparse_joints_and_unweighted_vertices);
     GUARD_C_RUN(test_prepare_bounds_cancellation_and_replacement);
     GUARD_C_RUN(test_invalid_draw_mode_preserves_publication_and_bounds);
     GUARD_C_RUN(test_bounds_cache_and_geometry_mutations);

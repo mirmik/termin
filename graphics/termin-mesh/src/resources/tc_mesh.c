@@ -45,11 +45,20 @@ void tc_mesh_compute_uuid(
 
 typedef struct tc_mesh_bounds_cache_entry {
     tc_aabb bounds;
+    tc_mesh_skin_bounds* skin;
     uint32_t required_bones;
     bool valid_influences;
     bool reported_skinning_error;
     bool available;
 } tc_mesh_bounds_cache_entry;
+
+void tc_mesh_free_bounds_entries(tc_mesh_query_cache* cache) {
+    if (!cache->entries)
+        return;
+    for (size_t i = 0; i < cache->count; ++i)
+        free(cache->entries[i].skin);
+    free(cache->entries);
+}
 
 static const tc_vertex_attrib* find_attribute(const tc_vertex_layout* layout, const char* name) {
     for (size_t i = 0; i < layout->attrib_count; ++i) {
@@ -64,13 +73,33 @@ static bool fits_float4(const tc_vertex_layout* layout, const tc_vertex_attrib* 
            (size_t)attribute->offset + 4 * sizeof(float) <= layout->stride;
 }
 
+// Dense scratch for the existing indexed scan. Keep only the referenced
+// joints in the immutable cache, even for a sparse section of a large rig.
+typedef struct skin_bounds_builder {
+    tc_mesh_skin_bounds skin;
+    bool used[TC_MESH_SKINNING_PALETTE_LIMIT];
+    tc_aabb bounds[TC_MESH_SKINNING_PALETTE_LIMIT];
+} skin_bounds_builder;
+
+static void include_point(tc_aabb* bounds, bool* used, tc_vec3 point) {
+    if (*used) {
+        tc_aabb_extend(bounds, point);
+    } else {
+        *bounds = tc_aabb_new(point, point);
+        *used = true;
+    }
+}
+
 static bool include_vertex_influences(const uint8_t* vertex,
                                       const tc_vertex_attrib* joints,
                                       const tc_vertex_attrib* weights,
+                                      tc_vec3 point,
+                                      skin_bounds_builder* builder,
                                       uint32_t* required_bones) {
     float indices[4], values[4];
     memcpy(indices, vertex + joints->offset, sizeof(indices));
     memcpy(values, vertex + weights->offset, sizeof(values));
+    double sum = 0;
     for (size_t i = 0; i < 4; ++i) {
         if (!isfinite(values[i]))
             return false;
@@ -82,8 +111,35 @@ static bool include_vertex_influences(const uint8_t* vertex,
         const uint32_t count = (uint32_t)index + 1;
         if (count > *required_bones)
             *required_bones = count;
+        if (count <= TC_MESH_SKINNING_PALETTE_LIMIT) {
+            const uint32_t joint = count - 1;
+            if (!builder->used[joint])
+                ++builder->skin.joint_count;
+            include_point(&builder->bounds[joint], &builder->used[joint], point);
+        }
+        sum += values[i];
+    }
+    if (sum > 0) {
+        builder->skin.min_weight_sum = fmin(builder->skin.min_weight_sum, sum);
+        builder->skin.max_weight_sum = fmax(builder->skin.max_weight_sum, sum);
+    } else {
+        include_point(&builder->skin.unweighted, &builder->skin.has_unweighted, point);
     }
     return true;
+}
+
+static tc_mesh_skin_bounds* finish_skin_bounds(const skin_bounds_builder* builder, uint32_t required_bones) {
+    tc_mesh_skin_bounds* skin = malloc(sizeof(*skin) + builder->skin.joint_count * sizeof(tc_mesh_joint_bounds));
+    if (!skin)
+        return NULL;
+    *skin = builder->skin;
+    tc_mesh_joint_bounds* joints = (tc_mesh_joint_bounds*)(skin + 1);
+    skin->joints = joints;
+    for (uint32_t i = 0; i < required_bones; ++i) {
+        if (builder->used[i])
+            *joints++ = (tc_mesh_joint_bounds){builder->bounds[i], i};
+    }
+    return skin;
 }
 
 typedef struct bounds_cancellation {
@@ -104,6 +160,11 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
     const tc_vertex_attrib* joints = find_attribute(&mesh->layout, "joints");
     const tc_vertex_attrib* weights = find_attribute(&mesh->layout, "weights");
     entry->valid_influences = fits_float4(&mesh->layout, joints) && fits_float4(&mesh->layout, weights);
+    skin_bounds_builder builder;
+    if (entry->valid_influences) {
+        builder.skin = (tc_mesh_skin_bounds){.min_weight_sum = DBL_MAX};
+        memset(builder.used, 0, sizeof(builder.used));
+    }
     tc_aabb bounds = tc_aabb_zero();
     for (size_t i = 0; i < section->index_count; ++i) {
         if (cancel && (i & 0x3fffu) == 0 && cancel->requested(cancel->user)) {
@@ -116,14 +177,15 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
             return false;
         }
         const uint8_t* vertex = (const uint8_t*)mesh->vertices + (size_t)vertex_index * mesh->layout.stride;
-        if (entry->valid_influences)
-            entry->valid_influences = include_vertex_influences(vertex, joints, weights, &entry->required_bones);
         float coordinates[3];
         memcpy(coordinates, vertex + position->offset, sizeof(coordinates));
         const tc_vec3 point = TC_VEC3(coordinates[0], coordinates[1], coordinates[2]);
         if (!tc_vec3_is_finite(point)) {
             return false;
         }
+        if (entry->valid_influences)
+            entry->valid_influences = include_vertex_influences(vertex, joints, weights, point, &builder,
+                                                                &entry->required_bones);
         if (i == 0) {
             bounds = tc_aabb_new(point, point);
         } else {
@@ -131,6 +193,8 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
         }
     }
     entry->bounds = bounds;
+    if (mesh->_cache && entry->valid_influences && entry->required_bones <= TC_MESH_SKINNING_PALETTE_LIMIT)
+        entry->skin = finish_skin_bounds(&builder, entry->required_bones);
     return true;
 }
 
@@ -182,6 +246,9 @@ static const char* tc_mesh_refresh_bounds_cache(const tc_mesh* mesh, tc_mesh_que
             return NULL;
         if (!entry->available && !invalid_reason) {
             invalid_reason = "submesh index range, referenced vertex or position is invalid";
+        } else if (mesh->_cache && entry->available && entry->valid_influences &&
+                   entry->required_bones <= TC_MESH_SKINNING_PALETTE_LIMIT && !entry->skin) {
+            invalid_reason = "skin bounds allocation failed";
         }
     }
 invalid:
@@ -216,7 +283,7 @@ bool tc_mesh_prepare_bounds(const tc_mesh* mesh, bool (*cancelled)(void*), void*
     bounds_cancellation cancel = {cancelled, user, false};
     const char* reason = tc_mesh_refresh_bounds_cache(mesh, &local, cancelled ? &cancel : NULL);
     if (cancel.stopped || (cancelled && cancelled(user))) {
-        free(local.entries);
+        tc_mesh_free_bounds_entries(&local);
         return false;
     }
 
@@ -231,7 +298,7 @@ bool tc_mesh_prepare_bounds(const tc_mesh* mesh, bool (*cancelled)(void*), void*
         reason = NULL;
     }
     mesh_unlock(&cache->mutex);
-    free(local.entries);
+    tc_mesh_free_bounds_entries(&local);
     report_bounds_error(mesh, reason);
     return true;
 }
@@ -257,7 +324,7 @@ static bool query_section(const tc_mesh* mesh, size_t index, tc_mesh_bounds_cach
     if (mesh->_cache)
         mesh_unlock(&cache->mutex);
     else
-        free(local.entries);
+        tc_mesh_free_bounds_entries(&local);
     return found;
 }
 
@@ -293,6 +360,18 @@ bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc_aabb* out_
     bool available = query_section(mesh, index, &entry, &reason, 0, 0, false) && entry.available;
     if (available)
         *out_bounds = entry.bounds;
+    report_bounds_error(mesh, reason);
+    return available;
+}
+
+bool tc_mesh_get_submesh_skin_bounds(const tc_mesh* mesh, size_t index, tc_mesh_skin_bounds* out_bounds) {
+    if (!mesh || !mesh->_cache || !out_bounds || !mesh->header.is_loaded || index >= mesh->submesh_count)
+        return false;
+    const char* reason = NULL;
+    tc_mesh_bounds_cache_entry entry;
+    bool available = query_section(mesh, index, &entry, &reason, 0, 0, false) && entry.skin;
+    if (available)
+        *out_bounds = *entry.skin;
     report_bounds_error(mesh, reason);
     return available;
 }

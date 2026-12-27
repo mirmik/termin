@@ -120,12 +120,9 @@ namespace termin {
             return;
         }
 
-        // User-approved approximation (#2898): cull against the original
-        // submesh AABB, while retaining the actual skinning payload for drawing.
-        // Animated geometry is not guaranteed to stay inside these bounds.
         item.flags &= ~TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
         item.flags |= TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES |
-                      TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS;
+                      TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS;
         item.payload.mesh.skinning_matrices = _bone_matrices_flat.data();
         item.payload.mesh.skinning_matrix_count = static_cast<uint32_t>(_bone_count);
     }

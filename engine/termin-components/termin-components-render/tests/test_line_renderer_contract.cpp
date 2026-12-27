@@ -1860,7 +1860,7 @@ TEST_CASE("Skinned collection prepares one fresh pose for all submeshes and phas
     tc_material_shutdown();
 }
 
-TEST_CASE("SkinnedMeshRenderer opts into approximate undeformed bounds while retaining bone payload") {
+TEST_CASE("SkinnedMeshRenderer opts into pose-dependent bounds while retaining bone payload") {
     tc_skeleton_init();
     {
         termin::TcSkeleton skeleton = termin::TcSkeleton::create("culling-policy-skeleton", "culling-policy-skeleton");
@@ -1890,7 +1890,7 @@ TEST_CASE("SkinnedMeshRenderer opts into approximate undeformed bounds while ret
         renderer->update_bone_matrices();
         renderer->populate_mesh_render_item(item);
         CHECK((item.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS) == 0u);
-        CHECK((item.flags & TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS) != 0u);
+        CHECK((item.flags & TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS) != 0u);
         CHECK((item.flags & TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES) != 0u);
         CHECK((item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE) == 0u);
         REQUIRE_EQ(item.payload.mesh.skinning_matrix_count, 1u);
@@ -1901,7 +1901,7 @@ TEST_CASE("SkinnedMeshRenderer opts into approximate undeformed bounds while ret
         next_pose.kind = TC_RENDER_ITEM_KIND_MESH;
         renderer->update_bone_matrices();
         renderer->populate_mesh_render_item(next_pose);
-        CHECK((next_pose.flags & TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS) != 0u);
+        CHECK((next_pose.flags & TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS) != 0u);
         CHECK_EQ(next_pose.payload.mesh.skinning_matrices[12], 12.0f);
 
         ExposedSkinnedRenderer without_skeleton;
@@ -1909,7 +1909,7 @@ TEST_CASE("SkinnedMeshRenderer opts into approximate undeformed bounds while ret
         undeformed.kind = TC_RENDER_ITEM_KIND_MESH;
         without_skeleton.populate_mesh_render_item(undeformed);
         CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS) != 0u);
-        CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS) == 0u);
+        CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS) == 0u);
         CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES) == 0u);
         scene.destroy();
     }

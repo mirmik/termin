@@ -190,6 +190,27 @@ TGFX_API bool tc_mesh_get_position3f(const tc_mesh* mesh, uint32_t vertex_index,
 // Unavailable bounds leave the output unchanged.
 TGFX_API bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
 
+// Standard skinning palette, matching TerminBoneBlock in termin_vertex_transform.slang.
+enum { TC_MESH_SKINNING_PALETTE_LIMIT = 128 };
+
+typedef struct tc_mesh_joint_bounds {
+    tc_aabb bounds; // mesh-local positions with a positive weight for this joint
+    uint32_t joint;
+} tc_mesh_joint_bounds;
+
+typedef struct tc_mesh_skin_bounds {
+    const tc_mesh_joint_bounds* joints; // only joints used by this section
+    uint32_t joint_count;
+    double min_weight_sum, max_weight_sum; // positive sums only, before any normalization
+    bool has_unweighted;
+    tc_aabb unweighted; // zero total weight leaves the vertex unchanged
+} tc_mesh_skin_bounds;
+
+// Borrowed from a published geometry version. Hold the mesh read while using
+// the result. Returns false for unavailable data or an unsupported palette.
+TGFX_API bool tc_mesh_get_submesh_skin_bounds(const tc_mesh* mesh, size_t submesh_index,
+                                             tc_mesh_skin_bounds* out_bounds);
+
 // Hold a registry read for the duration of preparation. A completed scan
 // includes sections with unavailable bounds. Cancellation discards partial
 // results. Concurrent queries may populate the same cache independently.

@@ -11,13 +11,12 @@ multiview Color accepts the union of the two eyes.
 
 Undeformed producers opt in with TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS.
 Standard SkinnedMeshRenderer items carrying bone matrices explicitly opt in
-with TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS instead. Their bounds
-use the original undeformed geometry of the selected submesh transformed by
-the current model matrix, ignoring the current bone pose. Actual rendering
-retains its skinning matrices and animation. Without an active skeleton payload,
+with TC_RENDER_ITEM_FLAG_SKINNED_MESH_BOUNDS. Their bounds use the same
+renderer-local joint matrices and model transform as the standard vertex
+shader. Without an active skeleton payload,
 SkinnedMeshRenderer draws undeformed vertices and uses the conservative policy.
 Custom skinned producers remain unsupported unless they explicitly set the
-undeformed skinned policy flag; the static conservative flag alone does not
+skinned policy flag. The static conservative flag alone does not
 enable their culling.
 Non-mesh producers retain their existing behavior. Snapshot publication computes
 world_bounds and bounds_state after static batching. Missing, unsupported and
@@ -36,15 +35,17 @@ parent transforms, reflection, nonuniform scale and shear. Batches use the
 merged chunk-local vertices and chunk model matrix, so geometry extending beyond
 the chunk pivot remains conservative.
 
-The undeformed skinned policy is a user-approved approximation (#2898,
-2026-10-07), not a guarantee that the box contains the animated pose. Geometry
-and model-transform changes refresh bounds through the existing mesh version
-cache and snapshot publication; changing only the bone pose leaves bounds
-unchanged. Bounds are computed once per snapshot and reused by each view.
-Pose-aware conservative bounds, bone-influence bounds and animation envelopes
-are explicitly deferred until this approximation causes visible geometry or
-shadow loss. A reproduced loss must be recorded and used to revisit that
-decision, rather than hidden by another approximation.
+The indexed geometry scan caches a box per contributing joint per submesh
+and a separate box for vertices without positive weights. Snapshot publication
+transforms each used box by its current joint matrix and encloses the results
+in a single mesh-local box. Every normalized linear blend lies inside this
+box. Since termin_skinned_position accumulates positive weights without
+normalizing, the bounds also cover both extreme positive weight sums before
+including unweighted vertices and applying the model matrix. Pose changes
+therefore cost work proportional to the used joints, with no vertex rescan
+or allocation for an unchanged mesh version. All views reuse the result.
+This replaces the bind-pose approximation from #2898 after close-ups lost
+animated hands and heads (#4773).
 
 Frustum planes come from projection * view in the engine's clip convention:
 X/Y in [-w,w], Z in [0,w]. Backend OpenGL remapping is irrelevant to this CPU

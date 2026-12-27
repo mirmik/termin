@@ -19,7 +19,7 @@ extern "C" {
 namespace termin {
     namespace {
 
-        inline constexpr uint32_t RENDER_ITEM_BONE_BLOCK_MAX_BONES = 128;
+        inline constexpr uint32_t RENDER_ITEM_BONE_BLOCK_MAX_BONES = TC_MESH_SKINNING_PALETTE_LIMIT;
         inline constexpr uint64_t RENDER_ITEM_BONE_BLOCK_SIZE =
             RENDER_ITEM_BONE_BLOCK_MAX_BONES * 16u * sizeof(float) + 16u;
 
