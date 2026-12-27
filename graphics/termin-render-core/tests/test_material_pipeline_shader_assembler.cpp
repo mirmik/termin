@@ -204,7 +204,10 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
     }
 
     termin::MaterialPipelineMaterialContract
-    surface_material_contract(const char* uuid = "assembler-test-surface-producer") {
+    surface_material_contract(const char* uuid = "assembler-test-surface-producer",
+                              const char* vertex = "",
+                              const char* vertex_entry = "main",
+                              uint32_t material_stages = TC_SHADER_STAGE_FRAGMENT) {
         tc_shader_fragment_input inputs[2]{};
         std::snprintf(inputs[0].semantic, sizeof(inputs[0].semantic), "%s", "world_pos");
         inputs[0].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
@@ -215,7 +218,7 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         std::snprintf(resources[0].name, sizeof(resources[0].name), "%s", TC_SHADER_RESOURCE_MATERIAL);
         resources[0].kind = TC_SHADER_RESOURCE_CONSTANT_BUFFER;
         resources[0].scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
-        resources[0].stage_mask = TC_SHADER_STAGE_FRAGMENT;
+        resources[0].stage_mask = material_stages;
         resources[0].size = 32u;
 
         const tc_shader_surface_producer_desc producer = {
@@ -233,7 +236,8 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         };
 
         termin::TcShaderCreateInfo create_info{};
-        create_info.sources.vertex = "";
+        create_info.sources.vertex = vertex;
+        create_info.sources.vertex_entry = vertex_entry;
         create_info.sources.fragment = kTestSurfaceEvaluator;
         create_info.sources.name = "assembler-test-surface-producer";
         create_info.sources.fragment_entry = "evaluate_test_surface";
@@ -586,6 +590,75 @@ TEST_CASE("surface producer composes with distinct pass consumers") {
     REQUIRE(variant_b.is_valid());
     CHECK_FALSE(tc_shader_handle_eq(variant_a.handle, variant_b.handle));
 
+    tc_surface_contract_registry_clear();
+    tc_shader_shutdown();
+}
+
+TEST_CASE("world deformation follows skinning only for the surface consumer") {
+    tc_shader_init();
+    tc_surface_contract_registry_clear();
+    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+    const char* source = R"(
+TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
+    v.position.x += v.position.z;
+    return v;
+})";
+    termin::MaterialPipelineShaderAssemblyRequest request{};
+    request.material = surface_material_contract(
+        "world-deformer", source, "termin_deform_world", TC_SHADER_STAGE_VERTEX | TC_SHADER_STAGE_FRAGMENT);
+    request.pass = surface_consumer_pass("surface_a", kTestSurfaceConsumerA, "consume_test_surface_a", "a:v1");
+    request.pass.fragment_composition = termin::MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
+    for (bool skinned : {false, true}) {
+        request.vertex_transform =
+            skinned ? *request.pass.skinned_vertex_transform : *request.pass.static_vertex_transform;
+        request.shader_uuid = skinned ? "deformed-posed" : "deformed-static";
+        const auto result = termin::material_pipeline_assemble_shader(request);
+        REQUIRE(result.ok());
+        const std::string vertex(result.shader.vertex_source());
+        CHECK(vertex.find(source) != std::string::npos);
+        CHECK(vertex.find(skinned ? "termin_material_vertex_output(termin_deform_world(termin_skinned_world_vertex("
+                                  : "termin_material_vertex_output(termin_deform_world(termin_static_world_vertex(") !=
+              std::string::npos);
+        tc_shader_contract_view view{};
+        const auto read = result.shader.read();
+        REQUIRE(tc_shader_get_contract_view(read.get(), &view));
+        const auto* params = contract_resource(view, TC_SHADER_RESOURCE_MATERIAL);
+        REQUIRE(params != nullptr);
+        CHECK_EQ(params->stage_mask, uint32_t(TC_SHADER_STAGE_VERTEX | TC_SHADER_STAGE_FRAGMENT));
+    }
+
+    auto compact = request;
+    compact.shader_uuid = "deformed-compact";
+    compact.vertex_transform.produced_world_semantics = world_position_interface();
+    const auto rejected = termin::material_pipeline_assemble_shader(compact);
+    REQUIRE_FALSE(rejected.ok());
+    CHECK(rejected.diagnostics.front().code == termin::MaterialPipelineDiagnosticCode::MissingVertexOutputSemantic);
+
+    auto ordinary = request;
+    ordinary.shader_uuid = "surface-standalone";
+    ordinary.material = surface_material_contract("standalone", "void ordinary() {}", "ordinary");
+    const auto untouched = termin::material_pipeline_assemble_shader(ordinary);
+    REQUIRE(untouched.ok());
+    CHECK(std::string(untouched.shader.vertex_source()).find("ordinary") == std::string::npos);
+
+    auto invalid = request;
+    invalid.shader_uuid = "deformed-invalid";
+    invalid.material = surface_material_contract("world-deformer-invalid", "void other() {}", "termin_deform_world");
+    const auto missing = termin::material_pipeline_assemble_shader(invalid);
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.diagnostics.front().code == termin::MaterialPipelineDiagnosticCode::MissingVertexTransformTemplate);
+    request.shader_uuid = "deformed-shadow";
+    request.pass = modular_shadow_pass_contract();
+    request.pass.fragment_composition = termin::MaterialFragmentComposition::PassOwned;
+    request.pass.fragment_source_override = kFragmentSource;
+    request.vertex_transform = *request.pass.skinned_vertex_transform;
+    const auto shadow = termin::material_pipeline_assemble_shader(request);
+    REQUIRE(shadow.ok());
+    CHECK(std::string(shadow.shader.vertex_source()).find("termin_deform_world") == std::string::npos);
+    tc_shader_contract_view view{};
+    const auto read = shadow.shader.read();
+    REQUIRE(tc_shader_get_contract_view(read.get(), &view));
+    CHECK(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) == nullptr);
     tc_surface_contract_registry_clear();
     tc_shader_shutdown();
 }

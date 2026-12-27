@@ -9,6 +9,10 @@
 
 namespace termin {
 
+    // On a surface producer this reserved vertex entry takes and returns a
+    // TerminWorldVertex. Ordinary standalone vertex stages remain independent.
+    inline constexpr std::string_view surface_world_deformation_entry = "termin_deform_world";
+
     struct SurfaceContractKey {
         std::string id;
         uint32_t version = 0;

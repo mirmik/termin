@@ -12,6 +12,11 @@
 
 namespace termin {
 
+    inline bool material_pipeline_deforms_world(const tc_shader* shader) {
+        return tc_shader_has_surface_producer(shader) && shader->vertex_entry &&
+               shader->vertex_entry == surface_world_deformation_entry;
+    }
+
     struct MaterialPipelineMaterialContract {
         // Keep the originating owner for subsequent authoring operations.
         // Assembly must use the exact read from which the interface was derived.

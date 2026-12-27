@@ -165,7 +165,8 @@ namespace termin {
 
         std::string compose_modular_vertex_source(const VertexTransformProvider& provider,
                                                   const VertexOutputAdapter& adapter,
-                                                  const std::string& entry_point) {
+                                                  const std::string& entry_point,
+                                                  const tc_shader* deformation) {
             std::string source;
             source.reserve(provider.source_module.module_name.size() + adapter.source_module.module_name.size() +
                            provider.entry_input_declaration.size() + provider.adapter_input_expression.size() + 320u);
@@ -179,6 +180,10 @@ namespace termin {
             source += ";\nimport ";
             source += adapter.source_module.module_name;
             source += ";\n\n";
+            if (deformation) {
+                source += deformation->vertex_source;
+                source += "\n\n";
+            }
             source += provider.entry_input_declaration;
             source += "\n\n[shader(\"vertex\")]\n";
             source += adapter.output_type_name;
@@ -189,7 +194,13 @@ namespace termin {
             source += ") {\n    return ";
             source += adapter.output_function;
             source += "(";
+            if (deformation) {
+                source += deformation->vertex_entry;
+                source += "(";
+            }
             source += provider.adapter_input_expression;
+            if (deformation)
+                source += ")";
             source += adapter.output_extra_arguments;
             source += ");\n}\n";
             return source;
@@ -381,12 +392,43 @@ namespace termin {
         const bool has_modular_provider = vertex_transform_provider_is_modular(request.vertex_transform);
         const bool has_output_adapter = request.pass.vertex_output_adapter.has_value();
 
+        // Only surface consumers have material bindings and the complete
+        // world vertex. Pass-owned depth, shadow and ID stages stay independent.
+        MaterialFragmentComposition fragment_composition = request.pass.fragment_composition;
+        if (fragment_composition == MaterialFragmentComposition::SurfaceConsumerOrFinalColor) {
+            fragment_composition = tc_shader_has_surface_producer(material.get())
+                                       ? MaterialFragmentComposition::SurfaceConsumer
+                                       : MaterialFragmentComposition::FinalColor;
+        }
+        const tc_shader* deformation = fragment_composition == MaterialFragmentComposition::SurfaceConsumer &&
+                                               material_pipeline_deforms_world(material.get())
+                                           ? material.get()
+                                           : nullptr;
+        if (deformation) {
+            if (!deformation->vertex_source ||
+                !source_defines_entry(deformation->vertex_source, deformation->vertex_entry)) {
+                result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::MissingVertexTransformTemplate,
+                                                        "surface vertex deformation entry is missing"));
+                return result;
+            }
+            const auto world = material_pipeline_standard_material_fragment_interface();
+            const auto provides = [&](const MaterialPipelineSemantic& semantic) {
+                return material_pipeline_interface_produces(
+                    request.vertex_transform.produced_world_semantics, semantic.name, semantic.type);
+            };
+            if (!request.vertex_source_override.empty() || !has_modular_provider || !has_output_adapter ||
+                !std::all_of(world.semantics.begin(), world.semantics.end(), provides)) {
+                result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::MissingVertexOutputSemantic,
+                                                        "surface deformation requires a full world vertex provider"));
+                return result;
+            }
+        }
         std::string vertex_source = request.vertex_source_override;
         if (vertex_source.empty() && has_modular_provider && has_output_adapter) {
             const std::string& entry = request.vertex_entry_override.empty() ? request.vertex_transform.vertex_entry
                                                                              : request.vertex_entry_override;
-            vertex_source =
-                compose_modular_vertex_source(request.vertex_transform, *request.pass.vertex_output_adapter, entry);
+            vertex_source = compose_modular_vertex_source(
+                request.vertex_transform, *request.pass.vertex_output_adapter, entry, deformation);
         }
         if (vertex_source.empty()) {
             result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::MissingVertexTransformTemplate,
@@ -398,12 +440,6 @@ namespace termin {
         std::string fragment_source;
         std::string fragment_entry;
         std::vector<MaterialPipelineResourceDecl> fragment_resources;
-        MaterialFragmentComposition fragment_composition = request.pass.fragment_composition;
-        if (fragment_composition == MaterialFragmentComposition::SurfaceConsumerOrFinalColor) {
-            fragment_composition = tc_shader_has_surface_producer(material.get())
-                                       ? MaterialFragmentComposition::SurfaceConsumer
-                                       : MaterialFragmentComposition::FinalColor;
-        }
         switch (fragment_composition) {
         case MaterialFragmentComposition::FinalColor: {
             if (!material || !material->fragment_source || material->fragment_source[0] == '\0') {

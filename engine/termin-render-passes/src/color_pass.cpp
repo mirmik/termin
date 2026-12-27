@@ -629,8 +629,10 @@ FragmentOutput termin_standard_pbr_forward(centroid FragmentInput input
             if (!phase || !color_routes_shader(render_context.pass_contract, item.material_shader)) {
                 continue;
             }
-            const bool supported_bounds = !material_shader_preserves_authored_vertex_stage(
-                TcShader::snapshot(item.material_shader), render_context.pass_contract);
+            // The CPU bounds include the pose but cannot predict a material warp.
+            const bool supported_bounds = !material_pipeline_deforms_world(item.material_shader) &&
+                                          !material_shader_preserves_authored_vertex_stage(
+                                              TcShader::snapshot(item.material_shader), render_context.pass_contract);
             if (!culling.visible(item, counters, supported_bounds)) {
                 continue;
             }

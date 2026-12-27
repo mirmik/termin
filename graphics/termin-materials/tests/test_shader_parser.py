@@ -878,6 +878,27 @@ def test_slang_texture_property_does_not_duplicate_existing_sampler2d_declaratio
     assert fragment.index("Sampler2D albedo;") < fragment.index("[shader(\"fragment\")]")
 
 
+@pytest.mark.parametrize(("expression", "roughness", "expected"), [
+    ("material.roughness", "roughness", {"material": 3, "albedo": 2}),
+    ("material.roughness", "0.5", {"material": 1, "albedo": 2}),
+    ("0.01", "roughness", {"material": 2, "albedo": 2}),
+])
+def test_surface_deformation_declares_resources_per_stage(expression, roughness, expected):
+    _register_surface_contracts()
+    text = _surface_shader()
+    start, end = text.index("@stage vertex"), text.index("@endstage")
+    text = text[:start] + f"""@stage vertex termin_deform_world
+TerminWorldVertex termin_deform_world(TerminWorldVertex world) {{
+    world.position.x += {expression};
+    return world;
+}}
+""" + text[end:]
+    text = text.replace("result.perceptual_roughness = roughness;", f"result.perceptual_roughness = {roughness};")
+    phase = parse_shader_text(text).phases[0]
+    # TC_SHADER_STAGE_VERTEX = 1, TC_SHADER_STAGE_FRAGMENT = 2.
+    assert {r.name: r.stage_mask for r in phase.surface_producer.resources} == expected
+
+
 def test_surface_producer_metadata_parses_and_publishes_to_tc_shader():
     _register_surface_contracts()
 

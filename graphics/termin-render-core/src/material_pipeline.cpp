@@ -172,6 +172,10 @@ namespace termin {
                 hash = fnv1a_append(producer.evaluator_entry, hash);
                 hash = fnv1a_append(":producer_identity:", hash);
                 hash = fnv1a_append(producer.source_identity, hash);
+                if (material_pipeline_deforms_world(shader)) {
+                    hash = fnv1a_append(":world_deformation:v1:", hash);
+                    hash = fnv1a_append(shader->source_hash, hash);
+                }
                 hash = fnv1a_append(":producer_inputs:", hash);
                 for (uint32_t i = 0; i < producer.fragment_input_count; ++i) {
                     hash = fnv1a_append(producer.fragment_inputs[i].semantic, hash);
@@ -298,12 +302,11 @@ namespace termin {
                    shader->variant_op == TC_SHADER_VARIANT_FOLIAGE_SHADOW;
         }
 
-        bool surface_uses_only_world_geometry(const TcShader& shader,
-                                              const MaterialSurfaceConsumerContract& consumer) {
+        bool surface_uses_only_world_geometry(const TcShader& shader, const MaterialSurfaceConsumerContract& consumer) {
             const auto version = shader.read();
             tc_shader_surface_producer_view surface{};
-            if (!version || !tc_shader_get_surface_producer_view(version.get(), &surface) ||
-                !surface.fragment_input_count)
+            if (!version || material_pipeline_deforms_world(version.get()) ||
+                !tc_shader_get_surface_producer_view(version.get(), &surface) || !surface.fragment_input_count)
                 return false;
             auto geometry = [](const char* name) {
                 return std::strcmp(name, "world_pos") == 0 || std::strcmp(name, "normal_world") == 0;

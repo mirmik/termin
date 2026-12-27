@@ -1,6 +1,6 @@
 #include <termin/geom/color.hpp>
 #include <termin/materials/shader_parser.hpp>
-#include <termin/materials/surface_contract_registry.h>
+#include <termin/materials/surface_contract_registry.hpp>
 
 #include <tcbase/tc_log.hpp>
 #include <tgfx/resources/tc_shader.h>
@@ -1505,6 +1505,11 @@ ConstantBuffer<DrawData> draw_data;
                 // Engine uniforms for Slang: detect u_view / u_model usage
                 // and inject matching PerFrame / draw-data resources.
                 EngineUniformDeclUsage eng_usage = collect_engine_uniform_usage(kv.second.source);
+                if (phase.surface_producer && kv.first == "vertex" &&
+                    kv.second.entry == surface_world_deformation_entry && eng_usage.any()) {
+                    throw std::runtime_error("Surface deformation receives a world vertex and cannot declare "
+                                             "u_view/u_projection/u_model uniforms");
+                }
                 if (phase.surface_producer.has_value() && kv.first == "fragment" && eng_usage.any()) {
                     throw std::runtime_error("Surface evaluator fragment source must receive world/pass "
                                              "data through @surfaceInput and cannot use engine "
@@ -1562,13 +1567,31 @@ ConstantBuffer<DrawData> draw_data;
                 }
                 fragment->second.entry = producer.evaluator_entry;
 
+                // A surface pass normally consumes just the evaluator. When it
+                // also calls the material's world transform, declare each
+                // binding only in the stages which actually reference it.
+                const auto vertex = phase.stages.find("vertex");
+                const bool deforms =
+                    vertex != phase.stages.end() && vertex->second.entry == surface_world_deformation_entry;
+                auto stages_for = [&](auto uses) -> uint32_t {
+                    if (!deforms)
+                        return TC_SHADER_STAGE_FRAGMENT;
+                    uint32_t stages = 0;
+                    if (uses(vertex->second))
+                        stages |= TC_SHADER_STAGE_VERTEX;
+                    if (uses(fragment->second))
+                        stages |= TC_SHADER_STAGE_FRAGMENT;
+                    return stages;
+                };
                 producer.resources.clear();
                 if (!phase.material_ubo_layout.empty()) {
                     producer.resources.push_back({
                         TC_SHADER_RESOURCE_MATERIAL,
                         TC_SHADER_RESOURCE_CONSTANT_BUFFER,
                         TC_SHADER_RESOURCE_SCOPE_MATERIAL,
-                        TC_SHADER_STAGE_FRAGMENT,
+                        stages_for([&](const ShaderStage& stage) {
+                            return stage_uses_material_ubo_layout(stage, phase.material_ubo_layout);
+                        }),
                         phase.material_ubo_layout.block_size,
                     });
                 }
@@ -1577,7 +1600,9 @@ ConstantBuffer<DrawData> draw_data;
                         texture_name,
                         TC_SHADER_RESOURCE_TEXTURE,
                         TC_SHADER_RESOURCE_SCOPE_MATERIAL,
-                        TC_SHADER_STAGE_FRAGMENT,
+                        stages_for([&](const ShaderStage& stage) {
+                            return source_uses_identifier(stage.source, texture_name);
+                        }),
                         0,
                     });
                 }

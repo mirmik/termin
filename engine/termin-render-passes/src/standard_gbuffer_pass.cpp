@@ -422,7 +422,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(centroid FragmentInput in
                 }
                 continue;
             }
-            if (!culling.visible(*item, culling_counters)) {
+            if (!culling.visible(*item, culling_counters, !material_pipeline_deforms_world(item->material_shader))) {
                 continue;
             }
 
