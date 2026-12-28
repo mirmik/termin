@@ -577,7 +577,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--archive", type=Path, default=Path(r"C:\Users\sorok\project\termin-archieve"))
-    parser.add_argument("--out-dir", type=Path, default=Path("docs"))
+    parser.add_argument("--out-dir", type=Path, default=Path("build/development-tension"))
     parser.add_argument(
         "--exclude",
         action="append",

@@ -34,7 +34,7 @@ def write_config(path, content):
     path.write_bytes(content)
 
 
-def test_doctor_finds_capture_guides_from_installed_plugin(project, tmp_path):
+def test_doctor_finds_handbook_and_capture_guides_from_installed_plugin(project, tmp_path):
     # A cached launcher lives outside the engine. Resolve docs in the selected checkout.
     launcher = tmp_path / "plugin" / "scripts" / LAUNCHER.name
     launcher.parent.mkdir(parents=True)
@@ -45,7 +45,9 @@ def test_doctor_finds_capture_guides_from_installed_plugin(project, tmp_path):
     )
     paths = json.loads(result.stdout)
     assert Path(paths["project_file"]) == project / "Demo.terminproj"
-    for key in ("player_guide", "capture_guide", "capture_example"):
+    assert Path(paths["docs_index"]) == ROOT / "docs.md"
+    assert paths["docs_search_command"] == ["task", "--dir", str(ROOT), "docs:search", "--"]
+    for key in ("docs_index", "player_guide", "capture_guide", "capture_example"):
         path = Path(paths[key])
         assert path.is_relative_to(ROOT) and path.is_file()
     assert Path(paths["capture_example"]) == ROOT / "docs" / "diagnostics" / "player_series.py"

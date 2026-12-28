@@ -289,29 +289,10 @@ Runtime may expose typed ABI helpers, but those helpers are thin validation and
 binding frontends. They resolve to canonical shader resource names and must not
 guess missing resources from numeric slots or unrelated strings.
 
-The runtime must not recover by guessing historical fixed slots. Numeric APIs
-may remain as legacy compatibility for unmigrated GLSL paths, but new migrated
-Slang paths should not add numeric slot usage.
-
-## Backend Contract
-
-Backends consume layout metadata after runtime resolution.
-
-- Vulkan may map scopes to descriptor sets later; current single-set flattening
-  is transitional.
-- OpenGL may flatten the same metadata to binding points.
-- D3D11 needs register-class-aware placement, such as `b#`, `t#`, `s#`, and
-  `u#`; `kind` is therefore part of the backend placement key.
-
-Backend code should not infer Termin resource meaning from fixed slots. It
-should receive explicit resolved placement from shader layouts and resource set
-descriptions.
-
-Backend placement policy belongs in the backend binding planner. For migrated
-paths the planner consumes shader contract/layout metadata and produces a
-backend-specific binding plan. The compiler-side `set/binding` values in current
-sidecars are transitional compatibility data until artifact generation can be
-driven directly by that plan.
+Bind by name or pass a resolved `tc_shader_resource_binding`. The
+[backend binding plan](backend-binding-plan.md) describes the translation
+to a device location, the lifetime of the bound values and the validation
+performed by each backend.
 
 ## Adding A Resource
 
@@ -332,13 +313,6 @@ When adding a new migrated shader resource:
 
 Do not add a new global numeric binding assignment as part of this flow.
 
-## Related Documents
-
-- [Pipeline Layout Architecture](pipeline-layout.md) describes the current
-  backend pipeline-layout data flow.
-- [GPU pipeline layout](../../../../docs/gpu-pipeline-layout.md) records CPU-side
-  uniform layouts and vertex input details.
-- [Slang scope-first binding migration](../../../../docs/plans/2026-06-11-slang-scope-first-binding.md)
-  is the migration plan that led to this contract.
-- [Material Pipeline Slang migration](../../../../docs/plans/2026-06-12-material-pipeline-slang-plan.md)
-  describes material/pass/vertex-transform convergence.
+[GPU pipeline layout](../../../../docs/gpu-pipeline-layout.md) records CPU-side
+uniform layouts and vertex input details. See [shader artifacts](../../../../docs/render/artifacts.md)
+for how the compiler publishes the resources of a stage.

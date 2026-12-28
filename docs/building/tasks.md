@@ -2,8 +2,9 @@
 
 `task build` собирает движок из репозитория. `termin build` собирает
 [приложение](https://mirmik.github.io/termin/termin-app/build-profiles/) из проекта. Здесь перечислены
-команды из [Taskfile движка](https://github.com/mirmik/termin/blob/master/Taskfile.yml). Чтобы посмотреть определение
-команды без запуска, можно воспользоваться `task --summary ИМЯ`.
+команды из [Taskfile движка](https://github.com/mirmik/termin/blob/master/Taskfile.yml).
+Список всех команд в вашей копии репозитория покажет `task --list-all`,
+определение одной команды без запуска — `task --summary ИМЯ`.
 
 В столбце «Хост» указано, где Task разрешает запустить команду.
 Прочерк означает, что у неё [нет такого ограничения](#как-читать-столбец-хост).
@@ -90,6 +91,7 @@
 | `task build:android:apk` | — | Сборка [APK приложения](../platform/apk.md) с плеером и ресурсами |
 | `task build:quest` | — | Сборка [Quest OpenXR](../platform/quest.md) с отдельным кодом вывода в гарнитуру |
 | `task android:logcat` | Linux | Чтение журнала [устройства](../platform/android.md) через adb. `--clear` очищает журнал |
+| `task android:forward` | Linux | [Подключение профайлера или отладчика графа через ADB](../platform/android.md#adb-forward). По умолчанию перезапускает приложение |
 
 ## Браузер
 
@@ -132,6 +134,7 @@
 
 | Команда | Хост | Назначение |
 | --- | --- | --- |
+| `task docs:search` | — | [Поиск в исходниках справочника](../documentation-system.md#docs-search) без сборки сайта. После `--` укажите имя или несколько слов |
 | `task docs:setup` | Linux | Подготовка окружения по [фиксированным версиям](https://github.com/mirmik/termin/blob/master/build-system/python-docs-lock.txt) |
 | `task docs:graph` | Linux | Обновление [графа зависимостей](../library-dependencies.md) из исходников и манифестов. `-- --check` сверяет HTML, DOT и JS без записи |
 | `task docs:build` | Linux | Строгая сборка [всех публикуемых сайтов](../documentation-system.md) |

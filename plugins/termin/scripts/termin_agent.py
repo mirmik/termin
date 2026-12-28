@@ -257,7 +257,7 @@ def main() -> int:
     common.add_argument("--engine-root", type=Path, default=argparse.SUPPRESS, help="Engine checkout containing the built SDK.")
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("doctor", parents=[common], help="Locate the project, SDK tools, Player capture guides, examples and editor broker.")
+    actions.add_parser("doctor", parents=[common], help="Locate the project, SDK tools, handbook search, guides, examples and editor broker.")
     example = actions.add_parser("example", parents=[common], help="Generate, validate and preview a bridge and prefab.")
     example.add_argument("output", type=Path, help="New or empty trial directory")
     example.add_argument("--no-preview", action="store_true", help="Generate and validate without a render device")
@@ -310,6 +310,8 @@ def main() -> int:
             "termin": str(bin_dir / ("termin" + EXE_SUFFIX)),
             "termin_python": str(python),
             "termin_editor": str(bin_dir / ("termin_editor" + EXE_SUFFIX)),
+            "docs_index": str(engine / "docs.md"),
+            "docs_search_command": ["task", "--dir", str(engine), "docs:search", "--"],
             "scene_guide": str(engine / "docs" / "scene-generation.md"),
             "scene_example": str(BRIDGE),
             "player_guide": str(engine / "editor" / "termin-app" / "docs" / "source-player.md"),

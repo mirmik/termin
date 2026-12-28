@@ -110,7 +110,7 @@ def capture_stages(player):
 тика игры сценарий должен проверять часы самой игры.
 
 Прямой вызов `EngineCore` в первом опыте обходит
-[оконный цикл Player](../architecture/2026-07-15-player-and-runtime-boundary.md).
+[оконный цикл Player](../engine/package.md#player-runtime).
 После трёх шагов по 1/60 `active_runtime()` возвращал `None`, а
 `player.delta_time` оставался нулевым. Для сценария с переходами между
 сценами хосту нужно ещё опубликовать актуальные сцену, камеру и область

@@ -167,4 +167,3 @@ owners. Portal хранит handles и никогда не становится 
 - [`../architecture/2026-08-11-shared-2d-composition.md`](../architecture/2026-08-11-shared-2d-composition.md).
 - [`../architecture/2026-07-27-retained-visual-scene-2d.md`](../architecture/2026-07-27-retained-visual-scene-2d.md).
 - [`../architecture/2026-07-10-native-scene-view-bridge.md`](../architecture/2026-07-10-native-scene-view-bridge.md).
-- [`../plans/2026-08-11-native-widget-subtree-transforms.md`](../plans/2026-08-11-native-widget-subtree-transforms.md).

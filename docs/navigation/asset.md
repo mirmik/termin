@@ -6,7 +6,7 @@
 поставлен `DetourPathfindingWorldComponent`. Перестановка кабин
 в сцене не меняет ни одного байта в этом файле.
 
-## Построение и публикация
+## Как запечь навмеш в файл {#построение-и-публикация}
 
 `RecastNavMeshBuilderComponent.bake_detour_asset` записывает файл
 с расширением `.navmesh` и соседний `.navmesh.meta`. При успехе

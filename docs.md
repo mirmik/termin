@@ -3,6 +3,24 @@
 [Главная страница](docs/index.md) · [Первые шаги](docs/getting-started.md) ·
 [Пакеты по назначению](docs/modules.md) · [Указатель команд Task](docs/building/tasks.md)
 
+[Поиск по справочнику](docs/documentation-system.md#docs-search) из корня проекта
+сразу указывает файл и строку. В [собранной книге](https://mirmik.github.io/termin/)
+нажмите `/`.
+
+```bash
+task docs:search -- global_position
+task docs:search -- загрузка сцены
+```
+
+| Вопрос | Откуда начать |
+| --- | --- |
+| Чем собрать SDK и как запустить один тест? | [Команды](docs/building/tasks.md) и [выбор тестов](docs/building/tests.md) |
+| Что сохраняется при повторной генерации сцены? | [Наследование сцен и ручные правки](docs/assets/derived-scenes.md) |
+| Что происходит до первого кадра? | [Загрузка сцены](docs/engine/loading.md) и [смена сцены](docs/engine/world.md) |
+| Кто ведёт цикл игры при запуске проекта и пакета? | [Плеер и загрузчик пакета](docs/engine/package.md#player-runtime) |
+| Как компонент попадает в кадр? | [RenderItem и отбор по проходам](docs/render/items.md) |
+| Где найти исходники пакета? | [Пакеты по назначению](docs/modules.md) |
+
 ## Сцена и проект
 
 * [Редактор](editor/termin-app/docs/index.md) — файл проекта, работа
@@ -47,13 +65,13 @@
 
 * [Как собирается SDK](docs/build-system.md) и [как его проверяют](docs/building/tests.md).
 * [Как устроена документация](docs/documentation-system.md) и [как писать о Termin](docs/writing-guide.md).
-* [Предметная карта](docs/editorial/map.md), [итоги проверки](docs/editorial/verification.md)
-  и [журнал по статьям](docs/editorial/progress.md).
+* [Как убрать дубли и проверить поиск](docs/writing-guide.md#cleanup) и
+  [карта статей и исходников для сверки](docs/editorial/map.md).
 * [Заметки об архитектуре](docs/architecture/index.md),
   [протоколы](docs/architecture-council/index.md) и [история миграций](docs/plans/index.md).
 
 На Linux `task docs:build` собирает все пять книг в `_site/`.
-В `index.html` есть общий поиск по `/`. Задача `task docs:offline`
+Задача `task docs:offline`
 добавляет к статьям исходники. В `build/termin-handbook/` можно открыть
 книгу на месте или взять с собой `Termin.zip`.
 [`task test:docs`](docs/documentation-system.md#проверка-книги) проверяет

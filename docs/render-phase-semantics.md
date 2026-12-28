@@ -173,5 +173,3 @@ finally:
 выходы. Отдельно проверяются [регистрация битов](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/tests_phase.cpp),
 [конфигурация компонентов](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/tests/python/test_render_components_api.py)
 и [принятие задачи](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/tests/test_render_item_submission.cpp).
-
-[История отделения фаз от требований к шейдеру](plans/2026-07-04-phase-contract-decoupling-plan.md)

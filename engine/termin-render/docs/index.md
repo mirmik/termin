@@ -38,6 +38,10 @@
 `RenderEngine::execute_pipeline`. Выбор проходов и распределение ресурсов
 остаются общими с Graphics SDK.
 
+[Подготовка заданий RenderItem](../../../graphics/termin-render-core/docs/render-item-task-planning.md)
+и [сохранение прохода при выгрузке модуля](../../../graphics/termin-render-core/docs/unknown-pass.md)
+описаны рядом с исполнителем графа.
+
 ## Запечённое освещение
 
 `BakedLighting.load(path)` читает файл нативно, возвращает сильную ссылку
@@ -146,6 +150,7 @@ UUID сущности. При промахе он строит временны�
 `termin-render-passes` через общий интерфейс ресурса. Захват к конкретной
 цели привязывает [отладчик движка](../../termin-engine/src/frame_graph_debugger.cpp).
 
-[Шаблоны и экземпляры](architecture/pipeline-template.md) ·
+[Шаблоны и экземпляры](../../../graphics/termin-render-core/docs/architecture/pipeline-template.md) ·
+[Загрузка и обновление PipelineAsset](../../../docs/render/pipelines.md) ·
 [Объединение статических мешей](static-mesh-batching.md) ·
 [Тесты адаптера](../tests/)

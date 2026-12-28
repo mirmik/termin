@@ -1,0 +1,12 @@
+# Keep the handbook visible in ordinary text searches. To include old notes
+# use task docs:search -- --history QUERY or rg --no-ignore-dot QUERY docs.
+# Only prose is excluded. Reproduction scripts and the topic indexes stay visible.
+/docs/analysis/**/*.md
+/docs/architecture/**/*.md
+/docs/architecture-council/**/*.md
+/docs/plans/**/*.md
+!/docs/analysis/index.md
+!/docs/architecture/index.md
+!/docs/architecture-council/index.md
+!/docs/plans/index.md
+/benchmarks/*/results/**/*.md

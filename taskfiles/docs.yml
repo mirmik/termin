@@ -1,6 +1,11 @@
 version: '3'
 
 tasks:
+  docs:search:
+    desc: Search handbook Markdown in the working tree (--history or --internal for other sources)
+    cmds:
+      - '{{if eq OS "windows"}}python{{else}}python3{{end}} -I scripts/build/docs_search.py {{.CLI_ARGS}}'
+
   docs:setup:
     desc: Prepare the pinned documentation environment
     platforms: [linux]

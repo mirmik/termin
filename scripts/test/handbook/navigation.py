@@ -25,7 +25,7 @@ def books(reader: Reader) -> None:
         reader.wait(f"document.querySelector({json.dumps(selector)}).closest('nav').getAttribute('aria-expanded') === 'true'")
         reader.follow(selector, path)
 
-    reader.open("plans/2026-06-17-build-system-target-architecture.html")
+    reader.open("plans/2026-06-17-build-system-target-architecture/index.html")
     reader.follow("a[href*='build-runtime-system-audit']", "analysis/2026-06-17-build-runtime-system-audit/index.html")
     reader.follow(".termin-history a", "build-system/index.html")
 

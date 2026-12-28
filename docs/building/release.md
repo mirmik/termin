@@ -117,7 +117,10 @@ python3 -I docs/building/release/compare.py "$first" "$second"
 `!` — изменение. При различии программа возвращает 1.
 Это способ разобраться в изменениях после проверки контрольных сумм.
 
-## Что означает latest-ci
+## Где скачать SDK и что означает latest-ci {#что-означает-latest-ci}
+
+В выпусках репозитория ищите тег `sdk-latest-ci`. Выберите архив
+для нужной платформы и файл `.sha256` из того же выпуска.
 
 У [ручного запуска GitHub Actions](https://github.com/mirmik/termin/blob/master/.github/workflows/publish-sdk-ci.yml)
 две сборки одной ревизии. На Linux выполняется `task build`, на

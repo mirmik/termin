@@ -84,9 +84,13 @@
           }
         }
         if (!matches) continue;
-        if (part.label.includes(query)) rank += 42;
+        // A phrase repeated in the page and section titles is one clue.
+        // Prefer a page about the term to a subsection using it in passing.
+        if (!titleScore && part.label.includes(query)) rank += 42;
+        if (titleScore && !part.id && words.length > 1) rank += 25;
         if (words.length > 1 && part.body.includes(query)) rank += 28;
-        if (part.body.startsWith(query)) rank += 3;
+        // A leading phrase outweighs a passing mention in a table of links.
+        if (part.body.startsWith(query)) rank += words.length > 1 ? 20 : 3;
         if (page.label !== query) rank *= page.boost;
         if (!best || rank > best.rank) best = { page, part, rank };
       }

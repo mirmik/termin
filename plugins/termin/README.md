@@ -25,6 +25,8 @@ The installed skills resolve the launcher relative to their own files. To run it
 python /path/to/termin/plugins/termin/scripts/termin_agent.py doctor
 ```
 
+Open `docs_index` for the handbook contents or append a query such as `global_position` to the `docs_search_command` argument list. Run it from the game directory. Results give a path relative to `engine_root` and a line number in that checkout.
+
 The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. It also recognizes the launcher's own checkout and an engine with `sdk/bin/termin` on PATH. For other layouts, pass `--project` and `--engine-root` before or after the action. With `editor`, place launcher options before the broker command. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
 
 ## Capture gameplay without opening the editor

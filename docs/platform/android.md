@@ -109,11 +109,43 @@ renderFrame failure` и прекращает ставить следующие �
 Штатная оболочка не сохраняет позы объектов между двумя игровыми
 сеансами. Первый кадр нового сеанса снова приходит с нулевым `dt`.
 
-У служб [профилирования](../diagnostics/quest.md) и
+У служб [профилирования](../diagnostics/remote.md) и
 [удалённого просмотра графа](../diagnostics/graph-remote.md)
 собственный срок жизни. В отладочном APK их можно включить на время
 работы приложения. При разборке сеанса служба графа отсоединяет
 отладчик от старого `RenderingManager` и может дождаться нового.
+
+## Профайлер и отладчик графа через ADB {#adb-forward}
+
+Для [отладочного APK](android-build.md) с `TerminActivity` выберите
+одну из команд. **Каждый запуск останавливает выбранное приложение
+через `am force-stop` и запускает его заново.** Несохранённое состояние
+будет потеряно. Вместо `SERIAL` подставьте номер из `adb devices`,
+вместо `APP_ID` — `applicationId` установленного APK.
+
+| Окно на рабочем месте | Команда из корня репозитория в Linux | Порт по умолчанию |
+| --- | --- | --- |
+| [Frame Profiler](../diagnostics/remote.md) | `task android:forward -- --service profiler --serial SERIAL --package APP_ID` | 46051 |
+| [Framegraph Debugger](../diagnostics/graph-remote.md) | `task android:forward -- --service framegraph --serial SERIAL --package APP_ID` | 46052 |
+
+В окне подключения укажите `127.0.0.1`, порт рабочего места и ключ
+из вывода команды. Ключ действует для этого запуска. Не прикладывайте
+его к отчёту. Для нескольких устройств выберите разные `--host-port`.
+Аргумент `--device-port` меняет порт приложения. В [режиме Connect Quest](../diagnostics/quest.md)
+мост профайлера сам запрашивает свободный порт рабочего места у ADB.
+
+Если служба уже работает и известен её ключ, добавьте `--no-launch`
+и `--token` с этим ключом. Без перезапуска можно настроить только
+перенаправление. Новый ключ до работающего процесса не дойдёт.
+
+Проверьте маршрут с помощью `adb -s SERIAL forward --list`.
+Вызов `ANDROID_SERIAL=SERIAL task android:logcat -- --follow` показывает
+журнал выбранного устройства. В первых двух кадрах и далее каждые
+60 кадров ищите `profiler_remote` или `framegraph_remote`.
+Поля `connected`, `tx_kib_s`, `drops` и `avg_pump_us` показывают
+наличие клиента, скорость передачи, потери и затраты времени в потоке
+кадра. После работы снимите перенаправление командой `remove forward`
+из вывода `task android:forward`.
 
 [Интерфейс C](https://github.com/mirmik/termin/blob/master/platform/termin-android/include/termin/android/bootstrap.h) ·
 [Состояние и кадр](https://github.com/mirmik/termin/blob/master/platform/termin-android/src/bootstrap.cpp) ·

@@ -86,5 +86,4 @@ assert call.valid and not call.cancel()
 [Реализация](../src/dispatcher.cpp) ·
 [Программа на C++](../tests/installed_consumer/main.cpp) ·
 [Проверки Python](../tests/python/test_dispatch.py) ·
-[Первоначальный контракт](../../../docs/architecture/2026-07-24-language-neutral-deferred-dispatcher.md) ·
-[Потоки](../../../docs/architecture/2026-07-24-no-owner-thread-restrictions.md)
+[Потоки и согласование доступа](../../../docs/core/events.md#thread-access)

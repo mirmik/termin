@@ -27,8 +27,8 @@ def test_all_historical_records_have_one_topic_and_a_distinct_return_address():
         sources[path] = source(path, file.read_text(encoding="utf-8") if path in history.INDEXES else "")
     expected = {
         file.url for path, file in sources.items() if path not in history.INDEXES and
-        path.startswith(("plans/", "architecture/", "analysis/", "architecture-council/", "tickets/", "longrun_logs/"))
-    } | {"development-tension-report/", "architecture_boundary_violations_audit/"}
+        path.startswith(("plans/", "architecture/", "analysis/", "architecture-council/"))
+    }
     config = SimpleNamespace(extra={})
     history.on_nav(None, config=config, files=SimpleNamespace(src_uris=sources))
     references = config.extra["historical_references"]

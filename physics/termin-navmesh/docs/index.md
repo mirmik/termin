@@ -27,7 +27,7 @@
 * [`_navmesh_native`](../python/bindings/navmesh_module.cpp) даёт доступ
   к этим объектам из Python. Верхний [импорт `termin.navmesh`](../python/termin/navmesh/__init__.py)
   ленивый. Модули с [типами данных](../python/termin/navmesh/types.py)
-  и [алгоритмами построения полигонов](../python/termin/navmesh/ALGORITHM.md)
+  и [реализацией PolygonBuilder](../python/termin/navmesh/polygon_builder.py)
   можно использовать независимо от запроса нативных классов.
 * [`build_line_ribbon`](../python/termin/navmesh/ribbon_geometry.py)
   строит ленту вдоль отладочного контура. Компоненты вокселей могут

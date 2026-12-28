@@ -1,4 +1,4 @@
-# Плеер исходного проекта
+# Запуск плеера из исходного проекта {#плеер-исходного-проекта}
 
 На пристани можно передвинуть ящик и сразу проверить в игре, свободен ли
 проход. Кнопка [Play в редакторе](play.md) возьмёт копию открытой
@@ -20,7 +20,11 @@
 определяет среда разработки. Так можно запустить уровень, который
 вообще не входит в поставку.
 
-## От команды к сеансу
+## Как запустить игру или отдельную сцену без редактора через termin play {#от-команды-к-сеансу}
+
+Чтобы запустить сцену с пристанью, из корня проекта выполните
+`termin play Scenes/Port.scene`. Если рабочий каталог другой, передайте
+`--project`. Сначала можно проверить выбор файла без открытия окна.
 
 ```bash
 termin play --project "/work/Harbor town" Scenes/Port.scene --dry-run
@@ -92,8 +96,9 @@ termin run linux-dev --mode project --project "/work/Harbor town" --dry-run
 
 Дальше возможны два режима. Для игры с окном `PlayerRuntime` готовит
 исходный проект и передаёт управление в тот же C++-класс `PlayerSession`,
-что и [готовое приложение](app-run.md). Сцены из проекта загружаются
-по запросу, а поставка открывает заранее подготовленные сцены пакета.
+что и [готовое приложение](app-run.md). Оба плеера загружают сцены
+по запросу. Первый читает исходники проекта, второй использует
+[каталог готового пакета](https://mirmik.github.io/termin/engine/package/#загрузка-по-запросу-в-настольном-player).
 `HeadlessRuntime` выполняет [расчёт без графики](https://mirmik.github.io/termin/engine/headless/).
 Оба начинают с регистрации типов, загрузки модулей и выбора
 [контроллера мира](https://mirmik.github.io/termin/engine/world/). Если настройка `world_controller`
@@ -154,7 +159,7 @@ termin play Scenes/Winter.scene --headless --frames 4
 `editor` область пропускается. Для маршрутизации важны ещё
 [положение курсора и захват](https://mirmik.github.io/termin/interface/routing/).
 
-## Съёмка из Python {#controlled-player}
+## PlayerRuntime и управление игрой из Python {#controlled-player}
 
 Оконный Player исходного проекта можно вести из сценария в
 `sdk/bin/termin_python`. Нужна графическая сессия, под Linux подойдёт
@@ -269,4 +274,4 @@ with PlayerRuntime.controlled(root, "Scenes/Menu.scene", size=(1280, 720)) as pl
 [Точка входа](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/__main__.py) ·
 [Оконный цикл](https://github.com/mirmik/termin/blob/master/editor/termin-player/src/player_session.cpp) ·
 [Работа с проектом](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/project_runtime_support.py) ·
-[Граница плеера и библиотеки](https://github.com/mirmik/termin/blob/master/docs/architecture/2026-07-15-player-and-runtime-boundary.md)
+[Граница плеера и библиотеки](https://mirmik.github.io/termin/engine/package/#player-runtime)

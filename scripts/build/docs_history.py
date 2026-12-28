@@ -11,8 +11,7 @@ INDEXES = {
     "analysis/index.md": "Разборы и измерения",
     "plans/index.md": "Планы и миграции",
 }
-FOLDERS = tuple(posixpath.dirname(path) + "/" for path in INDEXES) + ("tickets/", "longrun_logs/")
-REPORTS = {"development-tension-report.md", "architecture_boundary_violations_audit.md"}
+FOLDERS = tuple(posixpath.dirname(path) + "/" for path in INDEXES)
 ROW = re.compile(
     r"^\| *(?:\d{2}\.\d{2}|—) *\| *(\[[^\]\n]+\]\((?P<note>[^)\n]+\.md)\)) *\| *"
     r"\[(?P<title>[^\]\n]+)\]\((?P<article>[^)\n]+)\) *\| *$", re.MULTILINE,
@@ -23,10 +22,13 @@ def anchor(row):
     return "note-" + PurePosixPath(row["note"]).stem
 
 
+def is_record(path):
+    """Classify a source path relative to the main book, including unindexed drafts."""
+    return path.endswith(".md") and path.startswith(FOLDERS) and path not in INDEXES
+
+
 def reference_map(sources):
-    records = {
-        path for path in sources if path.endswith(".md") and path.startswith(FOLDERS) and path not in INDEXES
-    } | REPORTS.intersection(sources)
+    records = {path for path in sources if is_record(path)}
     result = {}
     for path, group in INDEXES.items():
         directory = posixpath.dirname(path)

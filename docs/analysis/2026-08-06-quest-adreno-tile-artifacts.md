@@ -28,9 +28,10 @@ the engine's render-pass attachment access masks and layouts was necessary
 Vulkan hygiene but did not by itself remove the artifacts. The evidence is
 consistent with an Adreno driver/compatibility requirement that validation
 does not report, rather than marginal hardware.
-The unusual stereo and external-image path that may expose such a failure is
-analyzed separately in
-`docs/analysis/2026-08-06-quest-openxr-render-path.md`.
+The tested build executed the graph once per eye, with two color swapchains
+and a shared depth texture. Continuous capture changed the timing enough
+to conceal the symptom. For the later layered path, see
+[one multiview frame](../platform/xr-frame.md).
 
 ## Observed symptom
 

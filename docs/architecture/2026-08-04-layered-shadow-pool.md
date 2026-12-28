@@ -9,7 +9,7 @@ Related work:
 - Kanboard #1260 `[web/shaders] Make strict PBR and shadow package export pass WGSL validation`;
 - shader resource contracts in
   `termin-graphics/docs/architecture/shader-resource-contracts.md`;
-- [backend-neutral MRT contract](2026-07-28-backend-neutral-mrt-contract.md).
+- [multiple color attachments in a pass](../render/devices.md#mrt).
 
 ## Context
 

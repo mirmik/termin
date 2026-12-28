@@ -1,5 +1,5 @@
 let count = 0;
-for (const area of all("table, .matrix-scroll, .directions, .formula, .flow, pre")) {
+for (const area of all("table, .matrix-scroll, .directions, .formula, .flow, pre, pre code")) {
   if (!["auto", "scroll"].includes(getComputedStyle(area).overflowX)) continue;
   const distance = area.scrollWidth - area.clientWidth;
   if (distance <= 1) continue;

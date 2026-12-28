@@ -12,6 +12,28 @@
 другие способы запуска. Библиотека не ищет `.terminproj`, не импортирует
 модели и не следит за их изменениями.
 
+## Граница между termin-player и termin-runtime {#player-runtime}
+
+| Где запущена игра | Кто ведёт сеанс | Откуда загружаются сцены |
+| --- | --- | --- |
+| [Play](https://mirmik.github.io/termin/termin-app/play/) | Редактор `termin-app` | Начальная копия открытого документа, затем файлы проекта |
+| [`termin play`](https://mirmik.github.io/termin/termin-app/source-player/) | `termin-player` с Python | Поставщик исходного проекта |
+| Настольное приложение `termin_player` | Хост из `termin-player` | [По запросу](#загрузка-по-запросу-в-настольном-player) через `termin-runtime` |
+| Приложение со встроенным движком | Вызывающая программа | Пакет через `termin-runtime`. По умолчанию загружаются все сцены |
+
+У двух оконных плееров общий `PlayerSession`. Хост отвечает за окно,
+ввод, модули, интерпретатор Python и подключение к [циклу движка](loop.md).
+Общее поведение редактора и плеера выносится в доступные обоим
+библиотеки, например [чтение исходной сцены](https://github.com/mirmik/termin/blob/master/editor/termin-project-modules/python/termin/project_modules/scene_source.py).
+Плеер может работать без внутренних модулей редактора.
+
+Формат пакета, его проверку и создание объектов из готовых данных
+реализуют `termin-runtime` и нативные библиотеки соответствующих подсистем.
+[Загрузчик](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/CMakeLists.txt)
+можно встроить без Python, MCP, импортёров проекта и обоих приложений.
+Обвязка конкретного хоста, в том числе [запуск скриптов настольной игры](https://github.com/mirmik/termin/blob/master/editor/termin-player/src/player_runtime_host.cpp),
+остаётся снаружи.
+
 ## Что получается при загрузке
 
 В настольной поставке путь заканчивается каталогом `package`, в котором

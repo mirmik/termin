@@ -21,6 +21,7 @@ python3 /work/termin/plugins/termin/scripts/termin_agent.py doctor
 | `project_file` | Абсолютный путь к единственному `.terminproj` |
 | `engine_root`, `sdk_root` | Дерево движка и его каталог `sdk` |
 | `termin`, `termin_python`, `termin_editor` | Исполняемые файлы именно этой установки |
+| `docs_index`, `docs_search_command` | Оглавление и команда [поиска по документации](https://mirmik.github.io/termin/documentation-system/#docs-search) выбранного дерева движка. Добавьте к массиву аргументов запрос, например `global_position`. Пути в выдаче отсчитываются от `engine_root` |
 | `scene_guide`, `scene_example`, `editor_guide` | Пути к справочнику генерации, примеру и описанию MCP |
 | `player_guide` | [Управляемый Player](source-player.md#controlled-player), шаги симуляции, ввод и ожидание ресурсов |
 | `capture_guide`, `capture_example` | [Игровые скриншоты](https://mirmik.github.io/termin/diagnostics/player-series/), виджеты, стадии рендера и сравнение с эталоном. Пример снимает две серии за одну загрузку из каталога `engine_root` |

@@ -1,11 +1,9 @@
-# Архитектурные решения {#architecture-notes}
+---
+search:
+  boost: 0.1
+---
 
-13 августа в проекте обсуждали вынос Core и Graphics в самостоятельные
-репозитории. 14 августа у тех же библиотек появилось другое будущее.
-Они остались соседями в одном дереве, а границу между ними теперь можно
-[проследить до строки кода](../library-dependencies.md). По этим двум
-записям видно, зачем одному репозиторию понадобилось несколько
-самостоятельных поставок.
+# Архитектурные решения {#architecture-notes}
 
 Здесь собраны решения, предложения и заменённые варианты. Дата в
 таблицах относится к записи за 2026 год. Прочерк означает, что у файла
@@ -21,32 +19,17 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 14.12 | [Изменение параметров ресурсов во время работы](2026-12-14-resource-parameters.md) | [Ресурсы ядра](../canonical-c-layer-resource-storage.md) |
+| 14.12 | [Почему для записи не нужен MaterialInstance](2026-12-14-resource-parameters.md) | [Покадровые параметры](../canonical-c-layer-resource-storage.md#покадровые-параметры) |
 | 14.08 | [Общий репозиторий и шесть районов](2026-08-14-district-monorepo.md) | [Карта районов](../districts/index.md) |
-| 15.03 | [Канонические имена и пути импорта](2026-03-15-canonical-naming.md) | [Имена пакетов Python](../python-package-naming.md) |
 | 21.08 | [Точность чисел и смысл координат](2026-08-21-numeric-types-and-precision.md) | [Векторы, позы и матрицы](../core/geometry.md) |
-| 24.07 | [Интерпретатор Python и потоки](2026-07-24-python-runtime-contract.md) | [Какой Python запускает SDK](../embedding/python.md) |
-| 24.07 | [Вызовы из разных потоков и последовательный доступ](2026-07-24-no-owner-thread-restrictions.md) | [События и отложенные вызовы](../core/events.md) |
-| 24.07 | [Отложенные вызовы через границу языков](2026-07-24-language-neutral-deferred-dispatcher.md) | [События и отложенные вызовы](../core/events.md) |
+| 24.07 | [Вызовы из разных потоков и последовательный доступ](2026-07-24-no-owner-thread-restrictions.md) | [Согласование доступа](../core/events.md#thread-access) |
 | 09.07 | [Владение компонентом, проходом, виджетом и объектом рисунка](2026-07-09-multilanguage-component-lifetime-model.md) | [Владение и удаление](https://mirmik.github.io/termin/termin-scene/ownership/) |
 
-## Жизнь приложения
-
-[Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/) может пережить
-несколько запусков игры, сеанс игры — несколько смен сцены.
-В этих записях границы сеансов рассматриваются с разных сторон.
+## Сцена и её загрузка
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 16.12 | [Наследование сцен и ручные правки (прототип)](2026-12-16-scene-overrides.md) | [Генерация сцен](../scene-generation.md) |
-| 14.12 | [Фоновая загрузка сцены с передачей владения](2026-12-14-scene-loading.md) | [Менеджер сцен](../engine/scene-manager.md) |
-| 20.08 | [Мир вне сцен, WorldController и RuntimeSession](2026-08-20-game-application.md) | [Мир между двумя комнатами](../engine/world.md) |
-| 15.07 | [Задачи плеера и встраиваемой библиотеки](2026-07-15-player-and-runtime-boundary.md) | [Как запустить Engine в своей программе](../districts/engine/sdk.md) |
-| 16.07 | [Профили и состав продукта](2026-07-16-build-profiles-and-product-composition.md) | [Профили сборки](https://mirmik.github.io/termin/termin-app/build-profiles/) |
-| 15.07 | [Общий код префабов в редакторе и плеере](2026-07-15-native-prefab-runtime.md) | [Префаб и его экземпляры](../assets/prefabs.md) |
-| 29.07 | [Полный базис и ориентация в иерархии](2026-07-29-graded-world-transform.md) | [Иерархия и преобразования](https://mirmik.github.io/termin/termin-scene/transforms/) |
-| 04.09 | [Поставка Termin.Graphics для .NET и WPF](2026-09-04-graphics-nuget-product.md) | [От текстуры D3D11 к окну WPF](../embedding/wpf.md) |
-| 25.11 | [Поставка Termin.Engine для двух ОС](2026-11-25-engine-nuget-product.md) | [Что везёт с собой программа .NET](../embedding/nuget.md) |
+| 14.12 | [Фоновая загрузка сцены с передачей владения](2026-12-14-scene-loading.md) | [Загрузка сцены до первого кадра](../engine/loading.md) |
 
 ## Окно и кадр
 
@@ -56,14 +39,8 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 07.05 | [Жизненный цикл отрисовки сцены](2026-05-07-scene-rendering-lifecycle.md) | [Из чего складывается кадр](../render/frame.md) |
 | 19.07 | [Дисплей и поверхность вывода](2026-07-19-display-render-surface-contract.md) | [От камеры до экрана](../render/viewports.md) |
-| 21.07 | [Хозяин графического устройства и оконный сеанс](2026-07-21-graphics-host-and-window-session.md) | [Окно и показ изображения](../render/windows.md) |
-| 23.07 | [Управление окнами независимо от библиотеки виджетов](2026-07-23-framework-neutral-window-management.md) | [Интерфейс без сцены](../interface/host.md) |
 | 26.06 | [Координаты отсечения и соглашения графических API](2026-06-26-clip-space-policy.md) | [Точка на экране и луч в сцене](../render/projection.md) |
-| 28.07 | [Несколько цветовых выходов одного прохода](2026-07-28-backend-neutral-mrt-contract.md) | [Граф проходов](../render/frame-graph.md) |
-| 28.07 | [Как материал описывает поверхность для прохода](2026-07-28-extensible-material-surface-contracts.md) | [Материал и его фазы](../render/materials.md) |
-| 10.07 | [Владелец состояния отладчика графа](2026-07-10-native-framegraph-debugger.md) | [Что видит отладчик графа](../diagnostics/graph.md) |
 | — | [Два вида за один проход в OpenXR](xr-multiview-rendering.md) | [Кадр для двух глаз](../platform/xr-frame.md) |
 
 ## Интерфейс и рисунок
@@ -74,10 +51,8 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 07.07 | [Хранение виджетов и пометок на графике](2026-07-07-ui-storage-and-plot-annotations.md) | [График и его данные](../interface/plots.md) |
 | 27.07 | [Визуальная сцена и идентичность элементов](2026-07-27-retained-visual-scene-2d.md) | [Визуальные сцены и выбор объекта](../render/visual-scene.md) |
 | 10.07 | [Виджет SceneView и вложенный вид](2026-07-10-native-scene-view-bridge.md) | [Граф узлов и его представление](../interface/nodes.md) |
-| 11.08 | [Редактор графа узлов на C++](2026-08-11-native-nodegraph.md) | [Граф узлов и его представление](../interface/nodes.md) |
 | 11.08 | [Общая композиция двух разных деревьев](2026-08-11-shared-2d-composition.md) | [Что получает рисовальщик](../districts/graphics/rendering.md) |
 
 ## Расчётные модели
@@ -96,24 +71,14 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 16.03 | [Вопросы к архитектуре весной 2026 года](2026-03-16-architecture-todo.md) | [Пакеты по назначению](../modules.md) |
 | 21.07 | [Эскиз общей памяти кадра](2026-07-21-centralized-frame-memory.md) | [От компонента до команды рисования](../render/items.md) |
 | 04.08 | [Предложение о послойном пуле карт теней](2026-08-04-layered-shadow-pool.md) | [Карты теней и каскады](../render/shadows.md) |
 
 ## Заменённые варианты {#historical-notes}
 
-Три записи о графическом интерфейсе хорошо читать в порядке изменения
-владельца окна. Сначала им занимался редактор, затем появилась общая
-оболочка графического приложения. Итоговое разделение ролей видно
-в [статье об окне](../render/windows.md).
-
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 10.07 | [Первый переход редактора с tcgui на нативные виджеты](2026-07-10-native-editor-migration-host.md) | [Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/) |
-| 23.07 | [Общая оконная оболочка интерфейса](2026-07-23-native-gui-application-host.md) | [Интерфейс без сцены](../interface/host.md) |
-| 23.07 | [Промежуточное разделение оконного и внеэкранного вывода](2026-07-23-native-gui-windowed-headless-host.md) | [Окно и показ изображения](../render/windows.md) |
-| 30.07 | [Ранняя реализация сборки графиков в C#](2026-07-30-csharp-retained-chart-composition.md) | [Графики и документы в WPF](../embedding/wpf-charts.md) |
-| 13.08 | [Эксперимент с отдельными репозиториями](2026-08-13-core-domain-repositories.md) | [Состав SDK](../embedding/profiles.md) |
+| 30.07 | [Почему компоновку графика перенесли из C# в tcplot](2026-07-30-csharp-retained-chart-composition.md) | [Графики и документы в WPF](../embedding/wpf-charts.md) |
 
 [Протоколы обсуждений](../architecture-council/index.md) ·
 [Планы переходов](../plans/index.md) ·

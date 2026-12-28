@@ -9,6 +9,10 @@ Termin — трёхмерный движок и редактор для игр, 
 [Команды SDK](editor/termin-app/docs/termin-cli.md) ·
 [Команды сборки](docs/building/tasks.md)
 
+[Поиск по пяти книгам](docs/documentation-system.md#docs-search) из корня проекта
+работает без сборки. Попробуйте `task docs:search -- MeshRenderer`.
+В [онлайн-справочнике](https://mirmik.github.io/termin/) нажмите `/`.
+
 [![Надпись Termin из 43 деталей одной сцены](docs/port/type.png)](docs/port/index.md)
 
 > [!IMPORTANT]

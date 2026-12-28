@@ -59,8 +59,7 @@ def layout(reader: Reader) -> None:
           f"{anchors} bookmark aliases, {len(routes)} history records")
 
     # A wide table may scroll in its own container, never with the whole page.
-    for name in ("contact-mechanics-reference", "spherical-coordinate-frame-formulas",
-                 "plans/2026-06-17-build-system-target-architecture"):
+    for name in ("contact-mechanics-reference", "spherical-coordinate-frame-formulas", "building/tests/index"):
         reader.size(320)
         reader.open(name + ".html")
         reader.probe("scroll")

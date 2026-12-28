@@ -183,7 +183,7 @@ tc_resource_snapshot_release(old);
 При успехе хранилище принимает владение без копирования. В этом примере
 массив самостоятельный, после передачи вызывающий больше не пишет в него.
 Какие параметры можно менять через API самого ресурса, определяет
-его тип с учётом [общего правила](../architecture/2026-12-14-resource-parameters.md).
+его тип с учётом [общего правила](../canonical-c-layer-resource-storage.md#покадровые-параметры).
 
 Один мьютекс на хранилище согласует поиск, счётчики и смену версии.
 Чтение содержимого удержанного снимка и вызов функции освобождения
@@ -357,6 +357,24 @@ if (result == TC_LOAD_PENDING) {
 до завершения всех его вызовов, включая `release_user`. Перед закрытием
 хранилища снимают регистрацию и завершают исполнителей. Повторный запуск
 через `tc_resource_load_start` возможен после освобождения прежних поставщиков.
+
+### Фоновая загрузка ресурсов в проекте Python {#source-loaders}
+
+При подключении каталога исходного проекта
+[`set_resource_manager_factory`](https://github.com/mirmik/termin/blob/master/engine/termin-assets/termin_assets/resource_handle.py)
+передаёт каждому поставщику фабрику этого каталога и `submit` общего
+для них `ThreadPoolExecutor`. У него один рабочий поток `resource-load`.
+Например, [загрузчик материалов](https://github.com/mirmik/termin/blob/master/engine/termin-default-assets/python/termin/default_assets/render/resource_loading.py)
+проверяет UUID, тип и актуальность объявления до подготовки кандидата.
+При замене каталога снимаются прежние регистрации. При завершении
+`shutdown_resource_providers()` также отменяет ожидающие задания
+и дожидается уже запущенных.
+
+В [собранной игре](../engine/package.md#player-runtime) загрузчики
+могут принадлежать нативному хосту. Вызов с
+[`install_source_loaders=False`](https://github.com/mirmik/termin/blob/master/engine/termin-assets/tests/test_asset_contracts.py)
+оставляет их в ведении хоста. У [загрузки самой сцены](../engine/loading.md)
+свой исполнитель.
 
 ## Другие пулы
 

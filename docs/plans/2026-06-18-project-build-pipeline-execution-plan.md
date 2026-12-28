@@ -2,19 +2,9 @@
 
 Date: 2026-06-18
 
-Status: active execution plan
-
-Primary architecture reference:
-
-- `docs/plans/2026-06-17-build-system-target-architecture.md`
-
-Related context:
-
-- `docs/analysis/2026-06-17-build-runtime-system-audit.md`
-- `docs/plans/2026-06-07-build-system-refactor.md`
-- `docs/plans/2026-05-20-termin-runtime-package-loader.md`
-- `docs/plans/2026-05-20-android-scene-build-export.md`
-- `docs/plans/2026-05-20-quest-openxr-foundation.md`
+Original execution plan for [project packaging](2026-06-17-build-system-target-architecture.md)
+after the [build audit](../analysis/2026-06-17-build-runtime-system-audit.md).
+For the current implementation see [build profiles](https://mirmik.github.io/termin/termin-app/build-profiles/).
 
 Related Kanboard tasks:
 

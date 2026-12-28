@@ -8,12 +8,8 @@ switching, Android render-runtime lifecycle and the release security gate.
 
 ## Native reciprocal smoke
 
-The repeatable gate is:
-
-```bash
-./run-tests.sh
-scripts/smoke-framegraph-remote
-```
+For the [current reproduction procedure](../diagnostics/graph-remote.md#условия-проверки),
+use the desktop target and client from the same checkout.
 
 The smoke launches the production `RemoteFrameGraphTarget` and
 `RemoteFrameGraphClient` in separate processes. The target renders a managed

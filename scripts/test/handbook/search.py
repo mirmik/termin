@@ -3,37 +3,9 @@
 from urllib.parse import unquote
 
 from docs_links import read_catalogue
-from .edition import sites
 from .browser import Reader, check
-
-
-FIRST = {
-    "global_position": "termin-scene/transforms",
-    "local_position()": "termin-scene/transforms",
-    "transform_direction": "termin-scene/transforms",
-    "add_component": "termin-scene/components",
-    "MeshRenderer": "render/items",
-    "MeshComponent": "assets/meshes",
-    "tc_scene_handle": "termin-scene/api",
-    "переключить сцену": "engine/world",
-    "find_entity_by_name": "termin-scene/handles",
-    "raycast_closest": "termin-collision/rays",
-    "CameraComponent": "render/camera",
-    "WorldController": "engine/world",
-    "C#": "embedding/csharp",
-    "task docs:build": "building/tasks",
-    "как устроена документация": "documentation-system",
-    "Как писать о Termin": "writing-guide",
-    "Ferry8": "port",
-    "куда делись 109 стадий": "render/artifacts",
-    "input_sha256": "render/artifacts",
-}
-HISTORY = {
-    "#47": "47-qopt-effective-dynamic-system",
-    "#100": "81100-nanobind-leak-reports",
-    "#77": "7734119-player-shutdownfinalization",
-    "#48": "48-fast-math-and-infinity-semantics",
-}
+from .edition import sites
+from .queries import FIRST, HISTORY
 
 
 def open_search(reader: Reader, *, keyboard: bool = True) -> None:
@@ -135,5 +107,5 @@ def search(reader: Reader) -> None:
         check(status.endswith(f": {len(articles) - current}"), f"Unexpected history count {status}")
         for ticket, target in HISTORY.items():
             hits = query(reader, ticket)
-            check(f"longrun_logs/2026-06-26-bug-batch/index.html#{target}" in hits, f"{ticket}: {hits}")
+            check(target in hits, f"{ticket}: {hits}")
     print(f"  {len(indexes)} books, {len(FIRST)} first results, {len(HISTORY)} history queries, keyboard and pointer")

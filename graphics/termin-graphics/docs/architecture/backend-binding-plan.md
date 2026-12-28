@@ -1,14 +1,10 @@
 # tgfx2 Backend Binding Plan
 
-Дата: 2026-06-21
-
-Этот документ фиксирует текущий live contract между shader resource metadata,
-`RenderContext2` и backend command lists. Исторический план миграции находится
-в `docs/plans/2026-06-21-tgfx2-backend-binding-plan-layer.md`.
-
-## Contract
-
-Основной путь для migrated shader/material code:
+The [shader resource contract](shader-resource-contracts.md) supplies logical
+names and scopes. [RenderContext2](../../include/tgfx2/render_context.hpp)
+binds values by name or by resolved resource record. The
+[binding plan](../../include/tgfx2/backend_binding_plan.hpp) maps each
+resource to a location for one backend.
 
 ```text
 shader semantic resources
@@ -77,6 +73,11 @@ It must not carry backend placement. Placement is always read from the matching
 ## Backend Responsibilities
 
 ### Vulkan
+
+The [Vulkan pipeline implementation](../../src/tgfx2/vulkan/vulkan_pipeline_resource_sets.cpp)
+merges reflected stage bindings and caches a descriptor set layout and
+pipeline layout. A stage conflict in descriptor type or array size prevents
+creation. A pipeline without resources can omit its descriptor set layout.
 
 Vulkan maps `resource_layout_token` to the pipeline's descriptor set layout
 internals. `VulkanRenderDevice::create_bound_resource_set()` resolves each
@@ -176,11 +177,6 @@ required. For example, Vulkan rejects wrong backend placement kind,
 descriptor-kind mismatch, value-kind mismatch, missing layout binding, and
 unsupported descriptor sets.
 
-## Remaining State
-
-The live contract is bound-first and scope-preserving. Scope groups preserve
-structure at the backend boundary, OpenGL/D3D11 use dirty flags to avoid
-rebinding clean scopes, and Vulkan processes the full grouped state to create a
-complete descriptor set. `pipeline_resource_layout_token()` remains an opaque
-token; a named `PipelineResourceLayout` handle may replace it once layout
-ownership is formalized.
+[Plan validation](../../src/tgfx2/backend_binding_plan.cpp) ·
+[Context tests](../../tests/test_render_context2.cpp) ·
+[Shader layout tests](../../tests/tests_shader_resource_layout.cpp)

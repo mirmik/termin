@@ -10,7 +10,7 @@
 - [Пространственные графики](../../../docs/interface/plots3d.md)
 - [Куда приехала кабина](../../../docs/interface/cabins.md) — один ряд измерений на двух графиках в узлах схемы
 - [Module Map](../../../docs/modules.md#tcplot)
-- [C# Retained Chart Composition](../../../docs/architecture/2026-07-30-csharp-retained-chart-composition.md)
+- [Как встроить график в документ WPF](../../../docs/embedding/wpf-charts.md)
 - [RetainedChart2D в браузере: пример и JavaScript API](../../../docs/web-runtime-browser-gate.md#интерактивный-график-данных)
 - [RetainedChart3D в браузере и автономное демо](../../../docs/web-runtime-browser-gate.md#интерактивная-3d-поверхность)
 - [termin-graphics](../../termin-graphics/docs/index.md)

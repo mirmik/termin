@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "termin",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Build scenes and prefabs, bake lighting, capture gameplay screenshots and HDR stages, compare frames and control the Termin editor."
 }

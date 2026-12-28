@@ -12,6 +12,10 @@ from glb_mesh_fixtures import (
     write_animated_color_glb as _write_animated_color_glb,
     write_directional_triangle_glb as _write_directional_triangle_glb,
     write_glb as _write_glb,
+    write_indexed_triangle_glb as _write_indexed_triangle_glb,
+    write_morph_glb as _write_morph_glb,
+    write_normalized_tangent_glb as _write_normalized_tangent_glb,
+    write_sparse_triangle_glb as _write_sparse_triangle_glb,
 )
 from termin.geombase import Mat44
 from termin.base import log
@@ -191,154 +195,6 @@ def _write_production_native_glb(
         },
         binary,
         ensure_ascii=ensure_ascii,
-    )
-
-
-def _write_indexed_triangle_glb(path: Path, component_type: int | None, indices=(0, 1, 2)) -> Path:
-    positions = b"".join(
-        struct.pack("<4f", *position, 99.0)
-        for position in ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0), (7.0, 8.0, 9.0))
-    )
-    buffer_views = [{"buffer": 0, "byteOffset": 0, "byteLength": len(positions), "byteStride": 16}]
-    accessors = [
-        {
-            "bufferView": 0,
-            "componentType": 5126,
-            "count": 3,
-            "type": "VEC3",
-        }
-    ]
-    primitive = {"attributes": {"POSITION": 0}, "mode": 4}
-    binary = positions
-    if component_type is not None:
-        formats = {5121: "B", 5123: "H", 5125: "I"}
-        index_data = struct.pack("<3" + formats[component_type], *indices)
-        index_offset = len(binary)
-        binary += index_data
-        buffer_views.append(
-            {"buffer": 0, "byteOffset": index_offset, "byteLength": len(index_data)}
-        )
-        accessors.append(
-            {
-                "bufferView": 1,
-                "componentType": component_type,
-                "count": 3,
-                "type": "SCALAR",
-            }
-        )
-        primitive["indices"] = 1
-    return _write_glb(
-        path,
-        {
-            "asset": {"version": "2.0"},
-            "bufferViews": buffer_views,
-            "accessors": accessors,
-            "meshes": [{"name": "StridedTriangle", "primitives": [primitive]}],
-        },
-        binary,
-    )
-
-
-def _write_sparse_triangle_glb(path: Path) -> Path:
-    sparse_indices = struct.pack("<3B", 0, 1, 2)
-    sparse_values = struct.pack(
-        "<9f", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0
-    )
-    binary = sparse_indices + b"\0" + sparse_values
-    return _write_glb(
-        path,
-        {
-            "asset": {"version": "2.0"},
-            "bufferViews": [
-                {"buffer": 0, "byteOffset": 0, "byteLength": 3},
-                {"buffer": 0, "byteOffset": 4, "byteLength": len(sparse_values)},
-            ],
-            "accessors": [
-                {
-                    "componentType": 5126,
-                    "count": 3,
-                    "type": "VEC3",
-                    "sparse": {
-                        "count": 3,
-                        "indices": {"bufferView": 0, "componentType": 5121},
-                        "values": {"bufferView": 1},
-                    },
-                }
-            ],
-            "meshes": [
-                {
-                    "name": "SparseTriangle",
-                    "primitives": [{"attributes": {"POSITION": 0}, "mode": 4}],
-                }
-            ],
-        },
-        binary,
-    )
-
-
-def _write_normalized_tangent_glb(
-    path: Path, *, include_tangent: bool = True, mirrored_uv: bool = False
-) -> Path:
-    positions = struct.pack("<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-    normals = struct.pack("<9b", 127, 0, -128, 127, 0, -128, 127, 0, -128)
-    uv_values = (0, 65535, 65535, 65535, 0, 0) if mirrored_uv else (0, 0, 65535, 0, 0, 65535)
-    uvs = struct.pack("<6H", *uv_values)
-    tangents = struct.pack("<12b", 127, 0, 0, 127, 127, 0, 0, 127, 127, 0, 0, -128)
-    binary = positions + normals + b"\0" * 3 + uvs + tangents
-    attributes = {
-        "POSITION": 0,
-        "NORMAL": 1,
-        "TEXCOORD_0": 2,
-    }
-    if include_tangent:
-        attributes["TANGENT"] = 3
-    return _write_glb(
-        path,
-        {
-            "asset": {"version": "2.0"},
-            "bufferViews": [
-                {"buffer": 0, "byteOffset": 0, "byteLength": len(positions)},
-                {"buffer": 0, "byteOffset": 36, "byteLength": len(normals)},
-                {"buffer": 0, "byteOffset": 48, "byteLength": len(uvs)},
-                {"buffer": 0, "byteOffset": 60, "byteLength": len(tangents)},
-            ],
-            "accessors": [
-                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
-                {
-                    "bufferView": 1,
-                    "componentType": 5120,
-                    "normalized": True,
-                    "count": 3,
-                    "type": "VEC3",
-                },
-                {
-                    "bufferView": 2,
-                    "componentType": 5123,
-                    "normalized": True,
-                    "count": 3,
-                    "type": "VEC2",
-                },
-                {
-                    "bufferView": 3,
-                    "componentType": 5120,
-                    "normalized": True,
-                    "count": 3,
-                    "type": "VEC4",
-                },
-            ],
-            "meshes": [
-                {
-                    "name": "NormalizedTangent",
-                    "primitives": [
-                        {
-                            "attributes": attributes,
-                            "mode": 4,
-                        }
-                    ],
-                }
-            ],
-        },
-        binary,
     )
 
 
@@ -597,44 +453,6 @@ def test_native_static_mesh_reads_sparse_position_accessor(tmp_path):
         vertices[:, :3],
         [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
     )
-
-
-def _write_morph_glb(path, *, defaults=None, invalid=False):
-    # Sparse values are packed even though the base vector stride is 16 bytes.
-    binary = (
-        struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
-        + struct.pack("<9f", *([0, 0, 1] * 3))
-        + struct.pack("<12f", *([1, 2, 3, 99] * 3))
-        + struct.pack("<2B2x", 0, 2)
-        + struct.pack("<6f", 4, 5, 6, 7, 8, float("nan") if invalid else 9)
-    )
-    base = {"POSITION": 0, "NORMAL": 1}
-    mesh = {"primitives": [
-        {"attributes": base, "targets": [{"POSITION": 2}, {"NORMAL": 2}]},
-        {"attributes": base, "targets": [{"NORMAL": 2}, {"POSITION": 2}]},
-    ]}
-    if defaults is not None:
-        mesh["weights"] = defaults
-    vec3 = {"componentType": 5126, "count": 3, "type": "VEC3"}
-    return _write_glb(path, {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"mesh": 0}, {"mesh": 0, "weights": [0.75, -0.5]}],
-        "meshes": [mesh],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 36, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 72, "byteLength": 48, "byteStride": 16},
-            {"buffer": 0, "byteOffset": 120, "byteLength": 2},
-            {"buffer": 0, "byteOffset": 124, "byteLength": 24},
-        ],
-        "accessors": [
-            {**vec3, "bufferView": 0}, {**vec3, "bufferView": 1},
-            {**vec3, "bufferView": 2, "sparse": {
-                "count": 2, "indices": {"bufferView": 3, "componentType": 5121},
-                "values": {"bufferView": 4},
-            }},
-        ],
-    }, binary)
 
 
 @pytest.mark.parametrize("convert", [False, True])

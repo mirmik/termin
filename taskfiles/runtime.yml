@@ -17,3 +17,9 @@ tasks:
     platforms: [linux]
     cmds:
       - ./scripts/run/android-logcat.sh {{.CLI_ARGS}}
+
+  android:forward:
+    desc: Forward a profiler or framegraph port over ADB and restart the debug APK unless --no-launch is set
+    platforms: [linux]
+    cmds:
+      - ./scripts/android-diagnostics-forward {{.CLI_ARGS}}

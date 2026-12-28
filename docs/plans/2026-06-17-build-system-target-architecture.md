@@ -2,13 +2,8 @@
 
 Дата: 2026-06-17
 
-Связанные документы:
-
-- `docs/analysis/2026-06-17-build-runtime-system-audit.md`
-- `docs/plans/2026-06-07-build-system-refactor.md`
-- `docs/plans/2026-05-20-termin-runtime-package-loader.md`
-- `docs/plans/2026-05-20-android-scene-build-export.md`
-- `docs/plans/2026-05-20-quest-openxr-foundation.md`
+[Аудит системы на момент проектирования](../analysis/2026-06-17-build-runtime-system-audit.md).
+[Действующий состав пакета](https://mirmik.github.io/termin/termin-app/project-build-manifest/).
 
 Связанные задачи:
 
@@ -27,7 +22,7 @@ runtime artifact для desktop, Android и OpenXR.
 
 1. **SDK build** - сборка самого Termin SDK: CMake targets, Python packages,
    bindings, wheelhouse, Android SDK install tree. Этот слой уже описан в
-   `2026-06-07-build-system-refactor.md`.
+   [статье о сборке SDK](../build-system.md).
 2. **Project build** - сборка пользовательского проекта в runtime package,
    desktop bundle, APK или другой deployable artifact.
 

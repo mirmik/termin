@@ -59,7 +59,7 @@ distance = (world.transform_point(b) - world.transform_point(a)).norm()
 label.text = f"{distance:.2f}".replace(".", ",")
 ```
 
-## Где у линии появляется толщина
+## Как LineRenderer задаёт толщину линии {#где-у-линии-появляется-толщина}
 
 `LineRenderer` хранит ломаную в местных координатах узла. При сборе
 кадра в [запись рисования](items.md) попадают массив точек и матрица модели.

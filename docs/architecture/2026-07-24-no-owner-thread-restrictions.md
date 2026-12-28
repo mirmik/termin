@@ -52,34 +52,17 @@ thread constraints must be isolated behind an adapter that accepts calls from
 arbitrary threads and performs the required internal serialization. That
 constraint must not leak upward as an engine-wide caller obligation.
 
-## Current execution policy
+## Execution and publication
 
-Removing thread affinity does not authorize application code to create
-background threads ad hoc or to let a callback accidentally inherit the thread
-of the preceding operation.
+The July discussion assumed synchronous scene loading. The engine now
+supports a [background scene provider](../engine/world.md#native-preload).
+The session lends it a separate scene and waits for completion before
+publishing the result. The important part of the decision is the explicit
+handoff, including failure, cancellation and shutdown.
 
-Until Termin has an explicit job/executor architecture, editor startup, module
-preparation, module publication, project initialization and scene loading run
-synchronously on the calling thread. Long-running operations report progress
-through callbacks. A progress callback updates the presentation model and may
-present an intermediate UI frame without moving the operation itself to another
-thread.
-
-Termin applications currently do not acquire background execution or hidden UI
-deferral. Event handlers invoke their actions directly; controllers publish
-progress directly through signals or callbacks.
-
-An embedding application may explicitly own a caller-driven dispatcher at a
-real concurrency boundary. `termin-dispatch` provides this as an optional SDK
-tool: it creates no threads, has no privileged drain thread, and executes work
-only when the application calls `drain`. This does not permit an engine
-subsystem to smuggle owner-thread affinity back in under the name `defer`.
-Application composition and engine thread policy remain separate decisions.
-
-Future parallel execution requires an explicit design for task ownership,
-dependencies, cancellation, completion, error propagation and publication.
-Concurrency must be introduced at that subsystem boundary, not by wrapping an
-existing synchronous call chain in `threading.Thread`.
+A caller-driven [dispatcher](../core/events.md#thread-access) is useful
+where an application needs to choose when to run a callback. It cannot
+provide lifetime guarantees for the objects captured by that callback.
 
 ## Error policy
 

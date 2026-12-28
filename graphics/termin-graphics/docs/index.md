@@ -12,8 +12,7 @@
 * [Отрисовка облаков точек](point-cloud-rendering.md)
 * [Загрузка программ шейдеров](shader-artifact-runtime.md)
 * [Аудит графики от 6 сентября 2026](../../../docs/analysis/2026-09-06-termin-graphics-production-audit.md)
-* [План отрисовки линий](line-rendering-plan.md)
-* [План интерфейсов рендереров](../../../docs/plans/2026-05-12-tgfx-renderer-facades.md)
+* [Линии и подписи в сцене](../../../docs/render/annotations.md)
 
 ## Примеры
 
@@ -28,6 +27,11 @@
 `WorldSpaceLineRenderer` задаёт её в единицах мира. Положительное
 значение `TERMIN_GRAPHICS_EXAMPLE_SECONDS` ограничивает время показа
 в секундах.
+
+Для объёмной линии есть [WorldTubeLineRenderer](../include/tgfx2/world_tube_line_renderer.hpp).
+Он строит трубку с заданной шириной и числом сторон. Геометрия
+не зависит от положения глаза. Именно этот вариант использует
+[компонент сцены](../../../docs/render/annotations.md#где-у-линии-появляется-толщина).
 
 ## Экранный текст
 
@@ -70,7 +74,7 @@ renderer.draw(label, {.x = left, .y = top, .size = size}, unit);
 
 Оконная система, WPF, Android и OpenXR могут по-разному готовить
 устройство. Владение переходит хосту. См. также
-[описание сеанса](../../../docs/architecture/2026-07-21-graphics-host-and-window-session.md).
+[описание оконного сеанса](../../termin-window/docs/index.md).
 
 ## Версии текстур и передача на GPU
 

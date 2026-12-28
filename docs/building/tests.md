@@ -1,23 +1,19 @@
-# Что проверил task test
+# Как запустить тесты через task test {#что-проверил-task-test}
+
+После [сборки SDK](../build-system.md) запустите `task test -- --python`
+для обычной проверки со встроенным Python. Для полного прогона
+используйте `task test -- --full --python`.
+
+Полный прогон на Linux включает тесты с окнами и отдельные
+[процессы редактора](../smoke-checks.md). На Windows у него свой
+набор проверок D3D11. По умолчанию выбирается `windows-d3d11-bound`.
+Состав обоих прогонов зависит ещё и от возможностей машины.
+Его можно восстановить по [отчётам CTest](reports.md).
 
 У `task test -- --profile full` и `task test -- --full` разные
 намерения. Первая команда указывает, **какой продукт** предстоит
 проверять. Вторая расширяет **состав проверок**. Обычный прогон
 полного SDK вполне может закончиться, ни разу не запустив редактор.
-
-Для общего прогона со встроенным Python после [сборки SDK](../build-system.md)
-служат две команды.
-
-```bash
-task test -- --python
-task test -- --full --python
-```
-
-Второй запуск на Linux включает тесты с окнами и отдельные
-[процессы редактора](../smoke-checks.md). На Windows у него свой
-набор проверок D3D11. По умолчанию выбирается `windows-d3d11-bound`.
-Состав обоих прогонов зависит ещё и от возможностей машины.
-Его можно восстановить по [отчётам CTest](reports.md).
 
 При подготовке запуска один вызов `ctest-plan --prepare-run` проверяет
 состав тестов и нативных исходников, записывает `ctest-selection.json`
@@ -34,6 +30,40 @@ task test -- --full --python
 и предпочитает установленный через `task build` Slang. Так тесты могут
 повторно использовать готовые шейдеры. Явно заданный `TERMIN_SLANGC`
 имеет приоритет.
+
+## Полный прогон без монитора на Linux {#headless-linux}
+
+Одного Xvfb хватает для X11. Если в сборке есть поддержка
+`wayland-client`, SDL и Vulkan, при `task test:cpp -- --full`
+в выборку также входят [три проверки Wayland](https://github.com/mirmik/termin/blob/master/graphics/termin-window/tests/test_wayland_reader.cpp).
+Они открывают окна и проверяют потерю связи с композитором.
+При отсутствии `WAYLAND_DISPLAY` программа возвращает 77.
+[Обязательная проверка Vulkan](https://github.com/mirmik/termin/blob/master/cmake/TerminTestMetadata.cmake)
+считает это ошибкой прогона.
+
+Например, для Weston 14 запустите в отдельном терминале под тем же
+пользователем с тем же `XDG_RUNTIME_DIR` временный композитор.
+Дождитесь открытия сокета `wayland-tests`.
+
+```bash
+weston --no-config --backend=headless --renderer=pixman --shell=kiosk-shell.so \
+    --width=1920 --height=1080 --idle-time=0 --socket=wayland-tests
+```
+
+В другом терминале из корня репозитория запустите тесты.
+Отдельный сеанс D-Bus и отключение декораций libdecor позволяют
+SDL обойтись без служб рабочего стола. Для трёх проверок CTest сам
+выберет `SDL_VIDEODRIVER=wayland`. Остальные окна получат X11.
+
+```bash
+env -u WAYLAND_SOCKET WAYLAND_DISPLAY=wayland-tests SDL_VIDEODRIVER=x11 \
+    SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0 xvfb-run -a dbus-run-session -- \
+    task test:cpp -- --full
+```
+
+После прогона завершите временный Weston в первом терминале.
+На машине без GPU нужны программные драйверы OpenGL и Vulkan, например
+Mesa с Lavapipe, и слой валидации Vulkan.
 
 ## Три источника кода
 
@@ -62,7 +92,8 @@ task test -- --full --python
 | Обширный прогон без запуска отдельных программ | `task test -- --full --python --no-process-smoke` |
 | Только отдельные программы из установленного SDK | `task test -- --process-smoke-only` |
 
-У самостоятельной команды `task test:python` должна быть готова
+Чтобы [запустить один тест](#как-запустить-один-тест-python) через
+`task test:python`, сначала нужна
 [тестовая среда](overlay.md). С её созданием и обновлением справляется
 `task test:python:setup`. Для Core и Graphics при обоих вызовах
 нужен тот же выбор SDK, например `-- --profile graphics`.
@@ -103,16 +134,15 @@ SDK, не обращаясь к тестовым целям CMake.
 
 ## Почему для каталога и его родителя выбраны разные тесты {#glb}
 
-В одном и том же дереве после `task build` и `task test:python:setup`
-получились следующие результаты.
+После `task build` и `task test:python:setup` сравните два запуска.
 
 ```bash
 task test:python -- graphics/termin-glb/tests
 task test:python -- graphics/termin-glb
 ```
 
-Первая команда выполнила 13 тестов. Вторая — те же 13 и ещё 180.
-**Все 193 находятся в подкаталоге `tests`.**
+В первой команде строка `Selected pytest suites` показывает один набор,
+во второй — два. **Файлы обоих наборов находятся в подкаталоге `tests`.**
 
 Выбор делает [диспетчер наборов](https://github.com/mirmik/termin/blob/master/core/termin-build-tools/termin_build/repository_control.py).
 Сначала он ищет владельца переданного пути в
@@ -132,7 +162,10 @@ task test:python -- graphics/termin-glb
 | `tests/test_glb_native_backend.py` | Интеграционный набор, только этот файл |
 | `tests/test_glb_native_reference_models.py` | Интеграционный набор, только этот файл |
 
-В частности, так запускается одна проверка [материала по умолчанию](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/tests/test_glb_loader.py).
+### Как запустить тест Python по имени {#как-запустить-один-тест-python}
+
+Укажите путь к файлу и имя функции через `::`. Например,
+так запускается проверка [материала по умолчанию](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/tests/test_glb_loader.py).
 
 ```bash
 task test:python -- graphics/termin-glb/tests/test_glb_loader.py::test_load_gltf_primitive_without_material_uses_default_material

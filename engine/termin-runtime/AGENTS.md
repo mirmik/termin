@@ -5,9 +5,8 @@
 ## Назначение
 
 `termin-runtime` — встраиваемая C/C++ библиотека для загрузки и запуска уже
-собранного runtime package внутри host-приложения. Каноническая граница с
-`termin-player` описана в
-`docs/architecture/2026-07-15-player-and-runtime-boundary.md`.
+собранного runtime package внутри host-приложения. См. [границу с
+`termin-player` и режимы загрузки](../../docs/engine/package.md#player-runtime).
 
 ## Граница
 

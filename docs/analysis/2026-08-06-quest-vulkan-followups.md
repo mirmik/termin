@@ -15,9 +15,8 @@ combined tree built and ran.
 The changes below were therefore reverted. Reapply them as small coherent
 patches, verify the relevant contract, and keep them separate from the tile
 artifact investigation described in
-`docs/analysis/2026-08-06-quest-adreno-tile-artifacts.md`.
-The broader stereo render-path redesign is described in
-`docs/analysis/2026-08-06-quest-openxr-render-path.md`.
+[the Quest 2 investigation](2026-08-06-quest-adreno-tile-artifacts.md).
+The later [multiview path](../platform/xr-frame.md) renders both eyes in one graph.
 
 ## Candidate changes
 

@@ -6,9 +6,9 @@
 Между ними есть ещё один интерпретатор — тот, которым собирали колёса.
 У каждого собственный набор пакетов.
 
-## Что должно быть на машине
+## Сборка SDK на Linux и Windows {#что-должно-быть-на-машине}
 
-Для настольных сборок описаны Linux и Windows на x86-64.
+Здесь перечислены инструменты для настольных сборок x86-64.
 В корне репозитория нужен [Taskfile](https://github.com/mirmik/termin/blob/master/Taskfile.yml)
 и команда `task` из Go Task 3. Из внешних программ используются также
 Git, CMake, компиляторы C и C++ с поддержкой C++20 и Python 3.
@@ -23,13 +23,18 @@ JPEG, PNG, WebP, shaderc, SDL2 и Vulkan, а также драйверы Mesa
 его стандартных модулей, в частности OpenSSL, zlib, libffi и xz.
 Отсутствие такого модуля иногда обнаруживается уже при работе `pip`.
 
-В Windows задачи вызывают PowerShell. Для генератора Visual Studio
+### Как собрать SDK под Windows
+
+Из корня репозитория запустите [`task build`](../build-system.md).
+При сборке SDK на Windows задачи вызывают PowerShell. Для генератора Visual Studio
 нужны средства разработки C++ и MSBuild. Для стадии [C#](../embedding/csharp.md)
 нужны SWIG и .NET SDK, для [WPF](../embedding/wpf.md) также
 соответствующие компоненты Windows. Настольная поставка для D3D11
 может быть собрана без Vulkan SDK. Эту конфигурацию использует
-[сборка Windows](https://github.com/mirmik/termin/blob/master/.github/workflows/publish-sdk-ci.yml) с ключами
-`--no-vulkan --no-opengl`.
+[сборка Windows](https://github.com/mirmik/termin/blob/master/.github/workflows/publish-sdk-ci.yml)
+с командой `task build -- --no-vulkan --no-opengl`.
+
+### Подмодули Git для всех платформ
 
 Внутри репозитория часть исходников принадлежит подмодулям Git.
 Состав начальной проверки задан в [профилях инструментов](https://github.com/mirmik/termin/blob/master/build-system/sdk-doctor-profiles.json).
