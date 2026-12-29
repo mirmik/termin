@@ -1,7 +1,28 @@
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+
+
+@pytest.fixture
+def build_templates(tmp_path):
+    from termin.editor_native.build_profiles_window import default_build_profile_templates
+
+    root = tmp_path / "Project"
+    scene = Path("Scenes/Main.scene")
+    (root / scene).parent.mkdir(parents=True)
+    (root / scene).write_text("{}", encoding="utf-8")
+    (root / "Project.terminproj").write_text('{"name": "Project"}', encoding="utf-8")
+    return default_build_profile_templates(root, scene)
+
+
+@pytest.fixture
+def build_store(build_templates):
+    from termin.editor_core.build_profiles_model import BuildProfileStorePersistence
+
+    root = build_templates[0].profile.project_root
+    return BuildProfileStorePersistence(root, root / "project_settings" / "build_profiles.json")
 
 
 @pytest.fixture

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from termin.project_build.build_context import BuildContext
 from termin.project_build.target_build_common import read_log_tail
 
 
@@ -28,6 +29,24 @@ class AndroidApkProduct:
     gradle_build_dir: str
     artifact_qualifier: str
     log_filename: str
+
+    def apk_path(self, dist_dir: Path, project_name: str, variant: str) -> Path:
+        qualifier = f"-{self.artifact_qualifier}" if self.artifact_qualifier else ""
+        return dist_dir / "apk" / f"{project_name}{qualifier}-{variant}.apk"
+
+
+ANDROID_APK_PRODUCT = AndroidApkProduct(
+    display_name="Android",
+    gradle_build_dir="android-gradle",
+    artifact_qualifier="",
+    log_filename="android-build.log",
+)
+QUEST_OPENXR_APK_PRODUCT = AndroidApkProduct(
+    display_name="Quest/OpenXR",
+    gradle_build_dir="android-gradle-openxr",
+    artifact_qualifier="quest-openxr",
+    log_filename="quest-openxr-build.log",
+)
 
 
 @dataclass(frozen=True)
@@ -67,6 +86,12 @@ def resolve_android_gradle_variant(configuration: str) -> AndroidGradleVariant:
         f"Unsupported Android build configuration {configuration!r}; "
         "expected dev, debug, or release"
     )
+
+
+def profile_apk_path(context: BuildContext) -> Path:
+    product = {"android": ANDROID_APK_PRODUCT, "quest_openxr": QUEST_OPENXR_APK_PRODUCT}[context.target]
+    variant = resolve_android_gradle_variant(context.configuration)
+    return product.apk_path(context.dist_dir, context.project_name, variant.name)
 
 
 def build_android_apk(
@@ -136,8 +161,7 @@ def build_android_apk(
         variant=variant,
         expected_application_id=application_id,
     )
-    qualifier = f"-{product.artifact_qualifier}" if product.artifact_qualifier else ""
-    apk_path = dist_dir / "apk" / f"{project_name}{qualifier}-{variant.name}.apk"
+    apk_path = product.apk_path(dist_dir, project_name, variant.name)
     shutil.copy2(source_apk, apk_path)
     return AndroidApkPipelineResult(
         apk_path=apk_path,

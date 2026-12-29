@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from pathlib import Path
 from typing import Callable
 
 from termin.base import log
@@ -17,6 +16,7 @@ from termin.project_build import (
     compile_profile_build_request,
     inspect_profile_capabilities,
 )
+from termin.project_build.android_apk_pipeline import profile_apk_path
 
 
 _logger = logging.getLogger(__name__)
@@ -32,19 +32,21 @@ class ProjectBuildController:
         save_scene: SceneSaveRequest,
         on_output: Callable[[str], None] | None = None,
         toolchain_settings: Callable[[], ToolchainContext] | None = None,
+        on_build_complete: Callable[[], None] | None = None,
     ) -> None:
         self._save_scene = save_scene
         self._on_output = on_output
         self._toolchain_settings = toolchain_settings or ToolchainContext
+        self._on_build_complete = on_build_complete
 
     def capability_diagnostics(
         self,
         action: BuildProfileAction,
         profile: BuildProfile,
     ) -> tuple[ProfileDiagnostic, ...]:
-        report = self._inspect(profile)
         if action == BuildProfileAction.DRY_RUN:
             return ()
+        report = self._inspect(profile)
         if action in (BuildProfileAction.BUILD, BuildProfileAction.RUN):
             return report.diagnostics
         adb = report.context.adb
@@ -59,7 +61,7 @@ class ProjectBuildController:
             )
         if action == BuildProfileAction.INSTALL:
             request = compile_profile_build_request(profile, report.context)
-            apk_path = self._apk_path(request)
+            apk_path = profile_apk_path(request.context)
             if not apk_path.is_file():
                 diagnostics.append(
                     ProfileDiagnostic(
@@ -155,6 +157,8 @@ class ProjectBuildController:
             use_editor_resources=True,
         )
         self._report_build(profile, result)
+        if self._on_build_complete is not None:
+            self._on_build_complete()
         return result
 
     def _run(self, profile: BuildProfile) -> None:
@@ -170,7 +174,7 @@ class ProjectBuildController:
 
         report = self._inspect(profile)
         request = compile_profile_build_request(profile, report.context)
-        apk_path = self._apk_path(request)
+        apk_path = profile_apk_path(request.context)
         log_path = request.context.logs_dir / f"{request.target}-deploy.log"
         install_android_apk(
             apk_path,
@@ -213,11 +217,6 @@ class ProjectBuildController:
             profile,
             user_settings=self._toolchain_settings(),
         )
-
-    @staticmethod
-    def _apk_path(request) -> Path:
-        qualifier = "-quest-openxr" if request.target == "quest_openxr" else ""
-        return request.context.dist_dir / "apk" / f"{request.context.project_name}{qualifier}-debug.apk"
 
     def _emit(self, message: str) -> None:
         normalized = str(message)

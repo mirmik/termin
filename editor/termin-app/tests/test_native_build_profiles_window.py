@@ -4,134 +4,159 @@ from unittest.mock import Mock
 
 import pytest
 
-from termin.editor_core.build_profiles_model import (
-    BuildProfileAction as Action,
-    BuildProfileActionService,
-    BuildProfileStorePersistence,
-    BuildProfilesController,
-)
-from termin.editor_native.build_profiles_window import (
-    build_native_build_profiles_window,
-    default_build_profile_templates,
-)
-from termin.gui_native import DrawCommandType, DrawList, PaintContext, Rect
-from termin.project_build import ProfileDiagnostic, QuestOpenXRTarget
+import termin.project_build as project_build
+from termin.editor_core import project_build_controller
+from termin.editor_core.build_profiles_model import BuildProfileAction as Action, BuildProfilesValidationError
+from termin.editor_native.build_profile_composition import configure_native_build_profiles
+from termin.editor_native.editor_session import EditorSessionStage
+from termin.editor_native.settings_saved_dispatcher import SettingsSavedDispatcher
+from termin.editor_native.shell import build_native_editor_shell
+from termin.gui_native import EventResult, KeyCode, KeyEvent, KeyEventType, Rect
+from termin.project_build import QuestOpenXRTarget, ToolchainContext
 
 
 @pytest.fixture
-def store(tmp_path):
-    return BuildProfileStorePersistence(tmp_path, tmp_path / "project_settings" / "build_profiles.json")
+def shell(text_document):
+    return build_native_editor_shell(text_document)
 
 
 @pytest.fixture
-def actions():
-    service = Mock(spec=BuildProfileActionService)
-    service.capability_diagnostics.return_value = ()
-    return service
+def save_scene():
+    return Mock()
 
 
 @pytest.fixture
-def window(tmp_path, text_document, store, actions):
-    templates = default_build_profile_templates(tmp_path, Path("Scenes/Main.scene"))
-    desktop, android, quest = (template.profile for template in templates)
+def inspect_tools(tmp_path, monkeypatch):
+    adb = tmp_path / "adb"
+    adb.touch()
+    inspect = Mock(return_value=Mock(context=ToolchainContext(adb=adb), diagnostics=()))
+    monkeypatch.setattr(project_build_controller, "inspect_profile_capabilities", inspect)
+    return inspect
+
+
+@pytest.fixture
+def window(build_templates, build_store, text_document, shell, save_scene, inspect_tools, request):
+    desktop, android, quest = (template.profile for template in build_templates)
     linux = replace(desktop.target, os="linux", backends=("opengl", "vulkan"))
-    store.save_profiles((
-        replace(desktop, name="alpha", target=linux),
-        android,
+    build_store.save_profiles((
+        replace(desktop, name="alpha", target=linux), android,
         replace(quest, target=QuestOpenXRTarget("arm64-v8a", 32)),
     ))
-    window = build_native_build_profiles_window(
-        text_document, BuildProfilesController(store, templates, action_service=actions),
-        viewport=lambda: Rect(0, 0, 1280, 720), request_render=Mock(),
+    stage = EditorSessionStage("project")
+    request.addfinalizer(stage.close)
+    _, window, commands = configure_native_build_profiles(
+        project_file=desktop.project_root / "Project.terminproj", project_stage=stage,
+        document=text_document, shell=shell, editor_viewport=lambda: Rect(0, 0, 1280, 720),
+        scene_file_controller=Mock(save_scene=save_scene), settings_controller=Mock(),
+        settings_saved=SettingsSavedDispatcher(), request_editor_render=Mock(), present_build_output=Mock(),
     )
-    try:
-        assert window.show()
-        text_document.layout_roots(window.viewport())
-        yield window
-    finally:
-        window.close()
+    assert commands[shell.build_profiles_command]()
+    text_document.layout_roots(window.viewport())
+    return window
 
 
-def test_native_build_profiles_projects_targets_actions_and_bounded_layout(window, text_document):
-    assert window.root.stable_id == "editor.build-profiles"
-    assert window.profile_model.row_count == 3
+def test_target_selection_controls_available_actions_without_modifying_profiles(window, shell):
     assert tuple(window.profile_table.visible_range) == (0, 3)
-    window.request_render.reset_mock()
     for index, label in enumerate(("Desktop", "Android", "Quest/OpenXR")):
         window.profile_table.select(index)
         assert window.target.selected_text == label
         desktop = label == "Desktop"
         assert all(row.visible == desktop for row in window.desktop_rows)
         assert all(row.visible != desktop for row in window.mobile_rows)
-        expected = {Action.RUN} if desktop else {Action.INSTALL, Action.LAUNCH}
         enabled = {action for action, button in window.action_buttons.items() if button.widget.enabled}
-        assert enabled == expected | {Action.BUILD, Action.DRY_RUN}
-    assert window.mobile_ndk_api.value == 32
-    assert "Quest/OpenXR" in window.deploy_summary.text
-    window.request_render.assert_called()
-
-    draw_list = DrawList()
-    text_document.paint(PaintContext(draw_list))
-    labels = {cmd.text for cmd in draw_list.commands if cmd.type == DrawCommandType.Text}
-    assert {"alpha", "android", "quest-openxr"} <= labels
+        assert enabled == {Action.BUILD, Action.DRY_RUN, Action.RUN if desktop else Action.LAUNCH}
+        assert shell.game_menu_model.command(shell.run_selected_profile_command).data.enabled == desktop
+        assert not window.save_button.widget.enabled and not window.revert_button.widget.enabled
+    assert window.mobile_ndk_api.value == 32 and "Quest/OpenXR" in window.deploy_summary.text
 
 
-def test_native_build_profiles_edits_collection_saves_reverts_and_executes(
-    window, store, actions, click_widget,
-):
+def test_save_preserves_draft_order_and_revert_reads_external_changes(window, build_store, click_widget):
+    original = build_store.load_profiles()
     window.name.text = "alpha-prod"
-    assert window.controller.snapshot.dirty and window.save_button.widget.enabled
     click_widget(window.duplicate_button.widget)
-    assert window.profile_model.row_count == 4 and window.name.text == "alpha-prod-copy"
+    assert window.name.text == "alpha-prod-copy" and window.profile_table.selected_indices == [1]
     click_widget(window.delete_button.widget)
-    assert window.profile_model.row_count == 3
+    assert window.name.text == "android"
     click_widget(window.add_buttons["android"].widget)
-    assert window.profile_model.row_count == 4 and window.name.text == "android-2"
-    assert [profile.name for profile in store.load_profiles()] == ["alpha", "android", "quest-openxr"]
+    assert window.name.text == "android-2" and window.profile_table.selected_indices == [3]
+    assert build_store.load_profiles() == original
 
     click_widget(window.save_button.widget)
-    saved = store.load_profiles()
+    assert window.profile_table.selected_indices == [3] and window.name.text == "android-2"
+    assert not window.save_button.widget.enabled and not window.revert_button.widget.enabled
+    saved = build_store.load_profiles()
     assert [profile.name for profile in saved] == ["alpha-prod", "android", "android-2", "quest-openxr"]
-    assert not window.controller.snapshot.dirty and not window.save_button.widget.enabled
+    assert saved[1] == original[1] and saved[3] == original[2]
+
     window.name.text = "draft"
+    build_store.save_profiles((replace(saved[0], name="external"),))
     click_widget(window.revert_button.widget)
-    assert window.name.text == "alpha-prod"
-    assert tuple(entry.profile for entry in window.controller.snapshot.entries) == saved
+    assert window.name.text == "external" and window.profile_model.row_count == 1
     assert not window.revert_button.widget.enabled
 
-    assert window.profile_table.select(2)
-    click_widget(window.action_buttons[Action.INSTALL].widget)
-    actions.execute.assert_called_once_with(Action.INSTALL, saved[2])
 
-
-def test_native_profile_keeps_backend_priority_when_editing_another_field(window, store, tmp_path):
-    settings = tmp_path / "project_settings" / "project.json"
+def test_editing_preserves_unfinished_lines_paths_and_backend_priority(window, build_store):
+    settings = build_store.load_profiles()[0].project_root / "project_settings" / "project.json"
     settings.write_text('{"build_output_dir":"Out/Apps"}', encoding="utf-8")
     window.name.text = "harbor"
-    assert window.controller.snapshot.selected.profile.target.backends == ("opengl", "vulkan")
     assert "Output: Out/Apps/harbor" in window.output_summary.text
+    key = KeyEvent()
+    key.type = KeyEventType.Down
+    for code in (KeyCode.End, KeyCode.Enter):
+        key.key = code
+        assert window.scenes.widget.dispatch_key_event(key) == EventResult.Handled
+    window.scenes.text += "Scenes/Bridge.scene"
+    window.output_dir.text = "dist/"
+    window.output_dir.text += "harbor"
     window.backend_checks["opengl330"].checked = True
     assert window.controller.snapshot.selected.profile.target.backends == ("opengl", "vulkan", "opengl330")
     window.backend_checks["opengl"].checked = False
-    assert window.controller.snapshot.selected.profile.target.backends == ("vulkan", "opengl330")
     window.save()
-    saved = {profile.name: profile for profile in store.load_profiles()}
-    assert saved["harbor"].target.backends == ("vulkan", "opengl330")
+    saved = {profile.name: profile for profile in build_store.load_profiles()}["harbor"]
+    assert saved.content.scenes == (Path("Scenes/Main.scene"), Path("Scenes/Bridge.scene"))
+    assert saved.output_dir == Path("dist/harbor")
+    assert saved.target.backends == ("vulkan", "opengl330")
 
 
-def test_native_build_profiles_surfaces_validation_and_tool_diagnostics(window, actions):
+def test_duplicate_blocks_save_but_an_unaffected_profile_can_run_diagnostics(window, inspect_tools, click_widget):
     window.name.text = "android"
-    assert not window.save_button.widget.enabled
-    assert "unique" in window.diagnostics.text
-
-    window.name.text = "desktop-renamed"
-    assert window.save_button.widget.enabled
-    assert window.profile_table.select(1)
-    unavailable = ProfileDiagnostic("tool.adb_missing", "tools.adb", "adb is unavailable")
-    actions.capability_diagnostics.side_effect = (
-        lambda action, _: (unavailable,) if action == Action.INSTALL else ()
-    )
+    assert not window.save_button.widget.enabled and "unique" in window.diagnostics.text
+    assert not any(button.widget.enabled for button in window.action_buttons.values())
+    assert window.profile_table.select(2)
+    inspect_tools.return_value.context.adb.unlink()
     window.refresh()
-    assert not window.action_buttons[Action.INSTALL].widget.enabled
-    assert window.action_buttons[Action.BUILD].widget.enabled
-    assert "adb is unavailable" in window.toolchain_report.text
+    assert not window.save_button.widget.enabled and window.action_buttons[Action.BUILD].widget.enabled
+    assert "adb executable was not found" in window.toolchain_report.text
+    with pytest.raises(BuildProfilesValidationError, match="adb"):
+        window.controller.execute(Action.LAUNCH)
+    click_widget(window.action_buttons[Action.DRY_RUN].widget)
+    assert "Target: quest_openxr" in window.output_summary.text
+
+
+def test_install_becomes_available_after_deferred_scene_save(
+    window, shell, save_scene, build_store, inspect_tools, monkeypatch, click_widget,
+):
+    assert window.profile_table.select(1)
+    window.name.text = "trial"
+    profile = window.controller.snapshot.selected.profile
+    apk = profile.project_root / "dist/trial/apk/Project-debug.apk"
+    build = Mock()
+    build.return_value.apk_path = apk
+    build.return_value.diagnostics = ()
+    monkeypatch.setattr(project_build, "build_profile_result", build)
+    install = window.action_buttons[Action.INSTALL].widget
+    command = shell.install_selected_profile_command
+    click_widget(window.action_buttons[Action.BUILD].widget)
+    build.assert_not_called()
+    assert not install.enabled and not shell.game_menu_model.command(command).data.enabled
+
+    apk.parent.mkdir(parents=True)
+    apk.touch()
+    save_scene.call_args.args[0](True)
+    assert build.call_args.args == (profile,)
+    assert install.enabled and shell.game_menu_model.command(command).data.enabled
+    assert "trial" not in {saved.name for saved in build_store.load_profiles()}
+    inspect_tools.reset_mock()
+    build.call_args.kwargs["log_callback"]("streamed output")
+    inspect_tools.assert_not_called()
+    assert window.output_summary.text.endswith("streamed output")

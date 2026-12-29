@@ -222,6 +222,8 @@ class NativeBuildProfilesWindow:
     viewport: Callable[[], Rect]
     request_render: Callable[[], None]
     on_snapshot: Callable[[BuildProfilesSnapshot], None]
+    _displayed: BuildProfilesSnapshot = field(init=False, repr=False)
+    _output_header: str = field(init=False)
     _output_lines: list[str] = field(default_factory=list)
     _updating: bool = False
     _closed: bool = False
@@ -240,7 +242,7 @@ class NativeBuildProfilesWindow:
     def refresh(self, snapshot: BuildProfilesSnapshot | None = None) -> None:
         self.apply_snapshot(snapshot or self.controller.snapshot)
 
-    def apply_snapshot(self, snapshot: BuildProfilesSnapshot) -> None:
+    def apply_snapshot(self, snapshot: BuildProfilesSnapshot, *, editing: bool = False) -> None:
         self._updating = True
         try:
             rows = []
@@ -282,7 +284,10 @@ class NativeBuildProfilesWindow:
             if selected is None:
                 self._clear_editor()
             else:
-                self._apply_profile(selected.profile)
+                self._apply_profile(selected.profile, editing=editing)
+            self._displayed = snapshot
+            self._output_header = self._profile_summary(selected.profile) if selected else "Select a profile."
+            self._render_output()
             self._apply_capabilities(snapshot)
             self._apply_diagnostics(snapshot)
             self.save_button.widget.enabled = snapshot.can_save
@@ -297,21 +302,19 @@ class NativeBuildProfilesWindow:
     def append_output(self, message: str) -> None:
         self._output_lines.append(str(message))
         del self._output_lines[:-200]
-        selected = self.controller.snapshot.selected
-        summary = (
-            "Select a profile."
-            if selected is None
-            else self._profile_summary(selected.profile)
-        )
-        self.output_summary.text = summary + "\n\nAction output:\n" + "\n".join(
-            self._output_lines
-        )
+        self._render_output()
         self.request_render()
 
+    def _render_output(self) -> None:
+        text = self._output_header
+        if self._output_lines:
+            text += "\n\nAction output:\n" + "\n".join(self._output_lines)
+        self.output_summary.text = text
+
     def select_index(self, index: int) -> None:
-        if self._updating or not 0 <= index < len(self.controller.snapshot.entries):
+        if self._updating or not 0 <= index < len(self._displayed.entries):
             return
-        entry = self.controller.snapshot.entries[index]
+        entry = self._displayed.entries[index]
         self.apply_snapshot(self.controller.select(entry.entry_id))
 
     def add_profile(self, template_id: str, name: str | None = None) -> None:
@@ -331,7 +334,7 @@ class NativeBuildProfilesWindow:
         )
 
     def duplicate_selected(self) -> None:
-        selected = self.controller.snapshot.selected
+        selected = self._displayed.selected
         if selected is None:
             return
         self.apply_snapshot(
@@ -341,13 +344,13 @@ class NativeBuildProfilesWindow:
         )
 
     def delete_selected(self) -> None:
-        if self.controller.snapshot.selected is not None:
+        if self._displayed.selected is not None:
             self.apply_snapshot(self.controller.delete_selected())
 
     def update_from_controls(self) -> None:
         if self._updating:
             return
-        selected = self.controller.snapshot.selected
+        selected = self._displayed.selected
         if selected is None:
             return
         profile = selected.profile
@@ -390,7 +393,7 @@ class NativeBuildProfilesWindow:
             content=content,
             output_dir=Path(self.output_dir.text) if self.output_dir.text.strip() else None,
         )
-        self.apply_snapshot(self.controller.update_selected(next_profile))
+        self.apply_snapshot(self.controller.update_selected(next_profile), editing=True)
 
     def save(self) -> None:
         self._run_operation("save", self.controller.save)
@@ -424,7 +427,7 @@ class NativeBuildProfilesWindow:
             self.request_render()
 
     def _unique_name(self, base: str) -> str:
-        names = {entry.profile.name for entry in self.controller.snapshot.entries}
+        names = {entry.profile.name for entry in self._displayed.entries}
         if base not in names:
             return base
         suffix = 2
@@ -432,21 +435,23 @@ class NativeBuildProfilesWindow:
             suffix += 1
         return f"{base}-{suffix}"
 
-    def _apply_profile(self, profile: BuildProfile) -> None:
-        self.name.text = profile.name
+    def _apply_profile(self, profile: BuildProfile, *, editing: bool) -> None:
+        # Normalized paths and lists discard a trailing slash or newline mid-edit.
+        if not editing:
+            self.name.text = profile.name
+            self.entry_scene.text = profile.content.entry_scene.as_posix()
+            self.scenes.text = "\n".join(path.as_posix() for path in profile.content.scenes)
+            self.modules.text = "\n".join(profile.content.modules)
+            self.python_requirements.text = "\n".join(profile.content.python_requirements)
+            self.resource_includes.text = "\n".join(profile.content.resource_includes)
+            self.output_dir.text = "" if profile.output_dir is None else profile.output_dir.as_posix()
         self.target.selected_index = _TARGET_KINDS.index(profile.target_kind)
         self.configuration.selected_index = SUPPORTED_CONFIGURATIONS.index(
             profile.configuration
         )
-        self.entry_scene.text = profile.content.entry_scene.as_posix()
-        self.scenes.text = "\n".join(path.as_posix() for path in profile.content.scenes)
-        self.modules.text = "\n".join(profile.content.modules)
-        self.python_requirements.text = "\n".join(profile.content.python_requirements)
         self.resource_policy.selected_index = SUPPORTED_RESOURCE_POLICIES.index(
             profile.content.resource_policy
         )
-        self.resource_includes.text = "\n".join(profile.content.resource_includes)
-        self.output_dir.text = "" if profile.output_dir is None else profile.output_dir.as_posix()
 
         desktop = isinstance(profile.target, DesktopTarget)
         for row in self.desktop_rows:
@@ -477,11 +482,6 @@ class NativeBuildProfilesWindow:
             self.shader_summary.text = (
                 "Android-family profiles use the canonical Vulkan artifact path."
             )
-        self.output_summary.text = self._profile_summary(profile)
-        if self._output_lines:
-            self.output_summary.text += "\n\nAction output:\n" + "\n".join(
-                self._output_lines
-            )
 
     def _clear_editor(self) -> None:
         self.name.text = ""
@@ -494,7 +494,6 @@ class NativeBuildProfilesWindow:
         self.shader_summary.text = "Select a profile."
         self.toolchain_report.text = "Select a profile."
         self.deploy_summary.text = "Select a profile."
-        self.output_summary.text = "Select a profile."
 
     def _apply_capabilities(self, snapshot: BuildProfilesSnapshot) -> None:
         capability_lines = []

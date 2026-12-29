@@ -1,329 +1,134 @@
-from pathlib import Path
-from types import SimpleNamespace
+from dataclasses import replace
+from functools import partial
+from unittest.mock import ANY, Mock
 
 import pytest
 
 import termin.project_build as project_build
 from termin.editor_core import project_build_controller as controller_module
-from termin.editor_core.build_profiles_model import BuildProfileAction
+from termin.editor_core.build_profiles_model import BuildProfileAction as Action
 from termin.editor_core.project_build_controller import ProjectBuildController
-from termin.project_build import (
-    AndroidTarget,
-    BuildProfile,
-    DesktopTarget,
-    ProfileContent,
-    ProfileDiagnostic,
-    ToolchainContext,
-)
+from termin.project_build import ToolchainContext
 
 
-def _profile(tmp_path: Path, target="desktop") -> BuildProfile:
-    root = tmp_path / "Project"
-    scene = root / "Scenes" / "Main.scene"
-    scene.parent.mkdir(parents=True)
-    scene.write_text("{}", encoding="utf-8")
-    (root / "Project.terminproj").write_text(
-        '{"name": "Project"}\n',
-        encoding="utf-8",
+@pytest.fixture
+def profiles(build_templates):
+    return {template.template_id: template.profile for template in build_templates}
+
+
+@pytest.fixture
+def tools(tmp_path, monkeypatch):
+    # Inspect the test project's settings without inheriting SDK or ADB from the host.
+    inspect = partial(
+        project_build.inspect_profile_capabilities,
+        environ={}, installation_defaults=ToolchainContext(), load_user_settings=False,
     )
-    typed_target = (
-        DesktopTarget("linux", "x86_64", ("vulkan",)) if target == "desktop" else AndroidTarget("arm64-v8a", 29)
-    )
-    return BuildProfile(
-        target,
-        root,
-        typed_target,
-        "dev" if target == "desktop" else "debug",
-        ProfileContent(
-            entry_scene=Path("Scenes/Main.scene"),
-            scenes=(Path("Scenes/Main.scene"),),
-            modules=(),
-            python_requirements=(),
-            resource_policy="strict",
-            resource_includes=(),
-        ),
-    )
+    monkeypatch.setattr(controller_module, "inspect_profile_capabilities", inspect)
+    return ToolchainContext(sdk_root=tmp_path / "sdk", gradle=tmp_path / "gradle", adb=tmp_path / "adb")
 
 
-def _controller(
-    logs: list[str],
-    saves: list[bool],
-    toolchain_settings=None,
-    save_scene=None,
-) -> ProjectBuildController:
-    def save_success(on_complete) -> None:
-        saves.append(True)
-        on_complete(True)
-
-    return ProjectBuildController(
-        save_scene=save_scene or save_success,
-        on_output=logs.append,
-        toolchain_settings=toolchain_settings or ToolchainContext,
-    )
+@pytest.fixture
+def build(monkeypatch):
+    build = Mock()
+    monkeypatch.setattr(project_build, "build_profile_result", build)
+    return build
 
 
-def _report(context: ToolchainContext, diagnostics=()):
-    return SimpleNamespace(context=context, diagnostics=tuple(diagnostics))
+def test_dry_run_reports_build_diagnostics_without_saving_or_building(profiles, tools, build):
+    profile = profiles["desktop"]
+    output, save = [], Mock()
+    controller = ProjectBuildController(save_scene=save, on_output=output.append, toolchain_settings=lambda: tools)
+    diagnostics = controller.capability_diagnostics(Action.BUILD, profile)
+    missing = next(item for item in diagnostics if item.code == "capability.sdk.missing")
+    assert str(tools.sdk_root) in missing.message
+    assert not controller.capability_diagnostics(Action.DRY_RUN, profile)
+
+    controller.execute(Action.DRY_RUN, profile)
+    save.assert_not_called()
+    build.assert_not_called()
+    assert "Target: desktop" in output
+    assert f"Entry scene: {(profile.project_root / 'Scenes/Main.scene').as_posix()}" in output
+    assert f"Capability: {missing.format()}" in output
+    assert output[-1] == "Dry run complete; build execution skipped."
 
 
-def test_dry_run_uses_normalized_profile_request_without_building(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    logs: list[str] = []
-    saves: list[bool] = []
-    monkeypatch.setattr(
-        controller_module,
-        "inspect_profile_capabilities",
-        lambda _profile, **_kwargs: _report(ToolchainContext()),
-    )
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda *_args, **_kwargs: pytest.fail("dry run executed a build"),
-    )
-
-    _controller(logs, saves).execute(BuildProfileAction.DRY_RUN, profile)
-
-    assert saves == []
-    assert any(line == "Target: desktop" for line in logs)
-    expected_scene = (profile.project_root / "Scenes" / "Main.scene").as_posix()
-    assert f"Entry scene: {expected_scene}" in logs
-    assert logs[-1] == "Dry run complete; build execution skipped."
-
-
-def test_build_selected_profile_uses_canonical_result_api(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    logs: list[str] = []
-    saves: list[bool] = []
-    result = SimpleNamespace(
-        dist_dir=profile.project_root / "dist",
-        runtime_result=SimpleNamespace(launcher_path=profile.project_root / "game"),
-        diagnostics=[],
-    )
-    calls = []
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda selected, **kwargs: calls.append((selected, kwargs)) or result,
-    )
-
-    _controller(logs, saves).execute(BuildProfileAction.BUILD, profile)
-
-    assert saves == [True]
-    assert calls[0][0] == profile
-    assert calls[0][1]["use_editor_resources"] is True
-    calls[0][1]["log_callback"]("streamed output")
-    assert "streamed output" in logs
-    assert f"Build complete: {result.dist_dir}" in logs
-
-
-def test_build_waits_for_asynchronous_scene_save(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    completion_callbacks = []
-    build_calls = []
-    result = SimpleNamespace(
-        dist_dir=profile.project_root / "dist",
-        runtime_result=SimpleNamespace(launcher_path=profile.project_root / "game"),
-        diagnostics=[],
-    )
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda *_args, **_kwargs: build_calls.append(True) or result,
-    )
-    controller = _controller(
-        [],
-        [],
-        save_scene=completion_callbacks.append,
-    )
-
-    controller.execute(BuildProfileAction.BUILD, profile)
-
-    assert build_calls == []
-    assert len(completion_callbacks) == 1
-    completion_callbacks[0](True)
-    assert build_calls == [True]
-
-
-@pytest.mark.parametrize(
-    ("action", "label"),
-    [
-        (BuildProfileAction.BUILD, "Build"),
-        (BuildProfileAction.RUN, "Run"),
-    ],
-)
-def test_build_and_run_abort_when_scene_save_is_cancelled(
-    monkeypatch,
-    tmp_path,
-    action,
-    label,
-) -> None:
-    profile = _profile(tmp_path)
-    logs: list[str] = []
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda *_args, **_kwargs: pytest.fail("cancelled save started a build"),
-    )
-    controller = _controller(
-        logs,
-        [],
-        save_scene=lambda on_complete: on_complete(False),
-    )
-
-    controller.execute(action, profile)
-
-    assert logs[-1] == f"{label} aborted: the current scene was not saved"
-
-
-def test_build_aborts_when_scene_save_request_fails(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    logs: list[str] = []
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda *_args, **_kwargs: pytest.fail("failed save started a build"),
-    )
-
-    def fail_save(_on_complete) -> None:
-        raise RuntimeError("serialization failed")
-
-    controller = _controller(logs, [], save_scene=fail_save)
-
-    controller.execute(BuildProfileAction.BUILD, profile)
-
-    assert logs[-1] == (
-        "Build aborted: scene save failed: serialization failed"
-    )
-
-
-def test_run_selected_desktop_profile_builds_then_launches(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
+@pytest.mark.parametrize("action", [Action.BUILD, Action.RUN])
+def test_desktop_waits_for_save_and_launches_only_on_run(action, profiles, tools, build, monkeypatch):
+    profile = profiles["desktop"]
     launcher = profile.project_root / "dist" / "game"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-    result = SimpleNamespace(
-        dist_dir=launcher.parent,
-        runtime_result=SimpleNamespace(launcher_path=launcher),
-        diagnostics=[],
-    )
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda *_args, **_kwargs: result,
-    )
-    popen_calls = []
-    monkeypatch.setattr(
-        controller_module.subprocess,
-        "Popen",
-        lambda command, cwd: popen_calls.append((command, cwd)),
-    )
+    launcher.touch()
+    build.return_value.dist_dir = launcher.parent
+    build.return_value.runtime_result.launcher_path = launcher
+    build.return_value.diagnostics = ()
+    launch, save, output = Mock(), Mock(), []
+    monkeypatch.setattr(controller_module.subprocess, "Popen", launch)
+    controller = ProjectBuildController(save_scene=save, on_output=output.append, toolchain_settings=lambda: tools)
 
-    _controller([], []).execute(BuildProfileAction.RUN, profile)
+    controller.execute(action, profile)
+    save.assert_called_once()
+    build.assert_not_called()
+    launch.assert_not_called()
+    save.call_args.args[0](True)
+    build.assert_called_once_with(profile, user_settings=tools, log_callback=ANY, use_editor_resources=True)
+    build.call_args.kwargs["log_callback"]("streamed output")
+    assert "streamed output" in output and f"Build complete: {launcher.parent}" in output
+    if action == Action.RUN:
+        launch.assert_called_once_with([str(launcher)], cwd=str(launcher.parent))
+    else:
+        launch.assert_not_called()
 
-    assert popen_calls == [([str(launcher)], str(launcher.parent))]
+
+@pytest.mark.parametrize(("action", "error", "reason"), [
+    (Action.BUILD, None, "Build aborted: the current scene was not saved"),
+    (Action.RUN, None, "Run aborted: the current scene was not saved"),
+    (Action.BUILD, RuntimeError("serialization failed"), "Build aborted: scene save failed: serialization failed"),
+])
+def test_unsaved_scene_prevents_build(action, error, reason, profiles, build):
+    output = []
+    save = Mock(side_effect=error or (lambda complete: complete(False)))
+    controller = ProjectBuildController(save_scene=save, on_output=output.append)
+    controller.execute(action, profiles["desktop"])
+    build.assert_not_called()
+    assert output[-1] == reason
 
 
-def test_mobile_install_and_launch_use_selected_profile_request(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path, "android")
-    adb = tmp_path / "adb"
-    adb.write_text("", encoding="utf-8")
-    context = ToolchainContext(adb=adb)
-    monkeypatch.setattr(
-        controller_module,
-        "inspect_profile_capabilities",
-        lambda _profile, **_kwargs: _report(context),
-    )
-    request = project_build.compile_profile_build_request(profile, context)
-    apk = request.context.dist_dir / "apk" / f"{request.context.project_name}-debug.apk"
+@pytest.mark.parametrize(("target", "configuration", "filename", "wake"), [
+    ("android", "debug", "Project-debug.apk", False),
+    ("quest_openxr", "release", "Project-quest-openxr-release.apk", True),
+])
+def test_mobile_install_requires_profile_apk_but_launch_only_needs_adb(
+    target, configuration, filename, wake, profiles, tools, build, monkeypatch,
+):
+    profile = replace(profiles[target], configuration=configuration)
+    install, launch, save = Mock(), Mock(), Mock()
+    monkeypatch.setattr(project_build, "install_android_apk", install)
+    monkeypatch.setattr(project_build, "launch_android_app", launch)
+    controller = ProjectBuildController(save_scene=save, toolchain_settings=lambda: tools)
+
+    def missing(action):
+        return {item.code for item in controller.capability_diagnostics(action, profile)}
+
+    assert missing(Action.INSTALL) == {"capability.adb", "capability.apk"}
+    assert missing(Action.LAUNCH) == {"capability.adb"}
+    tools.adb.touch()
+    assert not missing(Action.LAUNCH)
+    settings = profile.project_root / "project_settings" / "project.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text('{"application": {"id": "org.example.game"}}', encoding="utf-8")
+    controller.execute(Action.LAUNCH, profile)
+    context = project_build.compile_profile_build_request(profile, tools).context
+    log = context.logs_dir / f"{target}-deploy.log"
+    launch.assert_called_once_with("org.example.game", adb=tools.adb, log_path=log, log_callback=ANY, wake_device=wake)
+
+    apk = context.dist_dir / "apk" / filename
     apk.parent.mkdir(parents=True)
-    apk.write_text("apk", encoding="utf-8")
-    install_calls = []
-    launch_calls = []
-    monkeypatch.setattr(
-        project_build,
-        "install_android_apk",
-        lambda *args, **kwargs: install_calls.append((args, kwargs)),
-    )
-    monkeypatch.setattr(
-        project_build,
-        "launch_android_app",
-        lambda *args, **kwargs: launch_calls.append((args, kwargs)),
-    )
-    controller = _controller([], [])
-
-    controller.execute(BuildProfileAction.INSTALL, profile)
-    controller.execute(BuildProfileAction.LAUNCH, profile)
-
-    assert install_calls[0][0] == (apk,)
-    assert install_calls[0][1]["adb"] == adb
-    assert launch_calls[0][0][0] == "org.termin.builds.project"
-    assert launch_calls[0][1]["adb"] == adb
-
-
-def test_install_capability_requires_adb_and_exact_profile_apk(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path, "android")
-    monkeypatch.setattr(
-        controller_module,
-        "inspect_profile_capabilities",
-        lambda _profile, **_kwargs: _report(ToolchainContext()),
-    )
-
-    diagnostics = _controller([], []).capability_diagnostics(
-        BuildProfileAction.INSTALL,
-        profile,
-    )
-
-    assert {diagnostic.code for diagnostic in diagnostics} == {
-        "capability.adb",
-        "capability.apk",
-    }
-
-
-def test_build_capability_forwards_structured_toolchain_diagnostics(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    expected = ProfileDiagnostic("capability.sdk", "toolchain.sdk", "missing")
-    monkeypatch.setattr(
-        controller_module,
-        "inspect_profile_capabilities",
-        lambda _profile, **_kwargs: _report(ToolchainContext(), (expected,)),
-    )
-
-    diagnostics = _controller([], []).capability_diagnostics(
-        BuildProfileAction.BUILD,
-        profile,
-    )
-
-    assert diagnostics == (expected,)
-
-
-def test_editor_toolchain_settings_reach_capabilities_and_build(monkeypatch, tmp_path) -> None:
-    profile = _profile(tmp_path)
-    configured = ToolchainContext(
-        sdk_root=tmp_path / "sdk",
-        gradle=tmp_path / "gradle-8" / "bin" / "gradle",
-    )
-    inspected = []
-    monkeypatch.setattr(
-        controller_module,
-        "inspect_profile_capabilities",
-        lambda selected, **kwargs: inspected.append((selected, kwargs)) or _report(configured),
-    )
-    result = SimpleNamespace(
-        dist_dir=profile.project_root / "dist",
-        runtime_result=SimpleNamespace(launcher_path=profile.project_root / "game"),
-        diagnostics=[],
-    )
-    built = []
-    monkeypatch.setattr(
-        project_build,
-        "build_profile_result",
-        lambda selected, **kwargs: built.append((selected, kwargs)) or result,
-    )
-    controller = _controller([], [], lambda: configured)
-
-    assert controller.capability_diagnostics(BuildProfileAction.BUILD, profile) == ()
-    controller.execute(BuildProfileAction.BUILD, profile)
-
-    assert inspected == [(profile, {"user_settings": configured})]
-    assert built[0][0] == profile
-    assert built[0][1]["user_settings"] == configured
+    other_variant = "debug" if configuration == "release" else "release"
+    apk.with_name(filename.replace(configuration, other_variant)).touch()
+    assert missing(Action.INSTALL) == {"capability.apk"}
+    apk.touch()
+    assert not missing(Action.INSTALL)
+    controller.execute(Action.INSTALL, profile)
+    install.assert_called_once_with(apk, adb=tools.adb, log_path=log, log_callback=ANY)
+    save.assert_not_called()
+    build.assert_not_called()

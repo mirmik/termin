@@ -37,26 +37,19 @@ def configure_native_build_profiles(
         shell.install_selected_profile_command: BuildProfileAction.INSTALL,
         shell.launch_selected_profile_command: BuildProfileAction.LAUNCH,
     }
-    profile_action_commands = {
-        BuildProfileAction.BUILD: shell.build_selected_profile_command,
-        BuildProfileAction.RUN: shell.run_selected_profile_command,
-        BuildProfileAction.INSTALL: shell.install_selected_profile_command,
-        BuildProfileAction.LAUNCH: shell.launch_selected_profile_command,
-    }
     if project_file is not None:
         build_project_root = Path(project_file).resolve().parent
-        build_profiles_window_ref = [None]
 
         def present_profile_output(message: str) -> None:
             present_build_output(message)
-            window = build_profiles_window_ref[0]
-            if window is not None:
-                window.append_output(message)
+            build_profiles_window.append_output(message)
 
         project_build_controller = ProjectBuildController(
             save_scene=scene_file_controller.save_scene,
             on_output=present_profile_output,
             toolchain_settings=settings_controller.toolchain_context,
+            # Save As can finish after the action has returned to the editor.
+            on_build_complete=lambda: build_profiles_window.refresh(),
         )
         profiles_controller = BuildProfilesController(
             BuildProfileStorePersistence(
@@ -71,7 +64,7 @@ def configure_native_build_profiles(
         )
 
         def update_profile_commands(snapshot) -> None:
-            for action, command_id in profile_action_commands.items():
+            for command_id, action in profile_command_actions.items():
                 shell.game_menu_model.set_enabled(
                     command_id,
                     snapshot.capabilities.for_action(action).enabled,
@@ -88,7 +81,6 @@ def configure_native_build_profiles(
             ),
             cleanup=lambda: build_profiles_window.close(),
         )
-        build_profiles_window_ref[0] = build_profiles_window
         settings_saved.handlers.append(build_profiles_window.refresh)
         project_build_commands[shell.build_profiles_command] = build_profiles_window.show
         project_build_commands.update(

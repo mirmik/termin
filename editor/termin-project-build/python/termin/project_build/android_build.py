@@ -8,7 +8,7 @@ from pathlib import Path
 
 from termin.project.settings import load_project_settings
 from termin.project_build.android_apk_pipeline import (
-    AndroidApkProduct,
+    ANDROID_APK_PRODUCT,
     build_android_apk,
     prepare_android_apk_output,
 )
@@ -25,14 +25,6 @@ from termin.project_build.runtime_package_exporter import (
 )
 from termin.project_build.runtime_package_validator import validate_runtime_package
 from termin.project_build.target_preflight import AndroidPreflightResult, preflight_android_build
-
-
-ANDROID_APK_PRODUCT = AndroidApkProduct(
-    display_name="Android",
-    gradle_build_dir="android-gradle",
-    artifact_qualifier="",
-    log_filename="android-build.log",
-)
 
 
 @dataclass

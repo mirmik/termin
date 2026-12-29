@@ -14,7 +14,7 @@ from termin.project_build.android_deploy import (
     launch_android_app,
 )
 from termin.project_build.android_apk_pipeline import (
-    AndroidApkProduct,
+    QUEST_OPENXR_APK_PRODUCT,
     build_android_apk,
     prepare_android_apk_output,
 )
@@ -35,12 +35,6 @@ from termin.project_build.target_preflight import QuestOpenXRPreflightResult, pr
 
 
 QUEST_OPENXR_LAUNCH_ACTIVITY = "android.app.NativeActivity"
-QUEST_OPENXR_APK_PRODUCT = AndroidApkProduct(
-    display_name="Quest/OpenXR",
-    gradle_build_dir="android-gradle-openxr",
-    artifact_qualifier="quest-openxr",
-    log_filename="quest-openxr-build.log",
-)
 
 
 @dataclass
@@ -268,7 +262,7 @@ def default_quest_openxr_apk_path(
     project_root_path = Path(project_root).resolve()
     project_name = read_project_name(project_root_path)
     dist_dir = resolve_build_dist_dir(project_root_path, project_name, "quest_openxr", output_dir)
-    return dist_dir / "apk" / f"{project_name}-quest-openxr-debug.apk"
+    return QUEST_OPENXR_APK_PRODUCT.apk_path(dist_dir, project_name, "debug")
 
 
 def default_quest_openxr_log_path(
