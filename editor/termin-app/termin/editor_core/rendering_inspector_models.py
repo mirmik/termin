@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from functools import partial
 import logging
 from typing import Any
 
@@ -448,10 +449,19 @@ class RenderTargetInspectorController:
 
     def set_pipeline(self, index: int):
         target = self._require_target()
-        choice = self._snapshot.pipelines[index] if 0 <= index < len(self._snapshot.pipelines) else None
-        if choice is None:
-            raise IndexError("pipeline choice index out of range")
-        target.pipeline = self._create_default_pipeline() if choice.value == "__default__" else choice.value
+        create = self._choice(self._snapshot.pipelines, index, "pipeline")
+        pipeline = None
+        if create is not None:
+            name = self._snapshot.pipelines[index].label
+            try:
+                pipeline = create()
+            except Exception:
+                _logger.exception("Cannot create pipeline '%s' for target '%s'", name, target.name)
+                return self.refresh()
+            if pipeline is None:
+                _logger.error("Pipeline '%s' is unavailable for target '%s'", name, target.name)
+                return self.refresh()
+        target.pipeline = pipeline
         return self._commit()
 
     def set_dynamic_resolution(self, value: bool):
@@ -548,12 +558,13 @@ class RenderTargetInspectorController:
         return tuple(result)
 
     def _pipeline_choices(self) -> tuple[InspectorChoice, ...]:
-        choices = [InspectorChoice("(None)", None), InspectorChoice("(Default)", "__default__")]
-        for name in self._resource_manager.list_pipeline_names():
-            pipeline = self._resource_manager.get_pipeline(name)
-            if pipeline is not None:
-                choices.append(InspectorChoice(name, pipeline))
-        return tuple(choices)
+        # get_pipeline creates a native execution instance. Only instantiate the chosen asset.
+        return (
+            InspectorChoice("(None)", None),
+            InspectorChoice("(Default)", self._create_default_pipeline),
+            *(InspectorChoice(name, partial(self._resource_manager.get_pipeline, name))
+              for name in self._resource_manager.list_pipeline_names()),
+        )
 
     @staticmethod
     def _pipeline_index(choices: tuple[InspectorChoice, ...], pipeline) -> int:

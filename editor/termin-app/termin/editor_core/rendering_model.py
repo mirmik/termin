@@ -9,7 +9,7 @@ Provides UI-agnostic operations used by the native rendering projection:
 - ``remove_viewports_for_scene`` — scoped cleanup on scene unload
 - ``sync_viewport_configs_to_scene`` / ``sync_render_target_configs_to_scene``
   — snapshot current state into Scene before save
-- ``is_scene_attached`` — whether the scene already has non-editor viewports
+- ``is_scene_attached`` — whether the scene has a live render attachment
 
 Later phases will fold selection state, attach/detach, and input-mode
 routing into the same model.
@@ -162,13 +162,8 @@ class RenderingModel:
         return iter(self._manager.scene_displays)
 
     def is_scene_attached(self, scene: "Scene") -> bool:
-        """True if this scene already has at least one non-editor viewport."""
-        for display in self._non_editor_displays():
-            for vp in display.viewports:
-                vp_scene = vp.scene
-                if vp_scene is not None and vp_scene.equal(scene):
-                    return True
-        return False
+        """A scene supplying only offscreen textures also has an attachment."""
+        return self._topology.is_attached(scene)
 
     def remove_render_target(self, render_target, scene: "Scene | None" = None) -> None:
         """Remove a live render target and its scene config entry."""
@@ -192,24 +187,6 @@ class RenderingModel:
             config = rm.render_target_config_at(index)
             if config is not None and config.name == name:
                 rm.remove_render_target_config(index)
-
-    def _live_viewport_render_target_keys(self) -> set[tuple[int, int]]:
-        keys: set[tuple[int, int]] = set()
-        for display in self._manager.displays:
-            for viewport in display.viewports:
-                render_target = viewport.render_target
-                if render_target is not None:
-                    keys.add((render_target.index, render_target.generation))
-        return keys
-
-    def managed_render_targets(self, render_targets) -> list:
-        """Return render targets that are not owned by a live viewport."""
-        owned_keys = self._live_viewport_render_target_keys()
-        result = []
-        for render_target in render_targets:
-            if (render_target.index, render_target.generation) not in owned_keys:
-                result.append(render_target)
-        return result
 
     # ------------------------------------------------------------------
     # Viewport cleanup
@@ -289,6 +266,8 @@ class RenderingModel:
             return []
 
         viewports = self._manager.attach_scene(scene)
+        if not self.is_scene_attached(scene):
+            raise RuntimeError(f"failed to attach scene '{scene.name}' to rendering")
 
         by_display: dict[tuple[int, int], list] = {}
         for viewport in viewports:

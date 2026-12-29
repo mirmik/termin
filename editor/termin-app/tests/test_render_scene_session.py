@@ -1,130 +1,112 @@
-from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
 from termin.editor_core.render_scene_session import RenderSceneSession
+from termin.editor_core.rendering_model import RenderingModel
 from termin.engine import SceneKey, SceneRole
+from termin.render import RenderTargetConfig, ViewportConfig, scene_render_mount
 
 
-SCENE_KEY = SceneKey("Scene", SceneRole.AUTHORING)
+KEY = SceneKey("Studio", SceneRole.AUTHORING)
 
 
-class _SceneManager:
-    def __init__(self, scene):
-        self.scene = scene
+@pytest.fixture
+def session(engine, offscreen_display):
+    scene = engine.scene_manager.create_scene(KEY)
+    mount = scene_render_mount(scene)
+    target = RenderTargetConfig()
+    target.name = "Color"
+    mount.add_render_target_config(target)
+    viewport = ViewportConfig()
+    viewport.name, viewport.display_name = "Preview", "Main"
+    mount.add_viewport_config(viewport)
 
-    def get_scene(self, key):
-        return self.scene if key == SCENE_KEY else None
+    display = offscreen_display(name="Main")
+    workspace = Mock(displays=[])
+    workspace.is_editor_display.return_value = False
 
+    def create_display(name):
+        if name == display.name:
+            workspace.displays.append(display)
+            return display
+        return None
 
-class _RenderingModel:
-    def __init__(self, display, viewport):
-        self.topology = SimpleNamespace(
-            is_attached=lambda _scene: True,
-            viewports=lambda _scene: (viewport,),
-        )
-        self.manager = SimpleNamespace(
-            topology=self.topology,
-            get_display_for_viewport=lambda _viewport: display,
-        )
-        self.viewport = viewport
-        self.detached = []
-        self.synced = []
-
-    def attach_scene(self, _scene):
-        return [self.viewport]
-
-    def detach_scene(self, scene):
-        self.detached.append(scene)
-        return {(2, 1)}
-
-    def sync_viewport_configs_to_scene(self, scene):
-        self.synced.append(("viewports", scene))
-
-    def sync_render_target_configs_to_scene(self, scene):
-        self.synced.append(("targets", scene))
-
-
-class _Workspace:
-    def __init__(self, display, *, fail=False):
-        self.editor = SimpleNamespace(handle=(1, 1), viewports=[])
-        self.display = display
-        self.displays = (self.editor, display)
-        self.fail = fail
-        self.configured = []
-        self.removed = []
-
-    def is_editor_display(self, display):
-        return display is self.editor
-
-    def configure_viewport_input(self, display, viewport):
-        if self.fail:
-            raise RuntimeError("input failed")
-        self.configured.append((display, viewport))
-
-    def remove_display(self, display):
-        self.removed.append(display)
-
-
-def _session(*, fail=False):
-    scene = SimpleNamespace(name="Scene")
-    viewport = object()
-    display = SimpleNamespace(handle=(2, 1), viewports=[])
-    model = _RenderingModel(display, viewport)
-    workspace = _Workspace(display, fail=fail)
-    events = []
+    engine.rendering_manager.set_display_factory(create_display)
+    events = Mock()
     session = RenderSceneSession(
-        _SceneManager(scene),
-        model,
-        workspace,
-        sync_viewports=lambda: events.append("sync"),
-        request_render=lambda: events.append("render"),
+        engine.scene_manager, RenderingModel(engine.rendering_manager), workspace,
+        sync_viewports=events.sync, request_render=events.render,
     )
-    return session, scene, viewport, display, model, workspace, events
+    yield session, scene, display, workspace, events
+    engine.rendering_manager.set_display_factory(None)
+    engine.rendering_manager.detach_scene_full(scene)
+    engine.rendering_manager.remove_display(display)
+    display.destroy()
 
 
-def test_render_scene_session_attaches_configures_and_detaches():
-    session, scene, viewport, display, model, workspace, events = _session()
-    assert session.attach(SCENE_KEY)
-    assert workspace.configured == [(display, viewport)]
-    assert events == ["sync", "render"]
+def test_session_restores_only_configured_targets_and_saves_live_edits(session, engine):
+    render, scene, display, workspace, events = session
+    assert render.attach(KEY)
+    viewport, = display.viewports
+    target, = engine.render_topology.render_targets(scene)
+    assert viewport.render_target is None
+    configured_display, configured_view = workspace.configure_viewport_input.call_args.args
+    assert configured_display.handle == display.handle
+    assert configured_view.handle == viewport.handle
+    assert events.mock_calls == [call.sync(), call.render()]
 
-    assert session.detach(SCENE_KEY)
-    assert model.synced == [("viewports", scene), ("targets", scene)]
-    assert model.detached == [scene]
-    assert workspace.removed == [display]
-    assert events == ["sync", "render", "sync", "render"]
+    viewport.render_target = target
+    target.name = "Renamed"
+    assert render.detach(KEY)
+    assert not viewport.is_valid() and not target.alive
+    mount = scene_render_mount(scene)
+    view_config, = mount.viewport_configs
+    target_config, = mount.render_target_configs
+    assert view_config.render_target_name == target_config.name == "Renamed"
+    workspace.remove_display.assert_called_once_with(display)
+    assert events.mock_calls == [call.sync(), call.render()] * 2
 
 
-def test_render_scene_session_rolls_back_failed_input_setup():
-    session, scene, _viewport, display, model, workspace, _events = _session(fail=True)
-    with pytest.raises(RuntimeError, match="input failed"):
-        session.attach(SCENE_KEY)
-    assert model.detached == [scene]
-    assert workspace.removed == [display]
+@pytest.mark.parametrize("failure, message", [("display", "failed to attach"), ("input", "input failed")])
+def test_failed_attach_leaves_no_render_state_or_notifications(session, engine, failure, message):
+    render, scene, display, workspace, events = session
+    if failure == "display":
+        # Native rollback already removed the first viewport when the second display fails.
+        extra = ViewportConfig()
+        extra.display_name = "Unavailable"
+        scene_render_mount(scene).add_viewport_config(extra)
+    else:
+        # A tab opened by the user before the attempt must survive an input setup failure.
+        workspace.displays.append(display)
+        engine.rendering_manager.add_display(display)
+        workspace.configure_viewport_input.side_effect = RuntimeError("input failed")
+    with pytest.raises(RuntimeError, match=message):
+        render.attach(KEY)
+    assert not engine.render_topology.is_attached(scene)
+    assert not display.viewports and not engine.render_topology.render_targets(scene)
+    if failure == "display":
+        workspace.remove_display.assert_called_once_with(display)
+    else:
+        workspace.remove_display.assert_not_called()
+    assert not events.mock_calls
 
 
-def test_render_scene_session_rejects_unknown_scene():
-    session, *_rest = _session()
+def test_reconcile_requires_an_engine_attachment_and_drops_empty_pages(session, engine, offscreen_display):
+    render, scene, display, workspace, events = session
     with pytest.raises(ValueError, match="does not exist"):
-        session.attach(SceneKey("Missing", SceneRole.AUTHORING))
-
-
-def test_render_scene_session_reconciles_engine_attached_scene():
-    session, scene, viewport, display, _model, workspace, events = _session()
-
-    session.reconcile_attached_scene(scene)
-
-    assert workspace.configured == [(display, viewport)]
-    assert workspace.removed == [display]
-    assert events == ["sync", "render"]
-
-
-def test_render_scene_session_rejects_unattached_primary_scene():
-    session, scene, _viewport, _display, model, _workspace, events = _session()
-    model.topology.is_attached = lambda _scene: False
-
+        render.attach(SceneKey("Missing", SceneRole.AUTHORING))
     with pytest.raises(RuntimeError, match="has no render attachment"):
-        session.reconcile_attached_scene(scene)
+        render.reconcile_attached_scene(scene)
+    assert not events.mock_calls
 
-    assert events == []
+    unused = offscreen_display(name="Old")
+    try:
+        workspace.displays.append(unused)
+        viewport, = engine.rendering_manager.attach_scene(scene)
+        render.reconcile_attached_scene(scene)
+        assert workspace.configure_viewport_input.call_args.args[1].handle == viewport.handle
+        workspace.remove_display.assert_called_once_with(unused)
+        assert events.mock_calls == [call.sync(), call.render()]
+    finally:
+        unused.destroy()

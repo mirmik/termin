@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 
 from termin.default_assets.render.texture_asset import TextureAsset
-from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.editor_core.inspector_fields_model import InspectorFieldsController
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
 from termin.editor_core.material_inspector_model import MaterialInspectorController
@@ -40,36 +39,29 @@ _PIXELS = np.array([[[32, 64, 128, 255]]], dtype=np.uint8)
 
 
 @pytest.fixture
-def resources():
-    manager = DefaultResourceManager()
-    try:
-        program = parse_shader_text(_SHADER)
-        manager.register_shader("Lit", program)
-        asset = TextureAsset.from_data(_PIXELS, encoding="srgb", name="brick")
-        manager.register_texture_asset("brick", asset)
-        material = create_material_from_parsed(
-            program, name="Inline", textures={"albedo": asset.texture_data}, uniforms={"roughness": 0.25},
-        )
-        yield manager, material
-    finally:
-        manager.clear_runtime_state()
+def material(resource_manager):
+    program = parse_shader_text(_SHADER)
+    resource_manager.register_shader("Lit", program)
+    asset = TextureAsset.from_data(_PIXELS, encoding="srgb", name="brick")
+    resource_manager.register_texture_asset("brick", asset)
+    return create_material_from_parsed(
+        program, name="Inline", textures={"albedo": asset.texture_data}, uniforms={"roughness": 0.25},
+    )
 
 
 @pytest.fixture
-def inspector(resources, text_document):
-    manager, _ = resources
+def inspector(resource_manager, text_document):
     panel = build_native_material_inspector(
-        text_document, MaterialInspectorController(manager),
+        text_document, MaterialInspectorController(resource_manager),
         request_render=lambda: None,
-        resource_catalog=InspectorResourceCatalog(manager),
+        resource_catalog=InspectorResourceCatalog(resource_manager),
     )
     yield panel
     panel.close()
     assert text_document.destroy_widget_recursive(panel.root.handle)
 
 
-def test_native_material_inspector_projects_and_edits_shared_snapshot(resources, inspector, click_widget):
-    _, material = resources
+def test_native_material_inspector_projects_and_edits_shared_snapshot(material, inspector, click_widget):
     inspector.set_target(material)
     controls = inspector.controls
     assert controls["name"].text == "Inline"
@@ -101,8 +93,7 @@ def test_native_material_inspector_projects_and_edits_shared_snapshot(resources,
         assert tuple(value) == pytest.approx((8.0, *expected[1:]))
 
 
-def test_native_material_inspector_registers_and_releases_texture_previews(resources, inspector):
-    _, material = resources
+def test_native_material_inspector_registers_and_releases_texture_previews(material, inspector):
     release_file, release_default = Mock(), Mock()
     preview = Mock(side_effect=[release_file, release_default])
     inspector.show_texture_preview = preview
@@ -122,8 +113,7 @@ def test_native_material_inspector_registers_and_releases_texture_previews(resou
     release_default.assert_called_once_with()
 
 
-def test_native_material_inspector_preserves_out_of_scope_target_without_default_preview(resources, inspector):
-    _, material = resources
+def test_native_material_inspector_preserves_out_of_scope_target_without_default_preview(material, inspector):
     material.set_texture_source("albedo", "render_target", "Panel", "depth")
     before = material.version
     inspector.show_texture_preview = Mock()
@@ -134,8 +124,7 @@ def test_native_material_inspector_preserves_out_of_scope_target_without_default
     inspector.show_texture_preview.assert_not_called()
 
 
-def test_inline_material_metadata_uses_native_material_projection(resources, text_document):
-    manager, material = resources
+def test_inline_material_metadata_uses_native_material_projection(material, resource_manager, text_document):
     target = SimpleNamespace(material=material)
     controller = InspectorFieldsController(
         field_collector=lambda _: {
@@ -150,7 +139,7 @@ def test_inline_material_metadata_uses_native_material_projection(resources, tex
     panel = build_native_inspector_fields(
         text_document, controller,
         request_render=lambda: None,
-        resource_catalog=InspectorResourceCatalog(manager),
+        resource_catalog=InspectorResourceCatalog(resource_manager),
         show_texture_preview=preview,
     )
     panel.set_targets([target])

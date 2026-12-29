@@ -2,16 +2,12 @@ import json
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock, call, patch
 
-import pytest
-
-from termin.bootstrap import bootstrap_runtime
 from termin.editor_core.editor_scene_attachment import EditorSceneAttachment
 from termin.editor_core.game_mode_model import GameModeModel
 from termin.editor_core.game_mode_session_connectors import EditorGameModeConnector
 from termin.editor_core.render_scene_session import RenderSceneSession
 from termin.editor_core.rendering_model import RenderingModel
 from termin.engine import (
-    EngineCore,
     SceneKey,
     SceneMode,
     SceneRole,
@@ -26,16 +22,6 @@ from termin.scene import PythonComponent
 
 EDITOR = SceneKey("Editor", SceneRole.AUTHORING)
 RUNTIME = SceneKey("Editor", SceneRole.RUNTIME)
-
-
-@pytest.fixture
-def engine():
-    bootstrap_runtime()
-    engine = EngineCore()
-    try:
-        yield engine
-    finally:
-        assert engine.shutdown()
 
 
 class _Play:

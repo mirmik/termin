@@ -13,6 +13,26 @@ def player_runtime():
 
 
 @pytest.fixture
+def engine():
+    from termin.bootstrap import bootstrap_runtime
+    from termin.engine import EngineCore
+
+    bootstrap_runtime()
+    engine = EngineCore()
+    yield engine
+    assert engine.shutdown()
+
+
+@pytest.fixture
+def resource_manager():
+    from termin.default_assets.resource_manager import DefaultResourceManager
+
+    manager = DefaultResourceManager()
+    yield manager
+    manager.clear_runtime_state()
+
+
+@pytest.fixture
 def scene(player_runtime):
     from termin.scene import TcScene
 

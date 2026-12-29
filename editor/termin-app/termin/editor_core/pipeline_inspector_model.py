@@ -91,7 +91,9 @@ class PipelineInspectorController:
         return self._snapshot
 
     def edit(self) -> None:
-        if self._editor.file_path is None:
+        selected = self._snapshot
+        if not selected.available or not selected.path or self._editor.file_path != Path(selected.path):
+            _logger.error("No editable pipeline for the current selection %r", selected.path)
             raise ValueError("pipeline inspector has no editable source file")
         self._open_editor()
 

@@ -29,16 +29,19 @@ class RenderSceneSession:
 
     def attach(self, key: SceneKey) -> bool:
         scene = self._require_scene(key)
-        viewports = self._rendering_model.attach_scene(scene)
+        existing = {display.handle for display in self._workspace.displays}
         try:
+            viewports = self._rendering_model.attach_scene(scene)
             for viewport in viewports:
                 display = self._rendering_model.manager.get_display_for_viewport(viewport)
                 if display is not None:
                     self._workspace.configure_viewport_input(display, viewport)
         except Exception:
-            _logger.exception("Render scene attach input setup failed; rolling back")
-            emptied = self._rendering_model.detach_scene(scene)
-            self._remove_empty_displays(emptied)
+            _logger.exception("Failed to attach rendering for scene '%s', rolling back", key.identity)
+            self._rendering_model.detach_scene(scene)
+            # Native rollback may already have removed the viewports. Keep pre-existing empty tabs.
+            created = {display.handle for display in self._workspace.displays} - existing
+            self._remove_empty_displays(created)
             raise
         self._publish()
         return True

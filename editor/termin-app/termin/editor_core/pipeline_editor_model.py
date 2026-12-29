@@ -1017,6 +1017,8 @@ class PipelineEditorController:
             else graph_type
         )
         node = self.graph_controller.create_node(node_type, title=display, x=x, y=y)
+        # A new node can reuse a loaded ID after either a menu deletion or native Delete.
+        self._pass_node_baselines.pop(node.id, None)
         node.data.update(
             {
                 "graph_type": graph_type,
