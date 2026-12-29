@@ -134,6 +134,15 @@ class ProjectOperations:
     def __init__(self, dialog_service: DialogService):
         self._dialog = dialog_service
 
+    def _item_name(self, name: str | None) -> str | None:
+        clean = (name or "").strip()
+        if not clean:
+            return None
+        if clean in {".", ".."} or clean != Path(clean).name or "/" in clean or "\\" in clean:
+            self._dialog.show_error("Error", "Name must not contain path separators or be '.' or '..'.")
+            return None
+        return clean
+
     # ------------------------------------------------------------------
     # Directory / file mutations
     # ------------------------------------------------------------------
@@ -154,10 +163,8 @@ class ProjectOperations:
         name: str | None,
         on_refresh: Callable[[], None],
     ) -> None:
-        if not name:
-            return
-        clean = name.strip()
-        if not clean:
+        clean = self._item_name(name)
+        if clean is None:
             return
         target = base_dir / clean
         try:
@@ -166,6 +173,7 @@ class ProjectOperations:
             self._dialog.show_error("Error", f"Directory '{clean}' already exists.")
             return
         except OSError as e:
+            log.error(f"[ProjectOperations] create directory failed: {e}")
             self._dialog.show_error("Error", f"Failed to create directory: {e}")
             return
         on_refresh()
@@ -186,13 +194,8 @@ class ProjectOperations:
         name: str | None,
         on_refresh: Callable[[], None],
     ) -> None:
-        if not name:
-            return
-        clean = name.strip()
-        if not clean:
-            return
-        if clean != Path(clean).name or "/" in clean or "\\" in clean:
-            self._dialog.show_error("Error", "Name must not contain path separators.")
+        clean = self._item_name(name)
+        if clean is None:
             return
         file_path = base_dir / clean
         if file_path.exists():
@@ -255,13 +258,8 @@ class ProjectOperations:
         name: str | None,
         on_refresh: Callable[[], None],
     ) -> None:
-        if not name:
-            return
-        clean = name.strip()
-        if not clean or clean == path.name:
-            return
-        if clean != Path(clean).name:
-            self._dialog.show_error("Error", "Name must not contain path separators.")
+        clean = self._item_name(name)
+        if clean is None or clean == path.name:
             return
 
         target = path.with_name(clean)
@@ -271,11 +269,12 @@ class ProjectOperations:
 
         meta_path = Path(str(path) + ".meta")
         target_meta = Path(str(target) + ".meta")
-        rename_meta = path.is_file() and meta_path.exists()
-        if rename_meta and target_meta.exists():
+        is_file = path.is_file()
+        if is_file and target_meta.exists():
             self._dialog.show_error("Error", f"Meta file '{target_meta.name}' already exists.")
             return
 
+        rename_meta = is_file and meta_path.exists()
         moved_path = False
         try:
             path.rename(target)
@@ -370,10 +369,8 @@ class ProjectOperations:
         template: str,
         on_refresh: Callable[[], None],
     ) -> None:
-        if not name:
-            return
-        clean = name.strip()
-        if not clean:
+        clean = self._item_name(name)
+        if clean is None:
             return
         if clean.endswith(suffix):
             clean = clean[: -len(suffix)]
@@ -384,6 +381,7 @@ class ProjectOperations:
         try:
             file_path.write_text(template, encoding="utf-8")
         except OSError as e:
+            log.error(f"[ProjectOperations] create text asset failed: {e}")
             self._dialog.show_error("Error", f"Failed to create file: {e}")
             return
         on_refresh()
@@ -499,10 +497,8 @@ class ProjectOperations:
         name: str | None,
         on_refresh: Callable[[], None],
     ) -> None:
-        if not name:
-            return
-        clean = name.strip()
-        if not clean:
+        clean = self._item_name(name)
+        if clean is None:
             return
         file_path = base_dir / f"{clean}.prefab"
         if file_path.exists():
@@ -510,8 +506,7 @@ class ProjectOperations:
             return
         try:
             from termin.prefab.persistence import PrefabPersistence
-            from termin.editor_core.resource_manager import ResourceManager
-            PrefabPersistence(ResourceManager.instance()).create_empty(file_path, name=clean)
+            PrefabPersistence().create_empty(file_path, name=clean)
         except Exception as e:
             log.error(f"[ProjectOperations] create prefab failed: {e}")
             self._dialog.show_error("Error", f"Failed to create prefab: {e}")

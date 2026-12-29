@@ -1,135 +1,73 @@
-from __future__ import annotations
+from unittest.mock import Mock
 
-from pathlib import Path
-from typing import Callable
+import pytest
 
 from termin.editor_core.dialog_service import DialogService
-from termin.editor_core.project_operations import ProjectOperations, _SHADER_TEMPLATE
+from termin.editor_core.project_operations import ProjectOperations
 from termin.materials import parse_shader_text
 
 
-class FakeDialogService(DialogService):
-    def __init__(self) -> None:
-        self.input_result: str | None = None
-        self.errors: list[tuple[str, str]] = []
-
-    def show_error(
-        self,
-        title: str,
-        message: str,
-        on_close: Callable[[], None] | None = None,
-    ) -> None:
-        self.errors.append((title, message))
-        if on_close is not None:
-            on_close()
-
-    def show_input(
-        self,
-        title: str,
-        message: str,
-        default: str,
-        on_result: Callable[[str | None], None],
-    ) -> None:
-        on_result(self.input_result)
-
-    def show_choice(
-        self,
-        title: str,
-        message: str,
-        choices: list[str],
-        on_result: Callable[[str | None], None],
-        default: str | None = None,
-        cancel: str | None = None,
-    ) -> None:
-        on_result(default)
+def _submit(operation, path, name, *, error=None):
+    dialog, refresh = Mock(spec=DialogService), Mock(name="refresh")
+    dialog.show_input.side_effect = lambda title, message, default, on_result: on_result(name)
+    operation(ProjectOperations(dialog), path, refresh)
+    if error is None:
+        dialog.show_error.assert_not_called()
+        refresh.assert_called_once_with()
+    else:
+        refresh.assert_not_called()
+        dialog.show_error.assert_called_once()
+        assert error in dialog.show_error.call_args.args[1]
 
 
-def test_rename_file_moves_companion_meta(tmp_path: Path) -> None:
-    asset = tmp_path / "Grenade.png"
-    meta = tmp_path / "Grenade.png.meta"
-    asset.write_text("image", encoding="utf-8")
-    meta.write_text('{"uuid": "texture-uuid"}', encoding="utf-8")
-
-    dialog = FakeDialogService()
-    dialog.input_result = "GrenadeRenamed.png"
-    refreshed = []
-
-    ProjectOperations(dialog).rename_item(asset, lambda: refreshed.append(True))
-
-    assert not asset.exists()
-    assert not meta.exists()
-    assert (tmp_path / "GrenadeRenamed.png").read_text(encoding="utf-8") == "image"
-    assert (tmp_path / "GrenadeRenamed.png.meta").read_text(encoding="utf-8") == '{"uuid": "texture-uuid"}'
-    assert refreshed == [True]
-    assert dialog.errors == []
+def _files(directory):
+    return {path.name: path.read_bytes() for path in directory.iterdir()}
 
 
-def test_rename_file_rejects_existing_target_meta(tmp_path: Path) -> None:
-    asset = tmp_path / "Grenade.png"
-    meta = tmp_path / "Grenade.png.meta"
-    target_meta = tmp_path / "GrenadeRenamed.png.meta"
-    asset.write_text("image", encoding="utf-8")
-    meta.write_text("source-meta", encoding="utf-8")
-    target_meta.write_text("target-meta", encoding="utf-8")
-
-    dialog = FakeDialogService()
-    dialog.input_result = "GrenadeRenamed.png"
-    refreshed = []
-
-    ProjectOperations(dialog).rename_item(asset, lambda: refreshed.append(True))
-
-    assert asset.read_text(encoding="utf-8") == "image"
-    assert meta.read_text(encoding="utf-8") == "source-meta"
-    assert target_meta.read_text(encoding="utf-8") == "target-meta"
-    assert refreshed == []
-    assert dialog.errors == [("Error", "Meta file 'GrenadeRenamed.png.meta' already exists.")]
+def test_rename_moves_asset_and_companion_meta_together(tmp_path):
+    asset = tmp_path / "source.png"
+    asset.write_bytes(b"image")
+    meta = b'{"uuid":"texture-uuid"}'
+    (tmp_path / "source.png.meta").write_bytes(meta)
+    _submit(ProjectOperations.rename_item, asset, "new.png")
+    assert _files(tmp_path) == {"new.png": b"image", "new.png.meta": meta}
 
 
-def test_create_file_writes_empty_text_file(tmp_path: Path) -> None:
-    dialog = FakeDialogService()
-    dialog.input_result = "notes.txt"
-    refreshed = []
-
-    ProjectOperations(dialog).create_file(tmp_path, lambda: refreshed.append(True))
-
-    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == ""
-    assert refreshed == [True]
-    assert dialog.errors == []
-
-
-def test_create_file_rejects_path_separators(tmp_path: Path) -> None:
-    dialog = FakeDialogService()
-    dialog.input_result = "nested/notes.txt"
-    refreshed = []
-
-    ProjectOperations(dialog).create_file(tmp_path, lambda: refreshed.append(True))
-
-    assert not (tmp_path / "nested").exists()
-    assert refreshed == []
-    assert dialog.errors == [("Error", "Name must not contain path separators.")]
+@pytest.mark.parametrize("with_meta", [True, False])
+def test_rename_preserves_all_files_when_target_meta_exists(tmp_path, with_meta):
+    asset = tmp_path / "source.png"
+    asset.write_bytes(b"image")
+    if with_meta:
+        (tmp_path / "source.png.meta").write_bytes(b"source-meta")
+    (tmp_path / "new.png.meta").write_bytes(b"unrelated-meta")
+    before = _files(tmp_path)
+    _submit(ProjectOperations.rename_item, asset, "new.png", error="new.png.meta")
+    assert _files(tmp_path) == before
 
 
-def test_create_file_rejects_existing_path(tmp_path: Path) -> None:
-    existing = tmp_path / "notes.txt"
-    existing.write_text("keep", encoding="utf-8")
-    dialog = FakeDialogService()
-    dialog.input_result = "notes.txt"
-    refreshed = []
-
-    ProjectOperations(dialog).create_file(tmp_path, lambda: refreshed.append(True))
-
-    assert existing.read_text(encoding="utf-8") == "keep"
-    assert refreshed == []
-    assert dialog.errors == [("Error", "Path 'notes.txt' already exists.")]
+def test_create_file_starts_empty_and_never_truncates_existing_content(tmp_path):
+    _submit(ProjectOperations.create_file, tmp_path, "notes.txt")
+    assert _files(tmp_path) == {"notes.txt": b""}
+    (tmp_path / "notes.txt").write_bytes(b"keep")
+    _submit(ProjectOperations.create_file, tmp_path, "notes.txt", error="already exists")
+    assert _files(tmp_path) == {"notes.txt": b"keep"}
 
 
-def test_new_shader_template_is_current_slang_shader() -> None:
-    assert "@language slang" in _SHADER_TEMPLATE
-    assert "#version" not in _SHADER_TEMPLATE
+@pytest.mark.parametrize("create", [
+    ProjectOperations.create_file, ProjectOperations.create_directory,
+    ProjectOperations.create_shader, ProjectOperations.create_prefab,
+])
+def test_creation_accepts_only_a_name_in_the_selected_directory(tmp_path, create):
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    _submit(create, tmp_path, "nested/other", error="path separators")
+    assert list(tmp_path.rglob("*")) == [nested]
 
-    parsed = parse_shader_text(_SHADER_TEMPLATE)
 
-    assert parsed.language == "slang"
+def test_new_shader_is_a_parseable_slang_program(tmp_path):
+    _submit(ProjectOperations.create_shader, tmp_path, "Surface")
+    source = (tmp_path / "Surface.shader").read_text(encoding="utf-8")
+    parsed = parse_shader_text(source)
+    assert parsed.language == "slang" and "#version" not in source
     assert parsed.program == "NewShader"
-    assert parsed.phases[0].stages["vertex"].source
-    assert parsed.phases[0].stages["fragment"].source
+    assert all(parsed.phases[0].stages[stage].source for stage in ("vertex", "fragment"))

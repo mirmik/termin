@@ -8,6 +8,7 @@ import logging
 import mimetypes
 from pathlib import Path
 
+from termin.default_assets.audio import AudioClipImportPlugin
 from termin.image import SUPPORTED_RGBA8_EXTENSIONS
 from termin.project.ignored_paths import is_path_ignored, project_ignored_roots
 
@@ -31,9 +32,7 @@ _KNOWN_EXTENSIONS = {
     **{extension: "Texture" for extension in SUPPORTED_RGBA8_EXTENSIONS},
     ".stl": "Mesh",
     ".obj": "Mesh",
-    ".wav": "Audio",
-    ".ogg": "Audio",
-    ".mp3": "Audio",
+    **{extension: "Audio" for extension in AudioClipImportPlugin.extensions},
     ".terminproj": "Project",
 }
 
@@ -200,7 +199,7 @@ class ProjectBrowserController:
             self._revision += 1
             return self.snapshot()
         directory = self._selected_directory
-        if directory is None or not directory.is_dir() or not self._is_visible_directory(directory):
+        if not self._is_visible_directory(directory):
             directory = self._root_path
             self._selected_directory = directory
         self._entries = self._scan_entries(directory)
@@ -209,7 +208,7 @@ class ProjectBrowserController:
 
     def navigate(self, directory: str | Path) -> ProjectBrowserSnapshot:
         path = Path(directory).resolve()
-        if not path.is_dir() or not self._is_visible_directory(path):
+        if not self._is_visible_directory(path):
             _logger.error("Project browser rejected directory outside visible root: %s", path)
             raise ValueError(f"directory is outside the visible project root: {path}")
         self._selected_directory = path
@@ -285,7 +284,7 @@ class ProjectBrowserController:
                 "Delete",
                 entry is not None and (self._delete_path is not None or operations),
             ),
-            *self._creation_actions(),
+            *self._creation_actions(self._is_visible_directory(self._selected_directory)),
             ProjectBrowserAction("refresh", "Refresh"),
         )
 
@@ -309,7 +308,7 @@ class ProjectBrowserController:
         elif action_id == "reveal" and self._reveal_path is not None:
             self._reveal_path(entry.path)
         elif action_id == "delete" and self._delete_path is not None:
-            self._delete_path(entry.path, self.refresh)
+            self._delete_path(entry.path, self._mutation_refresh)
         elif action_id == "rename" and self._operations is not None:
             self._operations.rename_item(entry.path, self._mutation_refresh)
         elif action_id == "extract-glb" and self._operations is not None:
@@ -340,8 +339,8 @@ class ProjectBrowserController:
                 "Show in Explorer",
                 visible and self._reveal_path is not None,
             ),
-            *self._creation_actions(),
-            ProjectBrowserAction("refresh", "Refresh", self._root_path is not None),
+            *self._creation_actions(visible),
+            ProjectBrowserAction("refresh", "Refresh", visible),
         )
 
     def execute_directory_context_action(
@@ -368,8 +367,8 @@ class ProjectBrowserController:
             raise RuntimeError(f"unavailable project browser directory action: {action_id}")
         return self.snapshot()
 
-    def _creation_actions(self) -> tuple[ProjectBrowserAction, ...]:
-        enabled = self._operations is not None and self._selected_directory is not None
+    def _creation_actions(self, visible: bool) -> tuple[ProjectBrowserAction, ...]:
+        enabled = visible and self._operations is not None
         return (
             ProjectBrowserAction("create-directory", "Create Directory...", enabled),
             ProjectBrowserAction("create-file", "Create File...", enabled),
@@ -447,14 +446,16 @@ class ProjectBrowserController:
     def _should_show(self, path: Path) -> bool:
         return not path.name.startswith(".") and not is_path_ignored(path, self._ignored_roots())
 
-    def _is_visible_directory(self, path: Path) -> bool:
-        if self._root_path is None:
+    def _is_visible_directory(self, path: Path | None) -> bool:
+        if self._root_path is None or path is None or not path.is_dir():
             return False
         try:
-            path.relative_to(self._root_path)
+            relative = path.relative_to(self._root_path)
         except ValueError:
             return False
-        return path == self._root_path or self._should_show(path)
+        if any(part.startswith(".") for part in relative.parts):
+            return False
+        return not is_path_ignored(path, self._ignored_roots())
 
     def _breadcrumb(self) -> tuple[tuple[str, Path], ...]:
         if self._root_path is None or self._selected_directory is None:
