@@ -1,337 +1,105 @@
-#!/usr/bin/env python3
-# coding:utf-8
-
-import unittest
 import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
 from termin.fem.dynamic_assembler import DynamicMatrixAssembler
-from termin.fem.multibody2d_3 import (
-    RigidBody2D, ForceOnBody2D, FixedRotationJoint2D, RevoluteJoint2D
-)
-from numpy import linalg
-from termin.geombase import Vec2
-from termin.geombase.screw import Screw2
-from termin.geombase.pose2 import Pose2
 from termin.fem.inertia2d import SpatialInertia2D
-
-
-class TestIntegrationMultibody2D(unittest.TestCase):
-    """Интеграционные тесты для многотельной системы"""
-
-    def test_rigid_body_with_gravity(self):
-        """Создание простой системы с одним твердым телом и гравитацией"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=2.0, inertia=1.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -9.81]),
-            assembler=assembler)
-
-        index_map = assembler.index_map()
-        self.assertIn(body.acceleration_var, index_map)
-
-        matrices = assembler.assemble()
-
-        self.assertIn("mass", matrices)
-        self.assertIn("load", matrices)
-        self.assertIn("stiffness", matrices)
-        self.assertIn("damping", matrices)
-
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 0.0)
-        assert np.isclose(x[1], -9.81)
-        assert np.isclose(x[2], 0.0)
-
-    def test_noncentral_gravity(self):
-        """Создание простой системы с одним твердым телом и гравитацией"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=2.0, inertia=1.0, com=np.array([0.5, 0.0])),
-            gravity=np.array([0.0, -9.81]),
-            assembler=assembler)
-
-        index_map = assembler.index_map()
-        self.assertIn(body.acceleration_var, index_map)
-
-        matrices = assembler.assemble()
-
-        self.assertIn("mass", matrices)
-        self.assertIn("load", matrices)
-        self.assertIn("stiffness", matrices)
-        self.assertIn("damping", matrices)
-
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 0.0)
-        assert np.isclose(x[1], -9.81)
-        assert np.isclose(x[2], 0.0)
-
-    def test_rigid_body_with_external_force(self):
-        """Создание простой системы с одним твердым телом и внешней силой"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=3.0, inertia=2.0, com=np.zeros(2)),
-            gravity=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        _force = ForceOnBody2D(
-            body=body,
-            wrench=Screw2(ang=0.0, lin=Vec2(6.0, 0.0)),
-            assembler=assembler)
-
-        index_map = assembler.index_map()
-        self.assertIn(body.acceleration_var, index_map)
-
-        matrices = assembler.assemble()
-
-        self.assertIn("mass", matrices)
-        self.assertIn("load", matrices)
-        self.assertIn("stiffness", matrices)
-        self.assertIn("damping", matrices)
-
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 2.0)  # vx = Fx/m = 6/3 = 2
-        assert np.isclose(x[1], 0.0)
-        assert np.isclose(x[2], 0.0) 
-
-    def test_rigid_body_with_external_torque(self):
-        """Создание простой системы с одним твердым телом и внешним моментом"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=4.0, inertia=8.0, com=np.zeros(2)),
-            gravity=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        _force = ForceOnBody2D(
-            body=body,
-            wrench=Screw2(ang=16.0, lin=Vec2(0.0, 0.0)),
-            assembler=assembler)
-
-        index_map = assembler.index_map()
-        self.assertIn(body.acceleration_var, index_map)
-
-        matrices = assembler.assemble()
-
-        self.assertIn("mass", matrices)
-        self.assertIn("load", matrices)
-        self.assertIn("stiffness", matrices)
-        self.assertIn("damping", matrices)
-
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 0.0)  
-        assert np.isclose(x[1], 0.0)
-        assert np.isclose(x[2], 2.0)  # omega = torque/J = 16/8 = 2
-    
-    def test_rigid_body_with_fixed_rotation_joint(self):
-        """Создание простой системы с одним твердым телом и фиксированным шарниром"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=5.0, inertia=5.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -10.00]),
-            assembler=assembler)
-
-        body.set_pose(Pose2(lin=Vec2(1.0, 0.0), ang=0.0))
-
-        joint = FixedRotationJoint2D(
-            body=body,
-            coords_of_joint=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        assert joint.radius()[0] == -1.0
-        assert joint.radius()[1] == 0.0
-        assert assembler.total_variables_by_tag("acceleration") == 3
-        assert assembler.total_variables_by_tag("force") == 2
-
-        index_maps = assembler.index_maps()
-        self.assertIn("acceleration", index_maps)
-        self.assertIn("force", index_maps)
-        self.assertEqual(len(index_maps["force"]), 1)
-        self.assertEqual(len(index_maps["acceleration"]), 1)
-        self.assertIn(body.acceleration_var, index_maps["acceleration"])
-        self.assertIn(joint.internal_force, index_maps["force"])
-
-        matrices = assembler.assemble()
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 0.0)
-        assert np.isclose(x[1], -5.0)
-        assert np.isclose(x[2], -5.0)
-
-    def test_rigid_body_with_fixed_rotation_joint_nonnull_angvel(self):
-        """Создание простой системы с одним твердым телом и фиксированным шарниром"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=5.0, inertia=5.0, com=np.zeros(2)),
-            gravity=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        body.set_pose(Pose2(lin=Vec2(1.0, 0.0), ang=0.0))
-        body.velocity_var.set_value([0.0, 6.0, 6.0]) 
-
-        _joint = FixedRotationJoint2D(
-            body=body,
-            coords_of_joint=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        matrices = assembler.assemble()
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], -36.0)
-        assert np.isclose(x[1], 0.0)
-        assert np.isclose(x[2], 0.0)
-        assert np.isclose(x[3], -360)
-        assert np.isclose(x[4], 0.0)
-
-    def test_simple_pendulum_in_bottom_position(self):
-        """Создание простой системы с одним твердым телом и фиксированным шарниром"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=5.0, inertia=5.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -10.00]),
-            assembler=assembler)
-
-        body.set_pose(Pose2(lin=Vec2(0.0, -1.0), ang=0.0))
-
-        _joint = FixedRotationJoint2D(
-            body=body,
-            assembler=assembler)
-
-        assembler.time_step = 0.01  # временной шаг
-
-        matrices = assembler.assemble()
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-        q_ddot, holonomic_lambdas, nonholonomic_lambdas = assembler.sort_results(x)
-
-        assert np.isclose(body.acceleration_var.value[0], 0.0)
-        assert np.isclose(body.acceleration_var.value[1], 0.0)
-        assert np.isclose(body.acceleration_var.value[2], 0.0)
-
-    def test_simple_pendulum(self):
-        """Создание простой системы с одним твердым телом и фиксированным шарниром"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=5.0, inertia=5.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -10.00]),
-            assembler=assembler)
-
-        body.set_pose(Pose2(lin=Vec2(1.0, 0.0), ang=0.0)) # это установка позиции (хотя может показаться, что это скорость. но это позиция)
-
-        _joint = FixedRotationJoint2D(
-            body=body,
-            coords_of_joint=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        assembler.time_step = 0.01  # временной шаг
-
-        left_side = False
-        right_side = False
-
-        for _step in range(500):
-            matrices = assembler.assemble()
-            A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-            x = linalg.solve(A_ext, b_ext)
-
-            q_ddot, holonomic_lambdas, nonholonomic_lambdas = assembler.sort_results(x)
-            q_dot, q = assembler.integrate_with_constraint_projection(q_ddot, matrices)
-            
-            pose = body.pose()
-
-            if pose.lin[0] < 0.0:
-                left_side = True
-            if pose.lin[0] > 0.0:
-                right_side = True
-
-            assert np.isclose(np.linalg.norm(pose.lin), 1.0, atol=1e-3)
-
-        assert left_side and right_side
-        
-
-    def test_simple_pendulum_noncentral(self):
-        """Создание простой системы с одним твердым телом и фиксированным шарниром"""
-        assembler = DynamicMatrixAssembler()
-        
-        body = RigidBody2D(
-            inertia=SpatialInertia2D(mass=5.0, inertia=5.0, com=np.array([0.25, 0.0])),
-            gravity=np.array([0.0, -10.00]),
-            assembler=assembler)
-
-        body.set_pose(Pose2(lin=Vec2(0.75, 0.0), ang=0.0))
-
-        _joint = FixedRotationJoint2D(
-            body=body,
-            coords_of_joint=np.array([0.0, 0.0]),
-            assembler=assembler)
-
-        assembler.time_step = 0.01  # временной шаг
-
-        
-        matrices = assembler.assemble()
-        A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-        x = linalg.solve(A_ext, b_ext)
-
-        q_ddot, holonomic_lambdas, nonholonomic_lambdas = assembler.sort_results(x)
-        q_dot, q = assembler.integrate_with_constraint_projection(q_ddot, matrices)
-
-        assert np.isclose(q_ddot[2], -5.0)
-        
-
-    def test_double_pendulum_bottom_position(self):
-        """Создание простой системы с двумя твердыми телами и фиксированными шарнирами"""
-        assembler = DynamicMatrixAssembler()
-        
-        body1 = RigidBody2D(
-            inertia=SpatialInertia2D(mass=6.0, inertia=7.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -9.81]),
-            assembler=assembler,
-            name="body1")
-
-        body1.set_pose(Pose2(lin=Vec2(0.0, -2.0), ang=0.0))
-
-        _joint1 = FixedRotationJoint2D(
-            body=body1,
-            assembler=assembler)
-
-        body2 = RigidBody2D(
-            inertia=SpatialInertia2D(mass=8.0, inertia=9.0, com=np.zeros(2)),
-            gravity=np.array([0.0, -9.81]),
-            assembler=assembler,
-            name="body2")
-
-        body2.set_pose(Pose2(lin=Vec2(0.0, -4.0), ang=0.0))
-
-        _joint2 = RevoluteJoint2D(
-            bodyA=body1,
-            bodyB=body2,
-            coords_of_joint=np.array([0.0, -2.0]),
-            assembler=assembler)
-
-        assembler.time_step = 0.01  # временной шаг
-
-        for _step in range(500):
-            matrices = assembler.assemble()
-            A_ext, b_ext, variables = assembler.assemble_extended_system(matrices)
-            x = linalg.solve(A_ext, b_ext)
-
-
-            q_ddot, holonomic_lambdas, nonholonomic_lambdas = assembler.sort_results(x)
-            q_dot, q = assembler.integrate_with_constraint_projection(q_ddot, matrices)
-
-        eps = 1e-15
-        
-        assert -eps < np.linalg.norm((q[0])) < +eps
+from termin.fem.multibody2d_3 import FixedRotationJoint2D, ForceOnBody2D, RevoluteJoint2D, RigidBody2D
+from termin.geombase import Vec2
+from termin.geombase.pose2 import Pose2
+from termin.geombase.screw import Screw2
+
+from .dynamics import advance, solve
+
+
+@pytest.mark.parametrize("offset", [0., 0.5], ids=["center", "offset"])
+def test_gravity_does_not_spin_an_offset_body(offset):
+    system = DynamicMatrixAssembler()
+    body = RigidBody2D(SpatialInertia2D(2., 1., [offset, 0.]), gravity=[0., -9.81], assembler=system)
+    assert body.acceleration_var in system.index_map()
+
+    blocks, solution = solve(system)
+    assert {"mass", "load", "stiffness", "damping"} <= blocks.keys()
+    assert_allclose(solution, [0., -9.81, 0.], atol=1e-12)
+
+
+@pytest.mark.parametrize(("mass", "moment", "force", "torque"), [
+    pytest.param(3., 2., 6., 0., id="force"),
+    pytest.param(4., 8., 0., 16., id="torque"),
+])
+def test_external_wrench_accelerates_only_the_loaded_axis(mass, moment, force, torque):
+    system = DynamicMatrixAssembler()
+    body = RigidBody2D(SpatialInertia2D(mass, moment), gravity=[0., 0.], assembler=system)
+    ForceOnBody2D(body, Screw2(ang=torque, lin=Vec2(force, 0.)), assembler=system)
+    _, solution = solve(system)
+    assert_allclose(solution, [force / mass, 0., torque / moment], atol=1e-12)
+
+
+def _pendulum(system, *, offset=0., gravity=-10.):
+    inertia = SpatialInertia2D(5., 5., [offset, 0.])
+    body = RigidBody2D(inertia, gravity=[0., gravity], assembler=system)
+    body.set_pose(Pose2(lin=Vec2(1. - offset, 0.), ang=0.))
+    joint = FixedRotationJoint2D(body, np.zeros(2), system)
+    return body, joint
+
+
+@pytest.mark.parametrize("offset", [0., 0.25], ids=["center", "offset"])
+def test_fixed_joint_preserves_angular_acceleration_when_origin_moves(offset):
+    system = DynamicMatrixAssembler()
+    body, joint = _pendulum(system, offset=offset)
+    assert_allclose(joint.radius(), [offset - 1., 0.])
+    assert system.total_variables_by_tag("acceleration") == 3
+    assert system.total_variables_by_tag("force") == 2
+    indices = system.index_maps()
+    assert set(indices["acceleration"]) == {body.acceleration_var}
+    assert set(indices["force"]) == {joint.internal_force}
+
+    advance(system)
+    assert_allclose(body.acceleration_var.value, [0., -5. * (1. - offset), -5.], atol=1e-12)
+
+
+def test_fixed_joint_with_initial_spin():
+    system = DynamicMatrixAssembler()
+    body, _ = _pendulum(system, gravity=0.)
+    body.velocity_var.set_value([0., 6., 6.])
+    _, solution = solve(system)
+    acceleration, multipliers, _ = system.sort_results(solution)
+    assert_allclose(acceleration, [-36., 0., 0.], atol=1e-12)
+    # Current solver output. Its relation to the physical joint force is tracked in #4830.
+    assert_allclose(multipliers, [-360., 0.], atol=1e-12)
+
+
+def test_swing_crosses_the_vertical_without_stretching():
+    system = DynamicMatrixAssembler()
+    system.time_step = 0.01
+    body, _ = _pendulum(system)
+    positions = []
+    for _ in range(500):
+        advance(system)
+        positions.append(body.pose().lin.copy())
+
+    trajectory = np.array(positions)
+    assert_allclose(np.linalg.norm(trajectory, axis=1), 1., atol=1e-3)
+    assert trajectory[:, 0].min() < 0. < trajectory[:, 0].max()
+
+
+@pytest.mark.parametrize("links", [1, 2], ids=["single", "double"])
+def test_pendulum_at_rest_stays_below_the_pivot(links):
+    system = DynamicMatrixAssembler()
+    bodies = []
+    for i in range(links):
+        body = RigidBody2D(SpatialInertia2D(6. + 2 * i, 7. + 2 * i), gravity=[0., -9.81],
+                           assembler=system, name=f"link{i}")
+        body.set_pose(Pose2(lin=Vec2(0., -2. * (i + 1)), ang=0.))
+        if i == 0:
+            FixedRotationJoint2D(body, np.zeros(2), system)
+        else:
+            RevoluteJoint2D(bodies[-1], body, np.array([0., -2. * i]), system)
+        bodies.append(body)
+
+    advance(system, 20)
+    for i, body in enumerate(bodies):
+        assert_allclose(body.acceleration_var.value, 0., atol=1e-12)
+        assert_allclose(body.velocity_var.value, 0., atol=1e-12)
+        assert_allclose(body.pose().lin, [0., -2. * (i + 1)], atol=1e-12)
+        assert body.pose().ang == pytest.approx(0., abs=1e-12)

@@ -1,238 +1,84 @@
-#!/usr/bin/env python3
-"""
-Тесты для электрических элементов (fem/electrical.py)
-"""
-
-import unittest
 import numpy as np
-import sys
-import os
-import math
+from numpy.testing import assert_allclose
 
-
-# Добавить путь к модулю
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
-from termin.fem.electrical_2 import (
-    Resistor, Capacitor, Inductor, 
-    VoltageSource, CurrentSource, Ground, ElectricalNode
-)
 from termin.fem.dynamic_assembler import DynamicMatrixAssembler
-
-
-class TestResistor(unittest.TestCase):
-    """Тесты для резистора"""
-    
-    def test_resistor(self):
-        """Создание резистора"""
-
-        v1 = ElectricalNode("V1")
-        v2 = ElectricalNode("V2")
-
-        v1.value = np.array([11.0])
-        v2.value = np.array([15.0])
-
-        assembler = DynamicMatrixAssembler()
-
-        _components = [
-            VoltageSource(v1, v2, 5.0, assembler),
-            Resistor(v1, v2, 10.0, assembler),
-            Ground(v2, assembler),
-        ]
-
-        index_maps = {
-            "voltage": assembler.index_map_by_tag("voltage"),
-            "current": assembler.index_map_by_tag("current"),
-        }
-
-        assert v1 in index_maps["voltage"]
-        assert v2 in index_maps["voltage"]
-
-        matrices = assembler.assemble_electric_domain()        
-        A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-
-
-        x = np.linalg.solve(A_ext, b_ext)
-
-        assert np.isclose(x[0], 5.0)  # V1
-        assert np.isclose(x[1], 0.0)  # V2
-        assert np.isclose(x[2], 0.5)  # I_vs
-        assert np.isclose(x[3], 0.0)  # Ground current
-
-
-class TestCapacitor(unittest.TestCase):
-    """Тесты для конденсатора"""
-
-    def test_capacitor(self):
-        v0 = ElectricalNode("V0")
-        v1 = ElectricalNode("V1")
-        v2 = ElectricalNode("V2")
-
-        assembler = DynamicMatrixAssembler()
-
-        _components = [
-            VoltageSource(v1, v0, 5.0, assembler),
-            Resistor(v1, v2, 10.0, assembler),
-            Capacitor(v2, v0, 0.1, assembler),
-            Ground(v0, assembler),
-        ]
-
-        index_maps = {
-            "voltage": assembler.index_map_by_tag("voltage"),
-            "current": assembler.index_map_by_tag("current"),
-            "charge": assembler.index_map_by_tag("charge"),
-        }
-
-        assert v1 in index_maps["voltage"]
-        assert v2 in index_maps["voltage"]
-        assert v0 in index_maps["voltage"]
-
-        matrices = assembler.assemble_electric_domain()        
-        A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-
-
-
-        x = np.linalg.solve(A_ext, b_ext)
-
-
-        assert np.isclose(x[0], 5.0)  # V1
-        assert np.isclose(x[1], 0.0)  # V2
-        assert np.isclose(x[3], 0.5, atol=0.1)  # I_vs
-
-    def test_capacitor_graph(self):
-        v0 = ElectricalNode("V0")
-        v1 = ElectricalNode("V1")
-        v2 = ElectricalNode("V2")
-
-        assembler = DynamicMatrixAssembler()
-
-        c = Capacitor(v2, v0, 0.1, assembler)
-        _components = [
-            VoltageSource(v1, v0, 5.0, assembler),
-            Resistor(v1, v2, 10.0, assembler),
-            c,
-            Ground(v0, assembler),
-        ]
-
-        assembler.time_step = 0.01
-
-        for i in range(50):
-            matrices = assembler.assemble_electric_domain()        
-            A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-            x = np.linalg.solve(A_ext, b_ext)
-            assembler.upload_solution(variables, x)
-
-            real = c.voltage_difference()
-            
-            t = (i) * assembler.time_step
-            expected = 5.0 * (1.0 - math.exp(-t))
-
-            c.finish_timestep()
-
-            assert np.isclose(real, expected, atol=0.1)
-        
-
-class TestInductor(unittest.TestCase):
-    """Тесты для индуктора"""
-
-    def test_inductor(self):
-        v0 = ElectricalNode("V0")
-        v1 = ElectricalNode("V1")
-        v2 = ElectricalNode("V2")
-
-        assembler = DynamicMatrixAssembler()
-
-        _components = [
-            VoltageSource(v1, v0, 10.0, assembler),
-            Inductor(v1, v2, 0.5, assembler),
-            Resistor(v2, v0, 100.0, assembler),
-            Ground(v0, assembler),
-        ]
-
-        index_maps = {
-            "voltage": assembler.index_map_by_tag("voltage"),
-            "current": assembler.index_map_by_tag("current"),
-        }
-
-        assert v1 in index_maps["voltage"]
-        assert v0 in index_maps["voltage"]
-
-        matrices = assembler.assemble_electric_domain()        
-        A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-
-
-
-
-        x = np.linalg.solve(A_ext, b_ext)
-
-
-        assert np.isclose(x[0], 10.0)  # V1
-        assert np.isclose(x[1], 0.0)   # V0
-
-
-    def test_inductor_graph(self):
-        v0 = ElectricalNode("V0")
-        v1 = ElectricalNode("V1")
-        v2 = ElectricalNode("V2")
-
-        assembler = DynamicMatrixAssembler()
-
-        l = Inductor(v1, v2, 10, assembler)
-        _components = [
-            VoltageSource(v1, v0, 10.0, assembler),
-            l,
-            Resistor(v2, v0, 100.0, assembler),
-            Ground(v0, assembler),
-        ]
-
-        assembler.time_step = 0.01
-
-        for i in range(50):
-            matrices = assembler.assemble_electric_domain()        
-            A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-            x = np.linalg.solve(A_ext, b_ext)
-            assembler.upload_solution(variables, x)
-
-            real = l.current()
-            
-            t = (i) * assembler.time_step
-            expected = 0.1 * (1 - math.exp(-10 * t))
-
-            l.finish_timestep()
-
-            assert np.isclose(real, expected, atol=0.01)
-
-class TestCurrentSource(unittest.TestCase):
-    """Тесты для источника тока"""
-
-    def test_current_source(self):
-        v0 = ElectricalNode("V0")
-        v1 = ElectricalNode("V1")
-
-        assembler = DynamicMatrixAssembler()
-
-        _components = [
-            CurrentSource(v1, v0, 2.0, assembler),
-            Resistor(v1, v0, 5.0, assembler),
-            Ground(v0, assembler),
-        ]
-
-        index_maps = {
-            "voltage": assembler.index_map_by_tag("voltage"),
-            "current": assembler.index_map_by_tag("current"),
-        }
-
-        assert v1 in index_maps["voltage"]
-        assert v0 in index_maps["voltage"]
-
-        matrices = assembler.assemble_electric_domain()        
-        A_ext, b_ext, variables = assembler.assemble_extended_system_for_electric(matrices)
-
-        
-
-
-        x = np.linalg.solve(A_ext, b_ext)
-
-
-        assert np.isclose(x[0], 10.0)  # V1
-        assert np.isclose(x[1], 0.0)   # V0
+from termin.fem.electrical_2 import (
+    Capacitor,
+    CurrentSource,
+    ElectricalNode,
+    Ground,
+    Inductor,
+    Resistor,
+    VoltageSource,
+)
+
+
+def _solve(system):
+    blocks = system.assemble_electric_domain()
+    matrix, rhs, variables = system.assemble_extended_system_for_electric(blocks)
+    system.upload_solution(variables, np.linalg.solve(matrix, rhs))
+
+
+def test_voltage_source_supplies_resistor_current_without_ground_leakage():
+    system = DynamicMatrixAssembler()
+    high, low = ElectricalNode("high"), ElectricalNode("low")
+    high.set_value(11.)
+    low.set_value(15.)
+    source = VoltageSource(high, low, 5., system)
+    Resistor(high, low, 10., system)
+    ground = Ground(low, system)
+    assert set(system.index_map_by_tag("voltage")) == {high, low}
+
+    _solve(system)
+    assert_allclose(high.get_voltage(), [5.])
+    assert_allclose(low.get_voltage(), [0.], atol=1e-12)
+    assert_allclose(source.i.value, [0.5])
+    assert_allclose(ground.lmbd.value, [0.], atol=1e-12)
+
+
+def test_current_source_sets_resistor_voltage():
+    system = DynamicMatrixAssembler()
+    high, low = ElectricalNode("high"), ElectricalNode("low")
+    CurrentSource(high, low, 2., system)
+    Resistor(high, low, 5., system)
+    Ground(low, system)
+    _solve(system)
+    assert_allclose(high.get_voltage(), [10.])
+    assert_allclose(low.get_voltage(), [0.], atol=1e-12)
+
+
+def test_rc_charging_voltage_and_source_current():
+    system = DynamicMatrixAssembler()
+    system.time_step = 0.01
+    high, mid, low = ElectricalNode("high"), ElectricalNode("mid"), ElectricalNode("low")
+    source = VoltageSource(high, low, 5., system)
+    Resistor(high, mid, 10., system)
+    capacitor = Capacitor(mid, low, 0.1, system)
+    Ground(low, system)
+
+    # RC = 1 s. The source current decays as the capacitor charges.
+    for step in range(50):
+        _solve(system)
+        decay = np.exp(-step * system.time_step)
+        assert_allclose(capacitor.voltage_difference(), [5. * (1. - decay)], atol=0.1)
+        assert_allclose(source.i.value, [0.5 * decay], atol=0.01)
+        capacitor.finish_timestep()
+
+
+def test_rl_current_rises_towards_the_resistive_limit():
+    system = DynamicMatrixAssembler()
+    system.time_step = 0.01
+    high, mid, low = ElectricalNode("high"), ElectricalNode("mid"), ElectricalNode("low")
+    VoltageSource(high, low, 10., system)
+    inductor = Inductor(high, mid, 10., system)
+    Resistor(mid, low, 100., system)
+    Ground(low, system)
+
+    # L/R = 0.1 s, final current = 10 V / 100 ohm.
+    for step in range(50):
+        _solve(system)
+        expected = 0.1 * (1. - np.exp(-10. * step * system.time_step))
+        assert_allclose(inductor.current(), [expected], atol=0.01)
+        assert_allclose(high.get_voltage(), [10.])
+        assert_allclose(low.get_voltage(), [0.], atol=1e-12)
+        inductor.finish_timestep()

@@ -82,11 +82,11 @@ def nullspace_basis_svd(A, rtol=None, atol=None):
 
 
 def nullspace_basis_qr(A, rtol=None, atol=None):
-    """Ортонормированный базис ker(A) по формуле A^T = Q R (полный QR).
+    """Ортонормированный базис ker(A) из полного QR-разложения A^H = Q R.
 
-    Если r = rank(A), то строки A лежат в span(Q[:, :r]) и
-    ker(A) = (rowspace(A))^⊥ = span(Q[:, r:]). Хвостовые столбцы Q уже
-    ортонормированы и задают искомый базис.
+    При полном ранге последние столбцы Q задают ядро. При потере ранга
+    QR без перестановок может смешать зависимые и независимые направления.
+    В этом случае базис определяем по сингулярным числам с теми же допусками.
 
     Args:
         A: Матрица размера (m, n)
@@ -103,25 +103,17 @@ def nullspace_basis_qr(A, rtol=None, atol=None):
     if n == 0:
         return numpy.zeros((0, 0), dtype=A.dtype)
 
-    Q, R = numpy.linalg.qr(A.T, mode="complete")
-    diag_len = min(n, m)
-
-    if diag_len == 0:
-        rank = 0
+    Q, R = numpy.linalg.qr(A.T.conj(), mode="complete")
+    diag = numpy.abs(numpy.diag(R))
+    if atol is None:
+        if rtol is None:
+            rtol = max(m, n) * numpy.finfo(A.dtype).eps
+        tol = rtol * diag.max(initial=0.0)
     else:
-        diag = numpy.abs(numpy.diag(R[:diag_len, :diag_len]))
-        max_diag = diag.max() if diag.size > 0 else 0.0
-
-        if atol is not None:
-            tol = atol
-        else:
-            if rtol is None:
-                rtol = max(m, n) * numpy.finfo(A.dtype).eps
-            tol = rtol * max_diag if max_diag > 0 else rtol
-
-        rank = int(numpy.sum(diag > tol))
-
-    return Q[:, rank:]
+        tol = atol
+    if numpy.any(diag <= tol):
+        return nullspace_basis_svd(A, rtol=rtol, atol=atol)
+    return Q[:, diag.size:]
 
 
 def nullspace_basis(A, rtol=None, atol=None, method="svd"):
@@ -474,13 +466,14 @@ def subspace_projector(*vectors):
         Матрица проектора размера (n, n)
         
     Raises:
-        ValueError: Если все векторы нулевые или не переданы
+        ValueError: Если не передан ни один вектор
         
     Notes:
         - Автоматически ортогонализует векторы через SVD
         - Ранг проектора = rank(span(vectors))
         - Работает для любого количества векторов (k-векторы, бивекторы и т.д.)
-        - Для 1 вектора эквивалентно vector_projector()
+        - Для одного ненулевого вектора эквивалентно vector_projector()
+        - Для набора нулевых векторов возвращает нулевой проектор
         - Для 2 векторов - проектор на плоскость (бивектор)
         
     Examples:
@@ -491,18 +484,8 @@ def subspace_projector(*vectors):
         >>> v = np.array([3., 4., 5.])
         >>> P @ v  # array([3., 4., 0.]) - проекция на XY
     """
-    if len(vectors) == 0:
-        raise ValueError("Необходимо передать хотя бы один вектор")
-    
-    # Собираем векторы в матрицу (каждый вектор - строка)
-    vectors_array = [numpy.asarray(v).flatten() for v in vectors]
-    A = numpy.vstack(vectors_array)
-    
-    # Используем rowspace_projector - он уже делает всё нужное:
-    # - SVD разложение
-    # - Учёт линейной зависимости
-    # - Ортогонализацию
-    return rowspace_projector(A)
+    basis = orthogonalize_svd(*vectors)
+    return basis @ basis.T.conj()
 
 
 def orthogonal_complement(P):
@@ -717,11 +700,9 @@ def orthogonalize_svd(*vectors, tol=None):
         
     Notes:
         - Использует SVD для численной устойчивости
-        - Порядок векторов НЕ влияет на базис (в отличие от Грама-Шмидта)
-        - SVD выбирает "наилучший" базис (главные направления)
-        - Векторы базиса ортонормированы: Q.T @ Q = I
-        - Для получения проектора: P = Q @ Q.T
-        - Более медленный, но более точный чем Грам-Шмидт
+        - Перестановка векторов сохраняет подпространство, но может изменить базис
+        - Ортонормированность означает Q.conj().T @ Q = I
+        - Проектор на подпространство равен Q @ Q.conj().T
         
     Examples:
         >>> v1 = np.array([3., 4., 0.])
@@ -740,27 +721,8 @@ def orthogonalize_svd(*vectors, tol=None):
     if len(vectors) == 0:
         raise ValueError("Необходимо передать хотя бы один вектор")
     
-    # Преобразуем векторы в массив (векторы = строки)
-    vectors_array = [numpy.asarray(v).flatten() for v in vectors]
-    A = numpy.vstack(vectors_array)
-    
-    # SVD разложение
-    u, s, vh = numpy.linalg.svd(A, full_matrices=True)
-    
-    # Определяем порог для линейной независимости
-    if tol is None:
-        tol = max(A.shape) * numpy.finfo(A.dtype).eps
-    
-    threshold = tol * s[0] if s.size > 0 else tol
-    
-    # Ранг = количество значимых сингулярных чисел
-    rank = numpy.sum(s > threshold)
-    
-    # Ортонормированный базис = правые сингулярные векторы для ненулевых σ
-    # Транспонируем, чтобы векторы были столбцами
-    orthonormal_basis = vh[:rank].T.conj()
-    
-    return orthonormal_basis
+    columns = numpy.column_stack([numpy.asarray(v).ravel() for v in vectors])
+    return colspace_basis(columns, rtol=tol)
 
 
 def orthogonalize(*vectors, method='svd', tol=None):
@@ -782,7 +744,7 @@ def orthogonalize(*vectors, method='svd', tol=None):
         Столбцы образуют ортонормированный базис span(vectors).
         
     Notes:
-        - SVD: численно стабильный, базис не зависит от порядка векторов
+        - SVD: численно устойчивый базис из левых сингулярных векторов
         - Грам-Шмидт: быстрее, но менее стабильный, порядок векторов важен
         
     Examples:
@@ -848,11 +810,10 @@ def is_projector(P, tol=None):
     # Конвертируем в float для корректной работы с numpy.finfo
     P = _ensure_inexact(P)
     
-    # Определяем порог
+    P_norm = numpy.linalg.norm(P)
+    if P_norm == 0:
+        return True
     if tol is None:
-        P_norm = numpy.linalg.norm(P)
-        if P_norm == 0:
-            return True  # Нулевая матрица - проектор на {0}
         tol = numpy.sqrt(n) * numpy.finfo(P.dtype).eps * P_norm
     
     # 1. Проверка идемпотентности: P @ P = P

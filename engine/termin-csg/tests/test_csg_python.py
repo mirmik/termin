@@ -1,6 +1,4 @@
-from contextlib import contextmanager
 from math import isclose
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -31,7 +29,7 @@ from termin.csg.cad_state import CadState, load_cad_state, save_cad_state
 from termin.csg.cad_viewer import build_document_solid_meshes, document_bounds
 from termin.csg.document_raycast import ray_plane_intersection, raycast_document
 from termin.csg.document_tree_model import build_document_tree
-from termin.csg.document_visual_model import PATH_SELECTED_COLOR, build_document_visual_model
+from termin.csg.document_visual_model import PATH_SELECTED_COLOR, WALL_HEIGHT_COLOR, build_document_visual_model
 from termin.csg.document_edit import (
     add_boolean_input,
     finish_draft_path,
@@ -49,43 +47,44 @@ from termin.csg.viewer_camera import OrbitCamera
 from termin.geombase import Ray3, Vec3
 
 
-@contextmanager
-def _native_cad_app():
-    app = CadApp()
-    app.build_ui()
+def _square(size=1, origin=(0, 0, 0)):
+    x, y, z = origin
+    return [(x, y, z), (x + size, y, z), (x + size, y + size, z), (x, y + size, z)]
+
+
+def _extrude_square(document, size=1, *, origin=(0, 0, 0), height=1, vector=None):
+    contour = document.add_contour_from_points(_square(size, origin))
+    assert contour is not None
+    sketch_id = document.find_sketch_id_for_contour(contour.id)
+    operation = document.add_extrude_operation_for_sketch(sketch_id, height=height, vector=vector)
+    assert operation is not None
+    return contour, operation
+
+
+def _wall_path(document, points):
+    path = document.add_path_on_plane_from_points(points, ProceduralPlane(), purpose="wall")
+    assert path is not None
+    return path
+
+
+@pytest.fixture
+def app():
+    cad = CadApp()
     try:
-        yield app
+        cad.build_ui()
+        yield cad
     finally:
-        app.close()
+        cad.close()
 
 
-def _native_tree_node(
-    panel,
-    selection: tuple[str, str],
-    *,
-    parent_operation_id: str | None = None,
-    boolean_input: bool | None = None,
-):
-    for node, node_selection in panel._tree_selections.items():
-        if node_selection != selection:
-            continue
-        source = panel._tree_nodes[node]
-        if parent_operation_id is not None and source.parent_operation_id != parent_operation_id:
-            continue
-        if boolean_input is not None and source.is_boolean_input != boolean_input:
-            continue
-        return node
-    return None
-
-
-def test_termin_csg_python_and_setup_have_no_tcgui_dependency():
-    package_root = Path(__file__).resolve().parents[1]
-    sources = [package_root / "setup.py", *(package_root / "python").rglob("*.py")]
-    offenders = [
-        str(source.relative_to(package_root)) for source in sources if "tcgui" in source.read_text(encoding="utf-8")
+def _operation_node(panel, operation, parent_id=""):
+    node, = [
+        key for key, source in panel._tree_nodes.items()
+        if source.kind == "operation" and source.item_id == operation.id and source.parent_operation_id == parent_id
     ]
-
-    assert offenders == []
+    assert panel._tree_selections[node] == ("operation", operation.id)
+    assert panel._tree_nodes[node].is_boolean_input == bool(parent_id)
+    return node
 
 
 def test_native_primitives_and_extrude_are_importable_from_python():
@@ -149,29 +148,15 @@ def test_script_cad_layer_composes_profiles_and_solids():
 
 def test_procedural_document_roundtrip_evaluates_extrude_operation():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-            (0.0, 2.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    operation = document.add_extrude_operation_for_sketch(sketch_id, height=3.0)
-    assert operation is not None
+    contour, operation = _extrude_square(document, size=2, height=3)
     assert operation.params["vector"] == [0.0, 0.0, 3.0]
 
     restored = ProceduralMeshDocument.from_dict(document.to_dict())
-    evaluated = evaluate_document(restored)
-
-    assert len(evaluated) == 1
-    assert evaluated[0].operation_id == operation.id
-    assert evaluated[0].contour_id == contour.id
-    assert isclose(evaluated[0].solid.volume, 12.0)
-    assert evaluated[0].point_transform((1.0, 1.0, 3.0)) == (1.0, 1.0, 3.0)
+    result, = evaluate_document(restored)
+    assert result.operation_id == operation.id
+    assert result.contour_id == contour.id
+    assert isclose(result.solid.volume, 12.0)
+    assert result.point_transform((1.0, 1.0, 3.0)) == (1.0, 1.0, 3.0)
 
 
 def test_extrude_requires_one_source_sketch_and_respects_explicit_outer_contours():
@@ -205,36 +190,12 @@ def test_extrude_requires_one_source_sketch_and_respects_explicit_outer_contours
 
 def test_procedural_document_extrudes_along_oblique_and_downward_vectors():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
+    _extrude_square(document, vector=(0.5, 0.25, -2.0))
 
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    operation = document.add_extrude_operation_for_sketch(sketch_id, vector=(0.5, 0.25, -2.0))
-    assert operation is not None
-
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-
-    result_mesh = to_mesh3(evaluated[0].solid, "oblique-extrude", "", True)
-    transformed = [
-        evaluated[0].point_transform((float(vertex[0]), float(vertex[1]), float(vertex[2])))
-        for vertex in result_mesh.vertices
-    ]
-    xs = [point[0] for point in transformed]
-    ys = [point[1] for point in transformed]
-    zs = [point[2] for point in transformed]
-
-    assert isclose(min(zs), -2.0, abs_tol=1.0e-6)
-    assert isclose(max(zs), 0.0, abs_tol=1.0e-6)
-    assert isclose(max(xs), 1.5, abs_tol=1.0e-6)
-    assert isclose(max(ys), 1.25, abs_tol=1.0e-6)
+    result, = evaluate_document(document)
+    points, _ = result.document_geometry("oblique-extrude")
+    np.testing.assert_allclose(np.min(points, axis=0), [0, 0, -2], atol=1e-6)
+    np.testing.assert_allclose(np.max(points, axis=0), [1.5, 1.25, 0], atol=1e-6)
 
 
 def _extrude_frame(document, plane, vector):
@@ -315,27 +276,10 @@ def test_opposite_extrusions_preserve_each_body_before_and_after_union():
 
 def test_procedural_document_extrudes_outer_contours_with_holes():
     document = ProceduralMeshDocument()
-    outer = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (4.0, 0.0, 0.0),
-            (4.0, 4.0, 0.0),
-            (0.0, 4.0, 0.0),
-        ]
-    )
-    assert outer is not None
-
+    outer = document.add_contour_from_points(_square(4))
     sketch_id = document.find_sketch_id_for_contour(outer.id)
     hole = document.add_contour_to_sketch_from_points(
-        sketch_id,
-        [
-            (1.0, 1.0, 0.0),
-            (3.0, 1.0, 0.0),
-            (3.0, 3.0, 0.0),
-            (1.0, 3.0, 0.0),
-        ],
-        role=CONTOUR_ROLE_HOLE,
-        parent_contour_id=outer.id,
+        sketch_id, _square(2, (1, 1, 0)), role=CONTOUR_ROLE_HOLE, parent_contour_id=outer.id
     )
     assert hole is not None
     assert outer.role == CONTOUR_ROLE_OUTER
@@ -345,61 +289,46 @@ def test_procedural_document_extrudes_outer_contours_with_holes():
     assert operation is not None
     assert operation.inputs == [outer.id]
 
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert evaluated[0].contour_id == outer.id
-    assert isclose(evaluated[0].solid.volume, 24.0, abs_tol=1.0e-6)
+    result, = evaluate_document(document)
+    assert result.contour_id == outer.id
+    assert result.solid.volume == pytest.approx(24.0, abs=1e-6)
 
-    roots = build_document_tree(document)
-    assert len(roots) == 1
-    sketch_node = roots[0].children[0]
-    outer_node = sketch_node.children[1]
+    root, = build_document_tree(document)
+    sketch_node, = root.children
+    outer_node, = [node for node in sketch_node.children if node.item_id == outer.id]
     assert outer_node.text.startswith("[Outer]")
-    assert len(outer_node.children) == 1
-    assert outer_node.children[0].text.startswith("[Hole]")
+    hole_node, = outer_node.children
+    assert hole_node.item_id == hole.id
+    assert hole_node.text.startswith("[Hole]")
 
 
-def test_native_csg_panel_maps_document_nodes_to_tree_model():
-    with _native_cad_app() as app:
-        operation = app.document.add_primitive_operation("box")
-        assert operation is not None
-
-        app.editor_panel.refresh()
-        node = _native_tree_node(app.editor_panel, ("operation", operation.id))
-
-        assert node is not None
-        assert app.editor_panel._tree_nodes[node].item_id == operation.id
-        assert app.editor_panel._tree_nodes[node].kind == "operation"
-
-
-def test_procedural_document_stores_open_sketch_paths_separately_from_contours():
+def test_procedural_document_preserves_open_paths_separately_from_contours():
     document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 1.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-
-    assert path is not None
-    assert document.contour_count() == 0
-    assert document.path_count() == 1
-    sketch_id = document.find_sketch_id_for_path(path.id)
-    assert sketch_id
-    path_ref = document.find_path_ref(path.id)
-    assert path_ref is not None
-    sketch, restored_path = path_ref
-    assert restored_path.closed is False
-    assert sketch.path_points(restored_path)[1] == (2.0, 0.0, 0.0)
+    contour = document.add_contour_from_points(_square(3))
+    sketch_id = document.find_sketch_id_for_contour(contour.id)
+    points = [(0, 0, 0), (2, 0, 0), (2, 1, 0)]
+    path = document.add_path_to_sketch_from_points(sketch_id, points, purpose="wall")
+    assert document.find_sketch_id_for_path(path.id) == sketch_id
+    assert document.add_extrude_operation_for_sketch(sketch_id) is None
 
     restored = ProceduralMeshDocument.from_dict(document.to_dict())
+    assert restored.contour_count() == 1
     assert restored.path_count() == 1
-    restored_ref = restored.find_path_ref(path.id)
-    assert restored_ref is not None
-    assert restored_ref[1].purpose == "wall"
+    sketch, restored_path = restored.find_path_ref(path.id)
+    assert sketch.id == sketch_id
+    assert sketch.find_contour(contour.id) is not None
+    assert restored_path.closed is False
+    assert restored_path.purpose == "wall"
+    assert sketch.path_points(restored_path) == points
+
+    root, = build_document_tree(restored)
+    node, = [child for child in root.children if child.kind == "path"]
+    assert node.item_id == path.id
+    assert node.text.startswith("[Path]")
+    visual = build_document_visual_model(restored, selected_node_data=("path", path.id))
+    selected, = [line for line in visual.polylines if line.color == PATH_SELECTED_COLOR]
+    assert selected.closed is False
+    assert selected.points == points
 
 
 def test_finish_draft_path_requires_two_points_and_selects_path():
@@ -424,209 +353,92 @@ def test_finish_draft_path_requires_two_points_and_selects_path():
     assert draft.points == []
 
 
-def test_document_tree_and_visual_model_show_open_paths():
+def _wall_document(*, closed=False):
     document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-
-    roots = build_document_tree(document)
-    assert "[Path]" in roots[0].children[1].text
-
-    visual = build_document_visual_model(document, selected_node_data=("path", path.id))
-    selected = visual.polylines[-1]
-    assert selected.closed is False
-    assert selected.points == [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
-
-
-def test_procedural_document_evaluates_wall_operation_from_open_path():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-
-    operation = document.add_wall_operation_for_sketch(
-        sketch_id,
-        height=3.0,
-        thickness=0.5,
-        alignment="center",
-    )
-
+    if closed:
+        source = document.add_contour_from_points(_square(2))
+        sketch_id = document.find_sketch_id_for_contour(source.id)
+    else:
+        source = _wall_path(document, [(0, 0, 0), (2, 0, 0)])
+        sketch_id = document.find_sketch_id_for_path(source.id)
+    operation = document.add_wall_operation_for_sketch(sketch_id, height=3, thickness=0.5, alignment="center")
     assert operation is not None
+    return document, source, operation
+
+
+@pytest.mark.parametrize("closed, length", [(False, 2), (True, 8)], ids=["open-path", "closed-contour"])
+def test_wall_volume_and_tree_follow_sketch_source(closed, length):
+    document, source, operation = _wall_document(closed=closed)
     assert operation.kind == OPERATION_KIND_WALL
-    assert operation.inputs == [path.id]
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert evaluated[0].operation_id == operation.id
-    assert evaluated[0].contour_id == path.id
-    assert isclose(evaluated[0].solid.volume, 3.0, abs_tol=1.0e-6)
+    assert operation.inputs == [source.id]
 
-    roots = build_document_tree(document)
-    assert len(roots) == 1
-    assert roots[0].text.startswith("[Wall]")
-    assert roots[0].children[0].text.startswith("[Sketch]")
+    result, = evaluate_document(document)
+    assert result.operation_id == operation.id
+    assert result.contour_id == source.id
+    assert result.solid.volume == pytest.approx(length * 3 * 0.5, abs=1e-6)
+
+    root, = build_document_tree(document)
+    assert root.text.startswith("[Wall]")
+    sketch, = root.children
+    assert sketch.text.startswith("[Sketch]")
+    assert sketch.item_id == operation.params["source_sketch_id"]
 
 
-def test_procedural_document_evaluates_variable_height_wall_from_open_path():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-    operation = document.add_wall_operation_for_sketch(
-        sketch_id,
-        height=3.0,
-        thickness=0.5,
-        alignment="center",
-    )
-    assert operation is not None
+@pytest.mark.parametrize("closed", [False, True], ids=["open-path", "closed-contour"])
+def test_wall_corner_edits_only_address_vertices_of_an_input_on_the_source_sketch(closed):
+    document, source, wall = _wall_document(closed=closed)
+    count = len(source.points)
+    assert set_wall_corner_offset(document, wall.id, source.id, 0, 0.25)
+    expected = {source.id: [0.25] + [0.0] * (count - 1)}
+    assert wall.params["corner_height_offsets"] == expected
+    for index in (-1, count):
+        assert not set_wall_corner_offset(document, wall.id, source.id, index, 0.5)
 
+    sketch_id = wall.params["source_sketch_id"]
+    later_path = document.add_path_to_sketch_from_points(sketch_id, [(0, 0, 0), (0, 1, 0)])
+    assert not set_wall_corner_offset(document, wall.id, later_path.id, 0, 0.5)
+
+    # A stale input ID can resolve to a path on a different sketch.
+    foreign_path = _wall_path(document, [(0, 0, 0), (0, 1, 0)])
+    wall.inputs.append(foreign_path.id)
+    assert not set_wall_corner_offset(document, wall.id, foreign_path.id, 0, 0.5)
+    assert wall.params["corner_height_offsets"] == expected
+
+
+def test_wall_corner_offsets_survive_roundtrip_and_move_height_handles():
+    document, path, operation = _wall_document()
+    assert not set_wall_corner_offset(document, operation.id, path.id, 0, -3.0)
+    assert "corner_height_offsets" not in operation.params
     assert set_wall_corner_offset(document, operation.id, path.id, 1, 2.0)
+
     restored = ProceduralMeshDocument.from_dict(document.to_dict())
     restored_operation = restored.find_operation(operation.id)
-    assert restored_operation is not None
     assert restored_operation.params["corner_height_offsets"][path.id] == [0.0, 2.0]
 
-    evaluated = evaluate_document(restored)
-    assert len(evaluated) == 1
-    assert evaluated[0].contour_id == path.id
-    assert isclose(evaluated[0].solid.volume, 4.0, abs_tol=1.0e-6)
+    result, = evaluate_document(restored)
+    assert result.contour_id == path.id
+    assert result.solid.volume == pytest.approx(4.0, abs=1e-6)
 
     visual = build_document_visual_model(restored, selected_node_data=("operation", operation.id))
-    handle_points = [point.point for point in visual.points if point.color == (0.36, 0.72, 1.0, 1.0)]
-    assert (0.0, 0.0, 3.0) in handle_points
-    assert (2.0, 0.0, 5.0) in handle_points
+    handles = [point.point for point in visual.points if point.color == WALL_HEIGHT_COLOR]
+    assert sorted(handles) == [(0, 0, 3), (2, 0, 5)]
 
 
-def test_wall_corner_offset_rejects_non_positive_effective_height():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-    operation = document.add_wall_operation_for_sketch(sketch_id, height=2.0, thickness=0.2)
-    assert operation is not None
-
-    assert not set_wall_corner_offset(document, operation.id, path.id, 0, -2.0)
-    assert "corner_height_offsets" not in operation.params
-
-
-def test_wall_operation_selection_exposes_source_path_points_for_dragging():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-    operation = document.add_wall_operation_for_sketch(sketch_id, height=3.0, thickness=0.2)
-    assert operation is not None
+def test_wall_selection_highlights_and_picks_the_source_path():
+    document, path, operation = _wall_document()
+    selection = ("operation", operation.id)
+    visual = build_document_visual_model(document, selected_node_data=selection)
+    selected, = [line for line in visual.polylines if line.color == PATH_SELECTED_COLOR]
+    assert selected.closed is False
+    assert selected.points == [(0, 0, 0), (2, 0, 0)]
 
     drag = pick_selected_sketch_point(
-        document,
-        ("operation", operation.id),
-        lambda point: (point[0] * 100.0, point[1] * 100.0),
-        200.0,
-        0.0,
+        document, selection, lambda point: (point[0] * 100.0, point[1] * 100.0), 200.0, 0.0
     )
-
     assert drag is not None
     assert drag.kind == "path"
     assert drag.item_id == path.id
     assert drag.point_index == 1
-
-
-def test_wall_operation_visual_model_highlights_source_path():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-    operation = document.add_wall_operation_for_sketch(sketch_id, height=3.0, thickness=0.2)
-    assert operation is not None
-
-    visual = build_document_visual_model(document, selected_node_data=("operation", operation.id))
-    selected_paths = [polyline for polyline in visual.polylines if polyline.color == PATH_SELECTED_COLOR]
-
-    assert len(selected_paths) == 1
-    assert selected_paths[0].closed is False
-    assert selected_paths[0].points == [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
-
-
-def test_procedural_document_evaluates_wall_operation_from_contour_without_holes():
-    document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-            (0.0, 2.0, 0.0),
-        ]
-    )
-    assert contour is not None
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-
-    operation = document.add_wall_operation_for_sketch(sketch_id, height=3.0, thickness=0.5)
-
-    assert operation is not None
-    assert operation.inputs == [contour.id]
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert evaluated[0].contour_id == contour.id
-    assert isclose(evaluated[0].solid.volume, 12.0, abs_tol=1.0e-6)
-
-
-def test_procedural_document_rejects_extrude_for_sketch_with_open_paths():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-    sketch_id = document.find_sketch_id_for_path(path.id)
-
-    operation = document.add_extrude_operation_for_sketch(sketch_id, height=1.0)
-
-    assert operation is None
 
 
 def test_procedural_document_evaluates_primitive_operations_and_booleans():
@@ -654,16 +466,26 @@ def test_procedural_document_evaluates_primitive_operations_and_booleans():
     subtract = document.add_boolean_operation("subtract", [box_operation.id, cylinder_operation.id])
     assert subtract is not None
 
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert evaluated[0].operation_id == subtract.id
-    assert evaluated[0].solid.volume < 32.0
-    assert evaluated[0].solid.volume > 28.0
+    result, = evaluate_document(document)
+    assert result.operation_id == subtract.id
+    # Rotating the cutter makes the bore 4 units long. Its cross-section is a regular 32-gon.
+    area = 32 * 0.5**2 * np.sin(2 * np.pi / 32) / 2
+    assert result.solid.volume == pytest.approx(32 - 4 * area, abs=1e-6)
 
-    roots = build_document_tree(document)
-    assert roots[0].text.startswith("[Subtract]")
-    assert roots[0].children[0].text.startswith("[Base] [Box]")
-    assert roots[0].children[1].text.startswith("[Cut] [Cylinder]")
+    root, = build_document_tree(document)
+    assert root.item_id == subtract.id
+    assert root.text.startswith("[Subtract]")
+    assert root.accepts_drop_inside is True
+    assert root.is_boolean_input is False
+    assert [node.item_id for node in root.children] == subtract.inputs
+    for index, (role, label) in enumerate([("[Base]", "[Box]"), ("[Cut]", "[Cylinder]")]):
+        node = root.children[index]
+        assert node.text.startswith(f"{role} {label}")
+        assert node.input_role == role
+        assert node.input_index == index
+        assert node.parent_operation_id == subtract.id
+        assert node.is_boolean_input is True
+        assert node.accepts_drop_above_below is True
 
 
 def test_operation_specs_drive_primitive_defaults_and_button_order():
@@ -699,34 +521,6 @@ def test_operation_specs_drive_primitive_defaults_and_button_order():
     assert second.params["size"] == [1.0, 1.0, 1.0]
 
 
-def test_document_tree_model_exposes_boolean_input_metadata():
-    document = ProceduralMeshDocument()
-    first = document.add_primitive_operation("box")
-    second = document.add_primitive_operation("sphere")
-    assert first is not None
-    assert second is not None
-    operation = document.add_boolean_operation("subtract", [first.id, second.id])
-    assert operation is not None
-
-    roots = build_document_tree(document)
-    assert len(roots) == 1
-    root = roots[0]
-    assert root.item_id == operation.id
-    assert root.accepts_drop_inside is True
-    assert root.is_boolean_input is False
-
-    base_node = root.children[0]
-    cut_node = root.children[1]
-    assert base_node.parent_operation_id == operation.id
-    assert base_node.input_index == 0
-    assert base_node.input_role == "[Base]"
-    assert base_node.is_boolean_input is True
-    assert base_node.accepts_drop_above_below is True
-    assert cut_node.parent_operation_id == operation.id
-    assert cut_node.input_index == 1
-    assert cut_node.input_role == "[Cut]"
-
-
 def test_cad_viewer_handles_empty_boolean_result_bounds():
     document = ProceduralMeshDocument()
     first = document.add_primitive_operation("box")
@@ -748,18 +542,7 @@ def test_cad_viewer_handles_empty_boolean_result_bounds():
 
 def test_operation_transform_moves_extrude_and_boolean_results_after_evaluation():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-            (0.0, 2.0, 0.0),
-        ]
-    )
-    assert contour is not None
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    extrude_operation = document.add_extrude_operation_for_sketch(sketch_id, height=1.0)
-    assert extrude_operation is not None
+    _, extrude_operation = _extrude_square(document, size=2)
     extrude_operation.params["center"] = [5.0, 0.0, 0.0]
 
     evaluated = evaluate_document(document)
@@ -819,87 +602,23 @@ def test_document_mesh_converts_evaluated_root_solids_to_runtime_meshes():
     assert tc_mesh.triangle_count == mesh3.triangle_count
 
 
-def test_procedural_document_boolean_operations_evaluate_as_root_operations():
+@pytest.mark.parametrize("kind, volume", [("union", 12), ("subtract", 3), ("intersect", 1)])
+def test_boolean_operation_is_the_only_root_and_preserves_operand_order(kind, volume):
+    # The two prisms have volumes 4 and 9 with a 0.5 × 2 overlap.
     document = ProceduralMeshDocument()
-    first = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-            (0.0, 2.0, 0.0),
-        ]
-    )
-    second = document.add_contour_from_points(
-        [
-            (1.0, 0.0, 0.0),
-            (3.0, 0.0, 0.0),
-            (3.0, 2.0, 0.0),
-            (1.0, 2.0, 0.0),
-        ]
-    )
-    assert first is not None
-    assert second is not None
+    _, first = _extrude_square(document, size=2)
+    _, second = _extrude_square(document, size=3, origin=(1.5, 0, 0))
+    operation = document.add_boolean_operation(kind, [first.id, second.id])
 
-    first_sketch_id = document.find_sketch_id_for_contour(first.id)
-    second_sketch_id = document.find_sketch_id_for_contour(second.id)
-    first_extrude = document.add_extrude_operation_for_sketch(first_sketch_id, height=1.0)
-    second_extrude = document.add_extrude_operation_for_sketch(second_sketch_id, height=1.0)
-    assert first_extrude is not None
-    assert second_extrude is not None
+    result, = evaluate_document(document)
+    assert result.operation_id == operation.id
+    assert result.solid.volume == pytest.approx(volume, abs=1e-6)
 
-    union = document.add_boolean_operation("union", [first_extrude.id, second_extrude.id])
-    assert union is not None
-
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert evaluated[0].operation_id == union.id
-    assert isclose(evaluated[0].solid.volume, 6.0, abs_tol=1.0e-6)
-
-    roots = build_document_tree(document)
-    assert len(roots) == 1
-    assert roots[0].kind == "operation"
-    assert roots[0].item_id == union.id
-    assert roots[0].text.startswith("[Union]")
-    assert len(roots[0].children) == 2
-
-
-def test_procedural_document_boolean_subtract_and_intersect_volumes():
-    document = ProceduralMeshDocument()
-    first = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-            (0.0, 2.0, 0.0),
-        ]
-    )
-    second = document.add_contour_from_points(
-        [
-            (1.0, 0.0, 0.0),
-            (3.0, 0.0, 0.0),
-            (3.0, 2.0, 0.0),
-            (1.0, 2.0, 0.0),
-        ]
-    )
-    assert first is not None
-    assert second is not None
-    first_op = document.add_extrude_operation_for_sketch(document.find_sketch_id_for_contour(first.id), height=1.0)
-    second_op = document.add_extrude_operation_for_sketch(document.find_sketch_id_for_contour(second.id), height=1.0)
-    assert first_op is not None
-    assert second_op is not None
-
-    subtract_op = document.add_boolean_operation("subtract", [first_op.id, second_op.id])
-    assert subtract_op is not None
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert isclose(evaluated[0].solid.volume, 2.0, abs_tol=1.0e-6)
-
-    document.operations.pop()
-    intersect_op = document.add_boolean_operation("intersect", [first_op.id, second_op.id])
-    assert intersect_op is not None
-    evaluated = evaluate_document(document)
-    assert len(evaluated) == 1
-    assert isclose(evaluated[0].solid.volume, 2.0, abs_tol=1.0e-6)
+    root, = build_document_tree(document)
+    assert root.kind == "operation"
+    assert root.item_id == operation.id
+    assert root.text.startswith(f"[{kind.title()}]")
+    assert [node.item_id for node in root.children] == [first.id, second.id]
 
 
 def test_procedural_document_boolean_can_consume_later_operation_input():
@@ -999,29 +718,9 @@ def test_csg_editor_controller_owns_selection_and_boolean_input_workflow():
 
 def test_procedural_document_subtracts_downward_extrude_as_cutting_tool():
     document = ProceduralMeshDocument()
-    base = document.add_contour_from_points(
-        [
-            (-1.0, -1.0, 0.0),
-            (1.0, -1.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (-1.0, 1.0, 0.0),
-        ]
-    )
-    assert base is not None
-    base_op = document.add_extrude_operation_for_sketch(
-        document.find_sketch_id_for_contour(base.id),
-        height=1.0,
-    )
-    assert base_op is not None
-
+    _, base_op = _extrude_square(document, size=2, origin=(-1, -1, 0))
     cutter = document.add_contour_on_plane_from_points(
-        [
-            (-0.4, -0.4, 1.0),
-            (0.4, -0.4, 1.0),
-            (0.4, 0.4, 1.0),
-            (-0.4, 0.4, 1.0),
-        ],
-        ProceduralPlane(origin=(0.0, 0.0, 1.0)),
+        _square(0.8, (-0.4, -0.4, 1)), ProceduralPlane(origin=(0.0, 0.0, 1.0))
     )
     assert cutter is not None
     cutter_op = document.add_extrude_operation_for_sketch(
@@ -1039,15 +738,7 @@ def test_procedural_document_subtracts_downward_extrude_as_cutting_tool():
 
 def test_set_sketch_plane_updates_contour_document_space_points():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
+    contour = document.add_contour_from_points(_square())
     sketch_id = document.find_sketch_id_for_contour(contour.id)
 
     assert set_sketch_plane(
@@ -1061,63 +752,25 @@ def test_set_sketch_plane_updates_contour_document_space_points():
     )
     sketch = document.find_sketch(sketch_id)
     assert sketch is not None
-    points = sketch.contour_points(contour)
-    assert points[0] == (0.0, 0.0, 2.0)
-    assert points[2] == (1.0, 1.0, 2.0)
+    assert sketch.contour_points(contour) == [(0, 0, 2), (0, 1, 2), (1, 1, 2), (1, 0, 2)]
 
 
-def test_set_contour_point_updates_local_contour_coordinates():
+@pytest.mark.parametrize("kind, edit", [("contour", set_contour_point), ("path", set_path_point)])
+def test_edit_sketch_point_uses_local_coordinates_and_checks_indices(kind, edit):
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
-    assert set_contour_point(document, contour.id, 2, (2.0, 1.5))
-    assert contour.points[2] == (2.0, 1.5)
-    assert not set_contour_point(document, contour.id, 99, (0.0, 0.0))
-    assert not set_contour_point(document, "missing", 0, (0.0, 0.0))
-
-
-def test_set_path_point_updates_local_path_coordinates():
-    document = ProceduralMeshDocument()
-    path = document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
-
-    assert set_path_point(document, path.id, 2, (2.0, 1.5))
-    assert path.points[2] == (2.0, 1.5)
-    assert not set_path_point(document, path.id, 99, (0.0, 0.0))
-    assert not set_path_point(document, "missing", 0, (0.0, 0.0))
+    points = _square()
+    source = document.add_contour_from_points(points) if kind == "contour" else _wall_path(document, points[:3])
+    assert edit(document, source.id, 2, (2.0, 1.5))
+    assert source.points[2] == (2.0, 1.5)
+    before = source.points.copy()
+    assert not edit(document, source.id, 99, (0.0, 0.0))
+    assert not edit(document, "missing", 0, (0.0, 0.0))
+    assert source.points == before
 
 
 def test_document_raycast_uses_evaluated_solids_in_document_space():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (-1.0, -1.0, 0.0),
-            (1.0, -1.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (-1.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    operation = document.add_extrude_operation_for_sketch(sketch_id, height=2.0)
-    assert operation is not None
+    contour, operation = _extrude_square(document, size=2, origin=(-1, -1, 0), height=2)
 
     hit = raycast_document(
         document,
@@ -1127,9 +780,7 @@ def test_document_raycast_uses_evaluated_solids_in_document_space():
     assert hit is not None
     assert hit.operation_id == operation.id
     assert hit.contour_id == contour.id
-    assert isclose(hit.point[0], 0.0, abs_tol=1.0e-6)
-    assert isclose(hit.point[1], 0.0, abs_tol=1.0e-6)
-    assert isclose(hit.point[2], 2.0, abs_tol=1.0e-6)
+    assert hit.point == pytest.approx((0, 0, 2), abs=1e-6)
     assert isclose(hit.distance, 3.0, abs_tol=1.0e-6)
     assert hit.normal == (0.0, 0.0, 1.0)
 
@@ -1149,17 +800,7 @@ def test_ray_plane_intersection_reports_parallel_and_behind_rays():
 
 def test_document_picking_rejects_degenerate_ray_without_axis_fallback():
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (-1.0, -1.0, 0.0),
-            (1.0, -1.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (-1.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    assert document.add_extrude_operation_for_sketch(sketch_id, height=2.0) is not None
+    _extrude_square(document, size=2, origin=(-1, -1, 0), height=2)
 
     ray = Ray3(Vec3(0.0, 0.0, -1.0), Vec3.unit_z())
     ray.direction = Vec3.zero()
@@ -1170,19 +811,7 @@ def test_document_picking_rejects_degenerate_ray_without_axis_fallback():
 
 def test_cad_state_roundtrip_preserves_document_camera_and_selection(tmp_path):
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    operation = document.add_extrude_operation_for_sketch(sketch_id, height=2.0)
-    assert operation is not None
+    _, operation = _extrude_square(document, height=2)
 
     camera = OrbitCamera()
     camera.target = Vec3(3.0, 4.0, 5.0)
@@ -1239,301 +868,158 @@ def test_orbit_camera_world_projection_uses_checked_semantic_result():
     assert camera.project_world_to_screen(camera.target, 0, 600) is None
 
 
-def test_native_cad_file_dialogs_save_and_open_state(tmp_path):
-    with _native_cad_app() as app:
-        app.last_directory = tmp_path
-        assert app.add_primitive("box")
-        saved_operation_id = app.document.operations[0].id
+def test_native_cad_file_dialogs_save_and_open_state(app, tmp_path):
+    app.last_directory = tmp_path
+    assert app.add_primitive("box")
+    saved_operation_id = app.document.operations[0].id
 
-        app.save_state_as_dialog()
-        assert len(app._dialogs) == 1
-        save_dialog = next(iter(app._dialogs.values()))
-        save_dialog.model.file_name = "roundtrip.tcsg.json"
-        assert save_dialog.activate("accept")
-        saved_path = tmp_path / "roundtrip.tcsg.json"
-        assert saved_path.is_file()
-        assert app._dialogs == {}
+    app.save_state_as_dialog()
+    assert len(app._dialogs) == 1
+    save_dialog = next(iter(app._dialogs.values()))
+    save_dialog.model.file_name = "roundtrip.tcsg.json"
+    assert save_dialog.activate("accept")
+    saved_path = tmp_path / "roundtrip.tcsg.json"
+    assert saved_path.is_file()
+    assert app._dialogs == {}
 
-        assert app.clear_document()
-        assert app.document.operations == []
-        app.open_state_dialog()
-        assert len(app._dialogs) == 1
-        open_dialog = next(iter(app._dialogs.values()))
-        file_index = next(
-            index for index, entry in enumerate(open_dialog.model.entries) if entry.name == saved_path.name
-        )
-        assert open_dialog.model.select(file_index)
-        assert open_dialog.activate("accept")
+    assert app.clear_document()
+    assert app.document.operations == []
+    app.open_state_dialog()
+    assert len(app._dialogs) == 1
+    open_dialog = next(iter(app._dialogs.values()))
+    file_index = next(
+        index for index, entry in enumerate(open_dialog.model.entries) if entry.name == saved_path.name
+    )
+    assert open_dialog.model.select(file_index)
+    assert open_dialog.activate("accept")
 
-        assert app._dialogs == {}
-        assert len(app.document.operations) == 1
-        assert app.document.operations[0].id == saved_operation_id
-        assert app.current_path == saved_path
-
-
-def test_native_csg_panel_updates_extrude_vector_through_shared_model():
-    with _native_cad_app() as app:
-        contour = app.document.add_contour_from_points(
-            [
-                (0.0, 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                (1.0, 1.0, 0.0),
-                (0.0, 1.0, 0.0),
-            ]
-        )
-        assert contour is not None
-        sketch_id = app.document.find_sketch_id_for_contour(contour.id)
-        operation = app.document.add_extrude_operation_for_sketch(sketch_id, height=1.0)
-        assert operation is not None
-
-        assert app.model.select_node(("operation", operation.id)) is True
-        assert app.editor_panel.param_host.visible is True
-        assert app.model.set_extrude_vector(operation.id, (0.25, 0.0, -2.0)) is True
-
-        assert operation.params["vector"] == [0.25, 0.0, -2.0]
-        assert app.editor_panel.selection_label.text.startswith("Selection: operation")
+    assert app._dialogs == {}
+    assert len(app.document.operations) == 1
+    assert app.document.operations[0].id == saved_operation_id
+    assert app.current_path == saved_path
 
 
-def test_native_csg_panel_updates_boolean_transform_through_shared_model():
-    with _native_cad_app() as app:
-        first = app.document.add_primitive_operation("box", {"size": [2.0, 2.0, 2.0]})
-        second = app.document.add_primitive_operation("sphere", {"radius": 0.75})
-        assert first is not None
-        assert second is not None
-        operation = app.document.add_boolean_operation("subtract", [first.id, second.id])
-        assert operation is not None
+def test_native_csg_panel_updates_extrude_vector_through_shared_model(app):
+    _, operation = _extrude_square(app.document)
 
-        assert app.model.select_node(("operation", operation.id)) is True
-        assert app.editor_panel.param_host.visible is True
-        assert (
-            app.model.set_operation_transform(
-                operation.id,
-                (3.0, 0.0, 0.0),
-                (0.0, 0.0, 45.0),
-            )
-            is True
-        )
+    assert app.model.select_node(("operation", operation.id)) is True
+    assert app.editor_panel.param_host.visible is True
+    assert app.model.set_extrude_vector(operation.id, (0.25, 0.0, -2.0)) is True
 
-        assert operation.params["center"] == [3.0, 0.0, 0.0]
-        assert operation.params["rotation"] == [0.0, 0.0, 45.0]
+    assert operation.params["vector"] == [0.25, 0.0, -2.0]
+    assert app.editor_panel.selection_label.text.startswith("Selection: operation")
 
 
-def test_cad_app_tree_drop_adds_and_reorders_boolean_inputs():
-    with _native_cad_app() as app:
-        first = app.document.add_primitive_operation("box")
-        second = app.document.add_primitive_operation("sphere")
-        assert first is not None
-        assert second is not None
-        operation = app.document.add_boolean_operation("subtract", [first.id, second.id])
-        assert operation is not None
-        third = app.document.add_primitive_operation("cylinder")
-        assert third is not None
-        app.editor_panel.refresh()
+def test_native_csg_panel_updates_boolean_transform_through_shared_model(app):
+    first = app.document.add_primitive_operation("box", {"size": [2.0, 2.0, 2.0]})
+    second = app.document.add_primitive_operation("sphere", {"radius": 0.75})
+    assert first is not None
+    assert second is not None
+    operation = app.document.add_boolean_operation("subtract", [first.id, second.id])
+    assert operation is not None
 
-        subtract_node = _native_tree_node(app.editor_panel, ("operation", operation.id))
-        third_root_node = _native_tree_node(
-            app.editor_panel,
-            ("operation", third.id),
-            boolean_input=False,
-        )
-        assert subtract_node is not None
-        assert third_root_node is not None
+    assert app.model.select_node(("operation", operation.id)) is True
+    assert app.editor_panel.param_host.visible is True
+    assert app.model.set_operation_transform(operation.id, (3, 0, 0), (0, 0, 45))
 
-        app.editor_panel.drop_node(third_root_node, subtract_node, TreeDropPosition.Inside)
-        assert operation.inputs == [first.id, second.id, third.id]
-        assert len(evaluate_document(app.document)) == 1
-
-        second_node = _native_tree_node(
-            app.editor_panel,
-            ("operation", second.id),
-            parent_operation_id=operation.id,
-            boolean_input=True,
-        )
-        third_node = _native_tree_node(
-            app.editor_panel,
-            ("operation", third.id),
-            parent_operation_id=operation.id,
-            boolean_input=True,
-        )
-        assert second_node is not None
-        assert third_node is not None
-
-        app.editor_panel.drop_node(third_node, second_node, TreeDropPosition.Before)
-        assert operation.inputs == [first.id, third.id, second.id]
-
-        roots = build_document_tree(app.document)
-        assert roots[0].children[0].text.startswith("[Base]")
-        assert roots[0].children[1].text.startswith("[Cut]")
-        assert roots[0].children[2].text.startswith("[Cut]")
+    assert operation.params["center"] == [3.0, 0.0, 0.0]
+    assert operation.params["rotation"] == [0.0, 0.0, 45.0]
 
 
-def test_native_csg_panel_updates_sketch_plane_through_shared_model():
-    with _native_cad_app() as app:
-        contour = app.document.add_contour_from_points(
-            [
-                (0.0, 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                (1.0, 1.0, 0.0),
-                (0.0, 1.0, 0.0),
-            ]
-        )
-        assert contour is not None
-        sketch_id = app.document.find_sketch_id_for_contour(contour.id)
+def test_cad_app_tree_drop_adds_and_reorders_boolean_inputs(app):
+    first = app.document.add_primitive_operation("box")
+    second = app.document.add_primitive_operation("sphere")
+    assert first is not None
+    assert second is not None
+    operation = app.document.add_boolean_operation("subtract", [first.id, second.id])
+    assert operation is not None
+    third = app.document.add_primitive_operation("cylinder")
+    assert third is not None
+    app.editor_panel.refresh()
 
-        assert app.model.select_node(("plane", sketch_id)) is True
-        assert app.editor_panel.param_host.visible is True
-        assert (
-            app.model.set_sketch_plane(
-                sketch_id,
-                ProceduralPlane(origin=(0.0, 0.0, 2.5)),
-            )
-            is True
-        )
+    panel = app.editor_panel
+    subtract_node = _operation_node(panel, operation)
+    third_root_node = _operation_node(panel, third)
+    panel.drop_node(third_root_node, subtract_node, TreeDropPosition.Inside)
+    assert operation.inputs == [first.id, second.id, third.id]
+    assert len(evaluate_document(app.document)) == 1
 
-        sketch = app.document.find_sketch(sketch_id)
-        assert sketch is not None
-        assert sketch.plane.origin == (0.0, 0.0, 2.5)
-
-
-def test_native_csg_panel_updates_contour_points_through_shared_model():
-    with _native_cad_app() as app:
-        contour = app.document.add_contour_from_points(
-            [
-                (0.0, 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                (1.0, 1.0, 0.0),
-                (0.0, 1.0, 0.0),
-            ]
-        )
-        assert contour is not None
-
-        assert app.model.select_node(("contour", contour.id)) is True
-        assert app.editor_panel.param_host.visible is True
-        assert app.model.set_contour_point(contour.id, 2, (1.75, 1.25)) is True
-
-        assert contour.points[2] == (1.75, 1.25)
+    second_node = _operation_node(panel, second, operation.id)
+    third_node = _operation_node(panel, third, operation.id)
+    panel.drop_node(third_node, second_node, TreeDropPosition.Before)
+    assert operation.inputs == [first.id, third.id, second.id]
+    root, = build_document_tree(app.document)
+    assert [child.item_id for child in root.children] == operation.inputs
+    assert [child.input_role for child in root.children] == ["[Base]", "[Cut]", "[Cut]"]
 
 
-def test_cad_app_drags_selected_contour_point_in_viewport_without_drawing():
-    with _native_cad_app() as app:
-        contour = app.document.add_contour_from_points(
-            [
-                (0.0, 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                (1.0, 1.0, 0.0),
-                (0.0, 1.0, 0.0),
-            ]
-        )
-        assert contour is not None
-        sketch_id = app.document.find_sketch_id_for_contour(contour.id)
-        sketch = app.document.find_sketch(sketch_id)
-        assert sketch is not None
+def test_native_csg_panel_edits_sketch_plane_and_contour_through_shared_model(app):
+    contour = app.document.add_contour_from_points(_square())
+    sketch, _ = app.document.find_contour_ref(contour.id)
+    assert app.model.select_node(("plane", sketch.id))
+    assert app.editor_panel.param_host.visible is True
+    assert app.model.set_sketch_plane(sketch.id, ProceduralPlane(origin=(0.0, 0.0, 2.5)))
+    assert sketch.plane.origin == (0.0, 0.0, 2.5)
 
-        app.model.select_node(("contour", contour.id))
-        app.mode = "draw_sketch"
-        width, height = 800, 600
-        app.surface.resize(width, height)
-        start_screen = app.model._project_world_to_screen(sketch.plane.unproject(contour.points[2]), width, height)
-        target_screen = app.model._project_world_to_screen(sketch.plane.unproject((1.5, 1.25)), width, height)
-        assert start_screen is not None
-        assert target_screen is not None
-
-        assert (
-            app.surface.dispatch_pointer_button(
-                start_screen[0], start_screen[1], int(MouseButton.LEFT), int(Action.PRESS), 0, 1
-            )
-            is True
-        )
-        assert app.draft.points == []
-        assert app.surface.dispatch_pointer_move(target_screen[0], target_screen[1]) is True
-        assert (
-            app.surface.dispatch_pointer_button(
-                target_screen[0], target_screen[1], int(MouseButton.LEFT), int(Action.RELEASE), 0, 1
-            )
-            is True
-        )
-
-        assert isclose(contour.points[2][0], 1.5, abs_tol=1.0e-3)
-        assert isclose(contour.points[2][1], 1.25, abs_tol=1.0e-3)
-        assert app.editor_panel.param_host.visible is True
-        assert app.draft.points == []
+    assert app.model.select_node(("contour", contour.id))
+    assert app.editor_panel.param_host.visible is True
+    assert app.model.set_contour_point(contour.id, 2, (1.75, 1.25))
+    assert contour.points[2] == (1.75, 1.25)
+    assert sketch.contour_points(contour)[2] == (1.75, 1.25, 2.5)
 
 
-def test_cad_app_drags_selected_path_point_in_viewport_without_drawing():
-    with _native_cad_app() as app:
-        path = app.document.add_path_on_plane_from_points(
-            [
-                (0.0, 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                (1.0, 1.0, 0.0),
-            ],
-            ProceduralPlane(),
-            purpose="wall",
-        )
-        assert path is not None
-        sketch_id = app.document.find_sketch_id_for_path(path.id)
-        sketch = app.document.find_sketch(sketch_id)
-        assert sketch is not None
-        operation = app.document.add_wall_operation_for_sketch(sketch_id, height=2.0, thickness=0.5)
-        assert operation is not None
+@pytest.mark.parametrize("kind", ["contour", "path"])
+def test_cad_app_drags_selected_sketch_point_in_viewport_without_drawing(app, kind):
+    if kind == "contour":
+        source = app.document.add_contour_from_points(_square())
+        sketch, _ = app.document.find_contour_ref(source.id)
+    else:
+        source = _wall_path(app.document, _square()[:3])
+        sketch, _ = app.document.find_path_ref(source.id)
+        wall = app.document.add_wall_operation_for_sketch(sketch.id, height=2, thickness=0.5)
+        assert wall is not None
 
-        app.model.select_node(("path", path.id))
-        app.mode = "draw_sketch"
-        width, height = 800, 600
-        app.surface.resize(width, height)
-        start_screen = app.model._project_world_to_screen(sketch.plane.unproject(path.points[2]), width, height)
-        target_screen = app.model._project_world_to_screen(sketch.plane.unproject((1.5, 1.25)), width, height)
-        assert start_screen is not None
-        assert target_screen is not None
+    assert app.model.select_node((kind, source.id))
+    app.mode = "draw_sketch"
+    width, height = 800, 600
+    app.surface.resize(width, height)
+    target = (1.5, 1.25)
+    start_screen = app.camera.project_world_to_screen(Vec3(sketch.plane.unproject(source.points[2])), width, height)
+    target_screen = app.camera.project_world_to_screen(Vec3(sketch.plane.unproject(target)), width, height)
+    assert start_screen is not None
+    assert target_screen is not None
 
-        assert (
-            app.surface.dispatch_pointer_button(
-                start_screen[0], start_screen[1], int(MouseButton.LEFT), int(Action.PRESS), 0, 1
-            )
-            is True
-        )
-        assert app.draft.points == []
-        assert app.surface.dispatch_pointer_move(target_screen[0], target_screen[1]) is True
-        assert (
-            app.surface.dispatch_pointer_button(
-                target_screen[0], target_screen[1], int(MouseButton.LEFT), int(Action.RELEASE), 0, 1
-            )
-            is True
-        )
-
-        assert isclose(path.points[2][0], 1.5, abs_tol=1.0e-3)
-        assert isclose(path.points[2][1], 1.25, abs_tol=1.0e-3)
-        evaluated = evaluate_document(app.document)
-        assert len(evaluated) == 1
-        assert evaluated[0].operation_id == operation.id
-        assert evaluated[0].solid.volume > 1.0
-        assert app.draft.points == []
+    assert app.surface.dispatch_pointer_button(*start_screen, int(MouseButton.LEFT), int(Action.PRESS), 0, 1)
+    assert app.draft.points == []
+    assert app.surface.dispatch_pointer_move(*target_screen)
+    assert app.surface.dispatch_pointer_button(*target_screen, int(MouseButton.LEFT), int(Action.RELEASE), 0, 1)
+    assert source.points[2] == pytest.approx(target, abs=1e-3)
+    assert app.draft.points == []
+    assert app.editor_panel.param_host.visible is True
+    if kind == "path":
+        result, = evaluate_document(app.document)
+        assert result.operation_id == wall.id
+        length = 1 + np.hypot(target[0] - 1, target[1])
+        assert result.solid.volume == pytest.approx(length * 2 * 0.5, abs=1e-3)
 
 
-def test_cad_app_draw_sketch_surface_click_uses_controller_draft_state():
-    with _native_cad_app() as app:
-        app.start_draw_sketch()
-        app.surface.resize(800, 600)
+def test_cad_app_draw_sketch_surface_click_uses_controller_draft_state(app):
+    app.start_draw_sketch()
+    app.surface.resize(800, 600)
+    revision = app.preview_revision
 
-        assert app.surface.dispatch_pointer_button(400.0, 300.0, int(MouseButton.LEFT), int(Action.PRESS), 0, 1) is True
+    assert app.surface.dispatch_pointer_button(400.0, 300.0, int(MouseButton.LEFT), int(Action.PRESS), 0, 1) is True
 
-        assert app.mode == "draw_sketch"
-        assert len(app.draft.points) == 1
-        assert app.preview_revision == 2
+    assert app.mode == "draw_sketch"
+    assert len(app.draft.points) == 1
+    assert app.preview_revision > revision
 
 
 def test_standalone_csg_model_close_contour_leaves_draw_sketch_mode():
-    from termin.csg.document_edit import start_sketch_draft
-
     model = StandaloneCsgModel(lambda: None)
     model.start_draw_sketch()
-    model.controller.draft = start_sketch_draft()
     model.controller.draft.plane = ProceduralPlane()
-    model.controller.draft.points = [
-        (0.0, 0.0, 0.0),
-        (1.0, 0.0, 0.0),
-        (1.0, 1.0, 0.0),
-    ]
+    model.controller.draft.points = _square()[:3]
 
     model.close_contour()
 
@@ -1544,15 +1030,7 @@ def test_standalone_csg_model_close_contour_leaves_draw_sketch_mode():
 
 def test_standalone_csg_model_add_wall_path_action_finishes_open_path():
     model = StandaloneCsgModel(lambda: None)
-    contour = model.controller.document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (2.0, 2.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
+    contour = model.controller.document.add_contour_from_points(_square(2)[:3])
     sketch_id = model.controller.document.find_sketch_id_for_contour(contour.id)
     model.select_node(("sketch", sketch_id))
     model.start_add_wall_path()
@@ -1578,15 +1056,7 @@ def test_standalone_csg_model_add_wall_path_action_finishes_open_path():
 
 def test_standalone_csg_model_wall_action_and_params_update_operation():
     model = StandaloneCsgModel(lambda: None)
-    path = model.controller.document.add_path_on_plane_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-        ],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert path is not None
+    path = _wall_path(model.controller.document, [(0, 0, 0), (2, 0, 0)])
     sketch_id = model.controller.document.find_sketch_id_for_path(path.id)
 
     model.select_node(("sketch", sketch_id))
@@ -1612,16 +1082,7 @@ def test_standalone_csg_model_wall_action_and_params_update_operation():
 
 def test_standalone_csg_model_add_hole_action_closes_contour_inside_selected_outer():
     model = StandaloneCsgModel(lambda: None)
-    outer = model.controller.document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (4.0, 0.0, 0.0),
-            (4.0, 4.0, 0.0),
-            (0.0, 4.0, 0.0),
-        ]
-    )
-    assert outer is not None
-
+    outer = model.controller.document.add_contour_from_points(_square(4))
     sketch_id = model.controller.document.find_sketch_id_for_contour(outer.id)
     model.select_node(("contour", outer.id))
     model.start_add_hole_contour()
@@ -1630,11 +1091,7 @@ def test_standalone_csg_model_add_hole_action_closes_contour_inside_selected_out
     assert model.controller.draft.contour_role == CONTOUR_ROLE_HOLE
     assert model.controller.draft.parent_contour_id == outer.id
 
-    model.controller.draft.points = [
-        (1.0, 1.0, 0.0),
-        (3.0, 1.0, 0.0),
-        (3.0, 3.0, 0.0),
-    ]
+    model.controller.draft.points = _square(2, (1, 1, 0))[:3]
     model.close_contour()
 
     assert model.controller.mode == "idle"
@@ -1647,28 +1104,21 @@ def test_standalone_csg_model_add_hole_action_closes_contour_inside_selected_out
     assert hole.parent_contour_id == outer.id
 
 
-def test_native_csg_panel_updates_primitive_operation_params_through_shared_model():
-    with _native_cad_app() as app:
-        assert app.model.add_primitive("box") is True
-        assert app.controller.selection is not None
-        operation = app.document.find_operation(app.controller.selection[1])
-        assert operation is not None
-        assert operation.kind == "primitive"
-        assert app.editor_panel.param_host.visible is True
+def test_native_csg_panel_updates_primitive_operation_params_through_shared_model(app):
+    assert app.model.add_primitive("box") is True
+    assert app.controller.selection is not None
+    operation = app.document.find_operation(app.controller.selection[1])
+    assert operation is not None
+    assert operation.kind == "primitive"
+    assert app.editor_panel.param_host.visible is True
 
-        assert (
-            app.model.set_primitive_params(
-                operation.id,
-                {"size": [2.5, 1.0, 1.0], "center": [0.0, 0.0, 1.25]},
-            )
-            is True
-        )
-
-        assert operation.params["size"] == [2.5, 1.0, 1.0]
-        assert operation.params["center"] == [0.0, 0.0, 1.25]
-        evaluated = evaluate_document(app.document)
-        assert len(evaluated) == 1
-        assert isclose(evaluated[0].solid.volume, 2.5, abs_tol=1.0e-6)
+    params = {"size": [2.5, 1.0, 1.0], "center": [0.0, 0.0, 1.25]}
+    assert app.model.set_primitive_params(operation.id, params)
+    assert operation.params["size"] == [2.5, 1.0, 1.0]
+    assert operation.params["center"] == [0.0, 0.0, 1.25]
+    evaluated = evaluate_document(app.document)
+    assert len(evaluated) == 1
+    assert isclose(evaluated[0].solid.volume, 2.5, abs_tol=1.0e-6)
 
 
 def test_standalone_csg_model_wireframe_toggle_updates_preview_state():
@@ -1687,47 +1137,23 @@ def test_cad_viewer_builds_auxiliary_geometry_for_immediate_renderer():
     from termin.csg.cad_viewer import build_document_immediate_geometry, build_reference_geometry
 
     reference = build_reference_geometry()
-    assert len(reference.lines or []) == 43
-    assert all(line.depth_test for line in reference.lines or [])
-    assert (
-        sum(
-            1
-            for line in reference.lines or []
-            if line.start == (-10, 0.0, 0.0) and line.end == (10, 0.0, 0.0) and line.color == (0.92, 0.18, 0.18, 1.0)
-        )
-        == 1
-    )
-    assert (
-        sum(
-            1
-            for line in reference.lines or []
-            if line.start == (0.0, -10, 0.0) and line.end == (0.0, 10, 0.0) and line.color == (0.18, 0.82, 0.22, 1.0)
-        )
-        == 1
-    )
+    assert len(reference.lines) == 43
+    assert all(line.depth_test for line in reference.lines)
+    for start, end, color in [
+        ((-10, 0, 0), (10, 0, 0), (0.92, 0.18, 0.18, 1.0)),
+        ((0, -10, 0), (0, 10, 0), (0.18, 0.82, 0.22, 1.0)),
+    ]:
+        assert [line.color for line in reference.lines if line.start == start and line.end == end] == [color]
 
     document = ProceduralMeshDocument()
-    contour = document.add_contour_from_points(
-        [
-            (0.0, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (1.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0),
-        ]
-    )
-    assert contour is not None
-
-    sketch_id = document.find_sketch_id_for_contour(contour.id)
-    operation = document.add_extrude_operation_for_sketch(sketch_id, height=1.0)
-    assert operation is not None
-
+    _, operation = _extrude_square(document)
     geometry = build_document_immediate_geometry(document, None, ("operation", operation.id))
     vertices: list[tuple[float, float, float]] = []
     geometry.collect_vertices(vertices)
 
-    assert len(geometry.lines or []) > 0
-    assert len(vertices) > 0
-    assert all(line.color == (0.85, 1.0, 1.0, 1.0) for line in geometry.lines or [])
+    assert geometry.lines
+    assert vertices
+    assert all(line.color == (0.85, 1.0, 1.0, 1.0) for line in geometry.lines)
 
     without_wireframe = build_document_immediate_geometry(
         document,

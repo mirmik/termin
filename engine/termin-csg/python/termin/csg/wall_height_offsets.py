@@ -83,7 +83,22 @@ def set_wall_corner_height_offset(
     if operation is None:
         log.error(f"[CsgWallHeightOffsets] cannot set wall corner offset: operation not found '{operation_id}'")
         return False
-    return set_operation_wall_corner_height_offset(operation, source_id, point_index, offset)
+    sketch_id = str(operation.params.get("source_sketch_id", ""))
+    sketch = document.find_sketch(sketch_id)
+    if sketch is None or source_id not in operation.inputs:
+        log.error(
+            "[CsgWallHeightOffsets] cannot set wall corner offset: missing sketch or wall input "
+            f"operation='{operation_id}' sketch='{sketch_id}' source='{source_id}'"
+        )
+        return False
+    source = sketch.find_path(source_id) or sketch.find_contour(source_id)
+    if source is None:
+        log.error(
+            "[CsgWallHeightOffsets] cannot set wall corner offset: input not found on source sketch "
+            f"operation='{operation_id}' sketch='{sketch_id}' source='{source_id}'"
+        )
+        return False
+    return _set_corner_height_offset(operation, source_id, point_index, offset, len(source.points))
 
 
 def set_operation_wall_corner_height_offset(
@@ -92,6 +107,16 @@ def set_operation_wall_corner_height_offset(
     point_index: int,
     offset: float,
 ) -> bool:
+    return _set_corner_height_offset(operation, source_id, point_index, offset, None)
+
+
+def _set_corner_height_offset(
+    operation: OperationDocument,
+    source_id: str,
+    point_index: int,
+    offset: float,
+    point_count: int | None,
+) -> bool:
     if operation.kind != OPERATION_KIND_WALL:
         log.error(
             "[CsgWallHeightOffsets] cannot set wall corner offset: "
@@ -99,10 +124,10 @@ def set_operation_wall_corner_height_offset(
         )
         return False
     index = int(point_index)
-    if index < 0:
+    if index < 0 or (point_count is not None and index >= point_count):
         log.error(
-            "[CsgWallHeightOffsets] cannot set wall corner offset: "
-            f"negative index operation='{operation.id}' source='{source_id}' index={index}"
+            "[CsgWallHeightOffsets] cannot set wall corner offset: index out of range "
+            f"operation='{operation.id}' source='{source_id}' index={index} points={point_count}"
         )
         return False
     base_height = _param_float(operation.params, "height", 3.0)
@@ -129,8 +154,10 @@ def set_operation_wall_corner_height_offset(
 
     source_key = str(source_id)
     offsets = offsets_by_source.get(source_key, [])
-    while len(offsets) <= index:
-        offsets.append(0.0)
+    if point_count is None:
+        point_count = max(len(offsets), index + 1)
+    del offsets[point_count:]
+    offsets.extend([0.0] * (point_count - len(offsets)))
     offsets[index] = next_offset
     offsets_by_source[source_key] = offsets
     operation.params[CORNER_HEIGHT_OFFSETS_PARAM] = offsets_by_source
