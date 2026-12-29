@@ -1,4 +1,5 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
+from unittest.mock import Mock
+
 from termin.editor_core.registry_viewer_model import (
     RegistryCatalogController,
     RegistryCollectionController,
@@ -12,29 +13,22 @@ from termin.editor_native.registry_viewer import (
     connect_registry_viewer_command,
 )
 from termin.editor_native.shell import build_native_editor_shell
-from termin.editor_native.ui_host import resolve_native_ui_font
-from termin.gui_native import (
-    TcDocument,
-    DrawList,
-    DrawListRenderer,
-    PaintContext,
-    Rect,
-)
+from termin.gui_native import DrawCommandType, DrawList, KeyCode, PaintContext, Rect
 
 
-class LargeRegistrySource:
+class _Types:
+    def __init__(self, count):
+        self.count = count
+
     def load_rows(self):
-        return [
-            RegistryRow(
-                f"type.{index:05d}",
-                (f"Type {index}", "Python", "Component", "2/4"),
+        for index in range(self.count):
+            yield RegistryRow(
+                f"type.{index:05d}", (f"Type {index}", "Python", "Component", "2/4"),
                 f"Details {index}",
             )
-            for index in range(10_000)
-        ]
 
 
-class HierarchySource:
+class _Scenes:
     def load_rows(self):
         return [
             RegistryRow("leaf", ("Leaf", "1 component"), "needle", parent_id="child"),
@@ -43,179 +37,81 @@ class HierarchySource:
         ]
 
 
-def _bind_font(document: TcDocument) -> DrawListRenderer:
-    renderer = DrawListRenderer()
-    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-    renderer.bind_text_measurer(document)
-    return renderer
-
-
-def test_native_registry_viewer_production_command_filter_selection_and_virtualization():
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
-    shell = build_native_editor_shell(document)
-    clipboard = []
-    controller = RegistryCollectionController(LargeRegistrySource(), copy_text=clipboard.append)
-    renders = []
-    viewer = build_native_registry_viewer(
-        document,
-        controller,
-        viewport=lambda: Rect(0.0, 0.0, 1280.0, 720.0),
-        request_render=lambda: renders.append(True),
-    )
-    connect_registry_viewer_command(
-        shell.menu_bar,
-        shell.inspect_registry_command,
-        viewer,
-    )
-
-    document.layout_roots(Rect(0.0, 0.0, 1280.0, 720.0))
-    assert viewer.show()
+def _open_from_debug_menu(shell, command_id, viewer):
+    connect_registry_viewer_command(shell.menu_bar, command_id, viewer)
+    # The registry commands have no default shortcut. Dispatch through the real menu bar.
+    command = shell.debug_menu_model.command(command_id).data
+    command.shortcut = "F12"
+    shell.debug_menu_model.update(command_id, command)
+    assert not viewer.dialog.open
+    assert shell.menu_bar.dispatch_shortcut(KeyCode.F12.value, 0)
     assert viewer.dialog.open
+    viewer.document.layout_roots(viewer.viewport())
+
+
+def test_registry_virtualizes_rows_and_copies_the_filtered_context_row(text_document):
+    shell = build_native_editor_shell(text_document)
+    clipboard, render = [], Mock()
+    viewer = build_native_registry_viewer(
+        text_document, RegistryCollectionController(_Types(10_000), copy_text=clipboard.append),
+        viewport=lambda: Rect(0, 0, 1280, 720), request_render=render,
+    )
+    _open_from_debug_menu(shell, shell.inspect_registry_command, viewer)
     assert viewer.table_model.row_count == 10_000
     assert "10000" in viewer.status_bar.text
-    assert viewer.table_widget.visible_range[1] < 30
+    first, end = viewer.table_widget.visible_range
+    assert first == 0 < end < 30
 
-    viewer.filter_input.text = "type.09999"
-    assert viewer.table_model.row_count == 1
+    render.reset_mock()
+    viewer.filter_input.text = "type.0999"
+    assert viewer.table_model.row_count == 10
     assert viewer.table_widget.select(0)
-    assert viewer.details_model.text == "Details 9999"
-    assert viewer.show_context_menu(0, 80.0, 100.0)
+    assert viewer.details_model.text == "Details 9990"
+    render.assert_called()
+    draw_list = DrawList()
+    text_document.paint(PaintContext(draw_list))
+    assert "Type 9990" in [cmd.text for cmd in draw_list.commands if cmd.type == DrawCommandType.Text]
+
+    assert viewer.show_context_menu(9, 80, 100)
+    assert viewer.context_menu.open
+    assert viewer.context_model.command_count == 3
     viewer.execute_context_action("copy-name")
     assert clipboard == ["type.09999"]
 
-    draw_list = DrawList()
-    document.paint(PaintContext(draw_list))
-    assert draw_list.command_count > 20
-    assert renders
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)
 
-
-def test_native_registry_viewer_context_menu_uses_table_row_index():
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
-    controller = RegistryCollectionController(LargeRegistrySource(), copy_text=lambda _text: None)
-    viewer = build_native_registry_viewer(
-        document,
-        controller,
-        viewport=lambda: Rect(0.0, 0.0, 900.0, 600.0),
-        request_render=lambda: None,
-    )
-    assert viewer.show()
-    document.layout_roots(Rect(0.0, 0.0, 900.0, 600.0))
-    assert viewer.show_context_menu(0, 80.0, 100.0)
-    assert viewer.context_menu.open
-    assert viewer.context_model.command_count == 3
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)
-
-
-def test_native_registry_catalog_switches_page_rows_columns_and_filter_state():
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
-    columns = (RegistryColumn("name", "Name"), RegistryColumn("kind", "Kind", 90.0))
-    controller = RegistryCatalogController(
-        (
-            RegistryPage("large", "Large", columns, LargeRegistrySource()),
-            RegistryPage(
-                "small",
-                "Small",
-                (RegistryColumn("name", "Name"),),
-                LargeRegistrySource(),
-            ),
-        )
-    )
+def test_registry_catalog_switches_table_and_tree_preserving_page_filters(text_document):
+    shell = build_native_editor_shell(text_document)
+    name = RegistryColumn("name", "Name")
+    controller = RegistryCatalogController((
+        RegistryPage("types", "Types", (name,), _Types(2)),
+        RegistryPage("scenes", "Scenes", (name, RegistryColumn("summary", "Summary")),
+                     _Scenes(), hierarchical=True),
+    ))
     viewer = build_native_registry_catalog_viewer(
-        document,
-        controller,
-        title="Catalog",
-        viewport=lambda: Rect(0.0, 0.0, 900.0, 600.0),
-        request_render=lambda: None,
+        text_document, controller, title="Core Registry",
+        viewport=lambda: Rect(0, 0, 900, 600), request_render=lambda: None,
     )
-
-    assert viewer.show()
-    assert viewer.page_selector is not None
-    assert viewer.table_model.row_count == 10_000
-    assert viewer.column_model.column_count == 2
-    viewer.filter_input.text = "type.09999"
+    _open_from_debug_menu(shell, shell.core_registry_command, viewer)
+    assert viewer.table_model.row_count == 2
+    viewer.filter_input.text = "type.00001"
     assert viewer.table_model.row_count == 1
+
     viewer.page_selector.selected_index = 1
-    assert controller.current_page.stable_id == "small"
-    assert viewer.column_model.column_count == 1
-    assert viewer.table_model.row_count == 10_000
+    assert controller.current_page.stable_id == "scenes"
+    assert viewer.column_model.column_count == 2
     assert viewer.filter_input.text == ""
-    viewer.page_selector.selected_index = 0
-    assert viewer.table_model.row_count == 1
-    assert viewer.filter_input.text == "type.09999"
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)
-
-
-def test_native_registry_catalog_projects_hierarchy_into_virtualized_tree():
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
-    controller = RegistryCatalogController(
-        (
-            RegistryPage(
-                "scenes",
-                "Scenes",
-                (RegistryColumn("name", "Name"), RegistryColumn("summary", "Summary")),
-                HierarchySource(),
-                hierarchical=True,
-            ),
-        )
-    )
-    viewer = build_native_registry_catalog_viewer(
-        document,
-        controller,
-        title="Core Registry",
-        viewport=lambda: Rect(0.0, 0.0, 900.0, 600.0),
-        request_render=lambda: None,
-    )
-
-    assert viewer.show()
-    document.layout_roots(Rect(0.0, 0.0, 900.0, 600.0))
-    assert viewer.tree_root.visible
-    assert not viewer.table_root.visible
+    assert viewer.tree_root.visible and not viewer.table_root.visible
     assert viewer.tree_model.node_count == 3
     assert viewer.tree_widget.visible_count == 2
     viewer.filter_input.text = "needle"
     assert viewer.tree_widget.visible_count == 3
-    leaf_index = next(index for index, row in enumerate(controller.snapshot().rows) if row.stable_id == "leaf")
-    leaf_node = next(node for node, index in viewer.tree_node_indices.items() if index == leaf_index)
-    assert viewer.tree_widget.select(leaf_node)
+    leaf = viewer.tree_widget.visible_row(2).node
+    assert viewer.tree_model.node(leaf).item.stable_id == "leaf"
+    assert viewer.tree_widget.select(leaf)
     assert viewer.details_model.text == "needle"
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)
 
-
-def test_native_registry_catalog_is_opened_by_production_core_registry_command():
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
-    shell = build_native_editor_shell(document)
-    controller = RegistryCatalogController(
-        (
-            RegistryPage(
-                "scenes",
-                "Scenes",
-                (RegistryColumn("name", "Name"),),
-                HierarchySource(),
-                hierarchical=True,
-            ),
-        )
-    )
-    viewer = build_native_registry_catalog_viewer(
-        document,
-        controller,
-        title="Core Registry",
-        viewport=lambda: Rect(0.0, 0.0, 1280.0, 720.0),
-        request_render=lambda: None,
-    )
-    connect_registry_viewer_command(shell.menu_bar, shell.core_registry_command, viewer)
-
-    assert viewer.show()
-    assert viewer.dialog.open
-    assert viewer.tree_model.node_count == 3
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)
+    viewer.page_selector.selected_index = 0
+    assert viewer.table_root.visible and not viewer.tree_root.visible
+    assert viewer.column_model.column_count == 1
+    assert viewer.table_model.row_count == 1
+    assert viewer.filter_input.text == "type.00001"

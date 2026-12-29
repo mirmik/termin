@@ -4,17 +4,14 @@ from types import SimpleNamespace
 import pytest
 
 from termin.base import MouseButton
-from termin.bootstrap import bootstrap_player
 from termin.editor_core import pipeline_editor_model
 from termin.editor_core.pipeline_editor_model import PipelineEditorController
 from termin.editor_core.pipeline_inspector_model import PipelineInspectorController
 from termin.editor_native.dialog_service import NativeDialogService
 from termin.editor_native.pipeline_editor import build_native_pipeline_editor, pipeline_preview_targets
-from termin.editor_native.ui_host import resolve_native_ui_font
 from termin.gui_native import (
     DrawCommandType,
     DrawList,
-    DrawListRenderer,
     EventResult,
     KeyCode,
     KeyEvent,
@@ -25,8 +22,6 @@ from termin.gui_native import (
     PresentationMetrics,
     Rect,
     Size,
-    tc_ui_document_create,
-    tc_ui_document_destroy,
 )
 from termin.nodegraph.cpp_view import CppNodeGraphView
 from termin.render_components import material_pass
@@ -51,13 +46,9 @@ def preview_targets():
 
 
 @pytest.fixture
-def editor(tmp_path, preview_targets):
-    bootstrap_player()
-    document = tc_ui_document_create()
+def editor(tmp_path, preview_targets, player_runtime, text_document):
+    document = text_document
     document.presentation_metrics = PresentationMetrics.identity(Size(1280.0, 800.0))
-    renderer = DrawListRenderer()
-    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-    renderer.bind_text_measurer(document)
 
     def viewport():
         return Rect(0.0, 0.0, 1280.0, 800.0)
@@ -78,7 +69,6 @@ def editor(tmp_path, preview_targets):
         yield view
     finally:
         view.close()
-        tc_ui_document_destroy(document)
 
 
 def _layout(editor):

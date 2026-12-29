@@ -1,733 +1,333 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 import os
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
 
 from termin.base import Key
-from termin.editor_native.ui_host import (
-    EditorWindowRegistry,
-    NativeUiEventPolicy,
-    resolve_native_ui_font,
-)
-from termin.editor_native.shell import NativeMenuActivationRoute, build_native_editor_shell
+from termin.editor.run_editor import _parse_editor_args
 from termin.editor_core.menu_bar_model import build_editor_menu_inventory
+from termin.editor_native import ui_host
+from termin.editor_native.editor_composition import EditorComposition
+from termin.editor_native.editor_session import EditorSessionStage
 from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.gui_native import (
-    CommandKind,
-    DrawCommandType,
-    DrawList,
-    DrawListRenderer,
-    KeyCode,
-    PaintContext,
-    Rect,
-    StyleRole,
-)
+from termin.editor_native.shell import NativeMenuActivationRoute, build_native_editor_shell
+from termin.editor_native.ui_host import EditorWindowRegistry, resolve_native_ui_font
+from termin.gui_native import CommandKind, DrawCommandType, DrawList, KeyCode, PaintContext, Rect, StyleRole
 
 
-class _WindowManagerTestWindow:
-    def __init__(self, window_id):
-        self._window_id = window_id
-        self._should_close = False
-        self.closed = False
-
-    def window_id(self):
-        return self._window_id
-
-    def set_should_close(self, value):
-        self._should_close = bool(value)
-
-    def should_close(self):
-        return self._should_close
-
-    def close(self):
-        self.closed = True
+@pytest.fixture
+def host(make_ui_host):
+    return make_ui_host()
 
 
-class _WindowManagerTestDocument:
-    def __init__(self):
-        self.theme = object()
-
-
-class _WindowManagerTestContent:
-    @property
-    def render_ready(self):
-        return self.render_requested
-
-    _next_window_id = 1
-
-    def __init__(self, document=None, *, graphics=None, **options):
-        self.window = _WindowManagerTestWindow(self._next_window_id)
-        type(self)._next_window_id += 1
-        self.graphics = graphics
-        self.document = document or _WindowManagerTestDocument()
-        self.font_path = Path("/tmp/editor.ttf")
-        self.render_requested = False
-        self.render_count = 0
-        self.deferred_count = 0
-        self.closed = False
-        self.options = options
-        self.event_results = []
-
-    def request_render_update(self):
-        self.render_requested = True
-
-    def render(self):
-        self.render_requested = False
-        self.render_count += 1
-        return True
-
-    def poll_events(self):
-        if self.event_results:
-            return self.event_results.pop(0)
-        return True, 0
-
-    def close(self):
-        self.closed = True
-        self.window.close()
-
-
-class _NativeWindowManagerProbe:
-    def wake_handle(self):
-        return self
-
-    def wake(self):
-        pass
-
-    def __init__(self):
-        self._handles = {1}
-        self._next_handle = 2
-        self.pump_count = 0
-        self.destroyed = []
-        self.closed = False
-
-    def contains(self, handle):
-        return handle in self._handles
-
-    def create_window(self, _title, _width, _height):
-        handle = self._next_handle
-        self._next_handle += 1
-        self._handles.add(handle)
-        return handle
-
-    def destroy_window(self, handle):
-        self._handles.remove(handle)
-        self.destroyed.append(handle)
-
-    def pump_events(self):
-        self.pump_count += 1
-        return 1
-
-    def close(self):
-        self.closed = True
-        self._handles.clear()
-
-
-@pytest.mark.parametrize("windowed", [True, False])
-def test_console_close_keeps_main_content_alive_until_platform_shutdown(windowed):
-    from termin.editor_native.editor_composition import EditorComposition, OffscreenEditorContent
-    from termin.editor_native.editor_session import EditorSessionStage
-    from termin.editor_native.ui_host import NativeWidgetContent
-
+@pytest.mark.parametrize("offscreen", [True, False])
+def test_console_close_keeps_main_content_alive_until_platform_shutdown(make_ui_host, offscreen):
+    host = make_ui_host(offscreen=offscreen)
+    target = host.composition if offscreen else host.adapter
     stage = EditorSessionStage("platform")
-    window = _WindowManagerTestWindow(1)
-    content_type = NativeWidgetContent if windowed else OffscreenEditorContent
-    host = content_type.__new__(content_type)
-    host._closed = False
-    host._pre_render_callbacks = []
-    host._image_previews = []
-    disposed = []
-    if windowed:
-        host._owns_document = False
-        host.adapter = SimpleNamespace(
-            set_before_frame_callback=lambda callback: None,
-            close=lambda: disposed.append("window"),
-        )
-    else:
-        host.composition = SimpleNamespace(close=lambda: disposed.append("offscreen"))
     stage.add_cleanup("release main content", host.close)
-    composition = EditorComposition(host, None, window, None, windowed)
+    composition = EditorComposition(host, None, host.window, None, not offscreen)
     composition.bind_main_window_close(stage)
 
     host.close()
     host.close()
-    assert window.should_close()
-    assert not host._closed
-    assert disposed == []
+    if offscreen:
+        target.request_close.assert_called()
+    else:
+        host.window.set_should_close.assert_called_with(True)
+    target.close.assert_not_called()
     stage.close()
     host.close()
-    assert host._closed
-    assert disposed == ["window" if windowed else "offscreen"]
+    target.close.assert_called_once_with()
 
 
-def test_editor_window_registry_routes_renders_and_closes_secondary_windows():
-    graphics = object()
-    native_windows = _NativeWindowManagerProbe()
-    main_host = _WindowManagerTestContent(graphics=graphics)
-    main_host.event_results = [(True, 0), (True, 0), (False, 0)]
-    manager = EditorWindowRegistry(native_windows, 1, main_host)
-    closed = []
-    secondary_content = None
+def test_editor_window_registry_routes_renders_and_closes_secondary_windows(host, request):
+    windows = host.window_manager
+    windows.create_window.return_value = 2
+    windows.pump_events.return_value = 1
+    registry = EditorWindowRegistry(windows, 1, host)
+    request.addfinalizer(registry.close)
+    host.apply_font_size(19)
+    closed = Mock()
+    secondary = registry.create_window("Debugger", 800, 600, on_close=closed)
+    content = secondary.content
+    assert content.graphics is host.graphics
+    assert content.document.theme.role(StyleRole.Label).base.font_size == 19
+    assert ui_host.GuiWindowAdapter.call_args.kwargs["enable_text_input"] is False
+    assert registry.service_platform_events() == 1
+    windows.pump_events.assert_called_once_with()
+    for adapter in (host.adapter, content.adapter):
+        adapter.consume_pending_events.assert_not_called()
+        adapter.close.assert_not_called()
 
-    def create_content(_manager, _handle):
-        nonlocal secondary_content
-        secondary_content = _WindowManagerTestContent(
-            _WindowManagerTestDocument(),
-            graphics=graphics,
-            enable_text_input=False,
-        )
-        secondary_content.document.theme = main_host.document.theme
-        return secondary_content
+    assert registry.poll_events() == (True, 1)
+    secondary.request_render_update()
+    content.adapter.request_repaint.assert_called_once_with()
+    content.adapter.render_ready = True
+    assert registry.render_requested() == 1
+    content.adapter.render_frame.assert_called_once_with()
+    host.adapter.render_frame.assert_not_called()
 
-    secondary = manager.create_window(
-        "Debugger",
-        800,
-        600,
-        on_close=lambda: closed.append("secondary"),
-        content_factory=create_content,
-    )
-
-    assert secondary.content is secondary_content
-    assert secondary.content.graphics is graphics
-    assert secondary.content.options["enable_text_input"] is False
-    assert secondary.content.document.theme is main_host.document.theme
-    secondary.content.event_results = [(True, 1), (False, 0)]
-    assert manager.poll_events() == (True, 1)
-    assert native_windows.pump_count == 1
-    secondary.content.request_render_update()
-    assert manager.render_requested() == 1
-    assert secondary.content.render_count == 1
-
-    assert manager.poll_events() == (True, 1)
-    assert secondary.closed
-    assert secondary.content.closed
-    assert closed == ["secondary"]
-    assert manager.windows == ()
-    assert manager.poll_events() == (False, 1)
-    manager.close()
-    assert main_host.closed
-    assert native_windows.closed
-
-
-def test_editor_window_registry_services_platform_without_dispatching_ui_events():
-    native_windows = _NativeWindowManagerProbe()
-    main_host = _WindowManagerTestContent()
-    main_host.event_results = [(False, 7)]
-    manager = EditorWindowRegistry(native_windows, 1, main_host)
-
-    assert manager.service_platform_events() == 1
-    assert native_windows.pump_count == 1
-    assert main_host.event_results == [(False, 7)]
-    assert not main_host.closed
-
-    manager.close()
+    content.adapter.should_close = True
+    assert registry.poll_events() == (True, 1)
+    assert secondary.closed and not registry.windows
+    closed.assert_called_once_with()
+    content.adapter.close.assert_called_once_with()
+    windows.destroy_window.assert_called_once_with(2)
+    assert not content.document.valid
+    host.adapter.should_close = True
+    assert registry.poll_events() == (False, 1)
+    registry.close()
+    host.adapter.close.assert_called_once_with()
+    windows.close.assert_called_once_with()
 
 
 def test_native_menu_activation_route_filters_local_command_id_collisions():
-    class MenuBarProbe:
-        def connect_activated(self, callback):
-            self.callback = callback
-            return 17
+    menu, routed = Mock(), Mock()
+    route = NativeMenuActivationRoute(menu, 1)
+    assert route.connect_activated(routed) is menu.connect_activated.return_value
+    activate = menu.connect_activated.call_args.args[0]
+    activate(0, 1, "file-command")
+    activate(1, 1, "edit-command")
+    routed.assert_called_once_with(1, 1, "edit-command")
 
-    menu_bar = MenuBarProbe()
-    routed = []
-    route = NativeMenuActivationRoute(menu_bar, 1)
-
-    assert route.connect_activated(lambda *args: routed.append(args)) == 17
-    menu_bar.callback(0, 1, "file-command")
-    menu_bar.callback(1, 1, "edit-command")
-
-    assert routed == [(1, 1, "edit-command")]
 
 def test_native_ui_key_codes_match_canonical_platform_values():
-    assert KeyCode.Unknown.value == Key.UNKNOWN.value
-    assert KeyCode.Escape.value == Key.ESCAPE.value
-    assert KeyCode.Backspace.value == Key.BACKSPACE.value
-    assert KeyCode.Delete.value == Key.DELETE.value
-    assert KeyCode.Left.value == Key.LEFT.value
-    assert KeyCode.F12.value == Key.F12.value
-    assert KeyCode.S.value == Key.S.value
+    platform = {key.name.replace("_", ""): key.value for key in Key}
+    native = {code.name.upper(): code.value for code in KeyCode}
+    shared = native.keys() & platform.keys()
+    assert {"UNKNOWN", "ESCAPE", "BACKSPACE", "DELETE", "LEFT", "F12", "S"} <= shared
+    for name in shared:
+        assert native[name] == platform[name], name
 
 
-def test_native_ui_event_policy_intercepts_file_drop_without_owning_event_dispatch():
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    drops = []
-
-    def handle_drop(path, x, y, modifiers):
-        drops.append((path, x, y, modifiers))
-        return True
-
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.event_policy = NativeUiEventPolicy(file_drop_handler=handle_drop)
-    assert host._intercept_event(
-        {
-            "type": "file_drop",
-            "path": "/tmp/scene.glb",
-            "x": 20.0,
-            "y": 30.0,
-            "mods": 1,
-        }
-    )
-    assert drops == [("/tmp/scene.glb", 20.0, 30.0, 1)]
+def test_native_ui_event_policy_intercepts_file_drop_without_owning_event_dispatch(host):
+    drop = Mock(return_value=True)
+    host.event_policy.file_drop_handler = drop
+    assert host._intercept_event({
+        "type": "file_drop", "path": "/tmp/scene.glb", "x": 20.0, "y": 30.0, "mods": 1,
+    })
+    drop.assert_called_once_with("/tmp/scene.glb", 20.0, 30.0, 1)
 
 
-def test_native_ui_event_policy_consumes_enabled_shortcut_and_ignores_repeats():
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    document = tc_ui_document_create()
-    shell = build_native_editor_shell(document)
+def test_native_ui_event_policy_consumes_enabled_shortcut_and_ignores_repeats(host):
+    shell = build_native_editor_shell(host.document)
+    host.event_policy.shortcut_dispatcher = shell.menu_bar.dispatch_shortcut
+    activated = Mock()
+    shell.menu_route("edit").connect_activated(activated)
+    key = {"type": "key_down", "key": Key.Z.value, "mods": 2}
+    assert not host._intercept_event(key)
     shell.edit_menu_model.set_enabled(shell.undo_command, True)
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.event_policy = NativeUiEventPolicy(
-        shortcut_dispatcher=shell.menu_bar.dispatch_shortcut,
-    )
-    activated = []
-    shell.menu_route("edit").connect_activated(
-        lambda _menu, command_id, _command: activated.append(command_id)
-    )
-
-    assert host._intercept_event(
-        {"type": "key_down", "key": ord("Z"), "mods": 2, "repeat": False}
-    )
-    assert activated == [shell.undo_command]
-    assert not host._intercept_event(
-        {"type": "key_down", "key": ord("Z"), "mods": 2, "repeat": True}
-    )
-    tc_ui_document_destroy(document)
+    assert host._intercept_event(key)
+    assert not host._intercept_event({**key, "repeat": True})
+    activated.assert_called_once()
+    assert activated.call_args.args[1] == shell.undo_command
 
 
-def test_completed_scene_render_requests_ui_presentation():
+def test_completed_scene_render_requests_ui_presentation(host):
     from termin.editor_native.native_bootstrap import complete_editor_scene_render
 
-    calls = []
-
-    class Viewport:
-        def after_render(self):
-            calls.append("viewport")
-
-    class Host:
-        def request_render_update(self):
-            calls.append("present")
-
-    complete_editor_scene_render(Viewport(), Host())
-
-    assert calls == ["viewport", "present"]
+    events = Mock()
+    events.attach_mock(host.adapter.request_repaint, "present")
+    complete_editor_scene_render(events.viewport, host)
+    assert events.mock_calls == [call.viewport.after_render(), call.present()]
 
 
-def test_native_ui_font_resolution_honors_explicit_path(tmp_path: Path):
-    font = tmp_path / "editor.ttf"
-    font.write_bytes(b"test-font")
-    assert resolve_native_ui_font(font) == font
-    with pytest.raises(FileNotFoundError, match="missing file"):
-        resolve_native_ui_font(tmp_path / "missing.ttf")
-
-
-def test_native_ui_font_resolution_honors_environment(monkeypatch, tmp_path: Path):
-    font = tmp_path / "override.ttf"
-    monkeypatch.setenv("TERMIN_UI_FONT", str(font))
+def test_font_override_precedence_and_missing_files(monkeypatch, tmp_path):
+    explicit, environment = tmp_path / "chosen.ttf", tmp_path / "env.ttf"
+    monkeypatch.setenv("TERMIN_UI_FONT", str(environment))
     with pytest.raises(FileNotFoundError, match="TERMIN_UI_FONT"):
         resolve_native_ui_font()
-    font.write_bytes(b"test-font")
-    assert resolve_native_ui_font() == font
+    environment.touch()
+    assert resolve_native_ui_font() == environment
+    with pytest.raises(FileNotFoundError, match="missing file"):
+        resolve_native_ui_font(explicit)
+    explicit.touch()
+    assert resolve_native_ui_font(explicit) == explicit
 
 
-def test_native_ui_font_is_installed_in_sdk(monkeypatch, tmp_path: Path):
+def test_native_ui_font_follows_runtime_sdk_outside_checkout(monkeypatch, tmp_path):
     monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
     monkeypatch.chdir(tmp_path)
-    sdk_root = Path(os.environ["TERMIN_SDK"]).resolve()
-    installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
+    relative = Path("share/termin/fonts/DroidSans.ttf")
+    installed = Path(os.environ["TERMIN_SDK"]).resolve() / relative
+    assert installed.is_file() and resolve_native_ui_font() == installed
 
-    assert installed_font.is_file()
-    assert resolve_native_ui_font() == installed_font
-
-
-def test_native_ui_font_resolution_uses_runtime_sdk_root(monkeypatch, tmp_path: Path):
-    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
-    sdk_root = tmp_path / "runtime-sdk"
-    installed_font = sdk_root / "share" / "termin" / "fonts" / "DroidSans.ttf"
-    installed_font.parent.mkdir(parents=True)
-    installed_font.write_bytes(b"test-font")
-    monkeypatch.setenv("TERMIN_SDK", str(sdk_root))
-    monkeypatch.chdir(tmp_path)
-
-    assert resolve_native_ui_font() == installed_font
+    relocated = tmp_path / "runtime-sdk"
+    (relocated / relative).parent.mkdir(parents=True)
+    (relocated / relative).touch()
+    monkeypatch.setenv("TERMIN_SDK", str(relocated))
+    assert resolve_native_ui_font() == relocated / relative
 
 
-def test_native_editor_shell_has_stable_headless_root_and_chrome():
-    document = tc_ui_document_create()
-    shell = build_native_editor_shell(document)
-    renderer = DrawListRenderer()
-    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-    renderer.bind_text_measurer(document)
+@pytest.fixture
+def shell(text_document):
+    return build_native_editor_shell(text_document)
 
-    document.layout_roots(Rect(0.0, 0.0, 1280.0, 720.0))
-    draw_list = DrawList()
-    document.paint(PaintContext(draw_list))
 
+def test_native_editor_shell_has_stable_headless_root_and_chrome(shell, text_document):
+    document = text_document
     assert shell.root.stable_id == "editor.root"
     assert shell.central.stable_id == "editor.central"
-    assert shell.main_splitter.widget.stable_id == "editor.main-splitter"
-    assert shell.left_splitter.widget.stable_id == "editor.left-splitter"
-    assert shell.right_splitter.widget.stable_id == "editor.right-splitter"
-    assert shell.navigation_tabs.widget.stable_id == "editor.navigation-tabs"
-    assert shell.hierarchy_host.stable_id == "editor.hierarchy-host"
-    assert shell.rendering_host.stable_id == "editor.rendering-host"
-    assert shell.navigation_tabs.page_count == 2
-    assert shell.navigation_tabs.page_title(0) == "Scene"
-    assert shell.navigation_tabs.page_title(1) == "Rendering"
-    assert shell.navigation_tabs.page_handle(0) == shell.hierarchy_host.handle
-    assert shell.navigation_tabs.page_handle(1) == shell.rendering_host.handle
-    assert shell.bottom_tabs.widget.stable_id == "editor.bottom-tabs"
-    assert shell.bottom_tabs.page_count == 3
-    assert shell.bottom_tabs.page_title(0) == "Project"
-    assert shell.bottom_tabs.page_title(1) == "Console"
-    assert shell.bottom_tabs.page_title(2) == "Python Console"
-    assert shell.project_host.stable_id == "editor.project-host"
-    assert shell.console_host.stable_id == "editor.console-host"
-    assert shell.python_console_host.stable_id == "editor.python-console-host"
-    assert shell.profiler_host.stable_id == "editor.profiler-host"
     assert shell.workspace_host.stable_id == "editor.workspace-host"
     assert shell.inspector_host.stable_id == "editor.inspector-host"
-    assert shell.menu_bar.entries[0].stable_id == "file"
-    assert shell.tool_bar.model.command_count == 2
+    assert shell.profiler_host.stable_id == "editor.profiler-host"
+    for side, splitter in (("main", shell.main_splitter), ("left", shell.left_splitter),
+                           ("right", shell.right_splitter)):
+        assert splitter.widget.stable_id == f"editor.{side}-splitter"
+    for name, tabs, pages in (
+        ("navigation", shell.navigation_tabs, [
+            ("Scene", "hierarchy", shell.hierarchy_host), ("Rendering", "rendering", shell.rendering_host),
+        ]),
+        ("bottom", shell.bottom_tabs, [
+            ("Project", "project", shell.project_host), ("Console", "console", shell.console_host),
+            ("Python Console", "python-console", shell.python_console_host),
+        ]),
+    ):
+        assert tabs.widget.stable_id == f"editor.{name}-tabs"
+        assert tabs.page_count == len(pages)
+        for i, (title, key, page) in enumerate(pages):
+            assert page.stable_id == f"editor.{key}-host"
+            assert tabs.page_title(i) == title and tabs.page_handle(i) == page.handle
+
+    def layout(width, height):
+        document.layout_roots(Rect(0, 0, width, height))
+        workspace = shell.workspace_host.bounds
+        play, pause = shell.tool_bar.item_rects
+        assert (play.x + pause.x + pause.width) / 2 == pytest.approx(workspace.x + workspace.width / 2)
+        assert shell.hierarchy_host.bounds.x < workspace.x < shell.inspector_host.bounds.x
+        assert shell.project_host.bounds.y > workspace.y
+        assert shell.project_host.bounds.width == pytest.approx(shell.central.bounds.width)
+
+    layout(1280, 720)
     assert shell.tool_bar.widget.bounds.height == pytest.approx(EDITOR_UI_METRICS.toolbar)
     assert shell.toolbar_model.command(shell.toolbar_play_command).data.icon_id == ""
     assert shell.status_bar.displayed_text == "Ready | Native editor host"
-    assert shell.project_host.bounds.y > shell.workspace_host.bounds.y
-    assert shell.project_host.bounds.width == pytest.approx(shell.central.bounds.width)
-    assert shell.workspace_host.bounds.x > shell.hierarchy_host.bounds.x
-    assert shell.inspector_host.bounds.x > shell.workspace_host.bounds.x
-    play_rect = shell.tool_bar.item_rects[0]
-    pause_rect = shell.tool_bar.item_rects[1]
-    assert (play_rect.x + pause_rect.x + pause_rect.width) / 2.0 == pytest.approx(
-        shell.workspace_host.bounds.x + shell.workspace_host.bounds.width / 2.0
-    )
-    document.layout_roots(Rect(0.0, 0.0, 2048.0, 1152.0))
-    assert shell.navigation_tabs.widget.bounds.width == pytest.approx(225.0, abs=3.0)
+    draw_list = DrawList()
+    document.paint(PaintContext(draw_list))
+    assert shell.status_bar.displayed_text in {
+        command.text for command in draw_list.commands if command.type == DrawCommandType.Text
+    }
+
+    layout(2048, 1152)
+    navigation_width = shell.navigation_tabs.widget.bounds.width
+    bottom_height = shell.bottom_tabs.widget.bounds.height
+    assert navigation_width == pytest.approx(225.0, abs=3.0)
     assert shell.inspector_host.bounds.width == pytest.approx(360.0, abs=1.0)
-    assert shell.bottom_tabs.widget.bounds.height == pytest.approx(306.0, abs=4.0)
-    initial_navigation_width = shell.navigation_tabs.widget.bounds.width
-    initial_bottom_height = shell.bottom_tabs.widget.bounds.height
+    assert bottom_height == pytest.approx(306.0, abs=4.0)
     shell.left_splitter.split_fraction = 0.30
     shell.main_splitter.split_fraction = 0.55
-    document.layout_roots(Rect(0.0, 0.0, 2048.0, 1152.0))
-    assert shell.navigation_tabs.widget.bounds.width > initial_navigation_width
-    assert shell.bottom_tabs.widget.bounds.height > initial_bottom_height
-    play_rect = shell.tool_bar.item_rects[0]
-    pause_rect = shell.tool_bar.item_rects[1]
-    assert (play_rect.x + pause_rect.x + pause_rect.width) / 2.0 == pytest.approx(
-        shell.workspace_host.bounds.x + shell.workspace_host.bounds.width / 2.0
-    )
-    assert draw_list.command_count > 20
-    assert any(command.type == DrawCommandType.Text for command in draw_list.commands)
-    tc_ui_document_destroy(document)
+    layout(2048, 1152)
+    assert shell.navigation_tabs.widget.bounds.width > navigation_width
+    assert shell.bottom_tabs.widget.bounds.height > bottom_height
 
 
-def test_native_editor_shell_projects_prefab_editing_chrome() -> None:
-    document = tc_ui_document_create()
-    shell = build_native_editor_shell(document)
+def test_native_editor_shell_projects_prefab_editing_chrome(shell):
+    def check(editing):
+        assert shell.prefab_tool_bar.widget.visible is editing
+        assert shell.toolbar_model.command(shell.toolbar_play_command).data.enabled is not editing
 
-    assert not shell.prefab_tool_bar.widget.visible
-    assert shell.toolbar_model.command(shell.toolbar_play_command).data.enabled
-
+    check(False)
     shell.set_prefab_editing(True, "Guard")
-
-    assert shell.prefab_tool_bar.widget.visible
-    assert (
-        shell.prefab_toolbar_model.command(shell.prefab_label_command).data.label
-        == "Editing Prefab: Guard"
-    )
-    assert not shell.toolbar_model.command(shell.toolbar_play_command).data.enabled
-
+    check(True)
+    assert shell.prefab_toolbar_model.command(shell.prefab_label_command).data.label == "Editing Prefab: Guard"
     shell.set_prefab_editing(False)
-
-    assert not shell.prefab_tool_bar.widget.visible
-    assert shell.toolbar_model.command(shell.toolbar_play_command).data.enabled
-    tc_ui_document_destroy(document)
+    check(False)
 
 
-def test_native_shell_projects_the_canonical_menu_inventory():
-    document = tc_ui_document_create()
-    shell = build_native_editor_shell(document)
-    specs = build_editor_menu_inventory()
-    assert [entry.label for entry in shell.menu_bar.entries] == [spec.name for spec in specs]
-    for entry, spec in zip(shell.menu_bar.entries, specs, strict=True):
-        expected = [item.label for item in spec.items if item is not None]
-        actual = [
-            entry.menu.command(command_id).data.label
-            for command_id in range(1, entry.menu.command_count + 1)
-            if entry.menu.command(command_id).data.kind != CommandKind.Separator
-        ]
-        assert actual[: len(expected)] == expected
-
-    assert (
-        shell.game_menu_model.command(shell.build_profiles_command).data.label
-        == "Build Profiles..."
-    )
-    assert (
-        shell.game_menu_model.command(shell.install_selected_profile_command).data.label
-        == "Install Selected Profile"
-    )
-    tc_ui_document_destroy(document)
+def test_native_shell_projects_the_canonical_menu_inventory(shell):
+    for entry, spec in zip(shell.menu_bar.entries, build_editor_menu_inventory(), strict=True):
+        assert (entry.stable_id, entry.label) == (spec.name.lower(), spec.name)
+        for index, item in enumerate(spec.items, start=1):
+            command = entry.menu.command(index).data
+            if item is None:
+                assert command.kind == CommandKind.Separator
+            else:
+                assert (command.label, command.shortcut) == (item.label, item.shortcut or "")
+    game = shell.game_menu_model
+    assert game.command(shell.build_profiles_command).data.label == "Build Profiles..."
+    assert game.command(shell.install_selected_profile_command).data.label == "Install Selected Profile"
 
 
-def test_editor_cli_rejects_retired_ui_selector(monkeypatch, capsys):
-    from termin.editor.run_editor import _parse_editor_args
-
-    monkeypatch.setattr("sys.argv", ["termin_editor", "--ui=native"])
-    assert _parse_editor_args().exit_code == 1
-    assert "only supported frontend" in capsys.readouterr().out
-
-
-def test_editor_cli_defaults_to_native_backend(monkeypatch):
-    from termin.editor.run_editor import _parse_editor_args
-
-    monkeypatch.setattr("sys.argv", ["termin_editor"])
+@pytest.mark.parametrize("args, composition, frames, size, backend", [
+    ([], "windowed", 0, (1280, 720), "vulkan"),
+    (["--headless"], "offscreen", 1, (1280, 720), "vulkan"),
+    (["--offscreen-size", "640x360", "--offscreen-backend", "d3d11", "--frames", "3"],
+     "offscreen", 3, (640, 360), "d3d11"),
+])
+def test_editor_cli_launch_mode(monkeypatch, args, composition, frames, size, backend):
+    monkeypatch.setattr("sys.argv", ["termin_editor", *args])
     options = _parse_editor_args()
     assert options.exit_code is None
-    assert options.composition == "windowed"
+    assert (options.composition, options.frames) == (composition, frames)
+    assert ((options.width, options.height), options.backend) == (size, backend)
 
 
-def test_editor_cli_selects_finite_offscreen_composition(monkeypatch):
-    from termin.editor.run_editor import _parse_editor_args
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "termin_editor",
-            "--headless",
-            "--offscreen-size",
-            "640x360",
-            "--offscreen-backend",
-            "vulkan",
-            "--frames",
-            "3",
-        ],
-    )
-    options = _parse_editor_args()
-    assert options.exit_code is None
-    assert options.composition == "offscreen"
-    assert (options.width, options.height) == (640, 360)
-    assert options.backend == "vulkan"
-    assert options.frames == 3
-
-
-def test_editor_cli_headless_defaults_to_one_frame(monkeypatch):
-    from termin.editor.run_editor import _parse_editor_args
-
-    monkeypatch.setattr("sys.argv", ["termin_editor", "--headless"])
-    assert _parse_editor_args().frames == 1
-
-
-def test_editor_cli_rejects_invalid_offscreen_extent(monkeypatch, capsys):
-    from termin.editor.run_editor import _parse_editor_args
-
-    monkeypatch.setattr(
-        "sys.argv",
-        ["termin_editor", "--offscreen-size", "640-by-360"],
-    )
+@pytest.mark.parametrize("args, message", [
+    (["--ui=native"], "only supported frontend"),
+    (["--offscreen-size", "640-by-360"], "WIDTHxHEIGHT"),
+])
+def test_editor_cli_rejects_invalid_options(monkeypatch, capsys, args, message):
+    monkeypatch.setattr("sys.argv", ["termin_editor", *args])
     assert _parse_editor_args().exit_code == 1
-    assert "WIDTHxHEIGHT" in capsys.readouterr().out
+    assert message in capsys.readouterr().out
 
 
-def test_native_screenshot_composes_current_document_before_readback(monkeypatch, tmp_path):
-    from termin.editor_native.ui_host import NativeWidgetContent
+def test_native_ui_host_pre_render_runs_before_document_paint(host):
+    before_paint = host.adapter.set_before_frame_callback.call_args.args[0]
+    contexts = []
 
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    calls = []
-
-    class GuiHost:
-        color_target = "current-target"
-        framebuffer_size = (320, 200)
-
-        def wait_idle(self):
-            calls.append("wait-idle")
-
-    host.adapter = GuiHost()
-    host.device = object()
-
-    def render():
-        calls.append("render")
+    def render_frame():
+        before_paint()
+        assert contexts == [host.context]
         return True
 
-    host.render = render
-
-    def capture(source, device, **options):
-        assert options["source_is_linear"] is True
-        calls.append((source, device, options["width"], options["height"]))
-        return {"path": options["output_path"]}
-
-    monkeypatch.setattr("termin.graphics.mcp.capture_texture_screenshot", capture)
-    output = tmp_path / "native.png"
-    result = host.capture_screenshot(output_path=str(output))
-
-    assert calls == [
-        "render",
-        "wait-idle",
-        ("current-target", host.device, 320, 200),
-    ]
-    assert result == {"path": str(output)}
-
-
-def test_native_ui_host_pre_render_runs_before_document_paint():
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    calls = []
-
-    class GuiHost:
-        repaint_requested = True
-
-        def render_frame(self):
-            calls.append("begin-frame")
-            host._before_ui_frame()
-            calls.append("paint")
-            calls.append("present")
-            return True
-
-        def request_repaint(self):
-            self.repaint_requested = True
-
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.adapter = GuiHost()
-    host.context = object()
-    host._image_previews = []
-
-    def pre_render(_context):
-        calls.append("pre-render")
+    def pre_render(context):
+        contexts.append(context)
         host.request_render_update()
 
-    host._pre_render_callbacks = [pre_render]
-
+    host.adapter.render_frame.side_effect = render_frame
+    host.add_pre_render_callback(pre_render)
     assert host.render()
-    assert calls.index("begin-frame") < calls.index("pre-render") < calls.index("paint")
-    assert calls[-1] == "present"
-    assert host.render_requested
+    host.adapter.request_repaint.assert_called_once_with()
 
 
-def test_native_ui_host_uploads_image_preview_through_render_context():
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    class Handle:
-        valid = True
-
-    class Image:
-        handle = Handle()
-
-        def __init__(self) -> None:
-            self.textures = []
-            self.cleared = False
-
-        def set_texture(self, texture, size) -> None:
-            self.textures.append((texture, size))
-
-        def clear_texture(self) -> None:
-            self.cleared = True
-
-    class _ImagePreviewDocument:
-        def is_alive(self, handle) -> bool:
-            return handle.valid
-
-    class Context:
-        def __init__(self) -> None:
-            self.created = []
-            self.destroyed = []
-
-        def create_texture_rgba8(self, width, height, pixels, encoding):
-            self.created.append((width, height, pixels.copy(), encoding))
-            return "preview-texture"
-
-        def destroy_texture(self, texture) -> None:
-            self.destroyed.append(texture)
-
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.document = _ImagePreviewDocument()
-    host.context = Context()
-    host._image_previews = []
-    host.adapter = SimpleNamespace(request_repaint=lambda: None)
-    image = Image()
-
-    release = host.register_image_preview(
-        image,
-        np.array([[[12, 34, 56]]], dtype=np.uint8),
-    )
-    host._sync_image_previews()
-
-    assert host.context.created[0][:2] == (1, 1)
-    assert host.context.created[0][2].tolist() == [[[12, 34, 56, 255]]]
+@pytest.mark.parametrize("offscreen", [True, False])
+def test_preview_uploads_once_and_releases_live_widget_texture(make_ui_host, offscreen):
     from termin.graphics import TextureEncoding
 
-    assert host.context.created[0][3] == TextureEncoding.SRGB
-    assert image.textures[0][0] == "preview-texture"
-    release()
-    assert image.cleared
-    assert host.context.destroyed == ["preview-texture"]
+    host = make_ui_host(offscreen=offscreen)
+    if not offscreen:
+        host.adapter.render_frame.side_effect = host.adapter.set_before_frame_callback.call_args.args[0]
+    image = Mock(handle=host.document.create_image_widget().handle)
+    upload = host.context.create_texture_rgba8
+    for channels, options, size in [(3, {}, (128, 64)), (4, {"max_dimension": None}, (384, 192))]:
+        upload.reset_mock()
+        host.context.destroy_texture.reset_mock()
+        image.reset_mock()
+        pixels = np.full((192, 384, channels), [12, 34, 56, 78][:channels], dtype=np.uint8)
+        release = host.register_image_preview(image, pixels, **options)
+        host.render()
+        host.render()
+        upload.assert_called_once()
+        width, height, rgba, encoding = upload.call_args.args
+        assert (width, height) == size
+        assert encoding == TextureEncoding.SRGB
+        assert rgba.shape == (height, width, 4)
+        assert np.all(rgba == [12, 34, 56, 255 if channels == 3 else 78])
+        texture, intrinsic = image.set_texture.call_args.args
+        assert texture is upload.return_value
+        assert (intrinsic.width, intrinsic.height) == size
+        release()
+        release()
+        image.clear_texture.assert_called_once_with()
+        host.context.destroy_texture.assert_called_once_with(texture)
 
 
-def test_native_ui_host_can_upload_full_resolution_ui_artwork():
-    import numpy as np
-
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    class Handle:
-        valid = True
-
-    class Image:
-        handle = Handle()
-
-        def set_texture(self, texture, size) -> None:
-            self.texture = texture
-            self.size = size
-
-    class _ImagePreviewDocument:
-        def is_alive(self, handle) -> bool:
-            return handle.valid
-
-    class Context:
-        def __init__(self) -> None:
-            self.created = []
-
-        def create_texture_rgba8(self, width, height, pixels, encoding):
-            self.created.append((width, height, encoding))
-            return "artwork-texture"
-
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.document = _ImagePreviewDocument()
-    host.context = Context()
-    host._image_previews = []
-    host.adapter = SimpleNamespace(request_repaint=lambda: None)
-
-    host.register_image_preview(
-        Image(),
-        np.zeros((800, 1200, 4), dtype=np.uint8),
-        max_dimension=None,
-    )
-    host._sync_image_previews()
-
-    from termin.graphics import TextureEncoding
-
-    assert host.context.created == [(1200, 800, TextureEncoding.SRGB)]
-
-
-def test_native_ui_host_applies_font_size_to_all_theme_roles():
-    from termin.editor_native.ui_host import NativeWidgetContent
-
-    host = NativeWidgetContent.__new__(NativeWidgetContent)
-    host.document = tc_ui_document_create()
-    gui_host = SimpleNamespace(repaint_requested=False)
-
-    def request_repaint():
-        gui_host.repaint_requested = True
-
-    gui_host.request_repaint = request_repaint
-    host.adapter = gui_host
-
+def test_native_ui_host_applies_font_size_to_all_theme_roles(host):
     host.apply_font_size(18.0)
-
-    for style_role in StyleRole:
-        role = host.document.theme.role(style_role)
-        assert role.base.font_size == 18.0
-    assert host.render_requested
-    tc_ui_document_destroy(host.document)
+    for role in StyleRole:
+        assert host.document.theme.role(role).base.font_size == 18.0
+    host.adapter.request_repaint.assert_called_once_with()

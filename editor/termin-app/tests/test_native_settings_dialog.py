@@ -1,53 +1,40 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
+from dataclasses import replace
+from unittest.mock import Mock, call
+
+from termin.base import Settings
+from termin.editor_core.settings import EditorSettings
 from termin.editor_core.settings_model import EditorSettingsController
 from termin.editor_native.dialog_service import NativeDialogService
 from termin.editor_native.settings_dialog import build_native_settings_dialog
 from termin.gui_native import Rect
 
-from test_editor_settings_model import _Settings
 
-
-def test_native_settings_dialog_loads_applies_saves_reopens_and_releases():
-    settings = _Settings()
+def test_native_settings_dialog_loads_applies_saves_reopens_and_releases(text_document, tmp_path):
+    settings = EditorSettings(Settings(str(tmp_path / "settings.json"), True), migrate_legacy=False)
+    settings.set_text_editor("/usr/bin/editor")
+    settings.set_build_gradle("/opt/gradle/bin/gradle")
     controller = EditorSettingsController(settings)
-    document = tc_ui_document_create()
-    renders = []
-    applied = []
-    applied_display_policy = []
-    saved = []
-    viewport = lambda: Rect(0.0, 0.0, 900.0, 600.0)
-    dialog_service = NativeDialogService(
-        document,
-        viewport=viewport,
-        request_render=lambda: renders.append(True),
-    )
+    initial = controller.load()
+    callbacks = Mock()
+    ui = {"viewport": lambda: Rect(0, 0, 900, 600), "request_render": callbacks.render}
     dialog = build_native_settings_dialog(
-        document,
-        controller,
-        dialog_service=dialog_service,
-        viewport=viewport,
-        request_render=lambda: renders.append(True),
-        apply_font_size=applied.append,
-        apply_render_only_active_display=applied_display_policy.append,
-        on_saved=saved.append,
+        text_document, controller, dialog_service=NativeDialogService(text_document, **ui), **ui,
+        apply_font_size=callbacks.font, apply_render_only_active_display=callbacks.display,
+        on_saved=callbacks.saved,
     )
 
     assert dialog.show()
     assert dialog.tabs.page_count == 2
     assert dialog.tabs.page_title(1) == "Build Toolchain"
     dialog.tabs.selected_index = 1
-    document.layout_roots(viewport())
+    text_document.layout_roots(dialog.viewport())
     assert dialog.build_gradle.widget.stable_id == "editor.settings.build.gradle"
     assert dialog.build_android_home.widget.stable_id == "editor.settings.build.android-home"
     assert dialog.build_android_ndk_root.widget.stable_id == "editor.settings.build.android-ndk-root"
     assert dialog.build_java_home.widget.stable_id == "editor.settings.build.java-home"
     assert dialog.build_gradle.widget.bounds.height > 0
     assert dialog.build_adb.widget.bounds.y > dialog.build_gradle.widget.bounds.y
-    assert dialog.text_editor.text == "/usr/bin/editor"
-    assert dialog.build_gradle.text == "/opt/gradle/bin/gradle"
-    assert dialog.vsync_enabled.checked is True
-    assert dialog.fps_limit.value == 60
-    assert dialog.render_only_active_display.checked is True
+    assert dialog.snapshot() == initial
     dialog.text_editor.text = " /opt/code "
     dialog.slang_compiler.text = " /opt/slangc "
     dialog.build_sdk_root.text = " /opt/termin/sdk "
@@ -63,29 +50,25 @@ def test_native_settings_dialog_loads_applies_saves_reopens_and_releases():
     dialog.fps_limit.value = 120
     dialog.render_only_active_display.checked = False
     dialog.apply_live()
-    assert applied == [18.0]
-    assert settings.sync_count == 0
+    callbacks.font.assert_called_once_with(18.0)
+    callbacks.display.assert_not_called()
+    callbacks.saved.assert_not_called()
+    assert controller.load() == initial
 
     assert dialog.dialog.activate("ok")
-    assert settings.text_editor == "/opt/code"
-    assert settings.slang_compiler == "/opt/slangc"
-    assert settings.build_sdk_root == "/opt/termin/sdk"
-    assert settings.build_android_home == "/opt/android/sdk"
-    assert settings.build_android_ndk_root == "/opt/android/ndk/27.2.12479018"
-    assert settings.build_java_home == "/opt/jdk-17"
-    assert settings.build_gradle == "/opt/gradle-8/bin/gradle"
-    assert settings.build_adb == "/opt/android/platform-tools/adb"
-    assert settings.mcp_enabled is True
-    assert settings.vsync_enabled is False
-    assert settings.fps_limit == 120
-    assert settings.render_only_active_display is False
-    assert settings.sync_count == 1
-    assert applied == [18.0, 18.0]
-    assert applied_display_policy == [False]
-    assert len(saved) == 1
-
+    expected = replace(
+        initial, text_editor="/opt/code", slang_compiler="/opt/slangc", build_sdk_root="/opt/termin/sdk",
+        build_android_home="/opt/android/sdk", build_android_ndk_root="/opt/android/ndk/27.2.12479018",
+        build_java_home="/opt/jdk-17", build_gradle="/opt/gradle-8/bin/gradle",
+        build_adb="/opt/android/platform-tools/adb", font_size=18, font_size_small=12,
+        mcp_server_enabled=True, vsync_enabled=False, fps_limit=120, render_only_active_display=False,
+    )
+    assert controller.load() == expected
+    callbacks.saved.assert_called_once_with(expected)
+    assert callbacks.font.call_args_list == [call(18.0), call(18.0)]
+    callbacks.display.assert_called_once_with(False)
     assert dialog.show()
+    assert dialog.snapshot() == expected
     dialog.close()
-    assert not document.is_alive(dialog.dialog.handle)
-    assert renders
-    tc_ui_document_destroy(document)
+    assert text_document.live_widget_count == 0
+    callbacks.render.assert_called()

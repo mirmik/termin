@@ -1,15 +1,12 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 from pathlib import Path
 
 import pytest
 
 from termin.editor_core.project_browser_model import ProjectBrowserController
 from termin.editor_native.project_browser import build_native_project_browser
-from termin.editor_native.ui_host import resolve_native_ui_font
 from termin.gui_native import (
-    TcDocument,
+    DrawCommandType,
     DrawList,
-    DrawListRenderer,
     PaintContext,
     PointerEvent,
     PointerEventType,
@@ -25,17 +22,9 @@ def _project(root: Path, file_count: int = 20) -> None:
     (root / "Assets" / "mesh.stl").write_text("solid", encoding="utf-8")
 
 
-def _bind_font(document: TcDocument) -> DrawListRenderer:
-    renderer = DrawListRenderer()
-    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-    renderer.bind_text_measurer(document)
-    return renderer
-
-
-def test_native_project_browser_tree_grid_navigation_context_and_virtualization(tmp_path: Path):
+def test_native_project_browser_tree_grid_navigation_context_and_virtualization(tmp_path: Path, text_document):
     _project(tmp_path, file_count=2_000)
-    document = tc_ui_document_create()
-    renderer = _bind_font(document)
+    document = text_document
     clipboard = []
     selected = []
     activated = []
@@ -143,7 +132,5 @@ def test_native_project_browser_tree_grid_navigation_context_and_virtualization(
 
     draw_list = DrawList()
     document.paint(PaintContext(draw_list))
-    assert draw_list.command_count > 20
+    assert "mesh.stl" in {cmd.text for cmd in draw_list.commands if cmd.type == DrawCommandType.Text}
     assert renders
-    renderer.release_gpu()
-    tc_ui_document_destroy(document)

@@ -8,10 +8,7 @@ from termin.editor_core import lighting_bake_controller as model
 from termin.editor_core.file_processors.lighting_processor import LightingFileProcessor
 from termin.editor_core.menu_bar_model import build_editor_menu_inventory
 from termin.editor_native import lighting_bake_dialog as ui
-from termin.editor_native.ui_host import resolve_native_ui_font
-from termin.gui_native import (
-    DrawListRenderer, PresentationMetrics, Rect, Size, tc_ui_document_create, tc_ui_document_destroy,
-)
+from termin.gui_native import PresentationMetrics, Rect, Size
 
 
 @pytest.fixture
@@ -72,7 +69,9 @@ def test_lighting_report_shows_local_density_and_shared_texture_budget():
 @pytest.mark.parametrize(("extra_settings", "expected_bounces"), [
     ({}, 0), ({"bounces": 2}, 2), ({"bounces": 3, "lightmap_density": 8.5}, 3),
 ])
-def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeypatch, extra_settings, expected_bounces):
+def test_native_lighting_bake_uses_saved_scene_and_cli_settings(
+    session, monkeypatch, extra_settings, expected_bounces, text_document,
+):
     scene_menu = next(spec for spec in build_editor_menu_inventory() if spec.name == "Scene")
     assert "Bake Lighting..." in [item.label for item in scene_menu.items if item]
     session.state.has_indirect_lighting = session.state.has_directional_lighting = bool(expected_bounces)
@@ -95,11 +94,8 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         }
     monkeypatch.setattr(ui, "baked_summary", summary)
     controller = session.controller
-    document = tc_ui_document_create()
+    document = text_document
     document.presentation_metrics = PresentationMetrics.identity(Size(900, 600))
-    renderer = DrawListRenderer()
-    assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-    renderer.bind_text_measurer(document)
     dialog = ui.NativeLightingBakeDialog(
         document, controller, viewport=lambda: Rect(0, 0, 900, 600), request_render=Mock(),
     )
@@ -167,7 +163,6 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         session.finish()
     finally:
         dialog.close()
-        tc_ui_document_destroy(document)
 
 
 def test_bake_refuses_unsaved_scene_and_checks_target_on_completion(session):

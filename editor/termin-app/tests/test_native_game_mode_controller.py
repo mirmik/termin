@@ -1,6 +1,5 @@
 from unittest.mock import Mock
 
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 from termin.editor_core.signal import Signal
 from termin.editor_native.game_mode_controller import NativeGameModeController
 from termin.editor_native.shell import build_native_editor_shell
@@ -19,9 +18,7 @@ class _GameModeModel:
         self.mode_entered.emit(self.is_game_mode, object(), ["expanded"])
 
 
-def test_native_game_mode_controller_gates_play_and_projects_f5_transitions(request):
-    document = tc_ui_document_create()
-    request.addfinalizer(lambda: tc_ui_document_destroy(document))
+def test_native_game_mode_controller_gates_play_and_projects_f5_transitions(request, document):
     shell = build_native_editor_shell(document)
     model = _GameModeModel()
     hierarchy, render = Mock(), Mock()

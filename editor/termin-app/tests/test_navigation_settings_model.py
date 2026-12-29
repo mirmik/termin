@@ -1,71 +1,54 @@
-from copy import deepcopy
+from unittest.mock import Mock
 
 import pytest
 
-from termin.editor_core.navigation_settings_model import (
-    NavigationAgentSnapshot,
-    NavigationSettingsController,
-)
-from termin.navmesh.settings import AgentType, NavigationSettings, NAVMESH_AREA_COUNT
+from termin.editor_core.navigation_settings_model import NavigationAgentSnapshot, NavigationSettingsController
+from termin.navmesh.settings import NavigationSettingsManager
 
 
-class _Manager:
-    def __init__(self):
-        self.settings = NavigationSettings(
-            agent_types=[AgentType(name="Default")],
-            navmesh_area_names=[f"Area {index}" for index in range(NAVMESH_AREA_COUNT)],
-        )
-        self.saved = 0
+def test_navigation_settings_controller_stages_reverts_and_saves(tmp_path):
+    manager = NavigationSettingsManager()
+    manager.set_project_path(tmp_path)
+    changed = Mock()
+    controller = NavigationSettingsController(manager, on_changed=changed)
+    original = controller.snapshot
+    small = NavigationAgentSnapshot("Small", 0.25, 1.0, 30.0, 0.2)
 
-    def update_agent_type(self, index, value):
-        self.settings.agent_types[index] = value
+    def edit():
+        index, _ = controller.add_agent()
+        controller.update_agent(index, small)
+        names = list(controller.snapshot.area_names)
+        names[3] = "  Water  "
+        return controller.set_area_names(tuple(names))
 
-    def add_agent_type(self, value):
-        self.settings.agent_types.append(value)
+    draft = edit()
+    assert draft.agents == (*original.agents, small)
+    assert draft.area_names[3] == "Water"
+    assert controller.revert() == original
+    assert edit() == draft
 
-    def remove_agent_type(self, index):
-        self.settings.agent_types.pop(index)
+    # A file in place of the settings directory prevents the real manager from saving.
+    directory = tmp_path / "project_settings"
+    directory.touch()
+    with pytest.raises(RuntimeError, match="failed to save navigation settings"):
+        controller.save()
+    assert NavigationSettingsController(manager).snapshot == original
+    assert controller.snapshot == draft
+    changed.assert_not_called()
 
-    def set_navmesh_area_name(self, index, name):
-        self.settings.navmesh_area_names[index] = name
-
-    def save(self):
-        self.saved += 1
-        return True
-
-
-def test_navigation_settings_controller_stages_reverts_and_saves():
-    manager = _Manager()
-    original = deepcopy(manager.settings)
-    changed = []
-    controller = NavigationSettingsController(manager, on_changed=lambda: changed.append(True))
-    index, _snapshot = controller.add_agent()
-    controller.update_agent(index, NavigationAgentSnapshot("Small", 0.25, 1.0, 30.0, 0.2))
-    names = list(controller.snapshot.area_names)
-    names[3] = "  Water  "
-    controller.set_area_names(tuple(names))
-
-    assert manager.settings == original
-    assert controller.revert().agents == (NavigationAgentSnapshot("Default", 0.5, 2.0, 45.0, 0.4),)
-
-    index, _snapshot = controller.add_agent()
-    controller.update_agent(index, NavigationAgentSnapshot("Small", 0.25, 1.0, 30.0, 0.2))
-    names = list(controller.snapshot.area_names)
-    names[3] = "  Water  "
-    controller.set_area_names(tuple(names))
-    saved = controller.save()
-
-    assert [agent.name for agent in manager.settings.agent_types] == ["Default", "Small"]
-    assert saved.area_names[3] == "Water"
-    assert manager.saved == 1
-    assert changed == [True]
+    directory.unlink()
+    assert controller.save() == draft
+    changed.assert_called_once_with()
+    reopened = NavigationSettingsManager()
+    reopened.set_project_path(tmp_path)
+    assert NavigationSettingsController(reopened).snapshot == draft
 
 
 def test_navigation_settings_controller_validates_draft():
-    controller = NavigationSettingsController(_Manager())
-    with pytest.raises(ValueError):
+    controller = NavigationSettingsController(NavigationSettingsManager())
+    with pytest.raises(ValueError, match="at least one"):
         controller.remove_agent(0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="name"):
         controller.update_agent(0, NavigationAgentSnapshot("", 0.5, 2.0, 45.0, 0.4))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="64"):
         controller.set_area_names(("short",))

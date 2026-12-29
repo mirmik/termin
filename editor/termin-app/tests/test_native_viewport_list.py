@@ -1,95 +1,49 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-from dataclasses import dataclass, field
+from unittest.mock import Mock
 
-from termin.editor_core.viewport_list_model import ViewportListController, ViewportNodeKind
-from termin.editor_native.viewport_list import NativeViewportList, build_native_viewport_list
+from termin.editor_core.viewport_list_model import ViewportListController
+from termin.editor_native.viewport_list import build_native_viewport_list
 from termin.gui_native import Rect
 
 
-@dataclass
-class _Viewport:
-    name: str
-    render_target: object | None = None
-    internal_entities: object | None = None
-    index: int = 1
-    generation: int = 1
-
-    def _viewport_handle(self) -> tuple[int, int]:
-        return self.index, self.generation
-
-
-@dataclass
-class _Display:
-    name: str
-    handle: tuple[int, int]
-    viewports: list[_Viewport] = field(default_factory=list)
-
-
-@dataclass
-class _RenderTarget:
-    name: str
-    kind: str = "texture_2d"
-    index: int = 1
-    generation: int = 1
-
-
-def test_native_viewport_list_projects_selection_actions_and_rename():
-    viewport = _Viewport("Game")
-    display = _Display("Window", (10, 1), [viewport])
-    target = _RenderTarget("Main")
+def test_native_viewport_list_projects_selection_actions_and_rename(viewport_display, text_document):
+    display = viewport_display
+    viewport, = display.viewports
     controller = ViewportListController()
     controller.set_displays([display])
-    controller.set_render_targets([target])
-    document = tc_ui_document_create()
-    dialogs = []
-
-    def show_input(title, message, default, callback):
-        dialogs.append((title, message, default))
-        callback("Renamed")
+    controller.set_render_targets([viewport.render_target])
+    events = Mock()
+    controller.viewport_selected.connect(events.selected)
+    controller.display_add_requested.connect(events.add_display)
+    controller.viewport_add_requested.connect(events.add_viewport)
+    controller.display_remove_requested.connect(events.remove_display)
 
     panel = build_native_viewport_list(
-        document,
-        controller,
-        viewport=lambda: Rect(0.0, 0.0, 800.0, 600.0),
-        request_render=lambda: None,
-        show_input=show_input,
+        text_document, controller, viewport=lambda: Rect(0, 0, 800, 600),
+        request_render=events.render, show_input=events.rename,
     )
-    assert isinstance(panel, NativeViewportList)
     assert panel.tree_widget.visible_count == 4
     assert panel.status_bar.text == "Displays: 1 | Viewports: 1 | Targets: 1"
 
-    display_additions = []
-    controller.display_add_requested.connect(lambda: display_additions.append(True))
-    panel.execute_action("add-display")
-    assert display_additions == [True]
+    viewport_id = controller.viewport_stable_id(viewport)
+    panel.tree_widget.select(panel.id_nodes[viewport_id])
+    events.selected.assert_called_once_with(viewport)
 
-    viewport_node = next(
-        node
-        for stable_id, node in panel.id_nodes.items()
-        if controller.snapshot.find(stable_id).kind == ViewportNodeKind.VIEWPORT
-    )
-    selected = []
-    controller.viewport_selected.connect(selected.append)
-    panel.select_node(viewport_node)
-    assert selected == [viewport]
-
-    added = []
-    controller.viewport_add_requested.connect(added.append)
     panel.context_id = controller.display_stable_id(display)
+    panel.execute_action("add-display")
     panel.execute_action("add-viewport")
-    assert added == [display]
-
-    removed_displays = []
-    controller.display_remove_requested.connect(removed_displays.append)
     panel.execute_action("remove")
-    assert removed_displays == [display]
+    events.add_display.assert_called_once_with()
+    events.add_viewport.assert_called_once_with(display)
+    events.remove_display.assert_called_once_with(display)
 
-    panel.context_id = controller.viewport_stable_id(viewport)
+    panel.context_id = viewport_id
     panel.execute_action("rename")
-    assert dialogs == [("Rename Viewport", "Name:", "Game")]
+    events.rename.assert_called_once()
+    title, prompt, default, finish = events.rename.call_args.args
+    assert (title, prompt, default) == ("Rename Viewport", "Name:", "Game")
+    finish("Renamed")
     assert viewport.name == "Renamed"
-
-    panel.node_ids.clear()
-    panel.id_nodes.clear()
-    assert document.destroy_widget_recursive(panel.root.handle)
-    tc_ui_document_destroy(document)
+    node = panel.id_nodes[viewport_id]
+    assert panel.tree_model.node(node).item.text == "Renamed (Main)"
+    assert panel.tree_widget.selected_node == node
+    assert text_document.destroy_widget_recursive(panel.root.handle)

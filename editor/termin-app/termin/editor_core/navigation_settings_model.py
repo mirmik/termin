@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from copy import deepcopy
 from typing import Callable
 
 from termin.navmesh.settings import (
@@ -95,7 +94,9 @@ class NavigationSettingsController:
         return self._draft
 
     def save(self) -> NavigationSettingsSnapshot:
-        previous = deepcopy(self._manager.settings)
+        settings = self._manager.settings
+        previous_agents = settings.agent_types.copy()
+        previous_names = settings.navmesh_area_names.copy()
         try:
             for index, agent in enumerate(self._draft.agents):
                 value = AgentType(
@@ -105,18 +106,19 @@ class NavigationSettingsController:
                     max_slope=agent.max_slope,
                     step_height=agent.step_height,
                 )
-                if index < len(self._manager.settings.agent_types):
+                if index < len(settings.agent_types):
                     self._manager.update_agent_type(index, value)
                 else:
                     self._manager.add_agent_type(value)
-            while len(self._manager.settings.agent_types) > len(self._draft.agents):
-                self._manager.remove_agent_type(len(self._manager.settings.agent_types) - 1)
+            while len(settings.agent_types) > len(self._draft.agents):
+                self._manager.remove_agent_type(len(settings.agent_types) - 1)
             for index, name in enumerate(self._draft.area_names):
                 self._manager.set_navmesh_area_name(index, name)
             if not self._manager.save():
                 raise RuntimeError("failed to save navigation settings")
         except Exception:
-            self._manager.settings = previous
+            settings.agent_types[:] = previous_agents
+            settings.navmesh_area_names[:] = previous_names
             raise
         self._draft = self._read_manager()
         if self._on_changed is not None:
