@@ -1,34 +1,23 @@
-"""Shared ownership fixture for native UI documents created by tests."""
-
-from __future__ import annotations
-
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def _destroy_created_documents(request, monkeypatch):
-    """Ensure every test-created document is explicitly destroyed at teardown."""
-    module = request.module
-    create = getattr(module, "tc_ui_document_create", None)
-    destroy = getattr(module, "tc_ui_document_destroy", None)
-    if create is None or destroy is None:
-        yield
-        return
+@pytest.fixture
+def new_document(request):
+    from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 
-    documents = []
+    def create():
+        document = tc_ui_document_create()
 
-    def tracked_create():
-        document = create()
-        documents.append(document)
+        def release():
+            if document.valid:
+                tc_ui_document_destroy(document)
+
+        request.addfinalizer(release)
         return document
 
-    def tracked_destroy(document):
-        if document in documents:
-            documents.remove(document)
-        destroy(document)
+    return create
 
-    monkeypatch.setattr(module, "tc_ui_document_create", tracked_create)
-    monkeypatch.setattr(module, "tc_ui_document_destroy", tracked_destroy)
-    yield
-    for document in reversed(documents):
-        destroy(document)
+
+@pytest.fixture
+def document(new_document):
+    return new_document()

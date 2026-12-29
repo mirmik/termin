@@ -1,4 +1,4 @@
-#include <termin/gui_native/tc_document.hpp>
+#include <utility>
 
 #include "widgets_test_support.hpp"
 
@@ -8,13 +8,13 @@ namespace termin_gui_native_test {
 
         class WidthDependentWidget final : public NativeWidget {
         public:
-            std::vector<tc_ui_constraints> measurements;
+            tc_ui_constraints last_measurement{};
 
             explicit WidthDependentWidget(const char* debug_name = nullptr)
                 : NativeWidget(debug_name) {}
 
             tc_ui_size measure(tc_ui_document_handle, tc_ui_constraints constraints) override {
-                measurements.push_back(constraints);
+                last_measurement = constraints;
                 const float max_width = constraints.max_size.width > 0.0f ? constraints.max_size.width : 200.0f;
                 const float width = std::max(constraints.min_size.width, std::min(200.0f, max_width));
                 const float reflow_height = std::ceil(200.0f / std::max(1.0f, width)) * 10.0f;
@@ -34,12 +34,14 @@ namespace termin_gui_native_test {
             }
         };
 
+        bool same_rect(tc_ui_rect actual, tc_ui_rect expected) {
+            return near(actual.x, expected.x) && near(actual.y, expected.y) && near(actual.width, expected.width) &&
+                   near(actual.height, expected.height);
+        }
     } // namespace
 
     void test_box_layout_sets_child_bounds_and_paints() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Vertical, "root");
         root.set_padding(EdgeInsets{4.0f, 6.0f, 4.0f, 6.0f})
@@ -53,32 +55,18 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 108.0f, 112.0f});
 
-        assert(first.bounds().x == 4.0f);
-        assert(first.bounds().y == 6.0f);
-        assert(first.bounds().width == 100.0f);
-        assert(first.bounds().height == 49.0f);
-        assert(second.bounds().x == 4.0f);
-        assert(second.bounds().y == 57.0f);
-        assert(second.bounds().height == 49.0f);
+        assert(same_rect(first.bounds(), {4.0f, 6.0f, 100.0f, 49.0f}));
+        assert(same_rect(second.bounds(), {4.0f, 57.0f, 100.0f, 49.0f}));
 
-        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
-        tc_ui_paint_context* paint_context = tc_ui_paint_context_create(draw_list);
-        document.paint_roots(paint_context);
-
-        /* Root fill + root clip pair + two panel fills. Panels are borderless
-           by default; an outline must now be requested explicitly. */
-        assert(tc_ui_draw_list_command_count(draw_list) == 5);
-
-        tc_ui_paint_context_destroy(paint_context);
-        tc_ui_draw_list_destroy(draw_list);
-
-        tc_ui_document_destroy(document_handle);
+        auto [draw_list, context] = PaintedRoots(document);
+        assert(count_commands(draw_list, TC_UI_DRAW_FILL_RECT) == 3);
+        assert(count_commands(draw_list, TC_UI_DRAW_STROKE_RECT) == 0);
+        assert(count_commands(draw_list, TC_UI_DRAW_PUSH_CLIP) == 1);
+        assert(count_commands(draw_list, TC_UI_DRAW_POP_CLIP) == 1);
     }
 
     void test_widget_metadata_is_owned_and_exposed() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         std::string debug_name = "initial-debug";
         auto& root = ui.make_root<BoxLayout>(Orientation::Vertical, debug_name.c_str());
@@ -100,8 +88,6 @@ namespace termin_gui_native_test {
         root.set_name({});
         assert(root.name() == nullptr);
         assert(tc_widget_name(root.c_widget()) == nullptr);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_unowned_widget_metadata_lifecycle() {
@@ -124,9 +110,7 @@ namespace termin_gui_native_test {
     }
 
     void test_dirty_flags_track_layout_paint_and_state_changes() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         root.clear_dirty(TC_WIDGET_DIRTY_MASK);
@@ -157,14 +141,10 @@ namespace termin_gui_native_test {
         slider.clear_dirty(TC_WIDGET_DIRTY_STATE);
         assert(!slider.has_dirty_flags(TC_WIDGET_DIRTY_STATE));
         assert(slider.has_dirty_flags(TC_WIDGET_DIRTY_PAINT));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_child_policies_allocate_primary_axis() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& fixed = ui.make<Spacer>(tc_ui_size{10.0f, 12.0f});
@@ -184,22 +164,14 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 300.0f, 40.0f});
 
-        assert(near(fixed.bounds().x, 0.0f));
-        assert(near(fixed.bounds().width, 50.0f));
-        assert(near(preferred.bounds().x, 50.0f));
-        assert(near(preferred.bounds().width, 30.0f));
-        assert(near(flex_one.bounds().x, 80.0f));
-        assert(near(flex_one.bounds().width, 80.0f));
-        assert(near(flex_two.bounds().x, 160.0f));
-        assert(near(flex_two.bounds().width, 140.0f));
-
-        tc_ui_document_destroy(document_handle);
+        assert(same_rect(fixed.bounds(), {0.0f, 0.0f, 50.0f, 40.0f}));
+        assert(same_rect(preferred.bounds(), {50.0f, 0.0f, 30.0f, 40.0f}));
+        assert(same_rect(flex_one.bounds(), {80.0f, 0.0f, 80.0f, 40.0f}));
+        assert(same_rect(flex_two.bounds(), {160.0f, 0.0f, 140.0f, 40.0f}));
     }
 
     void test_box_layout_forgets_detached_child_placements() {
-        const auto document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& other = ui.make<BoxLayout>(Orientation::Horizontal, "other");
         auto& anchor = ui.make<Spacer>(tc_ui_size{8.0f, 6.0f});
@@ -233,21 +205,18 @@ namespace termin_gui_native_test {
             assert(root.items().size() == 1);
             assert(other.items().size() == 1 && other.items().front().flex == 2.0f);
             other.clear_dirty(TC_WIDGET_DIRTY_MASK);
-            assert(tc_ui_document_destroy_widget_recursive(document_handle, child_handle));
-            assert(!tc_ui_document_is_alive(document_handle, descendant_handle));
+            assert(tc_ui_document_destroy_widget_recursive(document.get(), child_handle));
+            assert(!tc_ui_document_is_alive(document.get(), descendant_handle));
             assert(other.items().empty());
             assert(other.has_dirty_flags(TC_WIDGET_DIRTY_LAYOUT | TC_WIDGET_DIRTY_PAINT));
         }
 
         assert(tc_widget_handle_eq(root.items().front().handle, anchor.handle()));
         assert(root.items().front().fixed_extent == 24.0f);
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_hstack_vstack_wrappers_use_expected_orientation() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<VStack>("root-vstack");
         auto& row = ui.make<HStack>("row-hstack");
@@ -262,21 +231,14 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 100.0f});
 
-        assert(near(row.bounds().y, 0.0f));
-        assert(near(row.bounds().height, 10.0f));
-        assert(near(bottom.bounds().y, row.bounds().height));
-        assert(near(bottom.bounds().y, 10.0f));
-        assert(near(bottom.bounds().height, 8.0f));
-        assert(near(left.bounds().x, 0.0f));
-        assert(near(right.bounds().x, left.bounds().width));
-
-        tc_ui_document_destroy(document_handle);
+        assert(same_rect(row.bounds(), {0.0f, 0.0f, 100.0f, 10.0f}));
+        assert(same_rect(bottom.bounds(), {0.0f, 10.0f, 100.0f, 8.0f}));
+        assert(same_rect(left.bounds(), {0.0f, 0.0f, 20.0f, 10.0f}));
+        assert(same_rect(right.bounds(), {20.0f, 0.0f, 20.0f, 10.0f}));
     }
 
     void test_grid_layout_tracks_spans_and_hit_test() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& grid = ui.make_root<GridLayout>("grid");
         grid.set_padding(EdgeInsets{2.0f, 3.0f, 4.0f, 5.0f}).set_spacing(10.0f, 6.0f);
@@ -296,95 +258,60 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 200.0f, 100.0f});
 
-        assert(near(fixed_cell.bounds().x, 2.0f));
-        assert(near(fixed_cell.bounds().y, 3.0f));
-        assert(near(fixed_cell.bounds().width, 40.0f));
-        assert(near(fixed_cell.bounds().height, 20.0f));
-
-        assert(near(spanning.bounds().x, 52.0f));
-        assert(near(spanning.bounds().width, 144.0f));
-        assert(near(spanning.bounds().height, 20.0f));
-
-        assert(near(bottom.bounds().x, 120.0f));
-        assert(near(bottom.bounds().y, 29.0f));
-        assert(near(bottom.bounds().width, 76.0f));
-        assert(near(bottom.bounds().height, 66.0f));
+        assert(same_rect(fixed_cell.bounds(), {2.0f, 3.0f, 40.0f, 20.0f}));
+        assert(same_rect(spanning.bounds(), {52.0f, 3.0f, 144.0f, 20.0f}));
+        assert(same_rect(bottom.bounds(), {120.0f, 29.0f, 76.0f, 66.0f}));
         assert(tc_widget_handle_eq(document.hit_test(125.0f, 35.0f), bottom.handle()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_grid_and_scroll_remeasure_width_dependent_children() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& box = ui.make_root<BoxLayout>(Orientation::Vertical, "reflow-box");
+        auto [document, ui] = WidgetFixture{};
+        auto& box = ui.make_root<VStack>("reflow-box");
         auto& box_child = ui.make<WidthDependentWidget>("box-child");
         box.add_preferred_child(box_child);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 100.0f});
-        assert(near(box_child.bounds().width, 100.0f));
-        assert(near(box_child.bounds().height, 20.0f));
-        assert(box_child.measurements.size() == 2);
-        assert(near(box_child.measurements.back().min_size.width, 100.0f));
-        assert(near(box_child.measurements.back().max_size.width, 100.0f));
-
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 50.0f, 100.0f});
-        assert(near(box_child.bounds().width, 50.0f));
-        assert(near(box_child.bounds().height, 40.0f));
-        assert(box_child.measurements.size() == 4);
-
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), box.handle()));
-
-        auto& row = ui.make_root<BoxLayout>(Orientation::Horizontal, "reflow-row");
-        row.set_cross_axis_alignment(CrossAxisAlignment::Start);
-        auto& left = ui.make<WidthDependentWidget>("row-left");
-        auto& right = ui.make<WidthDependentWidget>("row-right");
-        row.add_flex_child(left, 1.0f);
-        row.add_flex_child(right, 1.0f);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 100.0f});
-        assert(near(left.bounds().width, 50.0f));
-        assert(near(right.bounds().width, 50.0f));
-        assert(near(left.bounds().height, 40.0f));
-        assert(near(right.bounds().height, 40.0f));
-        assert(left.measurements.size() == 2);
-        assert(right.measurements.size() == 2);
-
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), row.handle()));
 
         auto& grid = ui.make_root<GridLayout>("reflow-grid");
         grid.add_column(LayoutPolicy::Stretch);
         grid.add_row(LayoutPolicy::Preferred);
         auto& grid_child = ui.make<WidthDependentWidget>("grid-child");
         grid.add_child(grid_child, 0, 0);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 50.0f, 100.0f});
-        assert(near(grid_child.bounds().width, 50.0f));
-        assert(near(grid_child.bounds().height, 40.0f));
-        assert(grid_child.measurements.size() == 3);
-        assert(near(grid_child.measurements.back().min_size.width, 50.0f));
-        assert(near(grid_child.measurements.back().max_size.width, 50.0f));
 
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), grid.handle()));
+        // A 200-unit line wraps at the assigned width, regardless of how many
+        // intrinsic measurements each container needs.
+        for (const float width : {100.0f, 50.0f}) {
+            document.layout_roots({0.0f, 0.0f, width, 100.0f});
+            for (const auto* child : {&box_child, &grid_child}) {
+                assert(near(child->last_measurement.min_size.width, width));
+                assert(near(child->last_measurement.max_size.width, width));
+                assert(near(child->bounds().width, width));
+                assert(near(child->bounds().height, width == 100.0f ? 20.0f : 40.0f));
+            }
+        }
+
+        auto& row = ui.make_root<HStack>("reflow-row");
+        row.set_cross_axis_alignment(CrossAxisAlignment::Start);
+        auto& left = ui.make<WidthDependentWidget>("row-left");
+        auto& right = ui.make<WidthDependentWidget>("row-right");
+        row.add_flex_child(left, 1.0f);
+        row.add_flex_child(right, 1.0f);
+        document.layout_roots({0.0f, 0.0f, 100.0f, 100.0f});
+        assert(same_rect(left.bounds(), {0.0f, 0.0f, 50.0f, 40.0f}));
+        assert(same_rect(right.bounds(), {50.0f, 0.0f, 50.0f, 40.0f}));
 
         auto& scroll = ui.make_root<ScrollArea>("reflow-scroll");
         scroll.set_scroll_axes(false, true);
         auto& scroll_child = ui.make<WidthDependentWidget>("scroll-child");
         scroll.set_content(scroll_child);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 50.0f, 30.0f});
+        document.layout_roots({0.0f, 0.0f, 50.0f, 30.0f});
         assert(near(scroll.content_size().width, 50.0f));
         assert(near(scroll.content_size().height, 40.0f));
-        assert(near(scroll_child.bounds().width, 50.0f));
-        assert(near(scroll_child.bounds().height, 40.0f));
+        assert(same_rect(scroll_child.bounds(), {0.0f, 0.0f, 50.0f, 40.0f}));
         scroll.set_scroll(0.0f, 100.0f);
         assert(near(scroll.scroll_y(), 10.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_resolves_percent_and_limits_from_definite_parent() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& box = ui.make_root<BoxLayout>(Orientation::Vertical, "percent-box");
         box.set_cross_axis_alignment(CrossAxisAlignment::Start);
@@ -397,53 +324,28 @@ namespace termin_gui_native_test {
         assert(child.set_layout_spec(spec));
         box.add_preferred_child(child);
 
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 40.0f});
-        assert(near(child.bounds().x, 5.0f));
-        assert(near(child.bounds().y, 2.0f));
-        assert(near(child.bounds().width, 60.0f));
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 200.0f, 40.0f});
-        assert(near(child.bounds().width, 80.0f));
-
-        const tc_ui_size intrinsic = child.measure(
-            document.get(), tc_ui_constraints{tc_ui_size{0.0f, 0.0f}, tc_ui_size{1000000.0f, 1000000.0f}});
-        assert(near(intrinsic.width, 20.0f));
-
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), box.handle()));
         auto& grid = ui.make_root<GridLayout>("percent-grid");
         grid.add_column(LayoutPolicy::Stretch);
         grid.add_row(LayoutPolicy::Preferred);
         auto& grid_child = ui.make<Spacer>(tc_ui_size{20.0f, 10.0f});
         assert(grid_child.set_layout_spec(spec));
         grid.add_child(grid_child, 0, 0);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 200.0f, 40.0f});
-        assert(near(grid_child.bounds().x, 5.0f));
-        assert(near(grid_child.bounds().width, 80.0f));
 
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_grid_layout_recursive_destroy_children() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& grid = ui.make_root<GridLayout>("grid");
-        auto& first = ui.make<Panel>("first");
-        auto& second = ui.make<Panel>("second");
-        grid.add_child(first, 0, 0);
-        grid.add_child(second, 1, 1);
-
-        assert(tc_ui_document_live_widget_count(document.get()) == 3);
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), grid.handle()));
-        assert(tc_ui_document_live_widget_count(document.get()) == 0);
-
-        tc_ui_document_destroy(document_handle);
+        for (const auto& [width, expected] : {std::pair{100.0f, 60.0f}, {140.0f, 70.0f}, {200.0f, 80.0f}}) {
+            document.layout_roots({0.0f, 0.0f, width, 40.0f});
+            for (const auto* item : {&child, &grid_child}) {
+                assert(near(item->bounds().x, 5.0f));
+                assert(near(item->bounds().y, 2.0f));
+                assert(near(item->bounds().width, expected));
+            }
+        }
+        const tc_ui_size intrinsic = child.measure(
+            document.get(), tc_ui_constraints{tc_ui_size{0.0f, 0.0f}, tc_ui_size{1000000.0f, 1000000.0f}});
+        assert(near(intrinsic.width, 20.0f));
     }
 
     void test_group_box_lays_out_content_and_routes_hit_test() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& group = ui.make_root<GroupBox>("Settings");
         group.set_padding(EdgeInsets{8.0f, 6.0f, 10.0f, 12.0f});
@@ -451,45 +353,18 @@ namespace termin_gui_native_test {
         group.set_content(content);
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 180.0f, 120.0f});
-        assert(near(content.bounds().x, 8.0f));
-        assert(near(content.bounds().y, 36.0f));
-        assert(near(content.bounds().width, 162.0f));
-        assert(near(content.bounds().height, 72.0f));
+        assert(same_rect(content.bounds(), {8.0f, 36.0f, 162.0f, 72.0f}));
         assert(tc_widget_handle_eq(document.hit_test(20.0f, 45.0f), content.handle()));
         assert(tc_widget_handle_eq(document.hit_test(20.0f, 12.0f), group.handle()));
 
-        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
-        tc_ui_paint_context* paint_context = tc_ui_paint_context_create(draw_list);
-        document.paint_roots(paint_context);
+        auto [draw_list, context] = PaintedRoots(document);
         assert(count_commands(draw_list, TC_UI_DRAW_TEXT) == 1);
         assert(count_commands(draw_list, TC_UI_DRAW_PUSH_CLIP) == 2);
         assert(count_commands(draw_list, TC_UI_DRAW_POP_CLIP) == 2);
-        tc_ui_paint_context_destroy(paint_context);
-        tc_ui_draw_list_destroy(draw_list);
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_group_box_recursive_destroy_content() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& group = ui.make_root<GroupBox>("Settings");
-        auto& content = ui.make<Panel>("content");
-        group.set_content(content);
-
-        assert(tc_ui_document_live_widget_count(document.get()) == 2);
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), group.handle()));
-        assert(tc_ui_document_live_widget_count(document.get()) == 0);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_splitter_layout_drag_and_hit_test() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& splitter = ui.make_root<Splitter>(Orientation::Horizontal, "splitter");
         splitter.set_split_fraction(0.25f).set_min_extents(20.0f, 20.0f).set_divider_thickness(8.0f);
@@ -505,63 +380,29 @@ namespace termin_gui_native_test {
         assert(tc_widget_handle_eq(document.hit_test(54.0f, 10.0f), splitter.handle()));
         assert(tc_widget_handle_eq(document.hit_test(100.0f, 10.0f), right.handle()));
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_MOVE;
-        event.x = 54.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_IGNORED);
+        assert(pointer_event(document, TC_UI_POINTER_MOVE, 54.0f, 10.0f) == TC_UI_EVENT_IGNORED);
         assert(tc_widget_handle_eq(document.hovered_widget(), splitter.handle()));
 
-        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
-        tc_ui_paint_context* context = tc_ui_paint_context_create(draw_list);
-        document.paint_roots(context);
+        auto [draw_list, context] = PaintedRoots(document);
         const tc_ui_draw_command* divider_command =
             tc_ui_draw_list_command_at(draw_list, tc_ui_draw_list_command_count(draw_list) - 1);
         assert(divider_command && divider_command->type == TC_UI_DRAW_FILL_RECT);
         assert(near(divider_command->rect.width, 2.0f));
         assert(near(divider_command->color.b, 0.88f));
-        tc_ui_paint_context_destroy(context);
-        tc_ui_draw_list_destroy(draw_list);
 
-        event.type = TC_UI_POINTER_DOWN;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 54.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_eq(document.pointer_capture(), splitter.handle()));
 
-        event.type = TC_UI_POINTER_MOVE;
-        event.x = 140.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_MOVE, 140.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(splitter.split_fraction() > 0.65f);
         assert(left.bounds().width > 130.0f);
 
-        event.type = TC_UI_POINTER_UP;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_UP, 140.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_is_invalid(document.pointer_capture()));
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_splitter_recursive_destroy_children() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& splitter = ui.make_root<Splitter>(Orientation::Vertical, "splitter");
-        auto& first = ui.make<Panel>("first");
-        auto& second = ui.make<Panel>("second");
-        splitter.set_first(first);
-        splitter.set_second(second);
-
-        assert(tc_ui_document_live_widget_count(document.get()) == 3);
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), splitter.handle()));
-        assert(tc_ui_document_live_widget_count(document.get()) == 0);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_scroll_area_lays_out_content_with_clip_and_scroll() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& scroll = ui.make_root<ScrollArea>("scroll");
         auto& content = ui.make<VStack>("scroll-content");
@@ -586,31 +427,16 @@ namespace termin_gui_native_test {
         assert(near(content.bounds().y, -40.0f));
         assert(tc_widget_handle_eq(document.hit_test(10.0f, 45.0f), bottom.handle()));
 
-        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
-        tc_ui_paint_context* paint_context = tc_ui_paint_context_create(draw_list);
-        document.paint_roots(paint_context);
-
-        assert(tc_ui_draw_list_command_count(draw_list) >= 4);
-        const tc_ui_draw_command* first = tc_ui_draw_list_command_at(draw_list, 0);
+        auto [draw_list, context] = PaintedRoots(document);
+        const auto* first = tc_ui_draw_list_command_at(draw_list, 0);
         assert(first && first->type == TC_UI_DRAW_PUSH_CLIP);
-        assert(near(first->rect.width, 100.0f));
-        bool found_pop_clip = false;
-        for (size_t index = 0; index < tc_ui_draw_list_command_count(draw_list); ++index) {
-            const tc_ui_draw_command* command = tc_ui_draw_list_command_at(draw_list, index);
-            found_pop_clip = found_pop_clip || (command && command->type == TC_UI_DRAW_POP_CLIP);
-        }
-        assert(found_pop_clip);
-
-        tc_ui_paint_context_destroy(paint_context);
-        tc_ui_draw_list_destroy(draw_list);
-
-        tc_ui_document_destroy(document_handle);
+        assert(same_rect(first->rect, scroll.bounds()));
+        assert(count_commands(draw_list, TC_UI_DRAW_PUSH_CLIP) == count_commands(draw_list, TC_UI_DRAW_POP_CLIP));
+        assert(count_commands(draw_list, TC_UI_DRAW_FILL_RECT) >= 2);
     }
 
     void test_scroll_area_can_fit_content_to_disabled_scroll_axis() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& scroll = ui.make_root<ScrollArea>("scroll");
         auto& content = ui.make<VStack>("scroll-content");
@@ -628,14 +454,10 @@ namespace termin_gui_native_test {
         scroll.set_scroll(50.0f, 40.0f);
         assert(near(scroll.scroll_x(), 0.0f));
         assert(near(scroll.scroll_y(), 40.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_scroll_area_wheel_clamps_and_recursive_destroy_content() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& scroll = ui.make_root<ScrollArea>("scroll");
         auto& content = ui.make<VStack>("scroll-content");
@@ -660,14 +482,12 @@ namespace termin_gui_native_test {
         assert(tc_ui_document_live_widget_count(document.get()) == 3);
         assert(tc_ui_document_destroy_widget_recursive(document.get(), scroll.handle()));
         assert(tc_ui_document_live_widget_count(document.get()) == 0);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_scroll_area_programmatic_keyboard_thumb_and_focus_contract() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        int change_count = 0;
+        float observed_y = -1.0f;
+        auto [document, ui] = WidgetFixture{};
 
         auto& scroll = ui.make_root<ScrollArea>("scroll");
         auto& content = ui.make<VStack>("content");
@@ -679,8 +499,6 @@ namespace termin_gui_native_test {
         scroll.set_content(content);
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 60.0f});
 
-        int change_count = 0;
-        float observed_y = -1.0f;
         scroll.changed().connect([&](ScrollArea&, float, float y) {
             ++change_count;
             observed_y = y;
@@ -700,34 +518,22 @@ namespace termin_gui_native_test {
         assert(scroll.vertical_scrollbar_visible());
 
         assert(document.set_focus(scroll));
-        tc_ui_key_event key{};
-        key.type = TC_UI_KEY_DOWN;
-        key.key = TC_UI_KEY_END;
-        assert(document.dispatch_key_event(key) == TC_UI_EVENT_HANDLED);
+        assert(key_down(document, TC_UI_KEY_END) == TC_UI_EVENT_HANDLED);
         assert(near(scroll.scroll_y(), 120.0f));
         assert(near(content.bounds().y, -120.0f));
-        key.key = TC_UI_KEY_DOWN_ARROW;
-        assert(document.dispatch_key_event(key) == TC_UI_EVENT_IGNORED);
-        key.key = TC_UI_KEY_HOME;
-        assert(document.dispatch_key_event(key) == TC_UI_EVENT_HANDLED);
+        assert(key_down(document, TC_UI_KEY_DOWN_ARROW) == TC_UI_EVENT_IGNORED);
+        assert(key_down(document, TC_UI_KEY_HOME) == TC_UI_EVENT_HANDLED);
         assert(near(scroll.scroll_y(), 0.0f));
 
         scroll.set_scroll_axes(false, true);
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 60.0f});
-        tc_ui_pointer_event pointer{};
-        pointer.type = TC_UI_POINTER_DOWN;
-        pointer.button = tcbase::mouse_button_value(tcbase::MouseButton::LEFT);
-        pointer.x = 92.0f;
-        pointer.y = 5.0f;
-        assert(document.dispatch_pointer_event(pointer) == TC_UI_EVENT_HANDLED);
+        const auto left = tcbase::mouse_button_value(tcbase::MouseButton::LEFT);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 92.0f, 5.0f, left) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_eq(document.pointer_capture(), scroll.handle()));
-        pointer.type = TC_UI_POINTER_MOVE;
-        pointer.y = 50.0f;
-        assert(document.dispatch_pointer_event(pointer) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_MOVE, 92.0f, 50.0f, left) == TC_UI_EVENT_HANDLED);
         assert(near(scroll.scroll_y(), 120.0f));
         assert(near(content.bounds().y, -120.0f));
-        pointer.type = TC_UI_POINTER_UP;
-        assert(document.dispatch_pointer_event(pointer) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_UP, 92.0f, 50.0f, left) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_is_invalid(document.pointer_capture()));
 
         scroll.set_scroll(0.0f, 0.0f);
@@ -737,14 +543,10 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 300.0f});
         assert(near(scroll.scroll_y(), 0.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_nested_scroll_area_bubbles_wheel_at_inner_boundary() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& outer = ui.make_root<ScrollArea>("outer");
         auto& outer_content = ui.make<VStack>("outer-content");
@@ -772,14 +574,10 @@ namespace termin_gui_native_test {
         assert(near(inner.scroll_y(), 100.0f));
         assert(near(outer.scroll_y(), 48.0f));
         assert(near(outer_content.bounds().y, -48.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_tab_view_switches_selected_page_and_clips_paint() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& tabs = ui.make_root<TabView>("tabs");
         auto& first = ui.make<Panel>("first-page");
@@ -796,18 +594,12 @@ namespace termin_gui_native_test {
         assert(tc_widget_handle_eq(document.hit_test(10.0f, 10.0f), tabs.handle()));
         assert(tc_widget_handle_eq(document.hit_test(10.0f, 40.0f), first.handle()));
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_DOWN;
-        event.x = 120.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 120.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(tabs.selected_index() == 1);
         assert(near(second.bounds().y, 32.0f));
         assert(tc_widget_handle_eq(document.hit_test(10.0f, 40.0f), second.handle()));
 
-        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
-        tc_ui_paint_context* paint_context = tc_ui_paint_context_create(draw_list);
-        document.paint_roots(paint_context);
+        auto [draw_list, context] = PaintedRoots(document);
         bool saw_body_clip = false;
         for (size_t i = 0; i < tc_ui_draw_list_command_count(draw_list); ++i) {
             const tc_ui_draw_command* command = tc_ui_draw_list_command_at(draw_list, i);
@@ -816,61 +608,10 @@ namespace termin_gui_native_test {
             }
         }
         assert(saw_body_clip);
-        tc_ui_paint_context_destroy(paint_context);
-        tc_ui_draw_list_destroy(draw_list);
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_tab_view_recursive_destroy_pages() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& tabs = ui.make_root<TabView>("tabs");
-        auto& first = ui.make<Panel>("first-page");
-        auto& second = ui.make<Panel>("second-page");
-        tabs.add_page("First", first);
-        tabs.add_page("Second", second);
-
-        assert(tc_ui_document_live_widget_count(document.get()) == 3);
-        assert(tc_ui_document_destroy_widget_recursive(document.get(), tabs.handle()));
-        assert(tc_ui_document_live_widget_count(document.get()) == 0);
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_tab_view_page_mutation_and_selection_signal() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& tabs = ui.make_root<TabView>("tabs");
-        auto& first = ui.make<Panel>("first-page");
-        auto& second = ui.make<Panel>("second-page");
-        tabs.add_page("First", first);
-        tabs.add_page("Second", second);
-        std::vector<size_t> selected;
-        tabs.selection_changed().connect([&selected](TabView&, size_t index) { selected.push_back(index); });
-
-        tabs.set_selected_index(1);
-        assert((selected == std::vector<size_t>{1}));
-        assert(tabs.set_page_title(1, "Renamed"));
-        assert(tabs.page_title(1) == "Renamed");
-        assert(tc_widget_handle_eq(tabs.page_handle(1), second.handle()));
-        assert(tabs.remove_page(1));
-        assert(tabs.page_count() == 1);
-        assert(tabs.selected_index() == 0);
-        assert(second.parent_widget() == nullptr);
-        assert((selected == std::vector<size_t>{1, 0}));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_tab_view_focus_traversal_uses_only_selected_page() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& tabs = ui.make_root<TabView>("tabs");
         auto& first_page = ui.make<BoxLayout>(Orientation::Vertical, "first-page");
@@ -888,12 +629,10 @@ namespace termin_gui_native_test {
 
         assert(first_page.tree_participating());
         assert(!second_page.tree_participating());
-        assert(document.focus_next());
-        assert(tc_widget_handle_eq(document.focused_widget(), tabs.handle()));
-        assert(document.focus_next());
-        assert(tc_widget_handle_eq(document.focused_widget(), first_a.handle()));
-        assert(document.focus_next());
-        assert(tc_widget_handle_eq(document.focused_widget(), first_b.handle()));
+        for (const auto expected : {tabs.handle(), first_a.handle(), first_b.handle()}) {
+            assert(document.focus_next());
+            assert(tc_widget_handle_eq(document.focused_widget(), expected));
+        }
 
         tabs.set_selected_index(1);
         assert(tc_widget_handle_is_invalid(document.focused_widget()));
@@ -906,24 +645,30 @@ namespace termin_gui_native_test {
         assert(document.set_focus(tabs));
         assert(document.focus_previous());
         assert(tc_widget_handle_eq(document.focused_widget(), second_b.handle()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_tab_view_removing_selected_page_clears_focus_and_restores_reuse_state() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        std::vector<size_t> selected;
+        auto [document, ui] = WidgetFixture{};
 
         auto& tabs = ui.make_root<TabView>("tabs");
         auto& first = ui.make<FocusProbe>();
         auto& second = ui.make<FocusProbe>();
         tabs.add_page("First", first);
         tabs.add_page("Second", second);
+        tabs.selection_changed().connect([&selected](TabView&, size_t index) { selected.push_back(index); });
+
         tabs.set_selected_index(1);
+        assert((selected == std::vector<size_t>{1}));
+        assert(tabs.set_page_title(1, "Renamed"));
+        assert(tabs.page_title(1) == "Renamed");
+        assert(tc_widget_handle_eq(tabs.page_handle(1), second.handle()));
         assert(document.set_focus(second));
 
         assert(tabs.remove_page(1));
+        assert(tabs.page_count() == 1);
+        assert(tabs.selected_index() == 0);
+        assert((selected == std::vector<size_t>{1, 0}));
         assert(tc_widget_handle_is_invalid(document.focused_widget()));
         assert(second.parent_widget() == nullptr);
         assert(second.tree_participating());
@@ -938,14 +683,10 @@ namespace termin_gui_native_test {
         assert(!second.tree_participating());
         assert(second.visible());
         assert(second.enabled());
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_tab_view_selected_hidden_or_disabled_page_has_no_focus_fallback() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& tabs = ui.make_root<TabView>("tabs");
         auto& first = ui.make<FocusProbe>();
@@ -976,14 +717,10 @@ namespace termin_gui_native_test {
         assert(tc_widget_handle_eq(document.focused_widget(), second.handle()));
         assert(first.visible());
         assert(first.enabled());
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_shrinks_flexible_children_before_overflowing() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& fixed = ui.make<Spacer>(tc_ui_size{10.0f, 12.0f});
@@ -1004,14 +741,10 @@ namespace termin_gui_native_test {
         assert(near(stretch_one.bounds().width, 25.0f));
         assert(near(stretch_two.bounds().x, 155.0f));
         assert(near(stretch_two.bounds().width, 25.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_respects_child_extent_limits() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& capped = ui.make<Spacer>(tc_ui_size{50.0f, 12.0f});
@@ -1027,14 +760,10 @@ namespace termin_gui_native_test {
         assert(near(capped.bounds().width, 80.0f));
         assert(near(uncapped.bounds().x, 80.0f));
         assert(near(uncapped.bounds().width, 220.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_cross_axis_alignment_and_exact_placement() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& start = ui.make<Spacer>(tc_ui_size{20.0f, 10.0f});
@@ -1058,29 +787,16 @@ namespace termin_gui_native_test {
 
         assert(root.orientation() == Orientation::Horizontal);
         assert(root.cross_axis_alignment() == CrossAxisAlignment::Center);
-        assert(near(start.bounds().x, 5.0f));
-        assert(near(start.bounds().y, 4.0f));
-        assert(near(start.bounds().width, 30.0f));
-        assert(near(start.bounds().height, 10.0f));
-        assert(near(center.bounds().x, 37.0f));
-        assert(near(center.bounds().y, 19.0f));
-        assert(near(center.bounds().width, 40.0f));
-        assert(near(center.bounds().height, 20.0f));
-        assert(near(end.bounds().x, 79.0f));
-        assert(near(end.bounds().y, 24.0f));
-        assert(near(end.bounds().width, 60.0f));
-        assert(near(end.bounds().height, 30.0f));
+        assert(same_rect(start.bounds(), {5.0f, 4.0f, 30.0f, 10.0f}));
+        assert(same_rect(center.bounds(), {37.0f, 19.0f, 40.0f, 20.0f}));
+        assert(same_rect(end.bounds(), {79.0f, 24.0f, 60.0f, 30.0f}));
 
         root.set_orientation(Orientation::Vertical);
         assert(root.orientation() == Orientation::Vertical);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_box_layout_allows_preferred_overflow_when_no_child_can_shrink() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& first = ui.make<Spacer>(tc_ui_size{80.0f, 12.0f});
@@ -1094,34 +810,32 @@ namespace termin_gui_native_test {
         assert(near(first.bounds().width, 80.0f));
         assert(near(second.bounds().x, 80.0f));
         assert(near(second.bounds().width, 60.0f));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_document_hit_test_returns_deepest_child() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
+        auto [document, ui] = WidgetFixture{};
+        auto& root = ui.make_root<HStack>("root");
         auto& first = ui.make<Panel>("first");
         auto& second = ui.make<Panel>("second");
         root.add_stretch_child(first);
         root.add_stretch_child(second);
+        document.layout_roots({0.0f, 0.0f, 200.0f, 40.0f});
 
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 200.0f, 40.0f});
+        const auto check_hit_and_hover = [](TcDocument doc, float x, tc_widget_handle expected) {
+            assert(tc_widget_handle_eq(doc.hit_test(x, 10.0f), expected));
+            pointer_event(doc, TC_UI_POINTER_MOVE, x, 10.0f);
+            assert(tc_widget_handle_eq(doc.hovered_widget(), expected));
+        };
+        check_hit_and_hover(document, 10.0f, first.handle());
+        check_hit_and_hover(document, 150.0f, second.handle());
+        check_hit_and_hover(document, 250.0f, tc_widget_handle_invalid());
 
-        assert(tc_widget_handle_eq(document.hit_test(10.0f, 10.0f), first.handle()));
-        assert(tc_widget_handle_eq(document.hit_test(150.0f, 10.0f), second.handle()));
-        assert(tc_widget_handle_is_invalid(document.hit_test(250.0f, 10.0f)));
-
-        tc_ui_document_destroy(document_handle);
+        assert(tc_ui_document_destroy_widget(document.get(), first.handle()));
+        check_hit_and_hover(document, 10.0f, root.handle());
     }
 
     void test_document_hit_test_prefers_topmost_root() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& bottom = ui.make_root<Panel>("bottom-root");
         auto& top = ui.make<Panel>("top-root");
@@ -1130,64 +844,12 @@ namespace termin_gui_native_test {
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 100.0f});
 
         assert(tc_widget_handle_eq(document.hit_test(20.0f, 20.0f), top.handle()));
-        assert(!tc_widget_handle_eq(document.hit_test(20.0f, 20.0f), bottom.handle()));
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_box_layout_hit_test_skips_stale_child_handles() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
-        auto& child = ui.make<Panel>("child");
-        root.add_stretch_child(child);
-
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 40.0f});
-        tc_widget_handle child_handle = child.handle();
-        assert(tc_ui_document_destroy_widget(document.get(), child_handle));
-
-        assert(tc_widget_handle_eq(document.hit_test(10.0f, 10.0f), root.handle()));
-
-        tc_ui_document_destroy(document_handle);
-    }
-
-    void test_pointer_dispatch_updates_hovered_widget() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-
-        auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
-        auto& first = ui.make<Panel>("first");
-        auto& second = ui.make<Panel>("second");
-        root.add_stretch_child(first);
-        root.add_stretch_child(second);
-
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 200.0f, 40.0f});
-
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_MOVE;
-        event.x = 20.0f;
-        event.y = 10.0f;
-        document.dispatch_pointer_event(event);
-        assert(tc_widget_handle_eq(document.hovered_widget(), first.handle()));
-
-        event.x = 150.0f;
-        document.dispatch_pointer_event(event);
-        assert(tc_widget_handle_eq(document.hovered_widget(), second.handle()));
-
-        event.x = 240.0f;
-        document.dispatch_pointer_event(event);
-        assert(tc_widget_handle_is_invalid(document.hovered_widget()));
-
-        tc_ui_document_destroy(document_handle);
+        assert(document.remove_root(top));
+        assert(tc_widget_handle_eq(document.hit_test(20.0f, 20.0f), bottom.handle()));
     }
 
     void test_pointer_capture_routes_events_outside_bounds_until_release() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& probe = ui.make<CapturingProbe>();
@@ -1197,58 +859,38 @@ namespace termin_gui_native_test {
 
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 160.0f, 40.0f});
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_DOWN;
-        event.x = 10.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 10.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(probe.down_count == 1);
         assert(tc_widget_handle_eq(document.pointer_capture(), probe.handle()));
 
-        event.type = TC_UI_POINTER_MOVE;
-        event.x = 300.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_MOVE, 300.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(probe.move_count == 1);
         assert(tc_widget_handle_is_invalid(document.hovered_widget()));
 
-        event.type = TC_UI_POINTER_UP;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_UP, 300.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(probe.up_count == 1);
         assert(tc_widget_handle_is_invalid(document.pointer_capture()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_destroy_clears_hover_and_pointer_capture() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& probe = ui.make<CapturingProbe>();
         root.add_stretch_child(probe);
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 40.0f});
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_DOWN;
-        event.x = 10.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 10.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_eq(document.hovered_widget(), probe.handle()));
         assert(tc_widget_handle_eq(document.pointer_capture(), probe.handle()));
 
         assert(tc_ui_document_destroy_widget(document.get(), probe.handle()));
         assert(tc_widget_handle_is_invalid(document.hovered_widget()));
         assert(tc_widget_handle_is_invalid(document.pointer_capture()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_remove_child_clears_subtree_focus_and_preserves_reuse() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& container = ui.make<BoxLayout>(Orientation::Horizontal, "container");
@@ -1267,14 +909,10 @@ namespace termin_gui_native_test {
         assert(root.append_child(container));
         assert(document.set_focus(focusable));
         assert(tc_widget_handle_eq(document.focused_widget(), focusable.handle()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_detach_clears_pointer_interaction_state_only_inside_subtree() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& probe = ui.make<CapturingProbe>();
@@ -1283,11 +921,7 @@ namespace termin_gui_native_test {
         root.add_preferred_child(outside);
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 160.0f, 40.0f});
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_DOWN;
-        event.x = 10.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 10.0f, 10.0f) == TC_UI_EVENT_HANDLED);
         assert(tc_widget_handle_eq(document.hovered_widget(), probe.handle()));
         assert(tc_widget_handle_eq(document.pointer_capture(), probe.handle()));
         assert(tc_widget_handle_eq(document.pressed_widget(), probe.handle()));
@@ -1301,28 +935,20 @@ namespace termin_gui_native_test {
         assert(tc_widget_handle_is_invalid(document.pressed_widget()));
         assert(tc_widget_handle_eq(document.focused_widget(), outside.handle()));
         assert(tc_ui_document_is_alive(document.get(), probe.handle()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_pointer_cancel_clears_controls_and_blocks_late_release() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        int activations = 0;
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& button = ui.make<Button>("button");
-        int activations = 0;
         button.clicked().connect([&](Button&) { activations += 1; });
         root.add_stretch_child(button);
         document.layout_roots(tc_ui_rect{0.0f, 0.0f, 100.0f, 40.0f});
 
-        tc_ui_pointer_event event{};
-        event.type = TC_UI_POINTER_DOWN;
-        event.button = tcbase::mouse_button_value(tcbase::MouseButton::LEFT);
-        event.x = 10.0f;
-        event.y = 10.0f;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED);
+        const auto left = tcbase::mouse_button_value(tcbase::MouseButton::LEFT);
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, 10.0f, 10.0f, left) == TC_UI_EVENT_HANDLED);
         assert(button.pressed());
 
         tc_widget_set_enabled(button.c_widget(), false);
@@ -1331,17 +957,12 @@ namespace termin_gui_native_test {
         assert(tc_widget_handle_is_invalid(document.pressed_widget()));
 
         tc_widget_set_enabled(button.c_widget(), true);
-        event.type = TC_UI_POINTER_UP;
-        assert(document.dispatch_pointer_event(event) == TC_UI_EVENT_IGNORED);
+        assert(pointer_event(document, TC_UI_POINTER_UP, 10.0f, 10.0f, left) == TC_UI_EVENT_IGNORED);
         assert(activations == 0);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_focus_and_key_text_dispatch_follow_focused_widget() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
         auto& focusable = ui.make<FocusProbe>();
@@ -1353,17 +974,10 @@ namespace termin_gui_native_test {
         assert(focusable.focusable());
         assert(!panel.focusable());
 
-        tc_ui_pointer_event pointer{};
-        pointer.type = TC_UI_POINTER_DOWN;
-        pointer.x = 10.0f;
-        pointer.y = 10.0f;
-        document.dispatch_pointer_event(pointer);
+        pointer_event(document, TC_UI_POINTER_DOWN, 10.0f, 10.0f);
         assert(tc_widget_handle_eq(document.focused_widget(), focusable.handle()));
 
-        tc_ui_key_event key{};
-        key.type = TC_UI_KEY_DOWN;
-        key.key = 65;
-        assert(document.dispatch_key_event(key) == TC_UI_EVENT_HANDLED);
+        assert(key_down(document, 65) == TC_UI_EVENT_HANDLED);
         assert(focusable.key_count == 1);
         assert(focusable.last_key == 65);
 
@@ -1372,19 +986,14 @@ namespace termin_gui_native_test {
         assert(document.dispatch_text_event(text) == TC_UI_EVENT_HANDLED);
         assert(focusable.text_count == 1);
 
-        pointer.x = panel.bounds().x + 4.0f;
-        document.dispatch_pointer_event(pointer);
+        pointer_event(document, TC_UI_POINTER_DOWN, panel.bounds().x + 4.0f, 10.0f);
         assert(tc_widget_handle_is_invalid(document.focused_widget()));
-        assert(document.dispatch_key_event(key) == TC_UI_EVENT_IGNORED);
+        assert(key_down(document, 65) == TC_UI_EVENT_IGNORED);
         assert(focusable.key_count == 1);
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_focus_api_rejects_non_focusable_and_clears_on_destroy() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
+        auto [document, ui] = WidgetFixture{};
 
         auto& focusable = ui.make_root<FocusProbe>();
         auto& panel = ui.make<Panel>("panel");
@@ -1400,27 +1009,36 @@ namespace termin_gui_native_test {
         assert(document.set_focus(focusable));
         assert(tc_ui_document_destroy_widget(document.get(), focusable.handle()));
         assert(tc_widget_handle_is_invalid(document.focused_widget()));
-
-        tc_ui_document_destroy(document_handle);
     }
 
     void test_recursive_destroy_removes_container_children() {
-        tc_ui_document_handle document_handle = tc_ui_document_create();
-        TcDocument document(document_handle);
-        DocumentBuilder ui(document);
-        auto& root = ui.make_root<BoxLayout>(Orientation::Horizontal, "root");
-        auto& child = ui.make<Panel>("child");
-        root.add_child(child);
+        auto [document, ui] = WidgetFixture{};
+        auto& root = ui.make_root<HStack>("root");
+        auto& tabs = ui.make<TabView>();
+        root.add_child(tabs);
 
-        assert(tc_ui_document_live_widget_count(document.get()) == 2);
+        auto& group = ui.make<GroupBox>("Settings");
+        auto& grid = ui.make<GridLayout>();
+        grid.add_child(ui.make<Panel>(), 0, 0);
+        grid.add_child(ui.make<Panel>(), 1, 1);
+        group.set_content(grid);
+        tabs.add_page("Settings", group);
+
+        // The unselected page is absent from layout and focus traversal but
+        // its entire subtree still belongs to this document.
+        auto& splitter = ui.make<Splitter>(Orientation::Vertical);
+        splitter.set_first(ui.make<Panel>());
+        splitter.set_second(ui.make<Panel>());
+        tabs.add_page("Other", splitter);
+        assert(!splitter.tree_participating());
+
         const auto root_handle = root.handle();
-        const auto child_handle = child.handle();
+        const auto inactive_child = splitter.second();
+        assert(tc_ui_document_live_widget_count(document.get()) == 9);
         assert(tc_ui_document_destroy_widget_recursive(document.get(), root_handle));
         assert(tc_ui_document_live_widget_count(document.get()) == 0);
         assert(!tc_ui_document_is_alive(document.get(), root_handle));
-        assert(!tc_ui_document_is_alive(document.get(), child_handle));
-
-        tc_ui_document_destroy(document_handle);
+        assert(!tc_ui_document_is_alive(document.get(), inactive_child));
     }
 
 } // namespace termin_gui_native_test

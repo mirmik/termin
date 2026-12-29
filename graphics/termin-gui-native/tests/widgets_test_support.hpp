@@ -1,3 +1,6 @@
+#pragma once
+
+#include <termin/gui_native/tc_document.hpp>
 #include <termin/gui_native/widgets.hpp>
 
 #include <cassert>
@@ -6,24 +9,81 @@
 #include <cstring>
 #include <string>
 #include <tuple>
+#include <vector>
 
 using namespace termin::gui_native;
 
 namespace termin_gui_native_test {
 
+    struct WidgetFixture {
+        TcDocument document{tc_ui_document_create()};
+        DocumentBuilder ui{document};
+
+        WidgetFixture() = default;
+        WidgetFixture(const WidgetFixture&) = delete;
+        WidgetFixture& operator=(const WidgetFixture&) = delete;
+        ~WidgetFixture() {
+            tc_ui_document_destroy(document.get());
+        }
+    };
+
+    struct PaintedRoots {
+        tc_ui_draw_list* draw_list = tc_ui_draw_list_create();
+        tc_ui_paint_context* context = tc_ui_paint_context_create(draw_list);
+
+        explicit PaintedRoots(TcDocument document) {
+            document.paint_roots(context);
+        }
+        PaintedRoots(const PaintedRoots&) = delete;
+        PaintedRoots& operator=(const PaintedRoots&) = delete;
+        ~PaintedRoots() {
+            tc_ui_paint_context_destroy(context);
+            tc_ui_draw_list_destroy(draw_list);
+        }
+    };
+
+    inline tc_ui_event_result key_down(TcDocument document, int32_t key, int32_t modifiers = 0) {
+        tc_ui_key_event event{};
+        event.type = TC_UI_KEY_DOWN;
+        event.key = key;
+        event.modifiers = modifiers;
+        return document.dispatch_key_event(event);
+    }
+
+    inline tc_ui_event_result pointer_event(TcDocument document,
+                                            tc_ui_pointer_event_type type,
+                                            float x,
+                                            float y,
+                                            int32_t button = 0,
+                                            int32_t modifiers = 0,
+                                            uint32_t click_count = 0) {
+        tc_ui_pointer_event event{};
+        event.type = type;
+        event.x = x;
+        event.y = y;
+        event.button = button;
+        event.modifiers = modifiers;
+        event.click_count = click_count;
+        return document.dispatch_pointer_event(event);
+    }
+
     inline bool near(float a, float b, float epsilon = 0.001f) {
         return std::fabs(a - b) <= epsilon;
     }
 
-    inline size_t count_commands(const tc_ui_draw_list* draw_list, tc_ui_draw_command_type type) {
-        size_t count = 0;
-        for (size_t i = 0; i < tc_ui_draw_list_command_count(draw_list); ++i) {
-            const tc_ui_draw_command* command = tc_ui_draw_list_command_at(draw_list, i);
-            if (command && command->type == type) {
-                count += 1;
-            }
+    inline std::vector<const tc_ui_draw_command*> commands_of_type(const tc_ui_draw_list* draw_list,
+                                                                   tc_ui_draw_command_type type) {
+        std::vector<const tc_ui_draw_command*> result;
+        for (size_t index = 0; index < tc_ui_draw_list_command_count(draw_list); ++index) {
+            const tc_ui_draw_command* command = tc_ui_draw_list_command_at(draw_list, index);
+            if (command && command->type == type)
+                result.push_back(command);
         }
-        return count;
+        return result;
+    }
+
+    inline size_t count_commands(const tc_ui_draw_list* draw_list, tc_ui_draw_command_type type) {
+        return commands_of_type(draw_list, type).size();
     }
 
     inline bool

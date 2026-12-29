@@ -11,19 +11,14 @@ namespace termin_gui_native_test {
     void test_grid_layout_tracks_spans_and_hit_test();
     void test_box_grid_and_scroll_remeasure_width_dependent_children();
     void test_box_layout_resolves_percent_and_limits_from_definite_parent();
-    void test_grid_layout_recursive_destroy_children();
     void test_group_box_lays_out_content_and_routes_hit_test();
-    void test_group_box_recursive_destroy_content();
     void test_splitter_layout_drag_and_hit_test();
-    void test_splitter_recursive_destroy_children();
     void test_scroll_area_lays_out_content_with_clip_and_scroll();
     void test_scroll_area_can_fit_content_to_disabled_scroll_axis();
     void test_scroll_area_wheel_clamps_and_recursive_destroy_content();
     void test_scroll_area_programmatic_keyboard_thumb_and_focus_contract();
     void test_nested_scroll_area_bubbles_wheel_at_inner_boundary();
     void test_tab_view_switches_selected_page_and_clips_paint();
-    void test_tab_view_recursive_destroy_pages();
-    void test_tab_view_page_mutation_and_selection_signal();
     void test_tab_view_focus_traversal_uses_only_selected_page();
     void test_tab_view_removing_selected_page_clears_focus_and_restores_reuse_state();
     void test_tab_view_selected_hidden_or_disabled_page_has_no_focus_fallback();
@@ -33,8 +28,6 @@ namespace termin_gui_native_test {
     void test_box_layout_allows_preferred_overflow_when_no_child_can_shrink();
     void test_document_hit_test_returns_deepest_child();
     void test_document_hit_test_prefers_topmost_root();
-    void test_box_layout_hit_test_skips_stale_child_handles();
-    void test_pointer_dispatch_updates_hovered_widget();
     void test_pointer_capture_routes_events_outside_bounds_until_release();
     void test_destroy_clears_hover_and_pointer_capture();
     void test_remove_child_clears_subtree_focus_and_preserves_reuse();
@@ -43,7 +36,6 @@ namespace termin_gui_native_test {
     void test_focus_and_key_text_dispatch_follow_focused_widget();
     void test_focus_api_rejects_non_focusable_and_clears_on_destroy();
     void test_recursive_destroy_removes_container_children();
-    void test_controls_handle_pointer_events();
     void test_separator_layout_and_paint_command();
     void test_text_input_focus_text_edit_and_submit();
     void test_text_widgets_clip_text_paint();

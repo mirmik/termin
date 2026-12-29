@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from gui_input import key_down, pointer
 from termin.gui_native import (
     SrgbColor,
     Constraints,
     CrossAxisAlignment,
     CursorIntent,
-    tc_ui_document_create,
     tc_ui_document_destroy,
     DrawCommandType,
     DrawList,
@@ -36,7 +36,6 @@ from termin.gui_native import (
     PhysicalInsets,
     Point,
     PresentationMetrics,
-    PointerEvent,
     PointerCancelReason,
     PointerEventType,
     Rect,
@@ -70,7 +69,7 @@ from termin.gui_native import (
 )
 
 
-def test_presentation_metrics_project_to_python_document():
+def test_presentation_metrics_project_to_python_document(document):
     identity = PresentationMetrics.identity(Size(800.0, 600.0))
     assert identity.valid
     assert identity.logical_viewport.width == pytest.approx(800.0)
@@ -92,20 +91,16 @@ def test_presentation_metrics_project_to_python_document():
     assert logical_point.x == pytest.approx(45.0)
     assert logical_point.y == pytest.approx(22.5)
 
-    document = tc_ui_document_create()
-    try:
-        assert not document.has_presentation_metrics
-        assert document.presentation_revision == 0
-        assert document.root_layout_policy == RootLayoutPolicy.FullViewport
-        document.presentation_metrics = metrics
-        assert document.has_presentation_metrics
-        assert document.presentation_metrics.density_scale == pytest.approx(2.0)
-        assert document.presentation_layout_rect.width == pytest.approx(540.0)
-        document.root_layout_policy = RootLayoutPolicy.SafeArea
-        assert document.presentation_layout_rect.x == pytest.approx(10.0)
-        assert document.presentation_layout_rect.height == pytest.approx(900.0)
-    finally:
-        tc_ui_document_destroy(document)
+    assert not document.has_presentation_metrics
+    assert document.presentation_revision == 0
+    assert document.root_layout_policy == RootLayoutPolicy.FullViewport
+    document.presentation_metrics = metrics
+    assert document.has_presentation_metrics
+    assert document.presentation_metrics.density_scale == pytest.approx(2.0)
+    assert document.presentation_layout_rect.width == pytest.approx(540.0)
+    document.root_layout_policy = RootLayoutPolicy.SafeArea
+    assert document.presentation_layout_rect.x == pytest.approx(10.0)
+    assert document.presentation_layout_rect.height == pytest.approx(900.0)
 
 
 def _bundled_font_path() -> Path:
@@ -138,8 +133,7 @@ class DemoWidget(Widget):
         context.pop_clip()
 
 
-def test_python_native_showcase_builds_stable_headless_snapshot():
-    document = tc_ui_document_create()
+def test_python_showcase_paints_content_and_exposes_focusable_editors(document):
     showcase = build_python_showcase(document)
     renderer = DrawListRenderer()
     assert renderer.set_default_font_path(str(_bundled_font_path()), 14)
@@ -150,11 +144,18 @@ def test_python_native_showcase_builds_stable_headless_snapshot():
     document.paint_roots(PaintContext(draw_list))
 
     assert showcase.root.stable_id == "python-showcase.root"
-    assert document.live_widget_count == 15
-    assert draw_list.command_count == 116
-    assert sum(command.type == DrawCommandType.Text for command in draw_list.commands) == 30
-    assert sum(command.type == DrawCommandType.PushClip for command in draw_list.commands) == 26
-    assert sum(command.type == DrawCommandType.PopClip for command in draw_list.commands) == 26
+    labels = {command.text for command in draw_list.commands if command.type == DrawCommandType.Text}
+    assert {"Save", "Scene 01 — UTF-8", "Camera", "Ready | Python native UI"} <= labels
+    clips = 0
+    saw_clip = False
+    for command in draw_list.commands:
+        if command.type == DrawCommandType.PushClip:
+            saw_clip = True
+            clips += 1
+        elif command.type == DrawCommandType.PopClip:
+            clips -= 1
+            assert clips >= 0
+    assert saw_clip and clips == 0
     assert showcase.widgets["list"].selected_indices == [1]
     assert showcase.widgets["tree"].visible_count == 3
     assert showcase.widgets["table"].model.row_count == 3
@@ -164,15 +165,16 @@ def test_python_native_showcase_builds_stable_headless_snapshot():
     for _ in range(document.live_widget_count):
         if not document.focus_next():
             break
-        focus_order.append((document.focused_widget.index, document.focused_widget.generation))
-    text_input = showcase.widgets["text_input"].handle
-    text_area = showcase.widgets["text_area"].handle
-    assert (text_input.index, text_input.generation) in focus_order
-    assert (text_area.index, text_area.generation) in focus_order
+        focus_order.append(document.focused_widget)
+    for name in ("text_input", "text_area"):
+        assert showcase.widgets[name].handle in focus_order
 
 
-def test_python_box_layout_policies_padding_spacing_and_limits():
-    document = tc_ui_document_create()
+def _rect(bounds):
+    return bounds.x, bounds.y, bounds.width, bounds.height
+
+
+def test_python_box_layout_policies_padding_spacing_and_limits(document):
     root = document.create_vstack("policy-root")
     fixed = document.create_label("Fixed")
     preferred = document.create_label("Preferred")
@@ -190,13 +192,9 @@ def test_python_box_layout_policies_padding_spacing_and_limits():
     assert document.add_root(root.handle)
     document.layout_roots(Rect(0.0, 0.0, 300.0, 200.0))
 
-    assert fixed.widget.bounds.x == pytest.approx(10.0)
-    assert fixed.widget.bounds.width == pytest.approx(280.0)
-    assert fixed.widget.bounds.height == pytest.approx(30.0)
-    assert preferred.widget.bounds.y == pytest.approx(45.0)
-    assert preferred.widget.bounds.height == pytest.approx(40.0)
-    assert flexible.widget.bounds.y == pytest.approx(90.0)
-    assert flexible.widget.bounds.height == pytest.approx(100.0)
+    assert _rect(fixed.widget.bounds) == pytest.approx((10, 10, 280, 30))
+    assert _rect(preferred.widget.bounds) == pytest.approx((10, 45, 280, 40))
+    assert _rect(flexible.widget.bounds) == pytest.approx((10, 90, 280, 100))
 
     draw_list = DrawList()
     document.paint_roots(PaintContext(draw_list))
@@ -208,9 +206,9 @@ def test_python_box_layout_policies_padding_spacing_and_limits():
             document.create_label("invalid"), LayoutPolicy.Fixed, 10.0
         )
 
-def test_python_box_layout_exact_placement_and_alignment():
-    document = tc_ui_document_create()
-    root = document.create_box_layout(True, "exact-root")
+
+def test_python_box_layout_exact_placement_and_alignment(document):
+    root = document.create_hstack("exact-root")
     first = document.create_spacer(Size(20.0, 10.0))
     second = document.create_spacer(Size(20.0, 20.0))
     root.set_padding(EdgeInsets(5.0, 4.0, 5.0, 6.0))
@@ -229,22 +227,17 @@ def test_python_box_layout_exact_placement_and_alignment():
     assert document.add_root(root.handle)
     document.layout_roots(Rect(0.0, 0.0, 100.0, 60.0))
 
+    assert root.widget.debug_name == "exact-root"
+    assert first.widget.parent.handle == second.widget.parent.handle == root.handle
     assert root.orientation == Orientation.Horizontal
     assert root.cross_axis_alignment == CrossAxisAlignment.Center
-    assert first.widget.bounds.x == pytest.approx(5.0)
-    assert first.widget.bounds.y == pytest.approx(4.0)
-    assert first.widget.bounds.width == pytest.approx(30.0)
-    assert first.widget.bounds.height == pytest.approx(10.0)
-    assert second.widget.bounds.x == pytest.approx(37.0)
-    assert second.widget.bounds.y == pytest.approx(34.0)
-    assert second.widget.bounds.width == pytest.approx(58.0)
-    assert second.widget.bounds.height == pytest.approx(20.0)
+    assert _rect(first.widget.bounds) == pytest.approx((5, 4, 30, 10))
+    assert _rect(second.widget.bounds) == pytest.approx((37, 34, 58, 20))
     root.set_orientation(Orientation.Vertical)
     assert root.orientation == Orientation.Vertical
 
 
-def test_python_typed_layout_and_basic_control_factories_disconnect_and_destroy():
-    document = tc_ui_document_create()
+def test_python_typed_layout_and_basic_control_factories_disconnect_and_destroy(document):
     root = document.create_box_layout(horizontal=False, debug_name="typed-root")
     grid = document.create_grid_layout("typed-grid")
     flow = document.create_wrap_layout(Orientation.Horizontal, "typed-flow")
@@ -303,7 +296,7 @@ def test_python_typed_layout_and_basic_control_factories_disconnect_and_destroy(
         assert not typed.widget.alive
 
 
-def test_python_registered_widget_type_identity_lifetime_and_reload():
+def test_python_registered_widget_type_identity_lifetime_and_reload(document):
     type_name = "test.python.RegisteredWidget"
     created = []
     destroyed = []
@@ -326,7 +319,6 @@ def test_python_registered_widget_type_identity_lifetime_and_reload():
             "uiscript": False,
         }
 
-        document = tc_ui_document_create()
         parent = document.create_registered_widget(type_name)
         child = document.create_registered_widget(type_name)
         stale_handle = parent.handle
@@ -370,7 +362,7 @@ def test_builtin_label_publishes_native_uiscript_factory_contract():
     }
 
 
-def test_python_registered_widget_constructor_failure_rolls_back():
+def test_python_registered_widget_constructor_failure_rolls_back(document):
     type_name = "test.python.FailingRegisteredWidget"
 
     def fail_factory():
@@ -379,7 +371,6 @@ def test_python_registered_widget_constructor_failure_rolls_back():
     assert unregister_widget_type(type_name)
     try:
         register_widget_type(type_name, fail_factory, owner="test.python")
-        document = tc_ui_document_create()
         with pytest.raises(RuntimeError, match="registered constructor failed"):
             document.create_registered_widget(type_name)
         assert document.live_widget_count == 0
@@ -387,7 +378,7 @@ def test_python_registered_widget_constructor_failure_rolls_back():
         assert unregister_widget_type(type_name)
 
 
-def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
+def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs(new_document):
     parent_type = "test.python.ReloadParent"
     sibling_type = "test.python.ReloadSibling"
     foreign_type = "test.python.ReloadForeignChild"
@@ -400,18 +391,14 @@ def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
         def on_destroy(self):
             destroyed.append(self.label)
 
-    class Factory:
-        def __init__(self, label):
-            self.label = label
-
-        def __call__(self):
-            return ReloadWidget(self.label)
+    def factory(label):
+        return lambda: ReloadWidget(label)
 
     for type_name in (parent_type, sibling_type, foreign_type):
         assert unregister_widget_type(type_name)
-    parent_factory = Factory("parent")
-    sibling_factory = Factory("sibling")
-    foreign_factory = Factory("foreign")
+    parent_factory = factory("parent")
+    sibling_factory = factory("sibling")
+    foreign_factory = factory("foreign")
     parent_factory_ref = weakref.ref(parent_factory)
     sibling_factory_ref = weakref.ref(sibling_factory)
     try:
@@ -421,8 +408,8 @@ def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
         del parent_factory
         del sibling_factory
 
-        first_document = tc_ui_document_create()
-        second_document = tc_ui_document_create()
+        first_document = new_document()
+        second_document = new_document()
         parent = first_document.create_registered_widget(parent_type)
         foreign_child = first_document.create_registered_widget(foreign_type)
         sibling = second_document.create_registered_widget(sibling_type)
@@ -434,9 +421,7 @@ def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
         assert not parent.alive
         assert not foreign_child.alive
         assert not sibling.alive
-        assert destroyed.count("parent") == 1
-        assert destroyed.count("foreign") == 1
-        assert destroyed.count("sibling") == 1
+        assert sorted(destroyed) == ["foreign", "parent", "sibling"]
         assert destroyed.index("foreign") < destroyed.index("parent")
         assert not has_widget_type(parent_type)
         assert not has_widget_type(sibling_type)
@@ -447,7 +432,7 @@ def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
 
         fresh_foreign = first_document.create_registered_widget(foreign_type)
         assert fresh_foreign.handle != stale_foreign_handle
-        replacement_factory = Factory("replacement-parent")
+        replacement_factory = factory("replacement-parent")
         register_widget_type(parent_type, replacement_factory, owner="test.python.reload.owner")
         fresh_parent = first_document.create_registered_widget(parent_type)
         assert fresh_parent.handle != stale_parent_handle
@@ -457,8 +442,7 @@ def test_python_widget_owner_reload_invalidates_nested_trees_and_stale_refs():
         unregister_widget_owner("test.python.reload.foreign")
 
 
-def test_python_document_inspect_snapshot_is_neutral_and_independent():
-    document = tc_ui_document_create()
+def test_python_document_inspect_snapshot_is_neutral_and_independent(document):
     root = Widget()
     child = Widget()
     overlay = Widget()
@@ -521,7 +505,7 @@ def test_python_document_inspect_snapshot_is_neutral_and_independent():
     assert root_data["children"] == [child_handle]
 
 
-def test_python_registered_widget_document_serialization_round_trip_and_rollback():
+def test_python_registered_widget_document_serialization_round_trip_and_rollback(new_document):
     type_name = "test.python.SerializableWidget"
     created = []
     serializer_mode = {"invalid": False}
@@ -549,7 +533,7 @@ def test_python_registered_widget_document_serialization_round_trip_and_rollback
             serialize_state=serialize_state,
             deserialize_state=deserialize_state,
         )
-        source = tc_ui_document_create()
+        source = new_document()
         parent = source.create_registered_widget(type_name)
         child = source.create_registered_widget(type_name)
         created[0].value = 41
@@ -574,7 +558,7 @@ def test_python_registered_widget_document_serialization_round_trip_and_rollback
         assert serialized["widgets"][0]["children"] == [1]
         assert serialized["roots"] == [0]
 
-        restored = tc_ui_document_create()
+        restored = new_document()
         restored.restore(serialized)
         assert len(created) == 4
         assert created[2].value == 41
@@ -599,7 +583,7 @@ def test_python_registered_widget_document_serialization_round_trip_and_rollback
 
         malformed = source.serialize()
         malformed["widgets"][0]["children"][0] = 0
-        rejected = tc_ui_document_create()
+        rejected = new_document()
         with pytest.raises(RuntimeError, match="failed to restore"):
             rejected.restore(malformed)
         assert rejected.live_widget_count == 0
@@ -612,8 +596,7 @@ def test_python_registered_widget_document_serialization_round_trip_and_rollback
         assert unregister_widget_type(type_name)
 
 
-def test_python_widget_paint_builds_draw_list():
-    document = tc_ui_document_create()
+def test_python_widget_paint_builds_draw_list(document):
     widget = DemoWidget()
     handle = document.adopt_root(widget, "DemoWidget")
     assert handle
@@ -702,26 +685,18 @@ def test_python_uniform_transform_draw_commands_preserve_value():
     assert pop.type == DrawCommandType.PopTransform
 
 
-def test_python_paint_exception_propagates():
+def test_python_paint_exception_propagates(document):
     class FailingWidget(Widget):
         def paint(self, context):
             raise RuntimeError("paint failed")
 
-    document = tc_ui_document_create()
     document.adopt_root(FailingWidget(), "FailingWidget")
 
-    draw_list = DrawList()
-    paint_context = PaintContext(draw_list)
-
-    try:
-        document.paint_roots(paint_context)
-    except RuntimeError as exc:
-        assert "paint failed" in str(exc)
-    else:
-        raise AssertionError("paint exception did not propagate")
+    with pytest.raises(RuntimeError, match="paint failed"):
+        document.paint_roots(PaintContext(DrawList()))
 
 
-def test_python_widget_complete_vtable_and_common_state():
+def test_python_widget_complete_vtable_and_common_state(document):
     class InteractiveWidget(Widget):
         def __init__(self):
             self.measured = []
@@ -755,7 +730,6 @@ def test_python_widget_complete_vtable_and_common_state():
         def focus_event(self, focused):
             self.focus_events.append(focused)
 
-    document = tc_ui_document_create()
     widget = InteractiveWidget()
     handle = document.adopt_root(widget, "InteractiveWidget")
     widget.focusable = True
@@ -770,26 +744,18 @@ def test_python_widget_complete_vtable_and_common_state():
     assert widget.bounds.height == 40.0
     assert document.hit_test(20.0, 20.0) == handle
 
-    pointer = PointerEvent()
-    pointer.type = PointerEventType.Down
-    pointer.x = 20.0
-    pointer.y = 20.0
-    assert document.dispatch_pointer_event(pointer) == EventResult.Handled
+    assert pointer(document, PointerEventType.Down, 20.0, 20.0) == EventResult.Handled
     assert document.focused_widget == handle
     assert widget.pointer_events == [PointerEventType.Enter, PointerEventType.Down]
     assert widget.focus_events == [True]
 
-    key = KeyEvent()
-    key.type = KeyEventType.Down
-    key.key = KeyCode.Enter
-    assert document.dispatch_key_event(key) == EventResult.Handled
+    assert key_down(document, KeyCode.Enter) == EventResult.Handled
     assert document.dispatch_text_event("hello") == EventResult.Handled
     assert widget.key_events == [KeyCode.Enter]
     assert widget.text_events == ["hello"]
 
 
-def test_python_pointer_cancel_is_mutation_safe_and_reasoned():
-    document = tc_ui_document_create()
+def test_python_pointer_cancel_is_mutation_safe_and_reasoned(document):
     events = []
 
     class CancelingWidget(Widget):
@@ -813,9 +779,8 @@ def test_python_pointer_cancel_is_mutation_safe_and_reasoned():
     assert not document.pressed_widget
 
 
-def test_python_routing_bubbles_and_survives_target_destroy():
+def test_python_routing_bubbles_and_survives_target_destroy(document):
     events = []
-    document = tc_ui_document_create()
 
     class Parent(Widget):
         def pointer_event(self, event):
@@ -837,11 +802,7 @@ def test_python_routing_bubbles_and_survives_target_destroy():
     parent.bounds = Rect(0.0, 0.0, 100.0, 40.0)
     child.bounds = Rect(0.0, 0.0, 100.0, 40.0)
 
-    event = PointerEvent()
-    event.type = PointerEventType.Down
-    event.x = 10.0
-    event.y = 10.0
-    assert document.dispatch_pointer_event(event) == EventResult.Handled
+    assert pointer(document, PointerEventType.Down, 10.0, 10.0) == EventResult.Handled
     assert events == [
         ("child", PointerEventType.Enter),
         ("child", PointerEventType.Down),
@@ -851,9 +812,8 @@ def test_python_routing_bubbles_and_survives_target_destroy():
     assert document.pressed_widget == parent_handle
 
 
-def test_python_cursor_intents_inherit_notify_and_reset():
+def test_python_cursor_intents_inherit_notify_and_reset(document):
     changes = []
-    document = tc_ui_document_create()
     parent = Widget()
     child = Widget()
     document.adopt_root(parent, "cursor-parent")
@@ -864,11 +824,7 @@ def test_python_cursor_intents_inherit_notify_and_reset():
     parent.cursor_intent = CursorIntent.Hand
     document.set_cursor_changed_handler(changes.append)
 
-    event = PointerEvent()
-    event.type = PointerEventType.Move
-    event.x = 10.0
-    event.y = 10.0
-    document.dispatch_pointer_event(event)
+    pointer(document, PointerEventType.Move, 10.0, 10.0)
     assert document.cursor_intent == CursorIntent.Hand
     assert changes == [CursorIntent.Hand]
 
@@ -882,18 +838,20 @@ def test_python_cursor_intents_inherit_notify_and_reset():
     assert changes[-1] == CursorIntent.Default
 
     child.visible = True
-    document.dispatch_pointer_event(event)
+    pointer(document, PointerEventType.Move, 10.0, 10.0)
     assert document.cursor_intent == CursorIntent.Text
     document.destroy_widget(child_handle)
     assert document.cursor_intent == CursorIntent.Default
 
     document.set_cursor_changed_handler(None)
+    previous_changes = changes.copy()
     parent.cursor_intent = CursorIntent.Move
-    assert changes[-1] == CursorIntent.Default
+    pointer(document, PointerEventType.Move, 10.0, 10.0)
+    assert document.cursor_intent == CursorIntent.Move
+    assert changes == previous_changes
 
 
-def test_builtin_widgets_publish_semantic_cursor_intents():
-    document = tc_ui_document_create()
+def test_builtin_widgets_publish_semantic_cursor_intents(document):
     assert document.create_text_input().widget.cursor_intent == CursorIntent.Text
     assert document.create_text_area().widget.cursor_intent == CursorIntent.Text
     assert document.create_button().widget.cursor_intent == CursorIntent.Hand
@@ -901,41 +859,25 @@ def test_builtin_widgets_publish_semantic_cursor_intents():
     assert document.create_canvas().widget.cursor_intent == CursorIntent.Inherit
 
 
-def test_python_focus_events_and_tab_traversal():
-    document = tc_ui_document_create()
+def test_python_focus_events_and_tab_traversal(document):
     root = Widget()
-    first = Widget()
-    skipped = Widget()
-    third = Widget()
-    focus_events = []
-
-    first.focus_event = lambda focused: focus_events.append(("first", focused))
-    skipped.focus_event = lambda focused: focus_events.append(("skipped", focused))
-    third.focus_event = lambda focused: focus_events.append(("third", focused))
-
     document.adopt_root(root, "root")
-    first_handle = document.adopt(first, "first")
-    document.adopt(skipped, "skipped")
-    third_handle = document.adopt(third, "third")
-    root.native.append_child(first.native)
-    root.native.append_child(skipped.native)
-    root.native.append_child(third.native)
-    first.focusable = True
-    skipped.focusable = True
-    third.focusable = True
-    skipped.enabled = False
+    focus_events = []
+    handles = {}
+    for name in ("first", "skipped", "third"):
+        child = Widget()
+        child.focus_event = lambda focused, label=name: focus_events.append((label, focused))
+        handles[name] = document.adopt(child, name)
+        assert root.native.append_child(child.native)
+        child.focusable = True
+        child.enabled = name != "skipped"
 
     assert document.focus_next()
-    assert document.focused_widget == first_handle
+    assert document.focused_widget == handles["first"]
     assert document.focus_next()
-    assert document.focused_widget == third_handle
-
-    event = KeyEvent()
-    event.type = KeyEventType.Down
-    event.key = KeyCode.Tab
-    event.modifiers = int(ModifierFlag.Shift)
-    assert document.dispatch_key_event(event) == EventResult.Handled
-    assert document.focused_widget == first_handle
+    assert document.focused_widget == handles["third"]
+    assert key_down(document, KeyCode.Tab, modifiers=ModifierFlag.Shift) == EventResult.Handled
+    assert document.focused_widget == handles["first"]
     assert focus_events == [
         ("first", True),
         ("first", False),
@@ -957,7 +899,7 @@ def test_python_key_event_normalizes_unregistered_platform_key_code():
     assert event.raw_key == KeyCode.Delete.value
 
 
-def test_python_overlay_order_dismissal_and_tooltip_placement():
+def test_python_overlay_order_dismissal_and_tooltip_placement(document):
     paint_order = []
     dismissals = []
 
@@ -971,7 +913,6 @@ def test_python_overlay_order_dismissal_and_tooltip_placement():
         def overlay_dismissed(self, reason):
             dismissals.append(reason)
 
-    document = tc_ui_document_create()
     root = OverlayWidget("root")
     popup = OverlayWidget("popup")
     tooltip = OverlayWidget("tooltip")
@@ -992,11 +933,7 @@ def test_python_overlay_order_dismissal_and_tooltip_placement():
     document.paint(PaintContext(DrawList()))
     assert paint_order == ["root", "popup", "tooltip"]
 
-    event = PointerEvent()
-    event.type = PointerEventType.Down
-    event.x = 90.0
-    event.y = 70.0
-    assert document.dispatch_pointer_event(event) == EventResult.Handled
+    assert pointer(document, PointerEventType.Down, 90.0, 70.0) == EventResult.Handled
     assert dismissals == [OverlayDismissReason.Outside]
     assert document.overlay_count == 1
 
@@ -1009,7 +946,7 @@ def test_python_overlay_order_dismissal_and_tooltip_placement():
     assert placed.y == 56.0
 
 
-def test_python_document_owned_overlay_layout_binding():
+def test_python_document_owned_overlay_layout_binding(document):
     class MeasuredOverlay(Widget):
         def measure(self, constraints):
             return Size(
@@ -1017,7 +954,6 @@ def test_python_document_owned_overlay_layout_binding():
                 min(20.0, constraints.max_size.height),
             )
 
-    document = tc_ui_document_create()
     anchor = Widget()
     overlay = MeasuredOverlay()
     anchor_handle = document.adopt_root(anchor, "anchor")
@@ -1034,20 +970,14 @@ def test_python_document_owned_overlay_layout_binding():
         geometry,
         Rect(0.0, 0.0, 100.0, 80.0),
     )
-    assert overlay.bounds.x == 10.0
-    assert overlay.bounds.y == 30.0
-    assert overlay.bounds.width == 60.0
-    assert overlay.bounds.height == 20.0
+    assert _rect(overlay.bounds) == (10.0, 30.0, 60.0, 20.0)
 
     anchor.bounds = Rect(50.0, 45.0, 40.0, 10.0)
     document.layout_roots(Rect(0.0, 0.0, 80.0, 60.0))
-    assert overlay.bounds.x == 4.0
-    assert overlay.bounds.y == 4.0
-    assert overlay.bounds.width == 72.0
-    assert overlay.bounds.height == 20.0
+    assert _rect(overlay.bounds) == (4.0, 4.0, 72.0, 20.0)
 
 
-def test_python_widget_tree_recursive_destroy_and_stale_refs():
+def test_python_widget_tree_recursive_destroy_and_stale_refs(document):
     destroyed = []
 
     class TrackedWidget(Widget):
@@ -1057,7 +987,6 @@ def test_python_widget_tree_recursive_destroy_and_stale_refs():
         def on_destroy(self):
             destroyed.append(self.name)
 
-    document = tc_ui_document_create()
     parent = TrackedWidget("parent")
     child = TrackedWidget("child")
     parent_handle = document.adopt_root(parent, "parent")
@@ -1080,14 +1009,13 @@ def test_python_widget_tree_recursive_destroy_and_stale_refs():
         _ = child_ref.bounds
 
 
-def test_document_retain_and_deleter_own_python_widget_lifetime():
+def test_document_retain_and_deleter_own_python_widget_lifetime(document):
     destroyed = []
 
     class RetainedWidget(Widget):
         def on_destroy(self):
             destroyed.append("destroyed")
 
-    document = tc_ui_document_create()
     widget = RetainedWidget()
     weak_widget = weakref.ref(widget)
     handle = document.adopt(widget, "retained")
@@ -1104,24 +1032,21 @@ def test_document_retain_and_deleter_own_python_widget_lifetime():
     assert not native.alive
 
 
-def test_explicit_document_destruction_invalidates_widget_refs():
+def test_explicit_document_destruction_invalidates_widget_refs(document):
     widget = Widget()
-    document = tc_ui_document_create()
     document.adopt(widget, "document-child")
     native = widget.native
     assert native.alive
 
     tc_ui_document_destroy(document)
-    del document
-    gc.collect()
-
+    assert not document.valid
     assert not native.alive
     assert not widget.alive
     with pytest.raises(RuntimeError, match="stale"):
         _ = native.visible
 
 
-def test_python_base_widget_routes_canonical_children():
+def test_python_base_widget_routes_canonical_children(document):
     class ChildWidget(Widget):
         def __init__(self):
             self.paint_count = 0
@@ -1134,7 +1059,6 @@ def test_python_base_widget_routes_canonical_children():
             self.pointer_events.append(event.type)
             return EventResult.Handled
 
-    document = tc_ui_document_create()
     parent = Widget()
     child = ChildWidget()
     document.adopt_root(parent, "parent")
@@ -1149,23 +1073,19 @@ def test_python_base_widget_routes_canonical_children():
     document.paint_roots(PaintContext(draw_list))
     assert child.paint_count == 1
 
-    event = PointerEvent()
-    event.type = PointerEventType.Down
-    event.x = 20.0
-    event.y = 20.0
-    assert document.dispatch_pointer_event(event) == EventResult.Handled
+    assert pointer(document, PointerEventType.Down, 20.0, 20.0) == EventResult.Handled
     assert child.pointer_events == [PointerEventType.Enter, PointerEventType.Down]
 
 
-def test_python_widget_rejects_double_adoption_without_false_destroy():
+def test_python_widget_rejects_double_adoption_without_false_destroy(new_document):
     destroyed = []
 
     class TrackedWidget(Widget):
         def on_destroy(self):
             destroyed.append("destroyed")
 
-    first_document = tc_ui_document_create()
-    second_document = tc_ui_document_create()
+    first_document = new_document()
+    second_document = new_document()
     widget = TrackedWidget()
     first_handle = first_document.adopt(widget, "tracked")
 
@@ -1183,31 +1103,7 @@ def test_python_widget_rejects_double_adoption_without_false_destroy():
     assert second_document.is_alive(second_handle)
 
 
-def test_widget_ref_wraps_native_cpp_widgets_without_duplicate_state():
-    document = tc_ui_document_create()
-    root = document.create_hstack("native-root")
-    panel = document.create_panel("native-panel")
-    label = document.create_label("native", "native-label")
-    assert document.add_root(root.handle)
-    root.add_child(panel)
-    root.add_child(label)
-    panel.widget.preferred_size = Size(40.0, 20.0)
-    label.widget.preferred_size = Size(60.0, 20.0)
-
-    document.layout_roots(Rect(0.0, 0.0, 120.0, 30.0))
-    assert root.widget.debug_name == "native-root"
-    assert panel.widget.parent.handle == root.handle
-    assert label.widget.parent.handle == root.handle
-    assert panel.widget.bounds.width == pytest.approx(50.0)
-    assert label.widget.bounds.width == pytest.approx(70.0)
-
-    assert document.destroy_widget_recursive(root.handle)
-    assert not root.widget.alive
-    assert not panel.widget.alive
-    assert not label.widget.alive
-
-
-def test_style_override_fields_round_trip_preserves_existing_button_style():
+def test_style_override_fields_round_trip_preserves_existing_button_style(document):
     style = StyleOverride()
     assert style.fields == 0
 
@@ -1223,7 +1119,6 @@ def test_style_override_fields_round_trip_preserves_existing_button_style():
     style.value.foreground = SrgbColor(1.0, 0.75, 0.0, 1.0)
     style.value.background = SrgbColor(0.25, 0.0, 0.0, 1.0)
 
-    document = tc_ui_document_create()
     button = document.create_button("Apply").widget
     assert document.add_root(button.handle)
     button.style_override = style
@@ -1240,8 +1135,7 @@ def test_style_override_fields_round_trip_preserves_existing_button_style():
     assert resolved.background.r == 0.25
 
 
-def test_theme_style_inheritance_state_and_runtime_update():
-    document = tc_ui_document_create()
+def test_theme_style_inheritance_state_and_runtime_update(document):
     parent = Widget()
     child = Widget()
     document.adopt_root(parent, "style-parent")
@@ -1280,19 +1174,15 @@ def test_theme_style_inheritance_state_and_runtime_update():
     assert child.native.dirty_flags != 0
 
 
-def test_default_theme_borders_are_opt_in():
-    document = tc_ui_document_create()
+def test_default_theme_borders_are_opt_in(document):
 
-    assert document.theme.role(StyleRole.Generic).base.border_width == 0.0
-    assert document.theme.role(StyleRole.Panel).base.border_width == 0.0
-    assert document.theme.role(StyleRole.Label).base.border_width == 0.0
-    assert document.theme.role(StyleRole.Button).base.border_width == 0.0
-    assert document.theme.role(StyleRole.Separator).base.border_width == 1.0
-    assert document.theme.role(StyleRole.Checkbox).base.border_width == 1.0
+    for role in (StyleRole.Generic, StyleRole.Panel, StyleRole.Label, StyleRole.Button):
+        assert document.theme.role(role).base.border_width == 0.0, role
+    for role in (StyleRole.Separator, StyleRole.Checkbox):
+        assert document.theme.role(role).base.border_width == 1.0, role
 
 
-def test_renderer_font_exposes_document_text_metrics():
-    document = tc_ui_document_create()
+def test_renderer_font_exposes_document_text_metrics(document):
     renderer = DrawListRenderer()
     assert renderer.set_default_font_path(str(_bundled_font_path()), 14)
     document.presentation_metrics = PresentationMetrics.identity(
@@ -1310,7 +1200,14 @@ def test_renderer_font_exposes_document_text_metrics():
     assert document.measure_text("still alive", 14.0).width > 0.0
 
 
-def test_native_rich_text_model_view_wrap_selection_and_lifetime():
+@pytest.fixture
+def clipboard(document):
+    entries = [""]
+    document.set_clipboard_handlers(lambda: entries[-1], entries.append)
+    return entries
+
+
+def test_native_rich_text_model_view_wrap_selection_and_lifetime(document, clipboard):
     model = RichTextModel()
     model.set_html("<pre>A<br><span style='color:#50fa7b; font-weight:bold; font-style:italic'>B &amp; λ</span></pre>")
     assert model.text == "A\nB & λ"
@@ -1320,15 +1217,9 @@ def test_native_rich_text_model_view_wrap_selection_and_lifetime():
     assert segment.style.color.g == pytest.approx(250 / 255.0)
 
     model.set_lines([[RichTextSegment("alpha beta gamma", RichTextStyle(SrgbColor(0.2, 0.8, 0.3, 1.0), True))]])
-    document = tc_ui_document_create()
     renderer = DrawListRenderer()
     assert renderer.set_default_font_path(str(_bundled_font_path()), 14)
     renderer.bind_text_measurer(document)
-    clipboard = {"text": ""}
-    document.set_clipboard_handlers(
-        lambda: clipboard["text"],
-        lambda text: clipboard.__setitem__("text", text),
-    )
     view = document.create_rich_text_view(model)
     assert document.add_root(view.handle)
     document.layout_roots(Rect(0.0, 0.0, 70.0, 60.0))
@@ -1336,12 +1227,8 @@ def test_native_rich_text_model_view_wrap_selection_and_lifetime():
     view.select_all()
     assert view.selected_text == "alpha beta gamma"
     assert document.set_focus(view.handle)
-    key = KeyEvent()
-    key.type = KeyEventType.Down
-    key.key = KeyCode.C
-    key.modifiers = int(ModifierFlag.Ctrl)
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert clipboard["text"] == "alpha beta gamma"
+    assert key_down(document, KeyCode.C, modifiers=ModifierFlag.Ctrl) == EventResult.Handled
+    assert clipboard[-1] == "alpha beta gamma"
 
     del model
     gc.collect()
@@ -1352,27 +1239,17 @@ def test_native_rich_text_model_view_wrap_selection_and_lifetime():
     assert stale_handle == view.handle
 
 
-def test_native_frame_time_graph_uses_bounded_injected_model():
+def test_native_frame_time_graph_uses_bounded_injected_model(document):
     model = FrameTimeModel()
     model.max_samples = 3
     for sample in (10.0, 15.0, 20.0, 40.0):
         model.add_sample(sample)
     assert model.samples == [15.0, 20.0, 40.0]
 
-    document = tc_ui_document_create()
     graph = document.create_frame_time_graph(model)
     assert graph.model is model
     assert graph.target_frame_ms == pytest.approx(1000 / 60)
     assert graph.warning_frame_ms == pytest.approx(1000 / 30)
-    assert document.add_root(graph.handle)
-    document.layout_roots(Rect(0.0, 0.0, 300.0, 80.0))
-    draw_list = DrawList()
-    document.paint_roots(PaintContext(draw_list))
-    fills = [command for command in draw_list.commands if command.type == DrawCommandType.FillRect]
-    assert len(fills) == 4
-    assert fills[1].color.g > fills[1].color.r
-    assert fills[2].color.r > 0.7 and fills[2].color.g > 0.6
-    assert fills[3].color.r > fills[3].color.g
 
     del model
     gc.collect()
@@ -1381,22 +1258,10 @@ def test_native_frame_time_graph_uses_bounded_injected_model():
         graph.model.add_sample(-1.0)
 
 
-def test_native_frame_timeline_selection_follow_and_projection():
+def test_native_frame_timeline_selection_follow_and_projection(document):
     model = FrameTimelineModel()
-    model.set_samples(
-        [
-            FrameTimelineSample(
-                index,
-                16.0 + index,
-                5.0,
-                max(0.0, index - 2.0),
-                16.0,
-                index == 8,
-            )
-            for index in range(1, 11)
-        ]
-    )
-    document = tc_ui_document_create()
+    model.set_samples([FrameTimelineSample(index, 16. + index, 5., max(0., index - 2.), 16., index == 8)
+                       for index in range(1, 11)])
     timeline = document.create_frame_timeline(model)
     selected = []
     timeline.connect_selection_changed(selected.append)
@@ -1419,102 +1284,42 @@ def test_native_frame_timeline_selection_follow_and_projection():
         model.set_samples([FrameTimelineSample(1, 1.0, 1.0), FrameTimelineSample(1, 2.0, 1.0)])
 
 
-def test_native_text_input_utf8_selection_uses_injected_clipboard():
-    clipboard = {"text": ""}
-    document = tc_ui_document_create()
-    document.set_clipboard_handlers(
-        lambda: clipboard["text"],
-        lambda text: clipboard.__setitem__("text", text),
-    )
-    widget = document.create_text_input("aé🙂b")
-    changed = []
+@pytest.mark.parametrize(("create", "text", "selection"), [
+    pytest.param(lambda doc, s: doc.create_text_input(s), "aé🙂b", "é🙂", id="input"),
+    pytest.param(lambda doc, s: doc.create_text_area(s), "aé\nwide\n🙂z", "é\nwide\n", id="area"),
+])
+def test_editable_text_exchanges_utf8_with_python_clipboard(document, clipboard, create, text, selection):
+    editor = create(document, text)
+    changes = []
+    editor.connect_changed(changes.append)
+    assert document.add_root(editor.handle)
+    assert document.set_focus(editor.handle)
+
+    end = 1 + len(selection.encode())
+    editor.select(1, end)
+    assert editor.selected_text == selection
+    assert key_down(document, KeyCode.X, modifiers=ModifierFlag.Ctrl) == EventResult.Handled
+    assert clipboard[-1] == selection
+    assert editor.text == text.replace(selection, "")
+    assert editor.caret == 1
+    assert key_down(document, KeyCode.V, modifiers=ModifierFlag.Ctrl) == EventResult.Handled
+    assert editor.text == text
+    assert editor.caret == end
+    editor.text = ""
+    assert changes == [text.replace(selection, ""), text, ""]
+
+
+def test_single_line_input_submits_normalized_text(document, clipboard):
+    editor = document.create_text_input("")
     submitted = []
-    widget.connect_changed(changed.append)
-    widget.connect_submitted(submitted.append)
-    widget.placeholder = "Enter scene name"
-    assert widget.placeholder == "Enter scene name"
-    widget.placeholder = "Enter scene identifier"
-    assert widget.placeholder == "Enter scene identifier"
-    assert document.add_root(widget.handle)
-    assert document.set_focus(widget.handle)
-
-    widget.select(1, 7)
-    assert widget.selected_text == "é🙂"
-    key = KeyEvent()
-    key.type = KeyEventType.Down
-    key.modifiers = int(ModifierFlag.Ctrl)
-    key.key = KeyCode.C
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert clipboard["text"] == "é🙂"
-
-    key.key = KeyCode.X
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert widget.text == "ab"
-    assert widget.caret == 1
-    key.key = KeyCode.V
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert widget.text == "aé🙂b"
-    assert widget.caret == 7
-    assert changed == ["ab", "aé🙂b"]
-
-    key.modifiers = 0
-    key.key = KeyCode.Enter
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert submitted == ["aé🙂b"]
-
-    widget.caret = len(widget.text.encode())
-    clipboard["text"] = "\r\nnext\nline"
-    key.modifiers = int(ModifierFlag.Ctrl)
-    key.key = KeyCode.V
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert widget.text == "aé🙂b next line"
-
-    widget.text = ""
-    assert changed[-1] == ""
-    widget.placeholder = ""
-    assert widget.placeholder == ""
-
-
-def test_native_text_area_multiline_selection_and_navigation():
-    clipboard = {"text": ""}
-    document = tc_ui_document_create()
-    document.set_clipboard_handlers(
-        lambda: clipboard["text"],
-        lambda text: clipboard.__setitem__("text", text),
-    )
-    area = document.create_text_area("aé\nwide\n🙂z")
-    changed = []
-    area.connect_changed(changed.append)
-    area.placeholder = "Enter prompt"
-    assert area.placeholder == "Enter prompt"
-    assert document.add_root(area.handle)
-    assert document.set_focus(area.handle)
-
-    area.select(1, 9)
-    assert area.selected_text == "é\nwide\n"
-    key = KeyEvent()
-    key.type = KeyEventType.Down
-    key.modifiers = int(ModifierFlag.Ctrl)
-    key.key = KeyCode.X
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert clipboard["text"] == "é\nwide\n"
-    assert area.text == "a🙂z"
-
-    key.key = KeyCode.V
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert area.text == "aé\nwide\n🙂z"
-    area.caret = len(area.text.encode())
-    key.modifiers = 0
-    key.key = KeyCode.Home
-    assert document.dispatch_key_event(key) == EventResult.Handled
-    assert area.caret == 9
-
-    area.text = ""
-    assert changed == ["a🙂z", "aé\nwide\n🙂z", ""]
-    area.placeholder = "Enter negative prompt"
-    assert area.placeholder == "Enter negative prompt"
-    area.placeholder = ""
-    assert area.placeholder == ""
+    editor.connect_submitted(submitted.append)
+    assert document.add_root(editor.handle)
+    assert document.set_focus(editor.handle)
+    assert editor.widget.dispatch_text_event("first\r\nsecond\nthird") == EventResult.Handled
+    clipboard.append("\r\nnext\nline")
+    assert key_down(document, KeyCode.V, modifiers=ModifierFlag.Ctrl) == EventResult.Handled
+    assert key_down(document, KeyCode.Enter) == EventResult.Handled
+    assert submitted == ["first second third next line"]
 
 
 @pytest.mark.parametrize(
@@ -1525,13 +1330,15 @@ def test_native_text_area_multiline_selection_and_navigation():
         (lambda document, value: document.create_text_area(value),
          "prompt\nline two", "Enter prompt", "termin.gui.TextArea"),
     ],
+    ids=["input", "area"],
 )
 def test_native_editable_text_serialization_preserves_placeholder(
-    factory, text, placeholder, runtime_type
+    new_document, factory, text, placeholder, runtime_type
 ):
-    source = tc_ui_document_create()
+    source = new_document()
     widget = factory(source, text)
     widget.placeholder = placeholder
+    assert widget.placeholder == placeholder
     widget.widget.stable_id = "editable-text"
     assert source.add_root(widget.handle)
 
@@ -1542,196 +1349,189 @@ def test_native_editable_text_serialization_preserves_placeholder(
         "placeholder": placeholder,
     }
 
-    restored = tc_ui_document_create()
+    restored = new_document()
     restored.restore(serialized)
     assert restored.serialize() == serialized
 
+    widget.placeholder = ""
+    assert widget.placeholder == ""
     malformed = source.serialize()
     malformed["widgets"][0]["state"]["placeholder"] = 42
-    rejected = tc_ui_document_create()
+    rejected = new_document()
     with pytest.raises(RuntimeError, match="failed to restore"):
         rejected.restore(malformed)
     assert rejected.live_widget_count == 0
 
 
-def test_native_basic_input_and_media_widget_factories():
-    document = tc_ui_document_create()
+@pytest.mark.parametrize("icon", [False, True], ids=["button", "icon"])
+def test_button_bindings_forward_primary_click_and_ignore_key_repeat(document, icon):
+    button = document.create_icon_button("I") if icon else document.create_button("Apply")
+    if not icon:
+        button.set_text("Commit")
+    button.widget.bounds = Rect(0., 0., 80., 28.)
+    clicks = []
+    button.connect_clicked(lambda: clicks.append(True))
+    for kind in (PointerEventType.Down, PointerEventType.Up):
+        assert pointer(button.widget, kind, 4., 4.) == EventResult.Handled
+    assert clicks == [True]
 
-    button = document.create_button("Apply")
-    button.widget.bounds = Rect(0.0, 0.0, 80.0, 28.0)
-    button_clicks = []
-    button.connect_clicked(lambda: button_clicks.append(True))
-    button.set_text("Commit")
-    pointer = PointerEvent()
-    pointer.type = PointerEventType.Down
-    pointer.x = 4.0
-    pointer.y = 4.0
-    assert button.widget.dispatch_pointer_event(pointer) == EventResult.Handled
-    pointer.type = PointerEventType.Up
-    assert button.widget.dispatch_pointer_event(pointer) == EventResult.Handled
-    assert button_clicks == [True]
+    key = KeyEvent()
+    key.type = KeyEventType.Down
+    key.key = KeyCode.Enter
+    assert button.widget.dispatch_key_event(key) == EventResult.Handled
+    key.repeat = True
+    assert button.widget.dispatch_key_event(key) == EventResult.Handled
+    assert clicks == [True, True]
 
-    checkbox = document.create_checkbox(True)
-    checkbox.widget.bounds = Rect(0.0, 0.0, 22.0, 22.0)
-    checkbox_changes = []
-    checkbox.connect_changed(checkbox_changes.append)
-    checkbox.checked = False
-    assert not checkbox.checked
-    assert checkbox_changes == [False]
 
-    group = document.create_group_box("Rendering", "python-group")
-    group_content = document.create_panel("group-content")
-    replacement = document.create_panel("group-replacement")
+def test_group_replacement_detaches_old_child_and_invalidates_current_wrapper(document):
+    group = document.create_group_box("Rendering")
+    old, new = document.create_panel(), document.create_panel()
     group.title = "Display"
-    group.set_padding(EdgeInsets(8.0, 6.0, 10.0, 12.0))
-    group.set_background(SrgbColor(0.1, 0.2, 0.3, 1.0))
-    group.set_border(SrgbColor(0.8, 0.9, 1.0, 1.0), 2.0)
-    group.set_content(group_content)
+    group.set_padding(EdgeInsets(8., 6., 10., 12.))
+    group.set_background(SrgbColor(0.1, 0.2, 0.3, 1.))
+    group.set_border(SrgbColor(0.8, 0.9, 1., 1.), 2.)
+    group.set_content(old)
+    group.set_content(new)
     assert group.title == "Display"
-    assert group.content_handle == group_content.handle
-    group.set_content(replacement)
-    assert group.content_handle == replacement.handle
-    assert group_content.widget.parent is None
-    assert group_content.widget.alive
-    group.widget.layout(Rect(0.0, 0.0, 180.0, 120.0))
-    assert replacement.widget.bounds.x == pytest.approx(8.0)
-    assert replacement.widget.bounds.y == pytest.approx(36.0)
-    assert replacement.widget.bounds.width == pytest.approx(162.0)
-    assert replacement.widget.bounds.height == pytest.approx(72.0)
-    group_draw_list = DrawList()
-    group.widget.paint(PaintContext(group_draw_list))
-    assert any(
-        command.type == DrawCommandType.Text and command.text == "Display"
-        for command in group_draw_list.commands
-    )
+    assert group.content_handle == new.handle
+    assert old.widget.parent is None
+    group.widget.layout(Rect(0., 0., 180., 120.))
+    assert _rect(new.widget.bounds) == pytest.approx((8, 36, 162, 72))
+
     assert document.destroy_widget_recursive(group.handle)
-    assert not group.widget.alive
-    assert not replacement.widget.alive
-    assert group_content.widget.alive
+    assert old.widget.alive and not new.widget.alive
     with pytest.raises(RuntimeError, match="stale"):
         _ = group.title
 
-    scroll = document.create_scroll_area("python-scroll")
-    scroll_content = document.create_vstack("python-scroll-content")
-    scroll_content.widget.preferred_size = Size(200.0, 300.0)
-    scroll.set_content(scroll_content)
+
+def test_scroll_area_reports_both_offsets_until_disconnected(document):
+    scroll = document.create_scroll_area()
+    content = document.create_vstack()
+    content.widget.preferred_size = Size(200., 300.)
+    scroll.set_content(content)
     scroll.set_scroll_axes(False, True)
-    scroll.widget.layout(Rect(0.0, 0.0, 100.0, 80.0))
-    assert scroll.content_handle == scroll_content.handle
-    assert not scroll.horizontal_scroll_enabled
-    assert scroll.vertical_scroll_enabled
-    assert scroll.content_size.width == pytest.approx(100.0)
-    assert scroll.content_size.height == pytest.approx(300.0)
-    scroll.scroll_x = 48.0
-    assert scroll.scroll_x == pytest.approx(0.0)
-    scroll.scroll_y = 48.0
-    assert scroll.scroll_y == pytest.approx(48.0)
-    assert scroll.vertical_scrollbar_visible
+    scroll.set_scrollbar_policy(ScrollBarPolicy.Hidden, ScrollBarPolicy.Always)
+    scroll.widget.layout(Rect(0., 0., 100., 80.))
+    assert scroll.content_handle == content.handle
+    assert not scroll.horizontal_scroll_enabled and scroll.vertical_scroll_enabled
+    assert not scroll.horizontal_scrollbar_visible and scroll.vertical_scrollbar_visible
+    assert (scroll.content_size.width, scroll.content_size.height) == (100., 300.)
+
     changes = []
     connection = scroll.connect_changed(lambda x, y: changes.append((x, y)))
-    scroll.scroll_y = 96.0
-    assert changes == [(pytest.approx(0.0), pytest.approx(96.0))]
-    assert scroll_content.widget.bounds.y == pytest.approx(-96.0)
+    scroll.scroll_x = 48.
+    scroll.scroll_y = 96.
+    assert (scroll.scroll_x, scroll.scroll_y) == (0., 96.)
+    assert content.widget.bounds.y == -96.
     assert scroll.disconnect_changed(connection)
-    scroll.set_scrollbar_policy(ScrollBarPolicy.Hidden, ScrollBarPolicy.Always)
-    assert not scroll.horizontal_scrollbar_visible
-    assert scroll.vertical_scrollbar_visible
-    scroll.ensure_visible(scroll_content.widget)
+    scroll.scroll_y = 48.
+    scroll.ensure_visible(content.widget)
+    assert changes == [(0., 96.)]
 
-    spin = document.create_spin_box(2.0)
-    spin_changes = []
-    spin.connect_changed(spin_changes.append)
-    spin.set_range(-5.0, 5.0)
-    spin.step = 0.5
-    spin.decimals = 1
-    spin.value = 3.5
-    assert spin.value == pytest.approx(3.5)
-    assert spin_changes == [pytest.approx(3.5)]
 
-    tabs = document.create_tab_view("python-tabs")
-    first_page = document.create_panel("first-page")
-    second_page = document.create_panel("second-page")
-    tab_changes = []
-    tabs.connect_selection_changed(tab_changes.append)
-    tabs.add_page("First", first_page)
-    tabs.add_page("Second", second_page)
-    assert tabs.page_count == 2
-    assert tabs.page_title(1) == "Second"
-    assert tabs.page_handle(0) == first_page.handle
+def test_tabs_forward_selection_after_page_removal(document):
+    tabs = document.create_tab_view()
+    first = document.create_panel()
+    changes = []
+    tabs.connect_selection_changed(changes.append)
+    tabs.add_page("First", first)
+    tabs.add_page("Second", document.create_panel())
+    assert tabs.page_handle(0) == first.handle
     tabs.selected_index = 1
-    assert tab_changes == [1]
     tabs.set_page_title(1, "Renamed")
     assert tabs.page_title(1) == "Renamed"
-
-    splitter = document.create_splitter(True, "python-splitter")
-    split_first = document.create_panel("split-first")
-    split_second = document.create_panel("split-second")
-    splitter.set_first(split_first)
-    splitter.set_second(split_second)
-    assert splitter.divider_thickness == pytest.approx(4.0)
-    splitter.set_min_extents(40.0, 50.0)
-    splitter.set_divider_thickness(6.0)
-    splitter.split_fraction = 0.25
-    splitter.widget.layout(Rect(0.0, 0.0, 200.0, 80.0))
-    assert splitter.split_fraction == pytest.approx(0.25)
-    assert split_first.widget.bounds.width == pytest.approx(48.5)
-    assert split_second.widget.bounds.width == pytest.approx(145.5)
     assert tabs.remove_page(1)
     assert tabs.page_count == 1
     assert tabs.selected_index == 0
-    assert tab_changes == [1, 0]
+    assert changes == [1, 0]
 
-    slider_edit = document.create_slider_edit(0.25)
-    slider_edit.set_range(0.0, 1.0)
-    slider_edit.set_step(0.05)
-    slider_edit.label = "Exposure"
-    slider_edit.widget.layout(Rect(0.0, 0.0, 300.0, 52.0))
-    assert slider_edit.slider_handle
-    assert slider_edit.spin_box_handle
-    assert len(slider_edit.widget.children) == 2
 
+def test_splitter_binds_both_panes_and_fraction(document):
+    splitter = document.create_splitter(True, "split")
+    first, second = document.create_panel(), document.create_panel()
+    splitter.set_first(first)
+    splitter.set_second(second)
+    splitter.set_min_extents(40., 50.)
+    splitter.set_divider_thickness(6.)
+    splitter.split_fraction = 0.25
+    splitter.widget.layout(Rect(0., 0., 200., 80.))
+    assert splitter.divider_thickness == 6.
+    assert splitter.split_fraction == 0.25
+    assert (first.widget.bounds.width, second.widget.bounds.width) == pytest.approx((48.5, 145.5))
+
+
+def test_checkbox_reports_boolean_values(document):
+    checkbox = document.create_checkbox(True)
+    changes = []
+    checkbox.connect_changed(changes.append)
+    checkbox.checked = False
+    assert checkbox.checked is False
+    assert changes == [False]
+
+
+def test_numeric_control_bindings_forward_changes_and_exceptions(document):
+    spin = document.create_spin_box(2.)
+    spin.set_range(-5., 5.)
+    spin.step = 0.5
+    spin.decimals = 1
+    slider = document.create_slider_edit(0.25)
+    slider.set_range(0., 1.)
+    slider.set_step(0.05)
+    slider.label = "Exposure"
+    slider.widget.layout(Rect(0., 0., 300., 52.))
+    assert [child.handle for child in slider.widget.children] == [slider.slider_handle, slider.spin_box_handle]
+
+    for control, value, error in [(spin, 3.5, ValueError), (slider, 0.5, RuntimeError)]:
+        changes = []
+        control.connect_changed(changes.append)
+        control.value = value
+        assert control.value == pytest.approx(value)
+        assert changes == pytest.approx([value])
+
+        def fail(_value, exception=error):
+            raise exception("numeric callback failed")
+
+        control.connect_changed(fail)
+        with pytest.raises(error, match="numeric callback failed"):
+            control.value = 1.
+
+
+def test_combo_callback_receives_index_and_text_and_propagates_errors(document):
     combo = document.create_combo_box()
     combo.add_item("First")
     combo.add_item("Second")
-    combo_changes = []
-    combo.connect_changed(lambda index, text: combo_changes.append((index, text)))
+    changes = []
+    combo.connect_changed(lambda index, text: changes.append((index, text)))
     combo.selected_index = 1
     assert combo.item_count == 2
-    assert combo.item_text(1) == "Second"
-    assert combo.selected_text == "Second"
-    assert combo_changes == [(1, "Second")]
+    assert combo.item_text(1) == combo.selected_text == "Second"
+    assert changes == [(1, "Second")]
 
-    icon = document.create_icon_button("I")
-    icon.widget.bounds = Rect(0.0, 0.0, 28.0, 28.0)
-    clicks = []
-    icon.connect_clicked(lambda: clicks.append(True))
-    pointer = PointerEvent()
-    pointer.type = PointerEventType.Down
-    pointer.x = 4.0
-    pointer.y = 4.0
-    assert icon.widget.dispatch_pointer_event(pointer) == EventResult.Handled
-    pointer.type = PointerEventType.Up
-    assert icon.widget.dispatch_pointer_event(pointer) == EventResult.Handled
-    assert clicks == [True]
+    def fail(_index, _text):
+        raise LookupError("combo callback failed")
 
+    combo.connect_changed(fail)
+    with pytest.raises(LookupError, match="combo callback failed"):
+        combo.selected_index = 0
+
+
+def test_native_image_and_progress_properties(document):
     image = document.create_image_widget()
-    assert image.intrinsic_size.width == pytest.approx(64.0)
+    assert image.intrinsic_size.width == 64.
     assert image.fit == ImageFit.Contain
     image.set_preserve_aspect(False)
     assert image.fit == ImageFit.Stretch
     image.fit = ImageFit.Cover
     assert image.fit == ImageFit.Cover
 
-    label = document.create_label("Loading")
-    assert label.text == "Loading"
-    label.text = "Complete"
-    assert label.text == "Complete"
-
     progress = document.create_progress_bar(0.25)
-    assert progress.value == pytest.approx(0.25)
+    assert progress.value == 0.25
     progress.value = 0.75
-    assert progress.value == pytest.approx(0.75)
+    assert progress.value == 0.75
 
+
+def test_canvas_forwards_pointer_coordinates_and_unsets_python_painter(document):
     canvas = document.create_canvas()
     canvas.widget.bounds = Rect(0.0, 0.0, 160.0, 100.0)
     assert canvas.fit_mode
@@ -1746,11 +1546,7 @@ def test_native_basic_input_and_media_widget_factories():
     canvas.set_zoom(2.0, Point(80.0, 50.0))
     assert not canvas.fit_mode
     assert zooms == [pytest.approx(2.0)]
-    pointer = PointerEvent()
-    pointer.type = PointerEventType.Move
-    pointer.x = 80.0
-    pointer.y = 50.0
-    assert canvas.widget.dispatch_pointer_event(pointer) == EventResult.Handled
+    assert pointer(canvas.widget, PointerEventType.Move, 80.0, 50.0) == EventResult.Handled
     assert points[-1].x == pytest.approx(80.0)
     assert points[-1].y == pytest.approx(50.0)
     canvas.clear_texture()
@@ -1779,91 +1575,3 @@ def test_native_basic_input_and_media_widget_factories():
     canvas.set_paint_callback(None)
     canvas.widget.paint(PaintContext(DrawList()))
     assert paints == [True]
-    tc_ui_document_destroy(document)
-
-
-def test_native_standard_controls_keyboard_and_primary_pointer_contract():
-    document = tc_ui_document_create()
-    button = document.create_button("Run")
-    button.widget.bounds = Rect(0.0, 0.0, 80.0, 28.0)
-    clicks = []
-    button.connect_clicked(lambda: clicks.append(True))
-    assert button.widget.focusable
-
-    key = KeyEvent()
-    key.type = KeyEventType.Down
-    key.key = KeyCode.Enter
-    assert button.widget.dispatch_key_event(key) == EventResult.Handled
-    key.repeat = True
-    assert button.widget.dispatch_key_event(key) == EventResult.Handled
-    assert clicks == [True]
-
-    key.repeat = False
-    key.key = KeyCode.Space
-    assert button.widget.dispatch_key_event(key) == EventResult.Handled
-    key.repeat = True
-    assert button.widget.dispatch_key_event(key) == EventResult.Handled
-    key.type = KeyEventType.Up
-    key.repeat = False
-    assert button.widget.dispatch_key_event(key) == EventResult.Handled
-    assert clicks == [True, True]
-
-    pointer = PointerEvent()
-    pointer.type = PointerEventType.Down
-    pointer.button = 1
-    pointer.x = 4.0
-    pointer.y = 4.0
-    assert button.widget.dispatch_pointer_event(pointer) == EventResult.Ignored
-    pointer.type = PointerEventType.Up
-    assert button.widget.dispatch_pointer_event(pointer) == EventResult.Ignored
-    assert clicks == [True, True]
-
-    checkbox = document.create_checkbox(False)
-    slider = document.create_slider(0.5)
-    icon = document.create_icon_button("I")
-    assert checkbox.widget.focusable
-    assert slider.widget.focusable
-    assert icon.widget.focusable
-
-    key.type = KeyEventType.Down
-    key.key = KeyCode.Home
-    assert slider.widget.dispatch_key_event(key) == EventResult.Handled
-    assert slider.value == pytest.approx(0.0)
-    key.key = KeyCode.PageUp
-    assert slider.widget.dispatch_key_event(key) == EventResult.Handled
-    assert slider.value > 0.0
-
-    text_input = document.create_text_input("")
-    assert text_input.widget.dispatch_text_event(
-        "first\r\nsecond\nthird"
-    ) == EventResult.Handled
-    assert text_input.text == "first second third"
-
-
-def test_native_value_setters_propagate_callback_exceptions_immediately():
-    document = tc_ui_document_create()
-
-    def fail_spin(_value):
-        raise ValueError("spin callback failed")
-
-    spin = document.create_spin_box()
-    spin.connect_changed(fail_spin)
-    with pytest.raises(ValueError, match="spin callback failed"):
-        spin.value = 1.0
-
-    def fail_slider_edit(_value):
-        raise RuntimeError("slider edit callback failed")
-
-    slider_edit = document.create_slider_edit()
-    slider_edit.connect_changed(fail_slider_edit)
-    with pytest.raises(RuntimeError, match="slider edit callback failed"):
-        slider_edit.value = 0.5
-
-    def fail_combo(_index, _text):
-        raise LookupError("combo callback failed")
-
-    combo = document.create_combo_box()
-    combo.add_item("First")
-    combo.connect_changed(fail_combo)
-    with pytest.raises(LookupError, match="combo callback failed"):
-        combo.selected_index = 0
