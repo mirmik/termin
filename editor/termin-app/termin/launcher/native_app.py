@@ -211,6 +211,9 @@ class NativeLauncherProjection:
         )
         self._recent_paths = tuple(project.path for project in projects)
         project_list = self.document.create_list_widget(model)
+        selected = self.controller.state.selected_project_path
+        if selected is not None:
+            project_list.select(self._recent_paths.index(selected))
         project_list.widget.stable_id = "launcher.recent-projects"
         self._style(project_list.widget, font_size=14.0)
         recent_column.add_stretch_child(project_list.widget)

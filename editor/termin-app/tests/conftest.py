@@ -5,6 +5,15 @@ import pytest
 
 
 @pytest.fixture
+def recent_projects(tmp_path, monkeypatch):
+    from termin.launcher import recent
+
+    monkeypatch.setattr(recent, "CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(recent, "RECENT_FILE", str(tmp_path / "recent.json"))
+    return recent.RecentProjects()
+
+
+@pytest.fixture
 def player_runtime():
     from termin.bootstrap import bootstrap_player, shutdown_player
 

@@ -205,8 +205,9 @@ class ProjectSessionController:
             descriptor = json.load(stream)
         if not isinstance(descriptor, dict):
             raise ValueError("project descriptor root must be an object")
-        if descriptor.get("version") != 1:
-            raise ValueError("project descriptor version must be 1")
+        version = descriptor.get("version")
+        if isinstance(version, bool) or version != 1:
+            raise ValueError("project descriptor version must be the number 1")
         project_name = descriptor.get("name")
         if not isinstance(project_name, str) or not project_name.strip():
             raise ValueError("project descriptor name must be a non-empty string")

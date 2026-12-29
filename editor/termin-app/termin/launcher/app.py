@@ -207,7 +207,8 @@ def run() -> None:
     if project == "__error__":
         raise SystemExit(1)
     if project is not None:
-        _create_launcher_controller().open_project(project)
+        if not _create_launcher_controller().open_project(project):
+            raise SystemExit(1)
         return
 
     from termin.launcher.native_app import run_native_launcher

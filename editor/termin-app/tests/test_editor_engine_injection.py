@@ -1,104 +1,59 @@
 import sys
-import types
+from unittest.mock import Mock, call, sentinel
 
 import pytest
 
+from termin import engine
 from termin.editor import run_editor
 
 
-def test_init_editor_passes_engine_to_native_frontend(monkeypatch):
-    engine = object()
-    received = []
-    session = object()
-    frontend = types.ModuleType("termin.editor_native.run_editor")
-    frontend.init_editor_native = lambda value, **kwargs: (
-        received.append((value, kwargs)) or session
-    )
-    monkeypatch.setitem(sys.modules, "termin.editor_native.run_editor", frontend)
-    monkeypatch.setattr(
-        run_editor,
-        "_parse_editor_args",
-        lambda: run_editor.EditorLaunchOptions(),
-    )
+@pytest.mark.parametrize("argument", [None, "file", "directory"], ids=["windowed", "file", "directory"])
+def test_init_editor_forwards_engine_and_resolved_project(monkeypatch, tmp_path, argument):
+    argv = ["termin_editor"]
+    project = tmp_path / "Harbor.terminproj"
+    if argument:
+        project.write_text('{"name": "Harbor", "version": 1}', encoding="utf-8")
+        argv.extend([str(project if argument == "file" else tmp_path), "--headless"])
+    monkeypatch.setattr(sys, "argv", argv)
+    frontend = Mock(return_value=sentinel.session)
+    monkeypatch.setattr("termin.editor_native.run_editor.init_editor_native", frontend)
 
-    result = run_editor.init_editor(engine, debug_resource="albedo", no_scene=True)
-
-    assert len(received) == 1
-    received_engine, kwargs = received[0]
-    assert received_engine is engine
-    assert kwargs["debug_resource"] == "albedo"
-    assert kwargs["no_scene"] is True
-    assert kwargs["project_file"] is None
-    assert kwargs["composition_config"].mode == "windowed"
-    assert result is session
+    result = run_editor.init_editor(sentinel.engine, debug_resource="albedo", no_scene=True)
+    assert result is sentinel.session
+    frontend.assert_called_once()
+    assert frontend.call_args.args == (sentinel.engine,)
+    options = frontend.call_args.kwargs
+    assert options["debug_resource"] == "albedo" and options["no_scene"]
+    assert options["project_file"] == (str(project) if argument else None)
+    assert options["composition_config"].mode == ("offscreen" if argument else "windowed")
 
 
-def test_run_editor_runs_explicit_engine(monkeypatch):
-    calls = []
+@pytest.mark.parametrize("prepare_fails", [False, True], ids=["normal", "prepare-failed"])
+def test_run_editor_shuts_down_engine_before_closing_session(monkeypatch, prepare_fails):
+    host = Mock()
+    host.init.return_value = host.session
+    host.engine.shutdown.return_value = True
+    monkeypatch.setattr(run_editor, "init_editor", host.init)
 
-    class _Session:
-        def prepare_engine_shutdown(self):
-            calls.append("prepare")
+    if prepare_fails:
+        host.session.prepare_engine_shutdown.side_effect = RuntimeError("prepare failed")
+        with pytest.raises(RuntimeError, match="prepare failed"):
+            run_editor.run_editor(host.engine)
+    else:
+        run_editor.run_editor(host.engine)
 
-        def close(self):
-            calls.append("close")
-
-    class _Engine:
-        def run(self):
-            calls.append("run")
-
-        def shutdown(self):
-            calls.append("shutdown")
-            return True
-
-    engine = _Engine()
-    monkeypatch.setattr(
-        run_editor,
-        "init_editor",
-        lambda value, **kwargs: calls.append(value) or _Session(),
-    )
-
-    run_editor.run_editor(engine)
-
-    assert calls == [engine, "run", "prepare", "shutdown", "close"]
-
-
-def test_run_editor_finishes_all_shutdown_phases_after_prepare_failure(monkeypatch):
-    calls = []
-
-    class _Session:
-        def prepare_engine_shutdown(self):
-            calls.append("prepare")
-            raise RuntimeError("prepare failed")
-
-        def close(self):
-            calls.append("close")
-
-    class _Engine:
-        def run(self):
-            calls.append("run")
-
-        def shutdown(self):
-            calls.append("shutdown")
-            return True
-
-    engine = _Engine()
-    monkeypatch.setattr(run_editor, "init_editor", lambda value, **kwargs: _Session())
-
-    with pytest.raises(RuntimeError, match="prepare failed"):
-        run_editor.run_editor(engine)
-
-    assert calls == ["run", "prepare", "shutdown", "close"]
+    assert host.mock_calls == [
+        call.init(host.engine, debug_resource=None, no_scene=False),
+        call.engine.run(), call.session.prepare_engine_shutdown(), call.engine.shutdown(), call.session.close(),
+    ]
 
 
 def test_init_editor_from_host_returns_session(monkeypatch):
-    capsule = object()
-    engine = object()
-    session = object()
+    borrow = Mock(return_value=sentinel.engine)
+    init = Mock(return_value=sentinel.session)
+    monkeypatch.setattr(engine, "_borrow_engine_core", borrow)
+    monkeypatch.setattr(run_editor, "init_editor", init)
 
-    engine_module = types.ModuleType("termin.engine")
-    engine_module._borrow_engine_core = lambda value: engine if value is capsule else None
-    monkeypatch.setitem(sys.modules, "termin.engine", engine_module)
-    monkeypatch.setattr(run_editor, "init_editor", lambda value: session if value is engine else None)
-
-    assert run_editor.init_editor_from_host(capsule) is session
+    assert run_editor.init_editor_from_host(sentinel.capsule) is sentinel.session
+    borrow.assert_called_once_with(sentinel.capsule)
+    init.assert_called_once_with(sentinel.engine)

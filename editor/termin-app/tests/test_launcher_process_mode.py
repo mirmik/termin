@@ -1,102 +1,75 @@
-import json
 import os
 import sys
-import types
+from unittest.mock import Mock
 
 import pytest
 
-from termin.editor import run_editor
-from termin.launcher import app as launcher_app
-from termin.launcher import recent
+from termin.launcher import app, native_app
+from termin.launcher.recent import RecentProjects
 
 
-def _library_env_value(env):
-    if os.name == "nt":
-        return env.get("PATH", "")
-    return env.get("LD_LIBRARY_PATH", "")
+@pytest.fixture
+def project(tmp_path, monkeypatch, recent_projects):
+    path = tmp_path / "Port" / "Port.terminproj"
+    path.parent.mkdir()
+    path.write_text('{"name": "Port", "version": 1}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["termin_launcher", str(path.parent)])
+    yield str(path)
+    # Only the editor adds projects after initialization.
+    assert RecentProjects().list() == recent_projects.list() == []
 
 
-def test_launch_editor_process_spawn_mode(monkeypatch, tmp_path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    editor = bin_dir / "termin_editor"
-    editor.write_text("", encoding="utf-8")
-    project = str(tmp_path / "Project.terminproj")
-    calls = []
+@pytest.mark.parametrize("mode", ["spawn", "exec"])
+def test_direct_launch_passes_descriptor_and_sdk_libraries(project, monkeypatch, tmp_path, mode):
+    editor = tmp_path / "bin" / ("termin_editor.exe" if os.name == "nt" else "termin_editor")
+    editor.parent.mkdir()
+    editor.touch()
+    variable = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+    monkeypatch.setenv("TERMIN_SDK", str(tmp_path))
+    monkeypatch.setenv("TERMIN_LAUNCHER_MODE", mode)
+    monkeypatch.setenv(variable, "previous")
+    spawn = Mock()
+    replace = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr(app.subprocess, "Popen", spawn)
+    monkeypatch.setattr(app.os, "execvpe", replace)
 
-    def fake_popen(args, env):
-        calls.append((args, env))
-
-    monkeypatch.setenv("TERMIN_LAUNCHER_MODE", "spawn")
-    monkeypatch.setattr(launcher_app.subprocess, "Popen", fake_popen)
-
-    assert launcher_app._launch_editor_process(str(editor), project) is True
-
-    assert calls
-    args, env = calls[0]
+    if mode == "exec" and os.name != "nt":
+        with pytest.raises(SystemExit) as exit_info:
+            app.run()
+        assert exit_info.value.code == 0
+        spawn.assert_not_called()
+        replace.assert_called_once()
+        executable, args, env = replace.call_args.args
+        assert executable == str(editor)
+    else:
+        app.run()
+        replace.assert_not_called()
+        spawn.assert_called_once()
+        args, = spawn.call_args.args
+        env = spawn.call_args.kwargs["env"]
     assert args == [str(editor), project]
-    assert str(tmp_path / "lib") in _library_env_value(env)
+    assert env[variable].split(os.pathsep) == [str(tmp_path / "lib"), "previous"]
+    assert os.environ[variable] == "previous"
 
 
-def test_launch_editor_process_exec_mode(monkeypatch, tmp_path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    editor = bin_dir / "termin_editor"
-    editor.write_text("", encoding="utf-8")
-    project = str(tmp_path / "Project.terminproj")
-    calls = []
-    spawn_calls = []
-
-    def fake_execvpe(file, args, env):
-        calls.append((file, args, env))
-
-    def fake_popen(args, env):
-        spawn_calls.append((args, env))
-
-    monkeypatch.setenv("TERMIN_LAUNCHER_MODE", "exec")
-    monkeypatch.setattr(launcher_app.os, "execvpe", fake_execvpe)
-    monkeypatch.setattr(launcher_app.subprocess, "Popen", fake_popen)
-
-    if os.name == "nt":
-        assert launcher_app._launch_editor_process(str(editor), project) is True
-
-        assert not calls
-        assert spawn_calls
-        args, env = spawn_calls[0]
-        assert args == [str(editor), project]
-        assert str(tmp_path / "lib") in _library_env_value(env)
-        return
-
-    assert launcher_app._launch_editor_process(str(editor), project) is False
-
-    assert calls
-    file, args, env = calls[0]
-    assert file == str(editor)
-    assert args == [str(editor), project]
-    assert str(tmp_path / "lib") in _library_env_value(env)
+def test_direct_launch_reports_failure_when_editor_is_missing(project, monkeypatch, caplog):
+    monkeypatch.setattr(app, "_find_editor_executable", lambda: None)
+    with pytest.raises(SystemExit) as exit_info:
+        app.run()
+    assert exit_info.value.code == 1
+    assert "Cannot find termin_editor" in caplog.text
 
 
-@pytest.mark.parametrize("as_directory", [False, True])
-def test_explicit_project_goes_to_this_editor_without_a_shared_launch_file(
-    tmp_path, monkeypatch, as_directory
+def test_launcher_opens_native_ui_without_project_and_rejects_frontend_selector(
+    recent_projects, monkeypatch, capsys,
 ):
-    explicit = tmp_path / "harbor" / "Port.terminproj"
-    explicit.parent.mkdir()
-    explicit.write_text("{}", encoding="utf-8")
-    stale = tmp_path / "launch_project.json"
-    previous = json.dumps({"project": str(tmp_path / "Other.terminproj")})
-    stale.write_text(previous, encoding="utf-8")
-    monkeypatch.setattr(recent, "CONFIG_DIR", str(tmp_path))
-    monkeypatch.setitem(vars(recent), "LAUNCH_PROJECT_FILE", str(stale))
-    argument = explicit.parent if as_directory else explicit
-    monkeypatch.setattr(sys, "argv", ["termin_editor", str(argument), "--headless"])
-    received = []
-    frontend = types.ModuleType("termin.editor_native.run_editor")
-    frontend.init_editor_native = lambda engine, **kwargs: received.append(kwargs)
-    monkeypatch.setitem(sys.modules, frontend.__name__, frontend)
-
-    run_editor.init_editor(object())
-
-    assert stale.read_text(encoding="utf-8") == previous
-    assert received[0]["project_file"] == str(explicit)
-    assert received[0]["composition_config"].mode == "offscreen"
+    show = Mock()
+    monkeypatch.setattr(native_app, "run_native_launcher", show)
+    monkeypatch.setattr(sys, "argv", ["termin_launcher"])
+    app.run()
+    monkeypatch.setattr(sys, "argv", ["termin_launcher", "--ui=native"])
+    with pytest.raises(SystemExit) as exit_info:
+        app.run()
+    assert exit_info.value.code == 1
+    assert "--ui" in capsys.readouterr().out
+    show.assert_called_once()

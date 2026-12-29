@@ -1,201 +1,117 @@
-from __future__ import annotations
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-
-import importlib
-import sys
-from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
-from termin.gui_native import Rect
+from termin.gui_native import EventResult, KeyCode, KeyEvent, KeyEventType
 from termin.launcher.controller import LaunchResult, LauncherController, LauncherServices
 from termin.launcher.native_app import NativeLauncherProjection
+from termin.launcher.recent import RecentProjects
+from termin.project import create_project
 
 
-class MemoryRecentProjects:
-    def __init__(self, entries: list[dict]) -> None:
-        self.entries = entries
+@pytest.fixture
+def launcher(tmp_path, monkeypatch, recent_projects, text_document, click_widget):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for name in ("Second", "First"):
+        recent_projects.add(create_project(name, tmp_path))
+    launch = Mock(return_value=LaunchResult(started=True, should_quit=True))
+    services = LauncherServices(create_project=create_project, launch_editor=launch, report_error=Mock())
+    window = NativeLauncherProjection(text_document, LauncherController(recent_projects, services))
 
-    def list(self) -> list[dict]:
-        return list(self.entries)
+    def click(name):
+        text_document.layout_roots(window.viewport())
+        click_widget(window.widgets[name].widget)
 
-    def remove(self, project_path: str) -> None:
-        self.entries = [entry for entry in self.entries if entry["path"] != project_path]
-
-
-def make_controller(
-    *,
-    create_project=lambda name, location: str(Path(location) / f"{name}.terminproj"),
-    launch_editor=lambda _path: LaunchResult(started=True),
-) -> LauncherController:
-    return LauncherController(
-        MemoryRecentProjects(
-            [
-                {"name": "First", "path": "/projects/First/First.terminproj"},
-                {"name": "Second", "path": "/projects/Second/Second.terminproj"},
-            ]
-        ),
-        LauncherServices(
-            create_project=create_project,
-            launch_editor=launch_editor,
-            report_error=lambda _message: None,
-        ),
-    )
+    yield window, click, launch
+    window.close()
+    assert window.active_file_dialog_count == text_document.overlay_count == text_document.live_widget_count == 0
 
 
-def test_native_launcher_main_projection_has_stable_actions_and_selection() -> None:
-    document = tc_ui_document_create()
-    controller = make_controller()
-    projection = NativeLauncherProjection(document, controller)
-    document.layout_roots(Rect(0.0, 0.0, 1024.0, 640.0))
+def test_recent_selection_survives_back_and_failed_activation_can_be_retried(launcher, tmp_path):
+    window, click, launch = launcher
+    state = window.controller.state
+    assert window.root.stable_id == "launcher.main"
+    assert not window.widgets["open"].widget.enabled
+    assert not window.widgets["remove"].widget.enabled
+    assert not window.controller.open_selected_project()
+    assert window.widgets["recent_list"].select(1)
+    path = str(tmp_path / "Second" / "Second.terminproj")
+    assert state.selected_project_path == path
+    click("new")
+    click("back")
+    projects = window.widgets["recent_list"]
+    assert projects.selected_indices == [1]
+    assert window.widgets["open"].widget.enabled and window.widgets["remove"].widget.enabled
 
-    assert projection.root.stable_id == "launcher.main"
-    assert projection.widgets["recent_list"].widget.stable_id == "launcher.recent-projects"
-    assert projection.widgets["new"].widget.stable_id == "launcher.action.new"
-    assert not projection.widgets["open"].widget.enabled
-    assert not projection.widgets["remove"].widget.enabled
+    launch.return_value = LaunchResult(started=False, error="editor unavailable")
+    enter = KeyEvent()
+    enter.type, enter.key = KeyEventType.Down, KeyCode.Enter
+    assert projects.widget.dispatch_key_event(enter) == EventResult.Handled
+    assert window.widgets["error"].text == "editor unavailable"
+    assert not state.should_quit
+    launch.return_value = LaunchResult(started=True, should_quit=True)
+    click("open")
+    assert launch.call_args_list == [call(path), call(path)]
+    assert state.should_quit and not window.widgets["error"].visible
+    assert [entry["name"] for entry in RecentProjects().list()] == ["First", "Second"]
 
-    projection.widgets["recent_list"].select(1)
-    assert controller.state.selected_project_path == "/projects/Second/Second.terminproj"
-    assert projection.widgets["open"].widget.enabled
-    assert projection.widgets["remove"].widget.enabled
-    projection.close()
-    tc_ui_document_destroy(document)
 
+def test_remove_clears_selection_and_open_existing_dispatches_only_on_accept(launcher, tmp_path):
+    window, click, launch = launcher
+    window.widgets["recent_list"].select(0)
+    click("remove")
+    assert window.controller.state.selected_project_path is None
+    assert not window.widgets["open"].widget.enabled
+    assert [item.name for item in window.controller.state.recent_projects] == ["Second"]
+    assert [entry["name"] for entry in RecentProjects().list()] == ["Second"]
 
-def test_native_launcher_activation_and_all_main_actions_use_controller(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
-    launched: list[str] = []
-    controller = make_controller(
-        launch_editor=lambda path: launched.append(path) or LaunchResult(started=True),
-    )
     project = tmp_path / "Game.terminproj"
-    project.write_text("", encoding="utf-8")
-    document = tc_ui_document_create()
-    projection = NativeLauncherProjection(document, controller)
-
-    projection._project_activated(0, projection.models["recent"].item(0))
-    assert launched == ["/projects/First/First.terminproj"]
-
-    projection.widgets["recent_list"].select(1)
-    projection._open_selected()
-    projection._open_existing()
-    assert projection.active_file_dialog_count == 1
-    dialog = next(iter(projection._file_dialogs.values()))
-    assert dialog.model.navigate(str(tmp_path))
-    project_index = next(
-        index
-        for index, entry in enumerate(dialog.model.entries)
-        if entry.path == str(project)
-    )
-    assert dialog.model.select(project_index)
-    assert dialog.activate("accept")
-    assert projection.active_file_dialog_count == 0
-    assert launched[-2:] == [
-        "/projects/Second/Second.terminproj",
-        str(project),
-    ]
-
-    projection.widgets["recent_list"].select(0)
-    projection._remove_selected()
-    assert [project.path for project in controller.state.recent_projects] == [
-        "/projects/Second/Second.terminproj"
-    ]
-    projection.close()
-    tc_ui_document_destroy(document)
-
-
-def test_native_launcher_new_project_form_preserves_state_and_shows_errors(
-    tmp_path: Path,
-) -> None:
-    launched: list[str] = []
-    controller = make_controller(
-        launch_editor=lambda path: launched.append(path) or LaunchResult(started=True),
-    )
-    document = tc_ui_document_create()
-    projection = NativeLauncherProjection(document, controller)
-
-    projection._show_new_project()
-    assert projection.root.stable_id == "launcher.new-project"
-    assert projection.widgets["name"].widget.stable_id == "launcher.new-project.name"
-    projection._create_project()
-    assert projection.widgets["error"].visible
-    assert "required" in projection.widgets["error"].text
-
-    projection.widgets["name"].text = "Demo"
-    controller.set_new_project_location(str(tmp_path))
-    projection._choose_location()
-    assert projection.active_file_dialog_count == 1
-    dialog = next(iter(projection._file_dialogs.values()))
-    assert dialog.model.current_directory == str(tmp_path)
-    assert dialog.activate("accept")
-    assert projection.active_file_dialog_count == 0
-    projection._create_project()
-    assert launched == [str(tmp_path / "Demo.terminproj")]
-
-    projection._show_main()
-    assert projection.root.stable_id == "launcher.main"
-    projection.close()
-    tc_ui_document_destroy(document)
-
-
-def test_native_launcher_file_dialog_cancel_and_projection_close_release_overlays(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
-    launched: list[str] = []
-    controller = make_controller(
-        launch_editor=lambda path: launched.append(path) or LaunchResult(started=True),
-    )
-    document = tc_ui_document_create()
-    projection = NativeLauncherProjection(document, controller)
-
-    projection._open_existing()
-    dialog = next(iter(projection._file_dialogs.values()))
+    project.write_text('{"name": "Game", "version": 1}', encoding="utf-8")
+    click("open_existing")
+    dialog, = window._file_dialogs.values()
     assert dialog.activate("cancel")
-    assert projection.active_file_dialog_count == 0
-    assert launched == []
-
-    projection._show_new_project()
-    controller.set_new_project_location(str(tmp_path))
-    projection._choose_location()
-    assert projection.active_file_dialog_count == 1
-    projection.close()
-    assert projection.active_file_dialog_count == 0
-    assert document.overlay_count == 0
-    tc_ui_document_destroy(document)
+    assert window.active_file_dialog_count == 0
+    launch.assert_not_called()
+    click("open_existing")
+    dialog, = window._file_dialogs.values()
+    index = next(i for i, entry in enumerate(dialog.model.entries) if entry.path == str(project))
+    assert dialog.model.select(index) and dialog.activate("accept")
+    assert window.active_file_dialog_count == 0
+    launch.assert_called_once_with(str(project))
 
 
-def test_default_launcher_module_import_does_not_load_tcgui_widgets() -> None:
-    for name in tuple(sys.modules):
-        if name == "tcgui" or name.startswith("tcgui."):
-            del sys.modules[name]
+def test_new_project_reports_invalid_input_and_dispatches_created_descriptor(launcher, tmp_path):
+    window, click, launch = launcher
+    click("new")
+    assert window.root.stable_id == "launcher.new-project"
+    fields = window.widgets
+    click("create")
+    assert fields["error"].visible and "required" in fields["error"].text
+    fields["name"].text = "First"
+    fields["location"].text = str(tmp_path)
+    click("create")
+    assert "already exists" in fields["error"].text
+    launch.assert_not_called()
 
-    from termin.launcher import app
-
-    importlib.reload(app)
-    assert not any(name.startswith("tcgui.widgets") for name in sys.modules)
-
-
-def test_launcher_cli_defaults_to_native_and_rejects_ui_selector(
-    monkeypatch, capsys
-) -> None:
-    from termin.launcher import app
-
-    monkeypatch.setattr(sys, "argv", ["termin_launcher"])
-    assert app._parse_launcher_args() is None
-    monkeypatch.setattr(sys, "argv", ["termin_launcher", "--ui=native"])
-    assert app._parse_launcher_args() == "__error__"
-    assert "only supported frontend" in capsys.readouterr().out
+    fields["name"].text = "  Demo  "
+    click("browse")
+    dialog, = window._file_dialogs.values()
+    assert dialog.model.current_directory == str(tmp_path)
+    destination = tmp_path / "Projects"
+    destination.mkdir()
+    assert dialog.model.navigate(str(destination)) and dialog.activate("accept")
+    assert fields["location"].text == str(destination)
+    fields["location"].text = f"  {destination}  "
+    click("create")
+    project = destination / "Demo" / "Demo.terminproj"
+    assert project.is_file() and not fields["error"].visible
+    launch.assert_called_once_with(str(project))
 
 
-def test_launcher_cli_error_exits_nonzero(monkeypatch) -> None:
-    from termin.launcher import app
-
-    monkeypatch.setattr(sys, "argv", ["termin_launcher", "--ui=tcgui"])
-    with pytest.raises(SystemExit, match="1"):
-        app.run()
+def test_close_with_directory_picker_open(launcher):
+    window, click, _ = launcher
+    click("new")
+    click("browse")
+    assert window.active_file_dialog_count == 1
+    assert window.document.overlay_count == 1

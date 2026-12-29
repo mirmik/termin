@@ -1,203 +1,64 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-from pathlib import Path
-import threading
+from threading import get_ident
+from unittest.mock import Mock
 
-import termin.editor_native.project_session_controller as native_session
+import pytest
+
+from termin.editor_native.project_session_controller import NativeProjectSessionController
 from termin.gui_native import Rect
+from termin.project_modules import runtime as modules
 
 
-class _Widget:
-    def __init__(self) -> None:
-        self.widget = self
-        self.handle = object()
-        self.text = ""
-        self.stable_id = ""
-        self.preferred_size = None
-        self.word_wrap = True
-        self.placeholder = ""
+@pytest.mark.parametrize("prepared", [True, False], ids=["loaded", "build-failed"])
+def test_startup_progress_closes_before_completion(
+    text_document, request_ui_render, tmp_path, monkeypatch, prepared,
+):
+    controller = NativeProjectSessionController(
+        document=text_document, viewport=lambda: Rect(0, 0, 800, 600), refresh_ui=request_ui_render,
+        set_project_state=Mock(), rescan_file_resources=Mock(), set_project_browser_root=Mock(),
+        get_init_script_editor=Mock(), resolve_termin_shaderc=Mock(), resolve_slangc=Mock(), get_render_engine=Mock(),
+    )
+    runtime = Mock(spec=modules.ProjectModulesRuntime, last_error="compiler failed")
+    runtime.records.return_value = []
+    monkeypatch.setattr(modules, "get_project_modules_runtime", lambda: runtime)
+    listeners = []
+    runtime.add_build_output_listener.side_effect = listeners.append
+    runtime.remove_build_output_listener.side_effect = listeners.remove
 
-    def add_fixed_child(self, *_args) -> None:
-        pass
+    frames = []
+    steps = []
+    caller = get_ident()
 
-    def add_stretch_child(self, *_args) -> None:
-        pass
+    def render():
+        operation = controller.active_module_operation
+        if operation and text_document.is_alive(operation.dialog.handle) and operation.dialog.open:
+            frames.append((operation.current_line.text, operation.progress.value, operation.log_model.text))
 
-    def set_layout_padding(self, *_args) -> None:
-        pass
+    def prepare(*, project_root):
+        operation = controller.active_module_operation
+        steps.append(("prepare", project_root, get_ident(), operation.dialog.title, operation.status.text))
+        output, = listeners
+        output("demo", "Compiling")
+        return prepared
 
-    def set_layout_spacing(self, *_args) -> None:
-        pass
-
-
-class _Progress(_Widget):
-    def __init__(self, value: float) -> None:
-        super().__init__()
-        self.value = value
-
-
-class _Dialog(_Widget):
-    def __init__(self) -> None:
-        super().__init__()
-        self.actions = None
-        self.content = None
-        self.open = False
-
-    def set_content(self, content) -> None:
-        self.content = content
-
-    def show(self, _viewport) -> bool:
-        self.open = True
+    def load(project_root):
+        steps.append(("load", project_root, get_ident()))
         return True
 
-    def close(self) -> None:
-        self.open = False
+    def complete(success):
+        steps.append(("complete", success, get_ident(), len(listeners),
+                      text_document.overlay_count, text_document.live_widget_count))
 
+    request_ui_render.side_effect = render
+    runtime.prepare_module_artifacts.side_effect = prepare
+    runtime.load_project.side_effect = load
+    controller.load_project_modules(tmp_path, complete)
 
-class _Document:
-    def __init__(self) -> None:
-        self.dialog = _Dialog()
-        self.destroyed = []
-
-    def create_vstack(self, _name):
-        return _Widget()
-
-    def create_label(self, text, _name):
-        label = _Widget()
-        label.text = text
-        return label
-
-    def create_progress_bar(self, value):
-        return _Progress(value)
-
-    def create_rich_text_view(self, _model):
-        return _Widget()
-
-    def create_dialog(self, _title):
-        return self.dialog
-
-    def ref(self, handle):
-        return handle
-
-    def is_alive(self, handle) -> bool:
-        return handle is self.dialog.handle
-
-    def destroy_widget_recursive(self, handle) -> bool:
-        self.destroyed.append(handle)
-        return True
-
-
-class _RichTextModel:
-    def __init__(self) -> None:
-        self.text = ""
-
-    def set_text(self, text: str) -> None:
-        self.text = text
-
-
-class _Runtime:
-    last_error = ""
-
-    def __init__(self) -> None:
-        self.output_listeners = []
-
-    def add_build_output_listener(self, callback) -> None:
-        self.output_listeners.append(callback)
-
-    def remove_build_output_listener(self, callback) -> None:
-        self.output_listeners.remove(callback)
-
-
-def test_native_module_operation_runs_synchronously_and_refreshes_progress(monkeypatch):
-    monkeypatch.setattr(native_session, "RichTextModel", _RichTextModel)
-    document = _Document()
-    renders = []
-    completions = []
-    action_threads = []
-    caller_thread = threading.get_ident()
-
-    def complete(success: bool) -> None:
-        assert document.destroyed == [document.dialog.handle]
-        completions.append(success)
-
-    operation = native_session.NativeModuleOperationDialog(
-        document,
-        viewport=lambda: object(),
-        refresh_ui=lambda: renders.append(True),
-        runtime=_Runtime(),
-        title="Load Project Modules",
-        start_message="Loading project modules: test-project",
-        prepare_action=lambda: action_threads.append(threading.get_ident()) or True,
-        followup_action=lambda: action_threads.append(threading.get_ident()) or True,
-        on_complete=complete,
-    )
-
-    operation.start()
-
-    assert action_threads == [caller_thread, caller_thread]
-    assert completions == [True]
-    assert operation.log_model.text == "Complete."
-    assert document.destroyed == [document.dialog.handle]
-    assert renders
-
-
-def test_native_module_operation_updates_real_native_label_binding():
-    document = tc_ui_document_create()
-    operation = native_session.NativeModuleOperationDialog(
-        document,
-        viewport=lambda: Rect(0.0, 0.0, 640.0, 480.0),
-        refresh_ui=lambda: None,
-        runtime=_Runtime(),
-        title="Load Project Modules",
-        start_message="Loading project modules: test-project",
-        prepare_action=None,
-        followup_action=lambda: True,
-        on_complete=lambda _success: None,
-    )
-
-    operation._append_log("[module] Preparing build")
-
-    assert operation.current_line.text == "[module] Preparing build"
-    assert operation.log_model.text == "[module] Preparing build"
-    operation.close()
-    tc_ui_document_destroy(document)
-
-
-def test_native_project_session_controller_configures_startup_operation(monkeypatch, tmp_path):
-    captured = {}
-
-    class _Operation:
-        def __init__(self, _document, **kwargs) -> None:
-            captured.update(kwargs)
-
-        def start(self) -> None:
-            captured["on_complete"](True)
-
-        def close(self) -> None:
-            captured["closed"] = True
-
-    monkeypatch.setattr(native_session, "NativeModuleOperationDialog", _Operation)
-    controller = native_session.NativeProjectSessionController(
-        document=object(),
-        viewport=lambda: object(),
-        refresh_ui=lambda: None,
-        set_project_state=lambda *_args: None,
-        rescan_file_resources=lambda: None,
-        set_project_browser_root=lambda _path: None,
-        get_init_script_editor=lambda: None,
-        resolve_termin_shaderc=lambda: None,
-        resolve_slangc=lambda: None,
-        get_render_engine=lambda: object(),
-    )
-    runtime = _Runtime()
-    runtime.prepare_module_artifacts = lambda *, project_root: project_root == tmp_path
-    runtime.load_project = lambda project_root: project_root == tmp_path
-    completions = []
-
-    controller._run_module_operation(runtime, Path(tmp_path), completions.append)
-
-    assert captured["title"] == "Load Project Modules"
-    assert captured["start_message"] == f"Loading project modules: {tmp_path.name}"
-    assert captured["prepare_action"]()
-    assert captured["followup_action"]()
-    assert completions == [True]
+    expected = [("prepare", tmp_path, caller, "Load Project Modules", f"Loading project modules: {tmp_path.name}")]
+    if prepared:
+        expected.append(("load", tmp_path, caller))
+    assert steps == [*expected, ("complete", prepared, caller, 0, 0, 0)]
     assert controller.active_module_operation is None
+    line = "[demo] Compiling"
+    assert any(current == log == line and progress > frames[0][1] for current, progress, log in frames)
+    final = "Complete." if prepared else "Failed: compiler failed"
+    assert frames[-1] == (final, 1 if prepared else 0, f"{line}\n{final}")
