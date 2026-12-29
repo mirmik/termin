@@ -13,6 +13,15 @@ _logger = logging.getLogger(__name__)
 ChangedHandler = Callable[[], None]
 
 
+def _asset_for_file(manager, kind: str, file_path: str):
+    """File registration uses the stem as a non-unique display name."""
+    source = os.path.abspath(file_path)
+    for asset in manager.find_runtime_assets_by_name(kind, Path(file_path).stem):
+        if asset.source_path is not None and os.path.abspath(asset.source_path) == source:
+            return asset
+    return None
+
+
 def format_file_size(size: int) -> str:
     if size < 1024:
         return f"{size} B"
@@ -94,16 +103,19 @@ class TextureInspectorController:
         name: str = "",
         file_path: str | None = None,
     ) -> TextureInspectorSnapshot:
+        from termin.render.texture import Texture
+
         if file_path:
             name = Path(file_path).stem
-            texture = self._resource_manager.get_texture(name)
-            if texture is None:
+            asset = _asset_for_file(self._resource_manager, "texture", file_path)
+            if asset is not None:
+                texture = Texture.from_asset(asset)
+            else:
                 try:
-                    from termin.render.texture import Texture
-
                     texture = Texture.from_file(file_path)
                 except Exception as exc:
                     _logger.error("Texture inspector failed to load '%s': %s", file_path, exc)
+                    texture = None
         if texture is None:
             self._snapshot = TextureInspectorSnapshot(
                 False,
@@ -114,11 +126,10 @@ class TextureInspectorController:
             return self._snapshot
 
         from termin.graphics import TcTexture, TextureEncoding
-        from termin.render.texture import Texture
 
-        asset = self._resource_manager.get_texture_asset(name) if name else None
-        if asset is None and isinstance(texture, Texture):
-            asset = texture.asset
+        asset = texture.asset if isinstance(texture, Texture) else None
+        if asset is None and name:
+            asset = self._resource_manager.get_texture_asset(name)
         source = str(asset.source_path) if asset is not None and asset.source_path is not None else ""
         flip_x = bool(asset.flip_x) if asset is not None else False
         flip_y = bool(asset.flip_y) if asset is not None else True
@@ -128,7 +139,8 @@ class TextureInspectorController:
         pixels = None
         if isinstance(texture, Texture):
             source = source or str(texture.source_path or "")
-            texture = texture.texture_data
+            # A lazy Texture may still point at an empty native declaration.
+            texture = asset.texture_data if asset is not None else texture.texture_data
         if isinstance(texture, TcTexture):
             texture = texture.pinned()
             width, height, channels = texture.width, texture.height, texture.channels
@@ -195,12 +207,14 @@ class TextureInspectorController:
             updated_spec.save_for_texture(self._snapshot.path)
             self._reload_texture()
             reload_committed = True
-            refreshed = self._resource_manager.get_texture(self._snapshot.name)
+            from termin.render.texture import Texture
+
+            refreshed = self._resource_manager.get_texture_asset_by_uuid(self._snapshot.uuid)
             if refreshed is None:
                 raise RuntimeError(
-                    f"reimported texture '{self._snapshot.name}' is not registered"
+                    f"reimported texture '{self._snapshot.uuid}' is not registered"
                 )
-            self.set_target(refreshed, name=self._snapshot.name)
+            self.set_target(Texture.from_asset(refreshed), name=self._snapshot.name)
         except Exception as exc:
             _logger.exception(
                 "Texture inspector failed to save/reimport '%s'",
@@ -271,7 +285,7 @@ class MeshInspectorController:
     def set_target(self, mesh_asset, *, name: str = "", file_path: str | None = None) -> MeshInspectorSnapshot:
         if file_path:
             name = Path(file_path).stem
-            mesh_asset = self._resource_manager.get_mesh_asset(name)
+            mesh_asset = _asset_for_file(self._resource_manager, "mesh", file_path)
         if mesh_asset is None:
             self._snapshot = MeshInspectorSnapshot(
                 False,

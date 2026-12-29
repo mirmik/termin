@@ -8,6 +8,7 @@ import pytest
 from termin.editor_core.entity_inspector_model import EntityInspectorController
 from termin.editor_core.inspector_fields_model import InspectorFieldsController
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
+from termin.editor_core.inspector_special_choices import InspectorSpecialChoices
 from termin.editor_core.undo_stack import UndoStack
 from termin.editor_native.inspector_fields import build_native_inspector_fields
 from termin.gui_native import (
@@ -52,27 +53,13 @@ def press(text_document, click_widget):
     return press_button
 
 
-def _catalog(kind, items, create=None):
-    accessors = SimpleNamespace(allow_none=True, list_items=lambda: items, create_item=create)
-    return InspectorResourceCatalog(SimpleNamespace(get_handle_accessors={kind: accessors}.get))
-
-
-def test_native_inspector_fields_typed_edits_color_action_and_rebuild_lifetime(document, press):
+def test_native_inspector_fields_typed_edits_color_action_and_rebuild_lifetime(document, press, request_ui_render):
     first = dict(enabled=True, gain=0.25, mode="a", tint=(1, 0.5, 0.25, 1), mask="0x5")
     second = dict(first, gain=0.75, mode="b")
     layers = tuple(f"Layer {index}" for index in range(64))
     tint = (0.1, 0.2, 0.3, 0.4)
-    colors, masks, resets = [], [], []
-
-    def show_color(initial, callback):
-        colors.append(initial)
-        callback(tint)
-
-    def show_mask(initial, layer_names, callback):
-        masks.append((initial, layer_names))
-        callback(0b110)
-
-    render = Mock()
+    resets = []
+    show_color, show_mask = Mock(), Mock()
     panel = _panel(
         document, [first, second],
         _field("enabled", "bool"),
@@ -80,14 +67,14 @@ def test_native_inspector_fields_typed_edits_color_action_and_rebuild_lifetime(d
         _field("mode", "enum", choices=[("a", "A"), ("b", "B")]),
         _field("tint", "color"),
         _field("mask", "layer_mask"),
-        InspectField("reset", "Reset", "button", action=resets.append),
+        InspectField("reset", "Reset", "button", action=resets.append, is_serializable=False),
         layout=[
             {"kind": "section", "label": "General"},
             {"kind": "field", "path": "enabled"},
             {"kind": "field", "path": "gain", "visible_if": "enabled"},
             {"kind": "separator"},
         ],
-        request_render=render,
+        request_render=request_ui_render,
         show_color_dialog=show_color,
         show_layer_mask_dialog=show_mask,
         layer_names=lambda: layers,
@@ -97,9 +84,9 @@ def test_native_inspector_fields_typed_edits_color_action_and_rebuild_lifetime(d
     assert panel.field_widgets["gain"].value == 0
     assert panel.field_widgets["mode"].selected_index == -1
 
-    render.reset_mock()
+    request_ui_render.reset_mock()
     panel.field_widgets["gain"].value = 1.5
-    render.assert_called()
+    request_ui_render.assert_called()
     assert first["gain"] == second["gain"] == 1.5
     panel.field_widgets["mode"].selected_index = 1
     assert first["mode"] == second["mode"] == "b"
@@ -108,13 +95,21 @@ def test_native_inspector_fields_typed_edits_color_action_and_rebuild_lifetime(d
     assert "gain" not in panel.field_widgets
     assert document.live_widget_count < live_count
 
+    reset = panel.controller.snapshot.field_row("reset")
+    assert reset.value is None and not reset.field.is_serializable
     press(panel.field_widgets["reset"])
     assert len(resets) == 2 and resets[0] is first and resets[1] is second
     press(panel.field_widgets["tint"])
-    assert colors == [(1, 0.5, 0.25, 1)]
+    show_color.assert_called_once()
+    initial, apply_color = show_color.call_args.args
+    assert initial == (1, 0.5, 0.25, 1)
+    apply_color(tint)
     assert first["tint"] == second["tint"] == pytest.approx(tint)
     press(panel.field_widgets["mask"])
-    assert masks == [(0b101, layers)]
+    show_mask.assert_called_once()
+    initial, layer_names, apply_mask = show_mask.call_args.args
+    assert (initial, layer_names) == (0b101, layers)
+    apply_mask(0b110)
     assert int(first["mask"], 0) == int(second["mask"], 0) == 0b110
 
     panel.field_widgets["enabled"].checked = True
@@ -141,26 +136,22 @@ def test_native_inspector_uint32_preserves_values_above_signed_int_range(documen
     assert target["stable_id"] == 4_294_967_295
 
 
-def test_native_inspector_resource_selection_and_creation(document, press):
-    target = {"texture": None}
-    items = [("first", "uuid-1"), ("second", "uuid-2")]
-
-    def create():
-        items.append(("created", "uuid-3"))
-        return items[-1]
-
+def test_native_inspector_resource_selection_and_creation(document, press, resource_manager, tmp_path):
+    resource_manager.external_assets.set_project_root(tmp_path)
+    target = {"hud": None}
     panel = _panel(
-        document, [target], _field("texture", "tc_texture"),
-        resource_catalog=_catalog("tc_texture", items, create),
+        document, [target], _field("hud", "ui_document"),
+        resource_catalog=InspectorResourceCatalog(resource_manager),
     )
-    combo = panel.field_widgets["texture"].combo
-    assert combo.selected_index == 0
-    combo.selected_index = 2
-    assert target["texture"] == {"uuid": "uuid-2", "name": "second"}
-
-    press(panel.field_widgets["texture"].create_button)
-    assert target["texture"] == {"uuid": "uuid-3", "name": "created"}
-    assert panel.field_widgets["texture"].combo.selected_index == 3
+    assert panel.field_widgets["hud"].combo.selected_text == "(None)"
+    press(panel.field_widgets["hud"].create_button)
+    created, = resource_manager.iter_runtime_assets("ui")
+    assert target["hud"] == {"uuid": created.uuid, "name": created.name}
+    assert panel.field_widgets["hud"].combo.selected_text == created.name
+    panel.field_widgets["hud"].combo.selected_index = 0
+    assert target["hud"] is None
+    panel.field_widgets["hud"].combo.selected_index = 1
+    assert target["hud"] == {"uuid": created.uuid, "name": created.name}
 
 
 @pytest.fixture
@@ -184,19 +175,20 @@ def _inspect_component(document, entity, **options):
     return panel, stack
 
 
-def test_audio_source_preview_and_live_clip_selection(audio_engine, scene, document, press):
-    from termin.audio import AudioSource, TcAudioClip
+def test_audio_source_preview_and_live_clip_selection(audio_engine, scene, document, press, resource_manager):
+    from termin.audio import AudioSource
+    from termin.default_assets.audio.asset import AudioClipAsset
     from termin.engine import SceneMode
 
     path = Path(__file__).resolve().parents[3] / "engine/termin-audio/tests/fixtures/tone.ogg"
-    first = TcAudioClip.declare("preview-first", "first", str(path))
-    second = TcAudioClip.declare("preview-second", "second", str(path))
-    catalog = _catalog("audio_clip_handle", [(clip.name, clip.uuid) for clip in (first, second)])
+    first, second = (AudioClipAsset.from_file(path, name) for name in ("first", "second"))
+    for asset in (first, second):
+        resource_manager.register_audio_clip_asset(asset.name, asset)
     entity = scene.create_entity("speaker")
-    source = AudioSource(clip=first, loop=True)
+    source = AudioSource(clip=first.clip, loop=True)
     entity.add_component(source)
     scene.set_mode(SceneMode.STOP)
-    panel, stack = _inspect_component(document, entity, resource_catalog=catalog)
+    panel, stack = _inspect_component(document, entity, resource_catalog=InspectorResourceCatalog(resource_manager))
 
     def click(key):
         press(panel.field_widgets[key])
@@ -263,20 +255,33 @@ def test_native_inspector_list_reorder_remove_and_undo(scene, document, press):
 
 
 def test_native_inspector_specialized_choice_presenters(document):
-    choices = {
-        "agent_type": (("Human", "Human"), ("Vehicle", "Vehicle")),
-        "navmesh_area": ((0, "0: Walkable"), (2, "2: Jump")),
-        "clip_selector": (("", "(none)"), ("Run", "Run")),
-    }
-    target = dict(agent="Human", area=2, clip="Run")
+    from termin.navmesh.settings import AgentType, NavigationSettingsManager
+
+    navigation = NavigationSettingsManager()
+    navigation.settings.agent_types = [AgentType("Human"), AgentType("Vehicle")]
+    clips = ({"name": "Walk"}, SimpleNamespace(name=lambda: "Run"), {"name": "Walk"}, {"name": ""})
+    choices = InspectorSpecialChoices(
+        navigation_settings=lambda: navigation,
+        target_clips=lambda _: clips,
+    )
+    assert choices.choices("unknown", ()) is None
+    target = dict(agent="Human", area=63, clip="Run")
     panel = _panel(
         document, [target],
         _field("agent", "agent_type"),
         _field("area", "navmesh_area"),
         _field("clip", "clip_selector"),
-        special_choices=SimpleNamespace(choices=lambda kind, _: choices[kind]),
+        special_choices=choices,
     )
-    for key, initial, new in (("agent", 0, 1), ("area", 1, 0), ("clip", 1, 0)):
+    agents = panel.field_widgets["agent"]
+    assert [agents.item_text(i) for i in range(agents.item_count)] == ["Human", "Vehicle"]
+    areas = panel.field_widgets["area"]
+    assert areas.item_count == 64
+    assert areas.item_text(0) == "0: Walkable"
+    assert areas.selected_text == "63: Area 63"
+    clip_combo = panel.field_widgets["clip"]
+    assert [clip_combo.item_text(i) for i in range(clip_combo.item_count)] == ["(none)", "Run", "Walk"]
+    for key, initial, new in (("agent", 0, 1), ("area", 63, 0), ("clip", 1, 0)):
         combo = panel.field_widgets[key]
         assert combo.selected_index == initial
         combo.selected_index = new

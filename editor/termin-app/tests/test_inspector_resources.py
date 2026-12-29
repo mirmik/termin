@@ -1,72 +1,40 @@
-from dataclasses import dataclass
-
 import pytest
 
+from termin.default_assets.render.texture_asset import TextureAsset
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
-from termin_assets import AssetCatalog, AssetRecord
+from termin_assets import AssetRecord
 
 
-@dataclass
-class _Accessors:
-    allow_none: bool = True
-    create_item: object = None
-
-    def list_items(self):
-        return [("first", "uuid-1"), ("second", "uuid-2")]
-
-
-class _Resources:
-    def __init__(self):
-        self.accessors = _Accessors(create_item=lambda: ("created", "uuid-3"))
-
-    def get_handle_accessors(self, kind):
-        return self.accessors if kind == "tc_texture" else None
-
-
-def test_inspector_resource_catalog_lists_resolves_and_creates_values():
-    catalog = InspectorResourceCatalog(_Resources())
+def test_texture_choices_disambiguate_by_uuid_even_when_the_name_is_stale(resource_manager):
+    for uuid in ("uuid-first-1111", "uuid-second-2222"):
+        resource_manager.register_texture_asset("shared", TextureAsset(name="shared", uuid=uuid))
+    catalog = InspectorResourceCatalog(resource_manager)
     choices = catalog.choices("tc_texture")
 
-    assert [item.label for item in choices.items] == ["(None)", "first", "second"]
-    assert choices.can_create
+    assert [item.label for item in choices.items] == ["(None)", "shared — uuid-fir", "shared — uuid-sec"]
     assert choices.index_for_value(None) == 0
-    assert choices.index_for_value({"uuid": "uuid-2", "name": "stale"}) == 2
-    assert choices.index_for_value({"uuid": None, "name": "first"}) == -1
-    assert choices.items[1].value == {"uuid": "uuid-1", "name": "first"}
-    assert catalog.create("tc_texture").value == {"uuid": "uuid-3", "name": "created"}
-
-
-def test_inspector_resource_catalog_disambiguates_and_selects_duplicate_names_by_uuid():
-    resources = _Resources()
-    resources.accessors.list_items = lambda: [
-        ("shared", "uuid-first-1111"),
-        ("shared", "uuid-second-2222"),
-    ]
-    choices = InspectorResourceCatalog(resources).choices("tc_texture")
-
-    assert [item.label for item in choices.items] == [
-        "(None)",
-        "shared — uuid-fir",
-        "shared — uuid-sec",
-    ]
-    assert choices.index_for_value({"uuid": "uuid-second-2222", "name": "shared"}) == 2
+    assert choices.index_for_value({"uuid": "uuid-second-2222", "name": "stale"}) == 2
     assert choices.items[2].value == {"uuid": "uuid-second-2222", "name": "shared"}
-    assert choices.index_for_value({"uuid": "stale", "name": "shared"}) == -1
+    for uuid in (None, "stale"):
+        assert choices.index_for_value({"uuid": uuid, "name": "shared"}) == -1
+    assert not choices.can_create
+    assert catalog.create("tc_texture") is None
 
 
-def test_inspector_resource_catalog_rejects_unknown_create_kind():
-    catalog = InspectorResourceCatalog(_Resources())
+def test_inspector_resource_catalog_rejects_unknown_create_kind(resource_manager):
+    catalog = InspectorResourceCatalog(resource_manager)
     assert catalog.choices("missing") is None
     with pytest.raises(ValueError, match="unknown"):
         catalog.create("missing")
 
 
-@pytest.mark.parametrize("kind", ["sprite_asset", "sprite_animation_clip"])
-def test_sprite_resource_field_round_trips_native_uuid(kind):
-    resources = _Resources()
-    resources.external_assets = AssetCatalog()
-    resources.external_assets.upsert(AssetRecord(kind, "Flame", "flame", "asset-uuid"))
-    choices = InspectorResourceCatalog(resources).choices(kind)
-    assert choices.items[choices.index_for_value("asset-uuid")].value == "asset-uuid"
-    assert choices.items[choices.index_for_value("")].value == ""
-    assert not choices.can_create
+def test_native_sprite_and_tile_fields_use_bare_uuids(resource_manager):
+    catalog = InspectorResourceCatalog(resource_manager)
+    for kind in ("sprite_asset", "sprite_animation_clip", "tile_map_asset"):
+        uuid = f"{kind}-uuid"
+        resource_manager.external_assets.upsert(AssetRecord(kind, "Flame", f"flame.{kind}", uuid))
+        choices = catalog.choices(kind)
+        assert [item.value for item in choices.items] == ["", uuid]
+        assert choices.index_for_value("") == 0
+        assert choices.index_for_value(uuid) == 1
+        assert not choices.can_create

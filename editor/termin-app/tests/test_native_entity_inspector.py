@@ -7,6 +7,7 @@ from termin.editor_core.entity_inspector_model import (
     EntityInspectorComponentType,
     EntityInspectorController,
 )
+from termin.editor_core.scene_editing_session import SceneEditingSession
 from termin.editor_core.undo_stack import UndoStack
 from termin.editor_native.entity_inspector import build_native_entity_inspector
 from termin.gui_native import (
@@ -21,11 +22,11 @@ from termin.gui_native import (
     Rect,
 )
 from termin.scene import PythonComponent
+from termin.scene.scene_document import SceneDocument, new_derived_document
 
 
-def _inspect(document, entity, size=(420, 640), **options):
-    stack = UndoStack()
-    controller = EntityInspectorController(undo_handler=stack.push, **options)
+def _inspect(document, entity, undo_handler, size=(420, 640), **options):
+    controller = EntityInspectorController(undo_handler=undo_handler, **options)
     controller.set_scene(entity.scene)
     bounds = Rect(0, 0, *size)
     inspector = build_native_entity_inspector(
@@ -34,7 +35,7 @@ def _inspect(document, entity, size=(420, 640), **options):
     assert document.add_root(inspector.root.handle)
     inspector.set_target(entity)
     document.layout_roots(bounds)
-    return inspector, stack
+    return inspector
 
 
 def _check_component_menus(inspector, stack):
@@ -80,8 +81,9 @@ def test_native_entity_inspector_selection_edit_undo_and_paint(scene, text_docum
     entity = scene.create_entity("source")
     entity.add_component(PythonComponent())
     layers, flags = [""] * 64, [""] * 64
-    inspector, stack = _inspect(
-        text_document, entity,
+    stack = UndoStack()
+    inspector = _inspect(
+        text_document, entity, stack.push,
         component_type_collector=lambda: (EntityInspectorComponentType("InputComponent", "Input", "Input"),),
         soa_component_type_collector=lambda: ("NativeInspectorSoAProbe",),
         classification_names=lambda: (layers, flags),
@@ -135,8 +137,9 @@ def test_native_entity_inspector_selection_edit_undo_and_paint(scene, text_docum
     inspector.clear_extension_panel()
     assert not inspector.extension_host.visible
     assert not text_document.is_alive(panel.handle) and not text_document.is_alive(label.handle)
-    controller.clear()
-    assert controller.snapshot.entity is None and controller.snapshot.selected_component == -1
+    cleared = controller.clear()
+    assert cleared.entity is None and cleared.selected_component == -1
+    assert not inspector.component_model.item_count
 
 
 def test_native_camera_grading_fields_roundtrip_and_undo(scene, text_document):
@@ -145,7 +148,8 @@ def test_native_camera_grading_fields_roundtrip_and_undo(scene, text_document):
 
     camera = scene.create_entity("Camera")
     camera.add_component(CameraComponent())
-    inspector, stack = _inspect(text_document, camera, size=(460, 800))
+    stack = UndoStack()
+    inspector = _inspect(text_document, camera, stack.push, size=(460, 800))
     controller = inspector.controller
     assert any(t.type_name == "ColorGradingComponent" and t.category == "Rendering"
                for t in controller.available_component_types())
@@ -171,59 +175,74 @@ def test_native_camera_grading_fields_roundtrip_and_undo(scene, text_document):
     assert other.serialize_data() == data
 
 
-def test_native_scene_override_actions_show_local_and_base_values(scene, text_document, click_widget):
-    entity = scene.create_entity("lamp")
-    entity.add_component(PythonComponent())
-    inspector, _ = _inspect(text_document, entity, size=(360, 900))
+def test_native_scene_override_actions_show_local_and_base_values(scene, text_document, click_widget, tmp_path):
+    data = {"uuid": "city", "entities": [{
+        "name": "Lamp", "uuid": "lamp", "pose": {"position": [2, 0, 0]},
+        "components": [{"type": "LightComponent", "source_id": "light", "data": {"intensity": 10}}],
+    }]}
+    base = SceneDocument(tmp_path / "City.scene", {"scene": data}, data)
+    derived = new_derived_document(tmp_path, "Night.scene", base)
+    session = SceneEditingSession((base, derived))
+    scene.uuid = derived.uuid
+    scene.load_from_data(session.project())
+    session.attach(scene)
+    stack = UndoStack()
+
+    def push(command, merge=False):
+        stack.push(session.wrap(command), merge=merge)
+
+    entity = scene.get_entity("lamp")
+    inspector = _inspect(text_document, entity, push, size=(360, 900))
     controller = inspector.controller
-    local = {"transform.position"}
-    called = []
-    base = {
-        "transform.position": [2, 0, 0],
-        "transform.rotation": [0, 0, 0, 1],
-        "transform.scale": [1, 1, 1],
-        "enabled": True,
-    }
-
-    def query(uuid, component, field):
-        if uuid == entity.uuid and field in base:
-            return field in local, base[field], "City.scene"
-
-    def action(uuid, component, field, reset):
-        called.append((uuid, component, field, reset))
-        if reset:
-            local.remove(field)
-        else:
-            local.add(field)
-
     assert not inspector.transform_overrides.root.visible
     assert not inspector.component_overrides.root.visible
-    controller.set_scene_override_handlers(query, action)
+    controller.set_scene_override_handlers(session.query, lambda *args: push(session.field_action(*args)))
     controller.select_component(0)
+    assert not stack.can_undo and not session.dirty
+    inspector.transform_boxes[0][0].value = 4
     text_document.layout_roots(inspector.viewport())
+
     pose = inspector.transform_overrides.widgets
     position = pose["transform.position"]
+    intensity = inspector.component_overrides.widgets["intensity"]
     assert position.value.text == "2, 0, 0"
     assert position.label.text == "• Position"
     assert pose["transform.rotation"].value.text == "0.000, 0.000, 0.000"
     assert inspector.component_overrides.root.visible
-    enabled = inspector.component_overrides.widgets["enabled"]
-    assert enabled.value.text == "True"
+    assert intensity.value.text == "10"
     assert position.button.widget.bounds.width > 0
     assert position.button.widget.bounds.y > inspector.transform_boxes[-1][-1].widget.bounds.y
-    assert enabled.button.widget.bounds.y > position.button.widget.bounds.y
-    assert not called
+    assert intensity.button.widget.bounds.y > position.button.widget.bounds.y
+
     click_widget(position.button.widget)
     assert position.label.text == "Position"
-    click_widget(enabled.button.widget)
-    assert called == [
-        (entity.uuid, None, "transform.position", True),
-        (entity.uuid, "PythonComponent", "enabled", False),
-    ]
-    assert enabled.label.text == "• Enabled"
-    local.clear()
+    assert tuple(entity.transform.local_pose().lin) == (2, 0, 0)
+    scale = pose["transform.scale"]
+    click_widget(scale.button.widget)
+    assert scale.label.text == "• Scale"
+    click_widget(scale.button.widget)
+    assert scale.label.text == "Scale" and not session.dirty
+
+    click_widget(intensity.button.widget)
+    assert intensity.label.text == "• Intensity"
+    stack.undo()
     controller.refresh()
-    assert enabled.label.text == "Enabled"
-    controller.clear()
+    assert intensity.label.text == "Intensity"
+
+    inspector.fields.field_widgets["intensity"].value = 30
+    assert intensity.label.text == "• Intensity"
+    click_widget(intensity.button.widget)
+    assert inspector.fields.field_widgets["intensity"].value == 10
+    assert intensity.label.text == "Intensity"
+    stack.undo()
+    controller.refresh()
+    assert inspector.fields.field_widgets["intensity"].value == 30
+    assert intensity.label.text == "• Intensity"
+    changed = next(item for item in controller.snapshot.overrides if item.field == "intensity")
+    empty = controller.set_target(scene.create_entity("local"))
+    assert not empty.components and not empty.fields.rows and not empty.overrides
     assert not inspector.transform_overrides.root.visible
     assert not inspector.component_overrides.root.visible
+    with pytest.raises(ValueError, match="stale"):
+        controller.toggle_scene_override(changed)
+    assert not controller.select_component(0).fields.rows
