@@ -316,6 +316,11 @@ void tc_profiler_end_frame(void) {
     g_profiler.current_frame_profiles_sections = false;
 }
 
+static void add_gpu_duration(tc_frame_profile* frame, double duration_ms) {
+    frame->gpu_duration_ms += duration_ms;
+    frame->has_gpu_duration = true;
+}
+
 bool tc_profiler_publish_gpu_frame_timing(int frame_number, double gpu_duration_ms) {
     if (frame_number < 0 || !isfinite(gpu_duration_ms) || gpu_duration_ms < 0.0) {
         tc_log(TC_LOG_ERROR,
@@ -324,18 +329,20 @@ bool tc_profiler_publish_gpu_frame_timing(int frame_number, double gpu_duration_
                gpu_duration_ms);
         return false;
     }
-    bool applied = false;
-    tc_frame_profile* frame = profile_ring_find(&g_profiler.history, frame_number);
-    if (frame) {
-        frame->gpu_duration_ms += gpu_duration_ms;
-        frame->has_gpu_duration = true;
-        applied = true;
+    // A submission may finish before end_frame copies this frame into the rings.
+    if (g_profiler.current_frame && g_profiler.current_frame->frame_number == frame_number) {
+        add_gpu_duration(g_profiler.current_frame, gpu_duration_ms);
+        return true;
     }
+
+    tc_frame_profile* frame = profile_ring_find(&g_profiler.history, frame_number);
+    bool applied = frame != NULL;
+    if (frame)
+        add_gpu_duration(frame, gpu_duration_ms);
     for (tc_profiler_capture* capture = g_profiler.captures; capture; capture = capture->next) {
         frame = profile_ring_find(&capture->ring, frame_number);
         if (frame) {
-            frame->gpu_duration_ms += gpu_duration_ms;
-            frame->has_gpu_duration = true;
+            add_gpu_duration(frame, gpu_duration_ms);
             capture->revision++;
             applied = true;
         }

@@ -231,15 +231,7 @@ namespace termin {
         else
             source_->close();
         local_source_->pause_capture();
-        source_ = std::move(remote);
-        snapshot_ = source_->snapshot();
-        observed_revision_ = 0;
-        observed_source_id_.clear();
-        observed_session_id_.clear();
-        selected_frame_number_ = -1;
-        follow_latest_ = true;
-        commands_->set_checked(follow_command_, true);
-        refresh_models();
+        switch_source(std::move(remote));
         return true;
     }
 
@@ -247,16 +239,22 @@ namespace termin {
         if (!local_source_)
             return false;
         source_->close();
-        source_ = std::move(local_source_);
+        switch_source(std::move(local_source_));
+        return true;
+    }
+
+    void FrameProfilerController::switch_source(std::unique_ptr<IFrameProfilerSource> source) {
+        source_ = std::move(source);
         snapshot_ = source_->snapshot();
-        observed_revision_ = 0;
-        observed_source_id_.clear();
-        observed_session_id_.clear();
-        selected_frame_number_ = -1;
+        observed_revision_ = snapshot_->revision;
+        observed_source_id_ = snapshot_->identity.source_id;
+        observed_session_id_ = snapshot_->identity.session_id;
+        has_refreshed_ = false;
+        // Publishing samples can synchronously select the latest frame in the timeline.
+        selected_frame_number_ = snapshot_->frames.empty() ? -1 : snapshot_->frames.back().frame_number;
         follow_latest_ = true;
         commands_->set_checked(follow_command_, true);
         refresh_models();
-        return true;
     }
 
     bool FrameProfilerController::update() {

@@ -232,8 +232,12 @@ class ProfilerController:
     def clear(self) -> None:
         if self._capture_coordinator is None:
             self.profiler.clear_history()
+            self._last_frame_number = None
+        else:
+            # Keep shared history, but skip even a frame completed since the last poll.
+            latest = self.profiler.last_complete_frame()
+            self._last_frame_number = latest.frame_number if latest is not None else None
         self.presentation.reset()
-        self._last_frame_number = None
         self._last_presented_frame_number = None
 
     def poll(self) -> ProfilerSnapshot | None:

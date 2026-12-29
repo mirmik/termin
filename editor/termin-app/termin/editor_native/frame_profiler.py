@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import weakref
 from typing import TYPE_CHECKING
 
+from termin.base import log
 from termin.editor._editor_native import FrameProfilerController
 from termin.gui_native import (
     TcDocument,
@@ -256,13 +257,21 @@ def _build_native_frame_profiler(
         try:
             port = int(owner.remote_port.text)
         except ValueError:
+            port = 0
+        if not 1 <= port <= 65535 or not owner.remote_token.text:
+            message = "Enter a port from 1 to 65535 and a non-empty session token."
+            log.error(f"[Frame Profiler] {message}")
+            owner.controller.status_model.set_text(message)
+            owner.request_render()
             return
         if owner.controller.connect_remote(port, owner.remote_token.text):
+            owner._sync_timeline_from_controller()
             owner.request_render()
 
     def use_local() -> None:
         owner = weak_profiler()
         if owner is not None and owner.controller.disconnect_remote():
+            owner._sync_timeline_from_controller()
             owner.request_render()
 
     toolbar.connect_activated(activated)

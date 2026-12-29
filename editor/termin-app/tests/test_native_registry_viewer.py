@@ -12,8 +12,7 @@ from termin.editor_native.registry_viewer import (
     build_native_registry_viewer,
     connect_registry_viewer_command,
 )
-from termin.editor_native.shell import build_native_editor_shell
-from termin.gui_native import DrawCommandType, DrawList, KeyCode, PaintContext, Rect
+from termin.gui_native import DrawCommandType, DrawList, PaintContext, Rect
 
 
 class _Types:
@@ -37,26 +36,17 @@ class _Scenes:
         ]
 
 
-def _open_from_debug_menu(shell, command_id, viewer):
-    connect_registry_viewer_command(shell.menu_bar, command_id, viewer)
-    # The registry commands have no default shortcut. Dispatch through the real menu bar.
-    command = shell.debug_menu_model.command(command_id).data
-    command.shortcut = "F12"
-    shell.debug_menu_model.update(command_id, command)
-    assert not viewer.dialog.open
-    assert shell.menu_bar.dispatch_shortcut(KeyCode.F12.value, 0)
-    assert viewer.dialog.open
-    viewer.document.layout_roots(viewer.viewport())
-
-
-def test_registry_virtualizes_rows_and_copies_the_filtered_context_row(text_document):
-    shell = build_native_editor_shell(text_document)
+def test_registry_virtualizes_rows_and_copies_the_filtered_context_row(text_document, debug_menu):
+    shell, activate = debug_menu
     clipboard, render = [], Mock()
     viewer = build_native_registry_viewer(
         text_document, RegistryCollectionController(_Types(10_000), copy_text=clipboard.append),
         viewport=lambda: Rect(0, 0, 1280, 720), request_render=render,
     )
-    _open_from_debug_menu(shell, shell.inspect_registry_command, viewer)
+    assert not viewer.dialog.open
+    activate(shell.inspect_registry_command, connect_registry_viewer_command, viewer)
+    assert viewer.dialog.open
+    text_document.layout_roots(viewer.viewport())
     assert viewer.table_model.row_count == 10_000
     assert "10000" in viewer.status_bar.text
     first, end = viewer.table_widget.visible_range
@@ -79,8 +69,8 @@ def test_registry_virtualizes_rows_and_copies_the_filtered_context_row(text_docu
     assert clipboard == ["type.09999"]
 
 
-def test_registry_catalog_switches_table_and_tree_preserving_page_filters(text_document):
-    shell = build_native_editor_shell(text_document)
+def test_registry_catalog_switches_table_and_tree_preserving_page_filters(text_document, debug_menu):
+    shell, activate = debug_menu
     name = RegistryColumn("name", "Name")
     controller = RegistryCatalogController((
         RegistryPage("types", "Types", (name,), _Types(2)),
@@ -91,7 +81,9 @@ def test_registry_catalog_switches_table_and_tree_preserving_page_filters(text_d
         text_document, controller, title="Core Registry",
         viewport=lambda: Rect(0, 0, 900, 600), request_render=lambda: None,
     )
-    _open_from_debug_menu(shell, shell.core_registry_command, viewer)
+    activate(shell.core_registry_command, connect_registry_viewer_command, viewer)
+    assert viewer.dialog.open
+    text_document.layout_roots(viewer.viewport())
     assert viewer.table_model.row_count == 2
     viewer.filter_input.text = "type.00001"
     assert viewer.table_model.row_count == 1

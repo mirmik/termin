@@ -58,6 +58,7 @@ namespace termin {
         }
 
     private:
+        void switch_source(std::unique_ptr<IFrameProfilerSource> source);
         void refresh_models();
         void refresh_timeline();
         void refresh_summary();

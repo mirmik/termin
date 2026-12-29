@@ -151,7 +151,7 @@ def extension_context(document):
 
 
 @pytest.fixture
-def text_document(document):
+def text_renderer():
     """Keep the text measurer alive through layout and painting."""
     from termin.editor_native.ui_host import resolve_native_ui_font
     from termin.gui_native import DrawListRenderer
@@ -159,10 +159,15 @@ def text_document(document):
     renderer = DrawListRenderer()
     try:
         assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
-        renderer.bind_text_measurer(document)
-        yield document
+        yield renderer
     finally:
         renderer.release_gpu()
+
+
+@pytest.fixture
+def text_document(document, text_renderer):
+    text_renderer.bind_text_measurer(document)
+    return document
 
 
 @pytest.fixture
@@ -186,8 +191,9 @@ def editor_viewport(editor_scene, text_document, request_ui_render, offscreen_di
 def click_widget():
     from termin.gui_native import EventResult, PointerEvent, PointerEventType
 
-    def click(widget):
-        bounds = widget.bounds_in_document
+    def click(widget, bounds=None):
+        if bounds is None:
+            bounds = widget.bounds_in_document
         event = PointerEvent()
         event.x = bounds.x + bounds.width * 0.5
         event.y = bounds.y + bounds.height * 0.5
@@ -196,6 +202,34 @@ def click_widget():
             assert widget.dispatch_pointer_event(event) == EventResult.Handled, phase
 
     return click
+
+
+@pytest.fixture
+def debug_menu(text_document):
+    """Dispatch a Debug command without a default shortcut through the editor menu."""
+    from termin.editor_native.shell import build_native_editor_shell
+    from termin.gui_native import KeyCode
+
+    shell = build_native_editor_shell(text_document)
+
+    def activate(command_id, connect, tool):
+        connect(shell.menu_route("debug"), command_id, tool)
+        command = shell.debug_menu_model.command(command_id).data
+        command.shortcut = "F12"
+        shell.debug_menu_model.update(command_id, command)
+        assert shell.menu_bar.dispatch_shortcut(KeyCode.F12.value, 0)
+
+    return shell, activate
+
+
+@pytest.fixture
+def editor_windows(make_ui_host):
+    from termin.editor_native.ui_host import EditorWindowRegistry
+
+    host = make_ui_host()
+    registry = EditorWindowRegistry(host.window_manager, host.window_handle, host)
+    yield registry
+    registry.close()
 
 
 @pytest.fixture
