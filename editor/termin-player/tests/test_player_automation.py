@@ -59,46 +59,41 @@ def test_bounded_drain_rearms_only_for_backlog(monkeypatch):
             automation.close()
 
 
-def test_startup_work_and_late_notification_after_close(monkeypatch):
+@pytest.fixture
+def startup_request():
     executor = PythonScriptExecutor(dict)
     queued = threading.Event()
     executor.set_wakeup(queued.set)
-    server = Mock()
-    wakeup = Mock()
-
     with ThreadPoolExecutor(max_workers=1) as pool:
         request = pool.submit(executor.execute_script_from_any_thread, "print('never')", timeout=10)
         try:
             assert queued.wait(timeout=5)
-            automation = _start(monkeypatch, executor, server, wakeup)
-            wakeup.assert_called_once_with()
-            # Simulate a producer paused after copying the callback outside the queue lock.
-            late_notification = executor._wakeup
-            automation.close()
-            automation.close()
-            assert request.result(timeout=5).error == "Python executor closed before execution"
-            assert automation.process_pending() == 0
-            server.stop.assert_called_once_with()
-            late_notification()
-            wakeup.assert_called_once_with()
+            yield executor, request
         finally:
             executor.close()
 
 
-def test_failed_initial_notification_unwinds_server_and_waiters(monkeypatch):
-    executor = PythonScriptExecutor(dict)
-    queued = threading.Event()
-    executor.set_wakeup(queued.set)
+def test_startup_work_and_late_notification_after_close(monkeypatch, startup_request):
+    executor, request = startup_request
+    server, wakeup = Mock(), Mock()
+    automation = _start(monkeypatch, executor, server, wakeup)
+    wakeup.assert_called_once_with()
+    # Simulate a producer paused after copying the callback outside the queue lock.
+    late_notification = executor._wakeup
+    automation.close()
+    automation.close()
+    assert request.result(timeout=5).error == "Python executor closed before execution"
+    assert automation.process_pending() == 0
+    server.stop.assert_called_once_with()
+    late_notification()
+    wakeup.assert_called_once_with()
+
+
+def test_failed_initial_notification_unwinds_server_and_waiters(monkeypatch, startup_request):
+    executor, request = startup_request
     server = Mock()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        request = pool.submit(executor.execute_script_from_any_thread, "print('never')", timeout=10)
-        try:
-            assert queued.wait(timeout=5)
-            wakeup = Mock(side_effect=RuntimeError("notification failed"))
-            with pytest.raises(RuntimeError, match="notification failed"):
-                _start(monkeypatch, executor, server, wakeup)
-            server.stop.assert_called_once_with()
-            assert request.result(timeout=5).error == "Python executor closed before execution"
-        finally:
-            executor.close()
+    wakeup = Mock(side_effect=RuntimeError("notification failed"))
+    with pytest.raises(RuntimeError, match="notification failed"):
+        _start(monkeypatch, executor, server, wakeup)
+    server.stop.assert_called_once_with()
+    assert request.result(timeout=5).error == "Python executor closed before execution"

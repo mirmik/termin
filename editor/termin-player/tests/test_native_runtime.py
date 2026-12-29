@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,32 +11,6 @@ import termin.scene
 import termin.viewport
 from termin.player import mcp_server, native_runtime
 from termin.player import runtime as player_runtime
-
-
-class _FakeExecutor:
-    def __init__(self) -> None:
-        self.closed = False
-        self.processed = 0
-
-    has_pending = False
-
-    def set_wakeup(self, wakeup):
-        self.wakeup = wakeup
-
-    def process_pending(self) -> int:
-        self.processed += 1
-        return 1
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class _FakeServer:
-    def __init__(self) -> None:
-        self.stopped = False
-
-    def stop(self) -> None:
-        self.stopped = True
 
 
 def _bridge() -> SimpleNamespace:
@@ -68,31 +44,14 @@ def _bridge() -> SimpleNamespace:
     )
 
 
-@pytest.mark.parametrize(
-    ("cli_options", "expected_options"),
-    [
-        ({}, {"enabled": False, "port": 0, "host": "manifest-host"}),
-        (
-            {"host": "127.0.0.1", "port": 18821, "token": "cli-token", "session_file": "cli.json"},
-            {
-                "enabled": False,
-                "host": "127.0.0.1",
-                "port": 18821,
-                "token": "cli-token",
-                "session_file": "cli.json",
-            },
-        ),
-    ],
-)
-def test_native_player_session_exposes_live_host_context_and_closes(
-    monkeypatch, cli_options, expected_options,
-) -> None:
+def test_native_player_session_exposes_live_host_context_and_closes(monkeypatch):
     bridge = _bridge()
     engine = SimpleNamespace(rendering_manager="rendering-manager")
     resource_manager = object()
-    executor = _FakeExecutor()
-    server = _FakeServer()
-    start_calls = []
+    executor = Mock(spec=mcp_server.PlayerPythonExecutor, has_pending=False)
+    executor.process_pending.return_value = 1
+    server = Mock(spec=mcp_server.PlayerMcpServer)
+    start_mcp = Mock(return_value=(executor, server))
 
     monkeypatch.setattr(native_runtime, "_borrow_engine_core", lambda capsule: engine)
     monkeypatch.setattr(native_runtime, "get_resource_manager", lambda: resource_manager)
@@ -112,50 +71,44 @@ def test_native_player_session_exposes_live_host_context_and_closes(
         SimpleNamespace(_from_handle=lambda handle: ("viewport", *handle)),
     )
 
-    def start_mcp(runtime, *, explicit, manifest_options):
-        start_calls.append((runtime, explicit, manifest_options))
-        return executor, server
-
     monkeypatch.setattr(mcp_server, "start_player_mcp_server", start_mcp)
+    manifest = {"enabled": False, "port": 0, "host": "manifest-host"}
+    cli = {"host": "127.0.0.1", "port": 18821, "token": "cli-token", "session_file": "cli.json"}
+    with closing(native_runtime.create_native_player_session(
+        bridge, True, json.dumps(manifest), json.dumps(cli),
+    )) as session:
+        runtime = session.runtime
+        assert player_runtime.active_runtime() is runtime
+        assert runtime.rendering_manager == "rendering-manager"
+        assert runtime.resource_manager is resource_manager
+        assert runtime.scene == ("scene", 1, 2)
+        assert runtime.display == ("display", 3, 4)
+        assert runtime.viewport == ("viewport", 5, 6)
+        assert runtime.window.framebuffer_size() == (640, 360)
+        assert runtime.project_path.name == "native-player-bundle"
+        assert runtime.scene_name == "Main"
+        assert runtime.exit_code == 7
+        assert runtime.delta_time == 0.025
+        start_mcp.assert_called_once_with(runtime, explicit=True, manifest_options={
+            "enabled": False, "host": "127.0.0.1", "port": 18821, "token": "cli-token", "session_file": "cli.json",
+        })
 
-    session = native_runtime.create_native_player_session(
-        bridge,
-        True,
-        '{"enabled": false, "port": 0, "host": "manifest-host"}',
-        json.dumps(cli_options),
-    )
-    runtime = session.runtime
+        bridge.state.scene_handle = (10, 20)
+        bridge.state.viewport_handle = (50, 60)
+        bridge.state.scene_name = "Secondary"
+        assert runtime.scene == ("scene", 10, 20)
+        assert runtime.viewport == ("viewport", 50, 60)
+        assert runtime.scene_name == "Secondary"
 
-    assert player_runtime.active_runtime() is runtime
-    assert runtime.rendering_manager == "rendering-manager"
-    assert runtime.resource_manager is resource_manager
-    assert runtime.scene == ("scene", 1, 2)
-    assert runtime.display == ("display", 3, 4)
-    assert runtime.viewport == ("viewport", 5, 6)
-    assert runtime.window.framebuffer_size() == (640, 360)
-    assert runtime.project_path.name == "native-player-bundle"
-    assert runtime.scene_name == "Main"
-    assert runtime.exit_code == 7
-    assert runtime.delta_time == 0.025
-    assert start_calls == [(runtime, True, expected_options)]
-
-    bridge.state.scene_handle = (10, 20)
-    bridge.state.viewport_handle = (50, 60)
-    bridge.state.scene_name = "Secondary"
-    assert runtime.scene == ("scene", 10, 20)
-    assert runtime.viewport == ("viewport", 50, 60)
-    assert runtime.scene_name == "Secondary"
-
-    runtime.window.set_should_close(True)
-    runtime.request_quit(9)
-    assert runtime.window.should_close()
-    assert bridge.state.quit_codes == [9]
-    assert session.process_pending() == 1
+        runtime.window.set_should_close(True)
+        runtime.request_quit(9)
+        assert runtime.window.should_close()
+        assert bridge.state.quit_codes == [9]
+        assert session.process_pending() == 1
 
     session.close()
-    session.close()
-    assert executor.closed
-    assert server.stopped
+    executor.close.assert_called_once_with()
+    server.stop.assert_called_once_with()
     assert player_runtime.active_runtime() is None
     assert session.process_pending() == 0
 
@@ -168,11 +121,7 @@ def test_native_player_does_not_create_a_source_catalog(monkeypatch) -> None:
         native_runtime.NativePlayerRuntime(_bridge())
 
 
-def test_native_player_session_rejects_non_object_manifest_options() -> None:
-    with pytest.raises(TypeError, match="must be an object"):
-        native_runtime.create_native_player_session(_bridge(), False, "[]")
-
-
-def test_native_player_session_rejects_non_object_cli_options() -> None:
-    with pytest.raises(TypeError, match="CLI options must be an object"):
-        native_runtime.create_native_player_session(_bridge(), False, "{}", "[]")
+@pytest.mark.parametrize("manifest,cli,source", [("[]", "{}", "manifest"), ("{}", "[]", "CLI")])
+def test_native_player_session_rejects_non_object_options(manifest, cli, source):
+    with pytest.raises(TypeError, match=f"{source} options must be an object"):
+        native_runtime.create_native_player_session(_bridge(), False, manifest, cli)

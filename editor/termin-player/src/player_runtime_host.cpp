@@ -905,7 +905,6 @@ namespace termin::player {
         PyObject* packaged_modules = nullptr;
         bool modules_configured = false;
         bool module_live_scene_sync_enabled = false;
-        bool modules_loaded = false;
         bool runtime_bootstrapped = false;
         PyObject* package_catalog = nullptr;
         PyObject* automation_session = nullptr;
@@ -1403,7 +1402,6 @@ print(json.dumps({
                     manifest.project_modules_root.string() + "' (manifest '" +
                     manifest.module_manifest_path.string() + "'): " + detail);
             }
-            modules_loaded = true;
         }
 
         PlayerSession::Controller create_controller() {
@@ -1452,7 +1450,6 @@ print(json.dumps({
                 }
                 Py_XDECREF(result);
             }
-            modules_loaded = false;
         }
 
         void install_package_scene_provider() {

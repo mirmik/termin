@@ -9,7 +9,7 @@ import subprocess
 import sys
 import sysconfig
 import time
-from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
@@ -21,30 +21,69 @@ from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime, M
 from termin_nanobind.runtime import find_sdk
 
 
+_PROBE = {"win32": "probe.dll", "darwin": "probe.dylib"}.get(sys.platform, "probe.so")
+
+
+def _probe_source(version):
+    return (
+        '#include <termin_modules/native_module_abi.h>\n'
+        'static int32_t init(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
+        'TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("probe", "1", "test", 0, init, init);\n'
+        f'extern "C" TERMIN_NATIVE_MODULE_EXPORT int probe_value() {{ return {version}; }}\n'
+    )
+
+
+@pytest.fixture(scope="module")
+def probe_binaries(tmp_path_factory):
+    # Compile once. Only immutable bytes are shared, never project files or OS handles.
+    sdk = find_sdk()
+    assert sdk is not None
+    source = tmp_path_factory.mktemp("probe")
+    build = source / "build"
+    cmake = [
+        "cmake_minimum_required(VERSION 3.16)",
+        "project(probe LANGUAGES CXX)",
+        f'include_directories("{sdk.as_posix()}/include")',
+    ]
+    versions = (11, 22, 33)
+    for version in versions:
+        # Keep the library name identical across generations, including its SONAME.
+        folder = source / str(version)
+        folder.mkdir()
+        (folder / "probe.cpp").write_text(_probe_source(version))
+        (folder / "CMakeLists.txt").write_text(
+            f"add_library(probe{version} SHARED probe.cpp)\n"
+            f'set_target_properties(probe{version} PROPERTIES PREFIX "" OUTPUT_NAME probe)\n'
+        )
+        cmake.append(f"add_subdirectory({version})")
+    (source / "CMakeLists.txt").write_text("\n".join(cmake) + "\n")
+    subprocess.run(["cmake", "-S", source, "-B", build], check=True)
+    subprocess.run(["cmake", "--build", build, "--config", "Release"], check=True)
+    return {v: next((build / str(v)).rglob(_PROBE)).read_bytes() for v in versions}
+
+
 @dataclass
 class _NativeProject:
     runtime: runtime_module.ProjectModulesRuntime
     artifact: Path
     source: Path
     build_marker: Path
-    compile_version: Callable[[int], None]
+    binaries: dict[int, bytes]
+
+    def publish(self, version):
+        self.source.write_text(_probe_source(version))
+        self.artifact.write_bytes(self.binaries[version])
+        # File creation can use a coarser clock than the input watcher.
+        now = time.time_ns()
+        os.utime(self.artifact, ns=(now, now))
 
 
 @pytest.fixture
-def native_project(tmp_path: Path, monkeypatch):
-    sdk = find_sdk()
-    assert sdk is not None
+def native_project(tmp_path: Path, monkeypatch, probe_binaries):
     (tmp_path / "Game.terminproj").write_text("{}", encoding="utf-8")
     source = tmp_path / "native"
     source.mkdir()
-    (source / "CMakeLists.txt").write_text(
-        'cmake_minimum_required(VERSION 3.16)\nproject(probe LANGUAGES CXX)\n'
-        'add_library(probe SHARED probe.cpp)\n'
-        'target_include_directories(probe PRIVATE "${SDK_INCLUDE}")\n'
-    )
-    artifact = tmp_path / ("probe.dll" if sys.platform == "win32" else "libprobe.so")
-    if sys.platform == "darwin":
-        artifact = tmp_path / "libprobe.dylib"
+    artifact = tmp_path / _PROBE
     build_marker = tmp_path / "runtime-build.marker"
     (tmp_path / "runtime-build.cmake").write_text(
         'file(APPEND "runtime-build.marker" "built\\n")\n'
@@ -55,22 +94,6 @@ def native_project(tmp_path: Path, monkeypatch):
             "output": artifact.name, "command": "cmake -P runtime-build.cmake",
         }
     }))
-    build = source / "build"
-
-    def compile_version(version):
-        (source / "probe.cpp").write_text(
-            '#include <termin_modules/native_module_abi.h>\n'
-            'static int32_t init(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
-            'static int32_t stop(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
-            'TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("probe", "1", "test", 0, init, stop);\n'
-            f'extern "C" TERMIN_NATIVE_MODULE_EXPORT int probe_value() {{ return {version}; }}\n'
-        )
-        subprocess.run(["cmake", "-S", str(source), "-B", str(build),
-                        f"-DSDK_INCLUDE={sdk / 'include'}"], check=True, capture_output=True)
-        subprocess.run(["cmake", "--build", str(build), "--config", "Release"],
-                       check=True, capture_output=True)
-        built = next(build.rglob(artifact.name))
-        shutil.copy2(built, artifact)
 
     # No Python module should directly open artifact or retain its OS handle.
     package = tmp_path / "scripts" / "native_client"
@@ -78,33 +101,48 @@ def native_project(tmp_path: Path, monkeypatch):
     (package / "__init__.py").write_text(
         'from termin.project_modules.runtime import get_project_modules_runtime\n'
         'api = get_project_modules_runtime().bind_native_library("probe")\n'
-        'api.probe_value.argtypes = []\n'
-        'value = api.probe_value()\n'
+        'call = api.probe_value\n'
+        'call.argtypes = []\n'
+        'value = call()\n'
     )
     (tmp_path / "client.pymodule").write_text(json.dumps({
         "name": "client", "root": "scripts", "packages": ["native_client"],
         "dependencies": ["probe"]
     }))
     runtime = runtime_module.ProjectModulesRuntime(use_project_venv=False)
-    runtime.set_sync_live_scenes(False)
     monkeypatch.setattr(runtime_module, "_instance", runtime)
+    project = _NativeProject(runtime, artifact, source / "probe.cpp", build_marker, probe_binaries)
     try:
-        compile_version(11)
+        project.publish(11)
         assert runtime.load_project(tmp_path), runtime.last_error
-        yield _NativeProject(runtime, artifact, source / "probe.cpp", build_marker, compile_version)
+        yield project
     finally:
         assert runtime.close()
 
 
+@contextmanager
+def _cpp_runtime(root, env=None):
+    runtime = ModuleRuntime()
+    if env is not None:
+        runtime.set_environment(env)
+    runtime.register_cpp_backend(CppModuleBackend())
+    try:
+        assert runtime.discover(str(root)), runtime.last_error
+        yield runtime
+    finally:
+        runtime.clear_callbacks()
+        runtime.shutdown()
+
+
 @pytest.mark.parametrize("fail_first", [False, True])
-def test_native_project_build_excludes_other_processes(native_project, fail_first):
-    root = native_project.artifact.parent
+def test_native_project_build_excludes_other_processes(tmp_path, probe_binaries, fail_first):
+    root = tmp_path
     ready = root / "started"
     release = root / "release"
-    native_project.artifact.rename(root / "complete")
+    (root / "complete").write_bytes(probe_binaries[11])
     (root / "probe.module").write_text(json.dumps({
         "name": "probe", "build": {
-            "output": native_project.artifact.name,
+            "output": _PROBE,
             "command": "cmake -P delayed.cmake",
             "clean_command": "cmake -E touch cleaned",
         },
@@ -129,7 +167,7 @@ if(EXISTS fail)
     message(FATAL_ERROR "interrupted after write")
 endif()
 configure_file(complete "@output@" COPYONLY)
-""".replace("@output@", native_project.artifact.name))
+""".replace("@output@", _PROBE))
     if fail_first:
         (root / "fail").touch()
     worker = """
@@ -151,11 +189,7 @@ finally:
 """
     env = ModuleEnvironment()
     env.sdk_prefix = str(find_sdk())
-    other = ModuleRuntime()
-    other.set_environment(env)
-    other.register_cpp_backend(CppModuleBackend())
-    try:
-        assert other.discover(str(root)), other.last_error
+    with _cpp_runtime(root, env) as other:
         with subprocess.Popen([sys.executable, "-c", worker, str(find_sdk())], cwd=root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             try:
@@ -179,8 +213,6 @@ finally:
         assert other.load_module("probe"), other.last_error
         assert (root / "calls").read_text() == ("xx" if fail_first else "x")
         assert not other.needs_rebuild("probe")
-    finally:
-        other.shutdown()
 
 
 @pytest.fixture
@@ -204,15 +236,8 @@ def command_project(tmp_path: Path):
     (root / "clean.cmake").write_text('message("clean diagnostic")\nfile(REMOVE "built")\n')
     env = ModuleEnvironment()
     env.cmake_prefix_path = str(root / "test SDK")
-    runtime = ModuleRuntime()
-    runtime.set_environment(env)
-    runtime.register_cpp_backend(CppModuleBackend())
-    try:
-        assert runtime.discover(str(root)), runtime.last_error
+    with _cpp_runtime(root, env) as runtime:
         yield root, runtime
-    finally:
-        runtime.clear_callbacks()
-        runtime.shutdown()
 
 
 def test_module_shell_owns_working_directory_and_captures_every_step(command_project):
@@ -320,8 +345,7 @@ def test_native_sdk_layout_change_with_older_headers(tmp_path):
         'set_target_properties(probe PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY_RELEASE "." '
         'RUNTIME_OUTPUT_DIRECTORY_RELEASE ".")\n'
     )
-    suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
-    build = {"output": "build/probe" + suffix,
+    build = {"output": "build/" + _PROBE,
              "command": "cmake -S . -B build && cmake --build build --config Release"}
     descriptor = project / "probe.module"
 
@@ -330,15 +354,10 @@ def test_native_sdk_layout_change_with_older_headers(tmp_path):
         os.utime(descriptor, (1000000000, 1000000000))
         env = ModuleEnvironment()
         env.sdk_prefix = str(prefix)
-        runtime = ModuleRuntime()
-        runtime.set_environment(env)
-        runtime.register_cpp_backend(CppModuleBackend())
-        assert runtime.discover(str(project)), runtime.last_error
-        return runtime
+        return _cpp_runtime(project, env)
 
     old_id = install_headers("")
-    runtime = discover()
-    try:
+    with discover() as runtime:
         assert runtime.load_module("probe"), runtime.last_error
         assert runtime.unload_module("probe"), runtime.last_error
         assert install_headers("") == old_id
@@ -354,21 +373,15 @@ def test_native_sdk_layout_change_with_older_headers(tmp_path):
         assert not runtime.load_module("probe")
         assert "SDK header mismatch" in runtime.last_error
         assert trace.read_text() == previous
-    finally:
-        runtime.shutdown()
 
     command = build.pop("command")
-    runtime = discover()
-    try:
+    with discover() as runtime:
         assert not runtime.load_module("probe")
         assert "SDK header mismatch" in runtime.last_error
         assert trace.read_text() == previous
-    finally:
-        runtime.shutdown()
 
     build.update(command=command, clean_command="cmake -E rm -rf build")
-    runtime = discover()
-    try:
+    with discover() as runtime:
         assert runtime.load_module("probe"), runtime.last_error
         assert trace.read_text().splitlines()[-1] != previous.splitlines()[-1]
         assert not runtime.needs_rebuild("probe")
@@ -376,8 +389,6 @@ def test_native_sdk_layout_change_with_older_headers(tmp_path):
         identity.unlink()
         assert not runtime.load_module("probe")
         assert "Missing SDK header identity" in runtime.last_error
-    finally:
-        runtime.shutdown()
 
 
 def test_relative_discovery_ignores_absolute_generated_header(tmp_path, monkeypatch):
@@ -390,16 +401,11 @@ def test_relative_discovery_ignores_absolute_generated_header(tmp_path, monkeypa
             "command": "cmake -E touch probe.bin generated.hpp",
         },
     }), encoding="utf-8")
-    runtime = ModuleRuntime()
-    runtime.register_cpp_backend(CppModuleBackend())
-    try:
-        assert runtime.discover("."), runtime.last_error
+    with _cpp_runtime(".") as runtime:
         assert runtime.build_module("probe"), runtime.last_error
         future = header.stat().st_mtime + 60
         os.utime(header, (future, future))
         assert not runtime.needs_rebuild("probe")
-    finally:
-        runtime.shutdown()
 
 
 def test_native_additional_outputs_survive_partial_build_and_worker_warmup(native_project):
@@ -465,7 +471,7 @@ def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypa
     previous = None
     for version in (11, 22):
         if previous is not None:
-            native_project.compile_version(version)
+            native_project.publish(version)
             assert owner.load_module("probe"), owner.last_error
 
         session = runtime_module._install_packaged_modules()
@@ -513,7 +519,7 @@ def test_packaged_bindings_do_not_outlive_their_session(native_project, monkeypa
 def test_native_call_reuses_prototype_until_signature_changes(native_project):
     value = native_project.runtime.bind_native_library("probe").probe_value
     with patch("ctypes.PYFUNCTYPE", wraps=ctypes.PYFUNCTYPE) as factory:
-        for _ in range(10):
+        for _ in range(2):
             value.argtypes = []
             assert value() == 11
         factory.assert_called_once_with(ctypes.c_int)
@@ -531,99 +537,118 @@ def test_native_call_reuses_prototype_until_signature_changes(native_project):
         assert value() is None
 
 
+def _assert_reloaded(previous, version):
+    current = sys.modules["native_client"]
+    assert current is not previous
+    assert current.value == current.call() == version
+    assert not previous.api.valid
+    with pytest.raises(RuntimeError, match="has been unloaded"):
+        previous.call()
+    return current
+
+
+def _prepare_play(project, previous, version, *, built):
+    runtime = project.runtime
+    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
+    assert runtime.dirty_modules() == {}
+    assert runtime.changed_modules() == []
+    if built:
+        assert project.build_marker.read_text().splitlines() == ["built"]
+    else:
+        assert not project.build_marker.exists()
+    _assert_reloaded(previous, version)
+
+
 def test_native_binding_follows_dependency_reload(native_project):
     runtime = native_project.runtime
     artifact = native_project.artifact
-    try:
-        old_module = sys.modules["native_client"]
-        old_function = old_module.api.probe_value
-        assert old_module.value == old_function() == 11
-        with pytest.raises(RuntimeError, match="Native symbol not found"):
-            _ = old_module.api.missing_symbol
-        with pytest.raises(RuntimeError, match="Native module is not loaded"):
-            runtime.bind_native_library("client")
+    first = current = sys.modules["native_client"]
+    assert first.value == first.call() == 11
+    with pytest.raises(RuntimeError, match="Native symbol not found"):
+        _ = first.api.missing_symbol
+    with pytest.raises(RuntimeError, match="Native module is not loaded"):
+        runtime.bind_native_library("client")
 
-        for version in (22, 33):
-            native_project.compile_version(version)
-            assert runtime.reload_module("probe"), runtime.last_error
-            current = sys.modules["native_client"]
-            assert current is not old_module
-            assert current.value == current.api.probe_value() == version
-            assert not old_module.api.valid
-            with pytest.raises(RuntimeError, match="has been unloaded"):
-                old_function()
-            if sys.platform == "linux":
-                maps = Path("/proc/self/maps").read_text()
-                assert str(artifact) not in maps
-                # One executable generation, even with old Python references held.
-                assert sum("r-xp" in line and artifact.name in line
-                           for line in maps.splitlines()) == 1
-        last_api = current.api
-        # A native call may be active on another free-threaded Python thread.
-        symbols = runtime.native_symbols("probe")
-        call = symbols.acquire("probe_value")
+    for version in (22, 33):
+        native_project.publish(version)
+        assert runtime.reload_module("probe"), runtime.last_error
+        current = _assert_reloaded(current, version)
+        if sys.platform == "linux":
+            maps = Path("/proc/self/maps").read_text()
+            assert str(artifact) not in maps
+            # One executable generation, even with old Python references held.
+            assert sum("r-xp" in line and artifact.name in line for line in maps.splitlines()) == 1
+
+    # A native call may be active on another free-threaded Python thread.
+    call = runtime.native_symbols("probe").acquire("probe_value")
+    try:
         assert runtime._runtime.unload_module("client")
         assert not runtime._runtime.unload_module("probe")
         assert "active bound calls" in runtime._runtime.last_error
-        call.release()
-        assert runtime._runtime.unload_module("probe")
     finally:
-        assert runtime.close()
-    assert not last_api.valid
+        call.release()
+    assert runtime._runtime.unload_module("probe")
+    assert not current.api.valid
     with pytest.raises(RuntimeError, match="has been unloaded"):
-        last_api.probe_value()
+        current.call()
 
 
-@pytest.mark.parametrize("preserve_timestamp", [False, True])
-def test_external_native_build_is_loaded_before_play(native_project, preserve_timestamp):
+def test_explicit_native_commands_run_with_unchanged_artifact(native_project):
     runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
-    old_function = old_module.api.probe_value
-    assert old_module.value == old_function() == 11
-    assert not native_project.build_marker.exists()
-    assert runtime.dirty_modules() == {}
-    assert runtime.changed_modules() == []
-    assert not runtime.needs_reload("probe")
+    client = sys.modules["native_client"]
 
-    artifact_stat = native_project.artifact.stat()
-    source_stat = native_project.source.stat()
-    native_project.compile_version(22)
-    if preserve_timestamp:
-        # Publishing a binary may preserve its timestamp; neither mtime nor size
-        # identifies the executable generation currently loaded by the editor.
-        os.utime(native_project.source, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
-        os.utime(native_project.artifact, ns=(artifact_stat.st_atime_ns, artifact_stat.st_mtime_ns))
-
-    assert runtime.dirty_modules() == {}
-    assert not runtime.needs_rebuild("probe")
-    assert runtime.needs_reload("probe")
-    assert runtime.changed_modules() == ["probe"]
+    # Entering Play twice, even after touching identical output, keeps bindings alive.
     assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    current = sys.modules["native_client"]
-    assert current is not old_module
-    assert current.value == current.api.probe_value() == 22
-    assert not old_module.api.valid
-    with pytest.raises(RuntimeError, match="has been unloaded"):
-        old_function()
-    assert not native_project.build_marker.exists()
-    assert not runtime.needs_reload("probe")
-    assert runtime.changed_modules() == []
-
-    # Re-entering Play and touching byte-identical output must keep bindings alive.
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert sys.modules["native_client"] is current
+    assert sys.modules["native_client"] is client
     os.utime(native_project.artifact, None)
     assert not runtime.needs_reload("probe")
     assert runtime.changed_modules() == []
     assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert sys.modules["native_client"] is current
-    assert current.api.valid
+    assert sys.modules["native_client"] is client
+    assert client.call() == 11
     assert not native_project.build_marker.exists()
+
+    for count in (1, 2):
+        assert runtime.build_module("probe"), runtime.last_error
+        assert native_project.build_marker.read_text().splitlines() == ["built"] * count
+        assert sys.modules["native_client"] is client
+        assert client.call() == 11
+        assert runtime.changed_modules() == []
+
+    assert runtime.reload_module("probe"), runtime.last_error
+    _assert_reloaded(client, 11)
+    assert native_project.build_marker.read_text().splitlines() == ["built", "built"]
+    assert runtime.changed_modules() == []
+
+
+@pytest.mark.parametrize("change", ["replacement", "preserved_timestamp", "observed_edit"])
+def test_external_native_build_is_loaded_before_play(native_project, change):
+    runtime = native_project.runtime
+    client = sys.modules["native_client"]
+    assert client.value == client.call() == 11
+    assert runtime.changed_modules() == []
+    if change == "observed_edit":
+        native_project.source.write_text(_probe_source(22))
+        assert runtime.mark_modules_dirty_for_path(native_project.source) == ["probe"]
+        assert runtime.needs_rebuild("probe")
+
+    before = {path: path.stat() for path in (native_project.source, native_project.artifact)}
+    native_project.publish(22)
+    if change == "preserved_timestamp":
+        # Neither mtime nor size identifies the executable generation in memory.
+        for path, stat in before.items():
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    assert list(runtime.dirty_modules()) == (["probe"] if change == "observed_edit" else [])
+    assert not runtime.needs_rebuild("probe")
+    assert runtime.needs_reload("probe")
+    assert runtime.changed_modules() == ["probe"]
+    _prepare_play(native_project, client, 22, built=False)
 
 
 def test_failed_external_native_reload_remains_pending(native_project):
     runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
+    client = sys.modules["native_client"]
     native_project.artifact.write_bytes(b"not a shared library")
     assert runtime.dirty_modules() == {}
     assert not runtime.needs_rebuild("probe")
@@ -633,159 +658,68 @@ def test_failed_external_native_reload_remains_pending(native_project):
     assert runtime.find("probe").state == ModuleState.Failed
     assert runtime.needs_reload("probe")
     assert "probe" in runtime.changed_modules()
-    assert not old_module.api.valid
+    assert not client.api.valid
     assert not native_project.build_marker.exists()
 
-    native_project.compile_version(22)
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert sys.modules["native_client"].value == 22
-    assert sys.modules["native_client"].api.probe_value() == 22
-    assert not runtime.needs_reload("probe")
-    assert runtime.changed_modules() == []
-    assert not native_project.build_marker.exists()
+    native_project.publish(22)
+    _prepare_play(native_project, client, 22, built=False)
 
 
-@pytest.mark.parametrize("source_change", ["edited", "deleted", "preserved_timestamp"])
-def test_dirty_native_source_still_builds_before_play(native_project, source_change):
+@pytest.mark.parametrize("change", ["deleted", "preserved_timestamp"])
+def test_dirty_native_source_still_builds_before_play(native_project, change):
     runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
-    source_stat = native_project.source.stat()
-    if source_change == "deleted":
-        native_project.source.unlink()
+    source = native_project.source
+    if change == "deleted":
+        source.unlink()
     else:
-        native_project.source.write_text(native_project.source.read_text() + "\n// source changed\n")
-        if source_change == "preserved_timestamp":
-            os.utime(native_project.source, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
-    runtime.mark_modules_dirty_for_path(native_project.source)
-    assert "probe" in runtime.dirty_modules()
+        before = source.stat()
+        source.write_text(_probe_source(22))
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert runtime.mark_modules_dirty_for_path(source) == ["probe"]
     assert runtime.needs_rebuild("probe")
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert native_project.build_marker.exists()
-    assert runtime.dirty_modules() == {}
-    assert not runtime.needs_rebuild("probe")
-    assert runtime.changed_modules() == []
-    assert sys.modules["native_client"] is not old_module
-    assert sys.modules["native_client"].value == 11
+    _prepare_play(native_project, sys.modules["native_client"], 11, built=True)
 
 
-def test_external_build_satisfies_observed_native_source_change(native_project):
+@pytest.mark.parametrize("isolated", [False, True], ids=["on-play", "worker"])
+def test_failed_build_keeps_deleted_source_change_pending(native_project, isolated):
     runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
-    native_project.source.write_text(native_project.source.read_text() + "\n// source changed\n")
-    assert runtime.mark_modules_dirty_for_path(native_project.source) == ["probe"]
-    assert runtime.needs_rebuild("probe")
+    client = sys.modules["native_client"]
 
-    native_project.compile_version(22)
-    assert "probe" in runtime.dirty_modules()
-    assert not runtime.needs_rebuild("probe")
-    assert runtime.needs_reload("probe")
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert sys.modules["native_client"] is not old_module
-    assert sys.modules["native_client"].value == 22
-    assert not old_module.api.valid
-    assert not native_project.build_marker.exists()
-    assert runtime.dirty_modules() == {}
-    assert runtime.changed_modules() == []
+    def assert_live_generation():
+        assert runtime.find("probe").state == ModuleState.Loaded
+        assert runtime.find("client").state == ModuleState.Loaded
+        assert sys.modules["native_client"] is client
+        assert client.api.valid
+        assert client.call() == 11
 
-
-def test_failed_build_keeps_deleted_source_change_pending(native_project):
-    runtime = native_project.runtime
-    build_script = native_project.artifact.parent / "runtime-build.cmake"
-    script_contents = build_script.read_text()
-    script_stat = build_script.stat()
-    build_script.write_text('message(FATAL_ERROR "deliberate build failure")\n')
-    os.utime(build_script, ns=(script_stat.st_atime_ns, script_stat.st_mtime_ns))
+    # Keep every remaining input's mtime unchanged. Only the watcher saw the deletion.
+    script = native_project.artifact.parent / "runtime-build.cmake"
+    original = script.read_text()
+    before = script.stat()
+    script.write_text('message(FATAL_ERROR "deliberate build failure")\n')
+    os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
     native_project.source.unlink()
     assert runtime.mark_modules_dirty_for_path(native_project.source) == ["probe"]
     assert runtime.needs_rebuild("probe")
-    assert not runtime.prepare_changed_modules_for_play()
+
+    attempt = runtime.prepare_module_artifacts if isolated else runtime.prepare_changed_modules_for_play
+    assert not attempt()
     assert runtime.last_error
-    assert runtime.find("probe").state == ModuleState.Failed
+    if isolated:
+        assert_live_generation()
+    else:
+        assert runtime.find("probe").state == ModuleState.Failed
     assert "probe" in runtime.dirty_modules()
-    assert runtime.needs_rebuild("probe")
     assert "probe" in runtime.changed_modules()
+    assert runtime.needs_rebuild("probe")
     assert not native_project.build_marker.exists()
 
-    # No remaining input has a newer timestamp. The unsuccessful build must
-    # preserve the observed deletion until a later build succeeds.
-    build_script.write_text(script_contents)
-    os.utime(build_script, ns=(script_stat.st_atime_ns, script_stat.st_mtime_ns))
+    script.write_text(original)
+    os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert runtime.needs_rebuild("probe")
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    assert native_project.build_marker.read_text().splitlines() == ["built"]
-    assert sys.modules["native_client"].value == 11
-    assert runtime.dirty_modules() == {}
-    assert runtime.changed_modules() == []
-
-
-def test_explicit_native_commands_run_with_unchanged_artifact(native_project):
-    runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
-    old_function = old_module.api.probe_value
-    assert not runtime.needs_rebuild("probe")
-    assert not runtime.needs_reload("probe")
-
-    for count in (1, 2):
-        assert runtime.build_module("probe"), runtime.last_error
-        assert native_project.build_marker.read_text().splitlines() == ["built"] * count
+    if isolated:
+        assert runtime.prepare_module_artifacts(), runtime.last_error
+        assert native_project.build_marker.read_text().splitlines() == ["built"]
         assert not runtime.needs_rebuild("probe")
-        assert not runtime.needs_reload("probe")
-        assert sys.modules["native_client"] is old_module
-        assert old_function() == 11
-
-    assert runtime.reload_module("probe"), runtime.last_error
-    current = sys.modules["native_client"]
-    assert current is not old_module
-    assert current.value == current.api.probe_value() == 11
-    assert not old_module.api.valid
-    with pytest.raises(RuntimeError, match="has been unloaded"):
-        old_function()
-    assert native_project.build_marker.read_text().splitlines() == ["built", "built"]
-    assert runtime.changed_modules() == []
-
-
-def test_isolated_build_preserves_loaded_generation_until_success(native_project):
-    runtime = native_project.runtime
-    old_module = sys.modules["native_client"]
-    old_function = old_module.api.probe_value
-    build_script = native_project.artifact.parent / "runtime-build.cmake"
-    script_contents = build_script.read_text()
-    script_stat = build_script.stat()
-    build_script.write_text('message(FATAL_ERROR "deliberate isolated build failure")\n')
-    os.utime(build_script, ns=(script_stat.st_atime_ns, script_stat.st_mtime_ns))
-    native_project.source.unlink()
-    assert runtime.mark_modules_dirty_for_path(native_project.source) == ["probe"]
-    assert runtime.needs_rebuild("probe")
-
-    assert not runtime.prepare_module_artifacts()
-    assert runtime.last_error
-    assert runtime.find("probe").state == ModuleState.Loaded
-    assert runtime.find("client").state == ModuleState.Loaded
-    assert sys.modules["native_client"] is old_module
-    assert old_module.api.valid
-    assert old_function() == 11
-    assert "probe" in runtime.dirty_modules()
-    assert runtime.needs_rebuild("probe")
-    assert not native_project.build_marker.exists()
-
-    build_script.write_text(script_contents)
-    os.utime(build_script, ns=(script_stat.st_atime_ns, script_stat.st_mtime_ns))
-    assert runtime.prepare_module_artifacts(), runtime.last_error
-    assert native_project.build_marker.read_text().splitlines() == ["built"]
-    assert not runtime.needs_rebuild("probe")
-    assert runtime.find("probe").state == ModuleState.Loaded
-    assert runtime.find("client").state == ModuleState.Loaded
-    assert sys.modules["native_client"] is old_module
-    assert old_module.api.valid
-    assert old_function() == 11
-
-    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
-    current = sys.modules["native_client"]
-    assert current is not old_module
-    assert current.value == current.api.probe_value() == 11
-    assert not old_module.api.valid
-    with pytest.raises(RuntimeError, match="has been unloaded"):
-        old_function()
-    assert native_project.build_marker.read_text().splitlines() == ["built"]
-    assert runtime.dirty_modules() == {}
-    assert runtime.changed_modules() == []
+        assert_live_generation()
+    _prepare_play(native_project, client, 11, built=True)

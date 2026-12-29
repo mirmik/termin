@@ -2,32 +2,12 @@ import json
 from pathlib import Path
 import struct
 import uuid
+from unittest.mock import Mock
 
-from termin_assets import AssetRegistration, PreLoadResult
+import pytest
 
 from termin.player import project_runtime_support
 from termin.player import project_settings
-
-
-class RecordingResourceManager:
-    def __init__(self) -> None:
-        self.results: list[PreLoadResult] = []
-
-    def register_file(self, result: PreLoadResult) -> AssetRegistration:
-        self.results.append(result)
-        return AssetRegistration(result.resource_type, "test-uuid", Path(result.path).stem)
-
-
-class RecordingPreloader:
-    priority = 0
-
-    def __init__(self, type_id: str = "shader") -> None:
-        self.type_id = type_id
-        self.paths: list[str] = []
-
-    def preload(self, path: str) -> PreLoadResult:
-        self.paths.append(path)
-        return PreLoadResult(resource_type=self.type_id, path=path)
 
 
 def test_source_project_settings_treat_missing_ignored_paths_as_empty(monkeypatch, tmp_path: Path):
@@ -43,81 +23,63 @@ def test_source_project_settings_treat_missing_ignored_paths_as_empty(monkeypatc
     assert warnings == []
 
 
-def test_source_asset_scan_ignores_generated_and_project_ignored_paths(monkeypatch, tmp_path: Path):
-    project = tmp_path / "Game"
-    keep = project / "Assets" / "Keep.shader"
-    generated = project / "dist" / "Game" / "site-packages" / "termin" / "Old.shader"
-    ignored = project / "Ignored" / "Skip.shader"
+@pytest.mark.parametrize("include_render_resources", [True, False], ids=["player", "headless"])
+def test_source_scan_filters_files_before_preload(tmp_path, monkeypatch, resources, include_render_resources):
+    settings = tmp_path / "project_settings/project.json"
+    settings.parent.mkdir()
+    # Invalid exclusions must not hide the root or cancel a valid one.
+    settings.write_text(json.dumps({"ignored_resource_paths": ["Ignored", ".", "../outside"]}), encoding="utf-8")
+    assets = {
+        "Assets/Keep.shader": "shader",
+        "Assets/Surface.material": "material",
+        "Assets/Menu.uiscript": "ui",
+        "Assets/Step.wav": "audio_clip",
+        "Assets/Lighting.pipeline": "pipeline",
+    }
+    ids = {}
+    for name in [*assets, "dist/Game/site-packages/termin/Old.shader", "Ignored/Skip.shader"]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ids[name] = str(uuid.uuid4())
+        metadata = json.dumps({"uuid": ids[name]})
+        if path.suffix in (".material", ".pipeline"):
+            path.write_text(metadata, encoding="utf-8")
+        else:
+            path.touch()
+            path.with_suffix(path.suffix + ".meta").write_text(metadata, encoding="utf-8")
 
-    keep.parent.mkdir(parents=True)
-    generated.parent.mkdir(parents=True)
-    ignored.parent.mkdir(parents=True)
-    keep.write_text("@language slang\n", encoding="utf-8")
-    generated.write_text("#version 330 core\n", encoding="utf-8")
-    ignored.write_text("@language slang\n", encoding="utf-8")
+    plugins = project_runtime_support.create_asset_import_plugin_map()
+    for extension in (".shader", ".pipeline"):
+        plugin = plugins[extension]
+        monkeypatch.setattr(plugin, "preload", Mock(wraps=plugin.preload))
+    monkeypatch.setattr(project_runtime_support, "create_asset_import_plugin_map", lambda: plugins)
 
-    settings_dir = project / "project_settings"
-    settings_dir.mkdir()
-    (settings_dir / "project.json").write_text(
-        json.dumps({"ignored_resource_paths": ["Ignored"]}),
-        encoding="utf-8",
+    count = project_runtime_support.scan_project_assets(
+        tmp_path, log_prefix="[Test]", include_render_resources=include_render_resources,
     )
 
-    preloader = RecordingPreloader()
-    monkeypatch.setattr(
-        project_runtime_support,
-        "create_asset_import_plugin_map",
-        lambda: {".shader": preloader},
-    )
-
-    manager = RecordingResourceManager()
-    monkeypatch.setattr(
-        project_runtime_support.DefaultResourceManager,
-        "instance",
-        staticmethod(lambda: manager),
-    )
-
-    loaded_count = project_runtime_support.scan_project_assets(project, log_prefix="[Test]")
-
-    assert loaded_count == 1
-    assert preloader.paths == [str(keep)]
-    assert [result.path for result in manager.results] == [str(keep)]
+    plugins[".shader"].preload.assert_called_once_with(str(tmp_path / "Assets/Keep.shader"))
+    if not include_render_resources:
+        plugins[".pipeline"].preload.assert_not_called()
+        del assets["Assets/Lighting.pipeline"]
+    assert count == len(assets)
+    for name, kind in assets.items():
+        assert resources.get_runtime_asset_by_uuid(kind, ids[name]) is not None, name
 
 
-def test_source_asset_scan_does_not_allow_malformed_settings_to_ignore_project_root(monkeypatch, tmp_path: Path):
-    project = tmp_path / "Game"
-    keep = project / "Assets" / "Keep.shader"
-    keep.parent.mkdir(parents=True)
-    keep.write_text("@language slang\n", encoding="utf-8")
-
-    settings_dir = project / "project_settings"
-    settings_dir.mkdir()
-    (settings_dir / "project.json").write_text(
-        json.dumps({"ignored_resource_paths": [".", "../outside"]}),
-        encoding="utf-8",
-    )
-
-    preloader = RecordingPreloader()
-    monkeypatch.setattr(
-        project_runtime_support,
-        "create_asset_import_plugin_map",
-        lambda: {".shader": preloader},
-    )
-    monkeypatch.setattr(
-        project_runtime_support.DefaultResourceManager,
-        "instance",
-        staticmethod(RecordingResourceManager),
-    )
-
-    assert project_runtime_support.scan_project_assets(project, log_prefix="[Test]") == 1
-    assert preloader.paths == [str(keep)]
+@pytest.fixture
+def resources(monkeypatch):
+    manager = project_runtime_support.DefaultResourceManager()
+    monkeypatch.setattr(project_runtime_support.DefaultResourceManager, "instance", lambda: manager)
+    try:
+        yield manager
+    finally:
+        manager.clear_runtime_state()
 
 
-def test_source_scan_excludes_rejected_files_from_loaded_count(monkeypatch, tmp_path):
+def test_source_scan_excludes_rejected_files_from_loaded_count(resources, tmp_path):
     mesh = tmp_path / "Bare.obj"
     mesh.write_text("", encoding="utf-8")
-    manager = project_runtime_support.DefaultResourceManager()
-    monkeypatch.setattr(project_runtime_support.DefaultResourceManager, "instance", staticmethod(lambda: manager))
     issues = []
     assert project_runtime_support.scan_project_assets(tmp_path, log_prefix="[Test]", asset_issues=issues) == 0
     issue, = issues
@@ -125,55 +87,7 @@ def test_source_scan_excludes_rejected_files_from_loaded_count(monkeypatch, tmp_
     assert not mesh.with_suffix(".obj.meta").exists()
 
 
-def test_headless_asset_scan_registers_component_assets_without_render_pipelines(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "Game"
-    material = project / "Assets" / "Surface.material"
-    pipeline = project / "Assets" / "Lighting.pipeline"
-    audio = project / "Assets" / "Step.wav"
-    menu = project / "Assets" / "Menu.uiscript"
-    material.parent.mkdir(parents=True)
-    material.write_text("{}", encoding="utf-8")
-    pipeline.write_text("{}", encoding="utf-8")
-    audio.write_bytes(b"wave")
-    menu.write_text("Document {}", encoding="utf-8")
-
-    material_preloader = RecordingPreloader("material")
-    pipeline_preloader = RecordingPreloader("pipeline")
-    audio_preloader = RecordingPreloader("audio_clip")
-    menu_preloader = RecordingPreloader("ui")
-    monkeypatch.setattr(
-        project_runtime_support,
-        "create_asset_import_plugin_map",
-        lambda: {
-            ".material": material_preloader, ".pipeline": pipeline_preloader,
-            ".wav": audio_preloader, ".uiscript": menu_preloader,
-        },
-    )
-    manager = RecordingResourceManager()
-    monkeypatch.setattr(
-        project_runtime_support.DefaultResourceManager,
-        "instance",
-        staticmethod(lambda: manager),
-    )
-
-    loaded_count = project_runtime_support.scan_project_assets(
-        project,
-        log_prefix="[Test]",
-        include_render_resources=False,
-    )
-
-    assert loaded_count == 3
-    assert menu_preloader.paths == [str(menu)]
-    assert material_preloader.paths == [str(material)]
-    assert pipeline_preloader.paths == []
-    assert audio_preloader.paths == [str(audio)]
-    assert {result.resource_type for result in manager.results} == {"material", "audio_clip", "ui"}
-
-
-def test_headless_scan_resolves_embedded_glb_animation(monkeypatch, tmp_path: Path):
+def test_headless_scan_resolves_embedded_glb_animation(resources, tmp_path: Path):
     clip_id = str(uuid.uuid4())
     model = tmp_path / "Guard.glb"
     binary = struct.pack("<8f", 0, 1, 0, 0, 0, 1, 0, 0)
@@ -200,9 +114,7 @@ def test_headless_scan_resolves_embedded_glb_animation(monkeypatch, tmp_path: Pa
     model.with_suffix(".glb.meta").write_text(json.dumps({
         "uuid": str(uuid.uuid4()), "resources": {"animations": {"Walk": clip_id}},
     }))
-    manager = project_runtime_support.DefaultResourceManager()
-    monkeypatch.setattr(project_runtime_support.DefaultResourceManager, "instance", staticmethod(lambda: manager))
     assert project_runtime_support.scan_project_assets(tmp_path, log_prefix="[Test]", include_render_resources=False) == 1
-    clip = manager.get_runtime_asset_by_uuid("animation_clip", clip_id)
+    clip = resources.get_runtime_asset_by_uuid("animation_clip", clip_id)
     assert clip is not None and clip.ensure_loaded()
     assert clip.duration == 1.0

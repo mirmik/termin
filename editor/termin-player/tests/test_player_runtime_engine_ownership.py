@@ -1,38 +1,26 @@
+from unittest.mock import Mock
+
 import pytest
 
 from termin.player.runtime import PlayerRuntime
 from termin.project_modules import runtime_scene
 
 
-class _BorrowedEngine:
-    pass
-
-
-def test_player_runtime_uses_explicit_borrowed_engine():
-    engine = _BorrowedEngine()
-    runtime = PlayerRuntime(".", "scene.json", engine=engine)
-
-    assert runtime._ensure_engine_core()
-    assert runtime._engine is engine
-    assert not runtime._owns_engine
-
-
-def test_player_runtime_creates_standalone_owned_engine(monkeypatch):
+@pytest.mark.parametrize("borrowed", [True, False], ids=["borrowed", "owned"])
+def test_player_runtime_uses_one_engine_with_the_requested_ownership(monkeypatch, borrowed):
     import termin.engine
 
-    created = []
-
-    class _OwnedEngine:
-        def __init__(self):
-            created.append(self)
-
-    monkeypatch.setattr(termin.engine, "EngineCore", _OwnedEngine)
+    create = Mock()
+    monkeypatch.setattr(termin.engine, "EngineCore", create)
     monkeypatch.setattr(termin.engine, "register_default_scene_extensions", lambda: None)
-    runtime = PlayerRuntime(".", "scene.json")
+    supplied = object() if borrowed else None
+    runtime = PlayerRuntime(".", "scene.json", engine=supplied)
 
-    assert runtime._ensure_engine_core()
-    assert runtime._engine is created[0]
-    assert runtime._owns_engine
+    for _ in range(2):
+        assert runtime._ensure_engine_core()
+        assert runtime._engine is (supplied if borrowed else create.return_value)
+        assert runtime._owns_engine is (not borrowed)
+    assert create.call_count == (0 if borrowed else 1)
 
 
 @pytest.fixture

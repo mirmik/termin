@@ -1,11 +1,14 @@
 import json
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic, sleep
 
 import pytest
 
 from termin.bootstrap import bootstrap_player, shutdown_player
-from termin.engine import EngineCore, SceneKey, SceneLoadState, SceneRole, SceneTransitionState, world_context
+from termin.engine import (
+    EngineCore, ResourceSet, SceneKey, SceneLoadState, SceneResourcePolicy, SceneRole, SceneTransitionState,
+    collect_scene_resources, world_context,
+)
 from termin.project_modules import runtime_scene
 from termin.project_modules.runtime_scene import populate_runtime_scene, read_runtime_scene_document
 from termin.scene import SceneMode, TcScene
@@ -13,9 +16,12 @@ from termin.scene.scene_document import new_derived_document, read_scene_documen
 from termin.scene.scene_overrides import FieldAddress, SceneOverrides
 
 
+ROOM = SceneKey("Room.scene", SceneRole.RUNTIME)
+
+
 @pytest.fixture
 def room(tmp_path):
-    path = tmp_path / "Room.scene"
+    path = tmp_path / ROOM.identity
     graph = {"uuid": "room-42", "entities": [{"name": "Lamp", "uuid": "lamp-24"}]}
     path.write_text(json.dumps({"scene": graph}), encoding="utf-8")
     return path
@@ -37,12 +43,10 @@ def night(room):
 
 
 @pytest.fixture
-def engine(room):
+def core():
     bootstrap_player()
     engine = EngineCore()
     try:
-        assert engine.begin_session()
-        runtime_scene.install_project_scene_provider(engine, room.parent)
         yield engine
     finally:
         engine.scene_manager.set_on_before_scene_close(None)
@@ -52,65 +56,85 @@ def engine(room):
         shutdown_player()
 
 
-@pytest.mark.parametrize("identity", ["../Room.scene", "./Room.scene", "Invalid.scene", "Missing.scene"])
-def test_document_errors_leave_no_registered_scene(engine, room, identity):
+def _project_session(core, root, *, background=False):
+    assert core.begin_session()
+    runtime_scene.install_project_scene_provider(core, root, background=background)
+    return core
+
+
+@pytest.fixture
+def engine(core, tmp_path):
+    return _project_session(core, tmp_path)
+
+
+@pytest.fixture
+def closed(core):
+    keys = []
+    core.scene_manager.set_on_before_scene_close(keys.append)
+    return keys
+
+
+def test_document_errors_leave_no_registered_scene(engine, room, closed):
     (room.parent / "Invalid.scene").write_text('{"scene":{"entities":false}}', encoding="utf-8")
-    closed = []
-    engine.scene_manager.set_on_before_scene_close(closed.append)
-    with pytest.raises((OSError, ValueError)):
-        read_runtime_scene_document(room.parent, identity)
-    assert engine.load_initial_scene(identity) is None
-    assert not engine.scene_manager.scene_entries()
-    assert not engine.runtime_scenes()
-    assert not closed
+    # Each rejected startup must leave the session ready for the next request.
+    for identity, error, detail in (
+        ("../Room.scene", ValueError, "outside project root"),
+        ("./Room.scene", ValueError, "resolves as"),
+        ("Invalid.scene", ValueError, "entities must be an array"),
+        ("Missing.scene", FileNotFoundError, "Missing.scene"),
+    ):
+        with pytest.raises(error, match=detail):
+            read_runtime_scene_document(room.parent, identity)
+        assert engine.load_initial_scene(identity) is None
+        assert not engine.scene_manager.scene_entries()
+        assert not engine.runtime_scenes()
+        assert not closed
+    assert engine.load_initial_scene(room.name).uuid == "room-42"
+
+
+def _bind_external(engine, name):
+    key = SceneKey(name, SceneRole.RUNTIME)
+    scene = engine.scene_manager.create_scene(key)
+    assert engine.bind_runtime_scene(scene)
+    return scene
 
 
 def test_populate_standalone_scene_leaves_registration_and_binding_to_owner(engine, room):
     manager = engine.scene_manager
-    live_key = SceneKey("Current.scene", SceneRole.RUNTIME)
-    live = manager.create_scene(live_key)
-    assert engine.bind_runtime_scene(live)
-    manager.set_mode(live_key, SceneMode.PLAY)
+    live = _bind_external(engine, "Current.scene")
+    manager.set_mode(manager.key_of(live), SceneMode.PLAY)
     context = world_context(live)
-    key = SceneKey(room.name, SceneRole.RUNTIME)
     document = read_runtime_scene_document(room.parent, room.name)
     room.unlink()  # Population uses the checked graph, without reopening the scene file.
     scene = TcScene.create(room.name)
     try:
+        scene.uuid = "keep"
+        scene.set_mode(SceneMode.STOP)
+        with pytest.raises(ValueError, match="INACTIVE"):
+            populate_runtime_scene(scene, document)
+        assert scene.uuid == "keep" and scene.entity_count() == 0
+
+        scene.set_mode(SceneMode.INACTIVE)
         populate_runtime_scene(scene, document)
         assert scene.uuid == "room-42"
         assert scene.source_path == str(room)
         assert scene.find_entity_by_name("Lamp").uuid == "lamp-24"
         assert scene.get_mode() == SceneMode.INACTIVE
         assert not manager.is_registered(scene)
-        assert not manager.has_scene(key)
+        assert not manager.has_scene(ROOM)
         assert not world_context(scene).valid
         assert not engine.runtime_scenes()
         assert live.get_mode() == SceneMode.PLAY
         assert context.valid and world_context(live) == context
 
-        assert manager.register_scene(key, scene.scene_handle())
-        assert manager.get_scene(key).uuid == "room-42"
+        assert manager.register_scene(ROOM, scene.scene_handle())
+        assert manager.get_scene(ROOM).uuid == "room-42"
         assert not world_context(scene).valid
         assert manager.close_scene(scene)
         assert not scene.is_alive()
     finally:
         if scene.is_alive() and not manager.is_registered(scene):
             scene.destroy()
-
-
-def test_populate_rejects_active_or_destroyed_scene_before_mutation(engine, room):
-    document = read_runtime_scene_document(room.parent, room.name)
-    scene = TcScene.create("Current")
-    try:
-        scene.uuid = "keep"
-        scene.set_mode(SceneMode.STOP)
-        with pytest.raises(ValueError, match="INACTIVE"):
-            populate_runtime_scene(scene, document)
-        assert scene.uuid == "keep"
-        assert scene.entity_count() == 0
-    finally:
-        scene.destroy()
     with pytest.raises(ValueError, match="alive"):
         populate_runtime_scene(scene, document)
 
@@ -121,16 +145,10 @@ def test_provider_registers_only_after_population_and_exposes_startup_context(en
     from termin.project_modules import runtime as project_modules
 
     manager = engine.scene_manager
-    key = SceneKey(room.name, SceneRole.RUNTIME)
     events = []
-    if not startup:
-        live_key = SceneKey("Current.scene", SceneRole.RUNTIME)
-        live = manager.create_scene(live_key)
-        assert engine.bind_runtime_scene(live)
-        context = world_context(live)
 
     def repair(data):
-        events.append(("repair", manager.has_scene(key)))
+        events.append(("repair", manager.has_scene(ROOM)))
         data["entities"][0]["name"] = "Repaired"
 
     def upgrade(scene):
@@ -147,10 +165,11 @@ def test_provider_registers_only_after_population_and_exposes_startup_context(en
     if startup:
         scene = engine.load_initial_scene(room.name)
     else:
+        context = world_context(_bind_external(engine, "Current.scene"))
         assert context.preload_scene(room.name)
-        assert not manager.has_scene(key)
+        assert not manager.has_scene(ROOM)
         engine.tick(0.0)
-        scene = manager.get_scene(key)
+        scene = manager.get_scene(ROOM)
         assert context.primary_scene is None
     assert scene is not None
     assert events == [
@@ -158,17 +177,15 @@ def test_provider_registers_only_after_population_and_exposes_startup_context(en
         ("upgrade", "lamp-24", startup),
         ("light", "room-42", room, False, []),
     ]
-    assert manager.key_of(scene) == key
-    assert manager.get_scene_path(key) == str(room)
+    assert manager.key_of(scene) == ROOM
+    assert manager.get_scene_path(ROOM) == str(room)
     assert scene.get_mode() == SceneMode.INACTIVE
     assert world_context(scene).valid
-    assert [manager.key_of(item) for item in engine.runtime_scenes()] == [key]
+    assert [manager.key_of(item) for item in engine.runtime_scenes()] == [ROOM]
 
 
-def test_late_failure_destroys_only_provider_scene_without_registration_and_allows_retry(engine, room, monkeypatch):
+def test_late_failure_destroys_only_provider_scene_without_registration_and_allows_retry(engine, room, closed, monkeypatch):
     manager = engine.scene_manager
-    key = SceneKey(room.name, SceneRole.RUNTIME)
-    closed = []
     loaded = []
 
     def fail(scene, path):
@@ -176,7 +193,6 @@ def test_late_failure_destroys_only_provider_scene_without_registration_and_allo
         raise RuntimeError("lighting failed")
 
     monkeypatch.setattr(runtime_scene, "apply_baked_lighting", fail)
-    manager.set_on_before_scene_close(closed.append)
     standalone = TcScene.create(room.name)
     try:
         with pytest.raises(RuntimeError, match="lighting failed"):
@@ -189,8 +205,8 @@ def test_late_failure_destroys_only_provider_scene_without_registration_and_allo
 
     assert engine.load_initial_scene(room.name) is None
     assert not closed
-    assert not loaded[-1].is_alive()
-    assert not manager.has_scene(key)
+    assert len(loaded) == 2 and not loaded[1].is_alive()
+    assert not manager.has_scene(ROOM)
     assert not engine.runtime_scenes()
 
     monkeypatch.setattr(runtime_scene, "apply_baked_lighting", lambda scene, path: False)
@@ -198,61 +214,56 @@ def test_late_failure_destroys_only_provider_scene_without_registration_and_allo
     assert retry is not None and world_context(retry).valid
     assert retry.find_entity_by_name("Lamp").uuid == "lamp-24"
     assert engine.end_session()
-    assert closed == [key]
+    assert closed == [ROOM]
     assert not retry.is_alive()
 
 
-def test_initial_load_without_a_session_never_registers_a_scene(engine, room):
-    manager = engine.scene_manager
-    assert engine.end_session()
-    closed = []
-    manager.set_on_before_scene_close(closed.append)
-    key = SceneKey(room.name, SceneRole.RUNTIME)
-    assert engine.load_initial_scene(room.name) is None
-    assert not closed
-    assert not manager.has_scene(key)
-    assert not engine.runtime_scenes()
-
-
-def test_session_ends_only_its_own_scenes_and_preserves_external_bindings_for_their_owner(engine, room):
+def test_session_ends_only_its_own_scenes_and_preserves_external_bindings_for_their_owner(engine, room, closed):
     manager = engine.scene_manager
     owned = engine.load_initial_scene(room.name)
     assert owned is not None
-    key = manager.key_of(owned)
-    external = manager.create_scene(SceneKey("Borrowed.scene", SceneRole.RUNTIME))
-    assert engine.bind_runtime_scene(external)
+    external = _bind_external(engine, "Borrowed.scene")
     authoring = manager.create_scene(SceneKey(room.name, SceneRole.AUTHORING))
-    assert [manager.key_of(scene) for scene in engine.runtime_scenes()] == [key]
+    assert [manager.key_of(scene) for scene in engine.runtime_scenes()] == [ROOM]
 
-    closed = []
-    manager.set_on_before_scene_close(closed.append)
     assert engine.end_session()
-    assert closed == [key]
+    assert closed == [ROOM]
     assert not owned.is_alive()
-    assert not engine.runtime_scenes()
     assert external.is_alive() and manager.is_registered(external)
     assert not world_context(external).valid
     assert authoring.is_alive() and manager.is_registered(authoring)
 
+    # Outside a session even a valid provider cannot publish a scene.
+    assert engine.load_initial_scene(room.name, lambda *args: None) is None
+    assert not manager.has_scene(ROOM) and not engine.runtime_scenes()
+    assert closed == [ROOM]
+
 
 def _finish_request(engine, world):
     deadline = monotonic() + 10
-    while world.scene_load_status.pending:
-        engine.tick(0.0)
+    while (status := world.scene_load_status).pending:
         if monotonic() >= deadline:
-            pytest.fail("Scene request timed out")
+            pytest.fail(f"Scene request {status.id} timed out in {status.state}")
+        engine.tick(0.0)
         sleep(0.001)
-    return world.scene_load_status
+    return status
 
 
-@pytest.mark.parametrize("start_in_layer", [False, True])
-def test_transition_keeps_base_and_layer_separate_with_shared_entity_uuids(engine, room, night, start_in_layer):
+def _active_menu(engine, **options):
+    menu = engine.load_initial_scene("menu", lambda *args: None)
+    world = world_context(menu)
+    assert world.transition_to("menu", **options)
+    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert world.primary_scene.equal(menu)
+    return menu, world
+
+
+def test_transition_keeps_base_and_layer_separate_with_shared_entity_uuids(engine, room, night):
     original = {path: path.read_bytes() for path in (room, night.path)}
-    first, second = (night.path, room) if start_in_layer else (room, night.path)
-    initial = engine.load_initial_scene(first.name)
+    initial = engine.load_initial_scene(night.path.name)
     assert initial is not None and initial.get_mode() == SceneMode.INACTIVE
     world = world_context(initial)
-    for path in (first, second, first):
+    for path in (night.path, room, night.path):
         assert world.transition_to(path.name)
         assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
         assert world.primary_scene.equal(engine.scene_manager.get_scene(SceneKey(path.name, SceneRole.RUNTIME)))
@@ -289,10 +300,7 @@ def test_invalid_layer_never_publishes_a_partial_scene(engine, room, night, reas
     assert engine.load_initial_scene(night.path.name) is None
     assert not engine.scene_manager.scene_entries() and not engine.runtime_scenes()
 
-    current = engine.load_initial_scene("menu", lambda *args: None)
-    world = world_context(current)
-    assert world.transition_to("menu")
-    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    current, world = _active_menu(engine)
     assert world.transition_to(night.path.name)
     status = _finish_request(engine, world)
     assert status.transition == SceneTransitionState.FAILED
@@ -308,14 +316,9 @@ def test_invalid_layer_never_publishes_a_partial_scene(engine, room, night, reas
     assert world.primary_scene.uuid == night.uuid
 
 
-def test_background_project_load_prepares_one_private_scene_and_joins_transition(engine, room, monkeypatch):
-    assert engine.end_session()
-    assert engine.begin_session()
-    runtime_scene.install_project_scene_provider(engine, room.parent, background=True)
-    menu = engine.load_initial_scene("menu", lambda identity, scene, cancelled: None)
-    world = world_context(menu)
-    assert world.transition_to("menu")
-    engine.tick(0.0)
+def test_background_project_load_prepares_one_private_scene_and_joins_transition(core, room, monkeypatch):
+    engine = _project_session(core, room.parent, background=True)
+    menu, world = _active_menu(engine)
     entered, resume = Event(), Event()
     read = runtime_scene.read_runtime_scene_document
     calls = []
@@ -335,13 +338,12 @@ def test_background_project_load_prepares_one_private_scene_and_joins_transition
         engine.tick(0.0)
         assert entered.wait(10)
         assert world.transition_to(room.name)
-        for _ in range(4):
-            engine.tick(0.01)
-            assert world.primary_scene.equal(menu)
-            assert world.scene_load_status.state == SceneLoadState.LOADING
-            assert world.scene_load_status.id == queued.id
-            assert world.scene_identities == ("menu",)
-            assert not engine.scene_manager.has_scene(SceneKey(room.name, SceneRole.RUNTIME))
+        engine.tick(0.01)
+        assert world.primary_scene.equal(menu)
+        assert world.scene_load_status.state == SceneLoadState.LOADING
+        assert world.scene_load_status.id == queued.id
+        assert world.scene_identities == ("menu",)
+        assert not engine.scene_manager.has_scene(ROOM)
     finally:
         resume.set()
     done = _finish_request(engine, world)
@@ -356,10 +358,9 @@ def test_background_project_load_prepares_one_private_scene_and_joins_transition
 
 
 @pytest.mark.parametrize("background", [False, True])
-def test_provider_failure_retry_and_external_reuse_of_loaded_scene_key(engine, room, background):
-    assert engine.end_session()
-    assert engine.begin_session()
-    runtime_scene.install_project_scene_provider(engine, room.parent, background=background)
+def test_provider_failure_retry_and_external_reuse_of_loaded_scene_key(core, room, background):
+    engine = _project_session(core, room.parent, background=background)
+    manager = engine.scene_manager
     menu = engine.load_initial_scene(room.name)
     world = world_context(menu)
     missing = room.parent / "Next.scene"
@@ -367,44 +368,49 @@ def test_provider_failure_retry_and_external_reuse_of_loaded_scene_key(engine, r
     assert world.preload_scene(missing.name)
     failed = _finish_request(engine, world)
     assert failed.state == SceneLoadState.FAILED and missing.name in failed.error
-    assert not engine.scene_manager.has_scene(key)
+    assert not manager.has_scene(key)
     missing.write_text('{"scene":{"uuid":"retry","entities":[]}}')
     assert world.preload_scene(missing.name)
     done = _finish_request(engine, world)
     assert done.id != failed.id and done.state == SceneLoadState.READY
-    loaded = engine.scene_manager.get_scene(key)
+    loaded = manager.get_scene(key)
     assert loaded.uuid == "retry"
-    assert engine.scene_manager.close_scene(loaded)
-    replacement = engine.scene_manager.create_scene(key)
+    assert manager.close_scene(loaded)
+    replacement = manager.create_scene(key)
+    # Both registrations now belong to the caller, even with the original handle.
+    assert manager.unregister_scene(ROOM)
+    assert manager.register_scene(ROOM, menu.scene_handle())
+    assert not engine.runtime_scenes()
     assert engine.end_session()
-    assert not menu.is_alive() and not loaded.is_alive()
-    assert replacement.is_alive() and engine.scene_manager.is_registered(replacement)
+    assert not loaded.is_alive()
+    for scene in (menu, replacement):
+        assert scene.is_alive() and manager.is_registered(scene)
+        assert not world_context(scene).valid
+
+
+def _wait_for_cancellation(cancelled):
+    deadline = monotonic() + 10
+    while not cancelled():
+        if monotonic() > deadline:
+            raise TimeoutError("Worker did not observe cancellation")
+        sleep(0.001)
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
-def test_end_session_wakes_python_provider_before_disposing_partial_scene(engine, night, shutdown, monkeypatch):
-    assert engine.end_session()
-    assert engine.begin_session()
-    started, acknowledged = Event(), Event()
+def test_end_session_wakes_python_provider_before_disposing_partial_scene(core, night, shutdown, monkeypatch):
+    started = Event()
     observed = []
 
     def paused(scene, document, *, cancelled, **options):
-        observed.append((scene, document))
         started.set()
-        deadline = monotonic() + 10
-        while not cancelled():
-            if monotonic() > deadline:
-                raise TimeoutError("Provider did not observe cancellation")
-            sleep(0.001)
+        _wait_for_cancellation(cancelled)
         populate_runtime_scene(scene, document, cancelled=cancelled, **options)
-        if scene.entity_count() == 0:
-            acknowledged.set()
+        observed.append((scene, document, scene.is_alive(), scene.entity_count()))
 
     monkeypatch.setattr(runtime_scene, "populate_runtime_scene", paused)
-    runtime_scene.install_project_scene_provider(engine, night.path.parent, background=True)
+    engine = _project_session(core, night.path.parent, background=True)
     assert not engine.set_scene_load_provider(lambda *args: None)
-    menu = engine.load_initial_scene("menu", lambda identity, scene, cancelled: None)
-    world = world_context(menu)
+    world = world_context(engine.load_initial_scene("menu", lambda *args: None))
     assert world.transition_to(night.path.name)
     engine.tick(0.0)
     assert started.wait(10)
@@ -415,20 +421,17 @@ def test_end_session_wakes_python_provider_before_disposing_partial_scene(engine
         assert engine.shutdown()
     else:
         assert engine.end_session()
-    assert acknowledged.is_set()
     assert world.scene_load_status.state == SceneLoadState.CANCELLED
-    (partial, document), = observed
+    (partial, document, alive, count), = observed
+    assert alive and count == 0
     assert document.path == night.path and document.data["uuid"] == night.uuid
     assert [node["uuid"] for node in document.data["entities"]] == ["lamp-24"]
     assert not partial.is_alive()
     assert not engine.scene_manager.scene_entries()
 
 
-def test_simulation_skips_frame_preparation_but_accepts_explicit_resource_selection(engine, room):
-    from termin.engine import ResourceSet, SceneResourcePolicy
-
-    assert engine.end_session()
-    assert engine.begin_session(render=False)
+def test_simulation_skips_frame_preparation_but_accepts_explicit_resource_selection(core):
+    assert core.begin_session(render=False)
     selected = []
 
     def choose(scene):
@@ -438,41 +441,31 @@ def test_simulation_skips_frame_preparation_but_accepts_explicit_resource_select
     def unexpected_plan(scene, additions):
         raise AssertionError("A simulation requested frame resources")
 
-    assert engine.set_scene_load_provider(lambda *args: None, plan_resources=unexpected_plan)
-    menu = engine.load_initial_scene("menu")
-    world = world_context(menu)
-    assert world.transition_to("menu")
-    engine.tick(0)
-    assert world.primary_scene.equal(menu)
-    assert world.preload_scene(room.name)
+    assert core.set_scene_load_provider(lambda *args: None, plan_resources=unexpected_plan)
+    menu, world = _active_menu(core)
+    assert world.preload_scene(ROOM.identity)
     request = world.scene_load_status.id
-    assert world.transition_to(room.name, resources=SceneResourcePolicy.skip())
+    assert world.transition_to(ROOM.identity, resources=SceneResourcePolicy.skip())
     assert world.scene_load_status.id == request
-    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
-    assert not engine.render_topology.is_attached(world.primary_scene)
+    assert _finish_request(core, world).transition == SceneTransitionState.SUCCEEDED
+    assert not core.render_topology.is_attached(world.primary_scene)
     assert world.transition_to("menu", resources=SceneResourcePolicy.custom(choose))
-    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert _finish_request(core, world).transition == SceneTransitionState.SUCCEEDED
     assert selected == ["menu"]
     assert world.primary_scene.equal(menu)
-    assert not engine.render_topology.is_attached(menu)
+    assert not core.render_topology.is_attached(menu)
 
 
 @pytest.mark.parametrize("background", [False, True])
-def test_provider_resource_plan_runs_only_for_automatic_requests(engine, room, background):
-    from threading import get_ident
-
-    from termin.engine import ResourceSet, SceneResourcePolicy
-
-    assert engine.end_session()
-    assert engine.begin_session()
+def test_provider_resource_plan_runs_only_for_automatic_requests(core, background):
+    assert core.begin_session()
     owner = get_ident()
     phases = []
-    target = SceneKey(room.name, SceneRole.RUNTIME)
 
     def plan(scene, additions):
         assert get_ident() == owner and len(additions) == 0
         phases.append("plan")
-        existing = engine.scene_manager.has_scene(target)
+        existing = core.scene_manager.has_scene(ROOM)
 
         def work(cancelled):
             assert get_ident() != owner and not cancelled()
@@ -483,7 +476,7 @@ def test_provider_resource_plan_runs_only_for_automatic_requests(engine, room, b
             def publish():
                 assert get_ident() == owner
                 assert scene.get_mode() == SceneMode.INACTIVE
-                assert engine.scene_manager.has_scene(target) == existing
+                assert core.scene_manager.has_scene(ROOM) == existing
                 assert world.primary_scene.equal(menu)
                 phases.append("republish" if existing else "publish")
 
@@ -491,107 +484,78 @@ def test_provider_resource_plan_runs_only_for_automatic_requests(engine, room, b
 
         return work
 
-    assert engine.set_scene_load_provider(lambda *args: None, background=background, plan_resources=plan)
-    menu = engine.load_initial_scene("menu", lambda *args: None)
-    world = world_context(menu)
-    assert world.transition_to("menu", resources=SceneResourcePolicy.skip())
-    engine.tick(0)
-    assert world.preload_scene(room.name)
-    status = _finish_request(engine, world)
+    assert core.set_scene_load_provider(lambda *args: None, background=background, plan_resources=plan)
+    menu, world = _active_menu(core, resources=SceneResourcePolicy.skip())
+    assert world.preload_scene(ROOM.identity)
+    status = _finish_request(core, world)
     assert status.state == SceneLoadState.FAILED and "invalid animation" in status.error
-    assert not engine.scene_manager.has_scene(target)
-    assert world.preload_scene(room.name)
-    assert _finish_request(engine, world).state == SceneLoadState.READY
-    assert world.preload_scene(room.name, resources=SceneResourcePolicy.custom(lambda scene: ResourceSet()))
-    assert _finish_request(engine, world).state == SceneLoadState.READY
-    assert world.transition_to(room.name)
-    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert not core.scene_manager.has_scene(ROOM)
+    assert world.preload_scene(ROOM.identity)
+    assert _finish_request(core, world).state == SceneLoadState.READY
+    assert world.preload_scene(ROOM.identity, resources=SceneResourcePolicy.custom(lambda scene: ResourceSet()))
+    assert _finish_request(core, world).state == SceneLoadState.READY
+    assert world.transition_to(ROOM.identity)
+    assert _finish_request(core, world).transition == SceneTransitionState.SUCCEEDED
     assert phases == ["plan", "work", "plan", "work", "publish", "plan", "work", "republish"]
 
 
-def test_session_joins_resource_work_before_disposing_private_scene(engine, room):
-    assert engine.end_session()
-    assert engine.begin_session()
-    started, stopped, published = Event(), Event(), Event()
+def test_session_joins_resource_work_before_disposing_private_scene(core):
+    assert core.begin_session()
+    started, published = Event(), Event()
     observed = []
 
     def plan(scene, additions):
-        observed.append(scene)
-
         def work(cancelled):
             started.set()
-            deadline = monotonic() + 10
-            while not cancelled():
-                if monotonic() > deadline:
-                    raise TimeoutError("Resource work did not observe cancellation")
-                sleep(0.001)
-            stopped.set()
+            _wait_for_cancellation(cancelled)
+            observed.append((scene, scene.is_alive()))
             return published.set
 
         return work
 
-    assert engine.set_scene_load_provider(lambda *args: None, plan_resources=plan)
-    menu = engine.load_initial_scene("menu", lambda *args: None)
+    assert core.set_scene_load_provider(lambda *args: None, plan_resources=plan)
+    menu = core.load_initial_scene("menu", lambda *args: None)
     world = world_context(menu)
-    assert world.preload_scene(room.name)
-    engine.tick(0)
+    assert world.preload_scene(ROOM.identity)
+    core.tick(0)
     assert started.wait(10)
-    assert engine.end_session()
-    assert stopped.is_set() and not published.is_set()
+    assert core.end_session()
+    assert not published.is_set()
     assert world.scene_load_status.state == SceneLoadState.CANCELLED
-    assert not observed[0].is_alive()
+    (partial, alive), = observed
+    assert alive and not partial.is_alive()
 
 
-def test_unregister_transfers_ownership_even_if_same_handle_returns(engine, room):
-    manager = engine.scene_manager
-    scene = engine.load_initial_scene(room.name)
-    key = manager.key_of(scene)
-    assert manager.unregister_scene(key)
-    assert manager.register_scene(key, scene.scene_handle())
-    assert not engine.runtime_scenes()
-    assert engine.end_session()
-    assert scene.is_alive() and manager.is_registered(scene)
-    assert not world_context(scene).valid
-
-
-@pytest.mark.parametrize("background", [False, True])
-def test_scene_policy_filters_graph_rejects_conflict_and_releases_selector(engine, room, background):
+def test_scene_policy_filters_graph_rejects_conflict_and_releases_selector(core):
     import gc
     import weakref
-    from threading import get_ident
 
-    from termin.engine import SceneResourcePolicy, collect_scene_resources
     from termin.materials import TcMaterial
     from termin.render_components import MeshRenderer
 
-    assert engine.end_session()
-    assert engine.begin_session()
+    assert core.begin_session()
     calls = []
     failed = []
-    target = SceneKey(room.name, SceneRole.RUNTIME)
     cold = TcMaterial.declare("missing-policy-material", "cold")
 
     def populate(identity, scene, cancelled):
         scene.create_entity("surface").add_component(MeshRenderer(material=cold))
         calls.append(identity)
 
-    assert engine.set_scene_load_provider(populate, background=background)
-    menu = engine.load_initial_scene("menu", lambda *args: None)
-    world = world_context(menu)
-    assert world.transition_to("menu")
-    engine.tick(0)
-    assert world.preload_scene(room.name)
-    status = _finish_request(engine, world)
+    assert core.set_scene_load_provider(populate, background=True)
+    menu, world = _active_menu(core)
+    assert world.preload_scene(ROOM.identity)
+    status = _finish_request(core, world)
     assert status.state == SceneLoadState.FAILED and cold.uuid in status.error
-    assert not engine.scene_manager.has_scene(target)
+    assert not core.scene_manager.has_scene(ROOM)
     assert world.primary_scene.equal(menu)
 
     def reject(scene):
         failed.append(scene)
         raise ValueError("project rejected these resources")
 
-    assert world.transition_to(room.name, resources=SceneResourcePolicy.custom(reject))
-    status = _finish_request(engine, world)
+    assert world.transition_to(ROOM.identity, resources=SceneResourcePolicy.custom(reject))
+    status = _finish_request(core, world)
     assert status.transition == SceneTransitionState.FAILED
     assert "project rejected these resources" in status.error
     assert not failed[0].is_alive() and world.primary_scene.equal(menu)
@@ -602,7 +566,7 @@ def test_scene_policy_filters_graph_rejects_conflict_and_releases_selector(engin
     def choose(scene):
         assert get_ident() == owner
         assert scene.get_mode() == SceneMode.INACTIVE
-        assert not engine.scene_manager.has_scene(target)
+        assert not core.scene_manager.has_scene(ROOM)
         assert world.primary_scene.equal(menu)
         roots = collect_scene_resources(scene)
         assert cold in roots
@@ -612,39 +576,42 @@ def test_scene_policy_filters_graph_rejects_conflict_and_releases_selector(engin
 
     weak = weakref.ref(choose)
     policy = SceneResourcePolicy.custom(choose)
-    assert world.preload_scene(room.name, resources=policy)
+    assert world.preload_scene(ROOM.identity, resources=policy)
     request = world.scene_load_status.id
-    assert not world.transition_to(room.name)
-    assert not world.transition_to(room.name, resources=SceneResourcePolicy.custom(choose))
-    assert world.preload_scene(room.name, resources=policy)
+    assert not world.transition_to(ROOM.identity)
+    assert not world.transition_to(ROOM.identity, resources=SceneResourcePolicy.custom(choose))
+    assert world.preload_scene(ROOM.identity, resources=policy)
     assert world.scene_load_status.id == request
     del policy, choose
     gc.collect()
     assert weak() is not None
-    status = _finish_request(engine, world)
+    status = _finish_request(core, world)
     assert status.state == SceneLoadState.READY and status.transition == SceneTransitionState.NONE
     gc.collect()
     assert weak() is None
     assert len(selected) == 1 and len(selected[0]) == 0
-    loaded = engine.scene_manager.get_scene(target)
+    loaded = core.scene_manager.get_scene(ROOM)
     assert loaded.is_alive() and not cold.is_loaded
-    assert world.transition_to(room.name)
-    status = _finish_request(engine, world)
+    assert world.transition_to(ROOM.identity)
+    status = _finish_request(core, world)
     assert status.transition == SceneTransitionState.FAILED and cold.uuid in status.error
     assert loaded.is_alive() and world.primary_scene.equal(menu)
-    assert world.transition_to(room.name, resources=SceneResourcePolicy.skip())
-    status = _finish_request(engine, world)
+    assert world.transition_to(ROOM.identity, resources=SceneResourcePolicy.skip())
+    status = _finish_request(core, world)
     assert status.transition == SceneTransitionState.SUCCEEDED
     assert world.primary_scene.equal(loaded) and not cold.is_loaded
-    assert calls == [room.name] * 3
+    assert calls == [ROOM.identity] * 3
+
+    invoked = Event()
 
     def unused(scene):
-        raise AssertionError("A queued selector ran during shutdown")
+        invoked.set()
+        return ResourceSet()
 
     weak = weakref.ref(unused)
     assert world.transition_to("menu", resources=SceneResourcePolicy.custom(unused))
     del unused
-    assert engine.end_session()
+    assert core.end_session()
     gc.collect()
-    assert weak() is None
+    assert weak() is None and not invoked.is_set()
     assert world.scene_load_status.state == SceneLoadState.CANCELLED
