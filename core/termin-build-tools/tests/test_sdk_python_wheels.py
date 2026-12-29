@@ -1,4 +1,3 @@
-import importlib.metadata
 from pathlib import Path
 
 import pytest
@@ -18,119 +17,99 @@ from termin_build.package_manifest import PackageEntry
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FULL_SDK_PROFILE = sdk.load_sdk_profiles(REPO_ROOT).profile("full")
+LINUX_PYTHON = {
+    "version": "3.14",
+    "soabi": "cpython-314t-x86_64-linux-gnu",
+    "free_threaded": True,
+    "py_gil_disabled": True,
+}
+WINDOWS_PYTHON = {**LINUX_PYTHON, "soabi": "cp314t-win_amd64"}
 
 
-def test_install_target_uses_single_pip_invocation(tmp_path, monkeypatch):
-    repo_root = tmp_path / "repo"
-    sdk_prefix = repo_root / "sdk"
-    target_dir = tmp_path / "target"
-    (sdk_prefix / "lib").mkdir(parents=True)
-    for package_path in ("pkg-a", "pkg-b"):
-        (repo_root / package_path).mkdir(parents=True)
-
-    packages = [
-        PackageEntry("pkg-a", "pkg-a", (), ()),
-        PackageEntry("pkg-b", "pkg-b", (), ()),
-    ]
+def _record_commands(monkeypatch, module, *, returncode=0):
     commands = []
 
-    monkeypatch.setattr(sdk_package_install, "_sdk_packages", lambda _repo_root: packages)
-    monkeypatch.setattr(sdk_build_support, "_sdk_packages", lambda _repo_root: packages)
+    def run(command, **_kwargs):
+        commands.append(command)
+        return returncode
+
+    monkeypatch.setattr(module, "_run", run)
+    return commands
+
+
+@pytest.fixture
+def package_repo(tmp_path, monkeypatch):
+    (tmp_path / "sdk/lib").mkdir(parents=True)
+    packages = [
+        PackageEntry("engine/termin-input", "termin-input", (), ()),
+        PackageEntry("editor/termin-app", "termin-app", (), ()),
+    ]
+    for package in packages:
+        (tmp_path / package.path).mkdir(parents=True)
+    for module in (sdk_package_install, sdk_build_support):
+        monkeypatch.setattr(module, "_sdk_packages", lambda _root: packages)
     monkeypatch.setattr(sdk_package_install, "_python_bin", lambda: "python")
-    monkeypatch.setattr(
-        sdk_package_install,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
+    return tmp_path
+
+
+def test_install_target_cleans_stale_files_and_runs_pip_once(package_repo, monkeypatch):
+    target = package_repo / "site-packages"
+    old = target / "termin_input-0.1.0+old.dist-info"
+    old.mkdir(parents=True)
+    (old / "METADATA").write_text("Name: termin-input\n", encoding="utf-8")
+    stale = target / "termin/input/removed_module.py"
+    stale.parent.mkdir(parents=True)
+    stale.touch()
+    outside = package_repo / "outside.py"
+    outside.touch()
+    (old / "RECORD").write_text(
+        "termin/input/removed_module.py,,\n../outside.py,,\n", encoding="utf-8",
     )
-    stale_pkg_a = target_dir / "pkg_a-0.1.0+old.dist-info"
-    stale_pkg_a.mkdir(parents=True)
-    (stale_pkg_a / "METADATA").write_text("Name: pkg-a\n", encoding="utf-8")
-    stale_pkg_a_module = target_dir / "pkg_a" / "removed_module.py"
-    stale_pkg_a_module.parent.mkdir()
-    stale_pkg_a_module.write_text("STALE = True\n", encoding="utf-8")
-    (stale_pkg_a / "RECORD").write_text(
-        "pkg_a/removed_module.py,,\npkg_a-0.1.0+old.dist-info/METADATA,,\n",
-        encoding="utf-8",
-    )
-    stale_pkg_b = target_dir / "pkg_b.egg-info"
-    stale_pkg_b.mkdir()
-    (stale_pkg_b / "PKG-INFO").write_text("Name: pkg-b\n", encoding="utf-8")
-    unrelated = target_dir / "unrelated-1.0.0.dist-info"
+    egg = target / "termin_app.egg-info"
+    egg.mkdir()
+    (egg / "PKG-INFO").write_text("Name: termin-app\n", encoding="utf-8")
+    unrelated = target / "unrelated-1.0.0.dist-info"
     unrelated.mkdir()
     (unrelated / "METADATA").write_text("Name: unrelated\n", encoding="utf-8")
+    commands = _record_commands(monkeypatch, sdk_package_install)
 
     result = sdk_package_install.install_pip_packages(
-        repo_root=repo_root,
-        sdk_prefix=sdk_prefix,
-        build_dir=repo_root / "build" / "Release",
-        target_dir=target_dir,
+        repo_root=package_repo,
+        sdk_prefix=package_repo / "sdk",
+        build_dir=package_repo / "build/Release",
+        target_dir=target,
         editable=False,
         force=True,
     )
 
     assert result == 0
-    assert len(commands) == 1
-    command = commands[0]
-    assert command[:6] == [
-        "python",
-        "-m",
-        "pip",
-        "install",
-        "--no-build-isolation",
-        "--no-deps",
-    ]
-    assert "--target" in command
+    [command] = commands
+    assert command[:4] == ["python", "-m", "pip", "install"]
+    assert "--no-build-isolation" in command
     assert command.count("--no-deps") == 1
-    assert str(repo_root / "pkg-a") in command
-    assert str(repo_root / "pkg-b") in command
-    assert not stale_pkg_a.exists()
-    assert not stale_pkg_a_module.exists()
-    assert not stale_pkg_b.exists()
+    assert command[command.index("--target") + 1] == str(target.resolve())
+    assert str(package_repo / "engine/termin-input") in command
+    assert str(package_repo / "editor/termin-app") in command
+    assert not old.exists()
+    assert not stale.exists()
+    assert not egg.exists()
+    assert outside.is_file()
     assert unrelated.is_dir()
 
 
-def test_target_metadata_cleanup_does_not_follow_record_paths_outside_target(
-    tmp_path,
-):
-    target_dir = tmp_path / "site-packages"
-    metadata = target_dir / "pkg_a-0.1.0.dist-info"
-    metadata.mkdir(parents=True)
-    (metadata / "METADATA").write_text("Name: pkg-a\n", encoding="utf-8")
-    outside = tmp_path / "outside.py"
-    outside.write_text("KEEP = True\n", encoding="utf-8")
-    (metadata / "RECORD").write_text(
-        "../../outside.py,,\n",
-        encoding="utf-8",
-    )
+def test_force_package_cache_cleanup_removes_plain_build_lib_and_nested_egg_info(package_repo):
+    package = package_repo / "engine/termin-input"
+    build_lib = package / "build/lib"
+    (build_lib / "example").mkdir(parents=True)
+    (build_lib / "example/removed.py").touch()
+    egg_info = package / "python/example.egg-info"
+    egg_info.mkdir(parents=True)
+    (egg_info / "SOURCES.txt").touch()
 
-    sdk_runtime_metadata._clear_target_distribution_metadata(target_dir, {"pkg-a"})
+    sdk_build_support._clear_python_package_build_caches(package_repo)
 
-    assert outside.is_file()
-    assert not metadata.exists()
-
-
-def test_force_package_cache_cleanup_removes_plain_build_lib_and_nested_egg_info(
-    tmp_path,
-    monkeypatch,
-):
-    repo_root = tmp_path / "repo"
-    package_root = repo_root / "example"
-    stale_build_lib = package_root / "build" / "lib" / "example"
-    stale_build_lib.mkdir(parents=True)
-    (stale_build_lib / "removed.py").write_text("STALE = True\n", encoding="utf-8")
-    nested_egg_info = package_root / "python" / "example.egg-info"
-    nested_egg_info.mkdir(parents=True)
-    (nested_egg_info / "SOURCES.txt").write_text("removed.py\n", encoding="utf-8")
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_sdk_packages",
-        lambda _repo_root: [PackageEntry("example", "example", (), ())],
-    )
-
-    sdk_build_support._clear_python_package_build_caches(repo_root)
-
-    assert not (package_root / "build" / "lib").exists()
-    assert not nested_egg_info.exists()
+    assert not build_lib.exists()
+    assert not egg_info.exists()
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -145,32 +124,18 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
     lock_path.parent.mkdir(parents=True)
     lock_path.write_text("numpy==2.2.6\nwatchdog==6.0.0\n", encoding="utf-8")
     wheel_dir = repo_root / "build" / "python-runtime" / "external-wheels"
-    commands = []
-
+    commands = _record_commands(monkeypatch, sdk_wheel_pipeline)
     monkeypatch.setattr(sdk_wheel_pipeline, "_active_sdk_profile", lambda _root: FULL_SDK_PROFILE)
-    monkeypatch.setattr(
-        sdk_wheel_pipeline,
-        "_python_version_and_paths",
-        lambda _python: {
-            "version": "3.14",
-            "soabi": "cpython-314t-x86_64-linux-gnu",
-            "free_threaded": True,
-            "py_gil_disabled": True,
-        },
-    )
+    monkeypatch.setattr(sdk_wheel_pipeline, "_python_version_and_paths", lambda _python: LINUX_PYTHON)
     monkeypatch.setattr(sdk_wheel_pipeline, "supported_wheel_tags", lambda _python: {"py3-none-any"})
     validated = []
+
     def validate(directory, lock, **_kwargs):
         validated.append((directory, lock))
         if directory == wheel_dir and cache != "valid":
             raise sdk_wheel_pipeline.WheelhouseError("wheelhouse incompatible with lock")
 
     monkeypatch.setattr(sdk_wheel_pipeline, "validate_locked_wheelhouse", validate)
-    monkeypatch.setattr(
-        sdk_wheel_pipeline,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
 
     if cache != "missing":
         wheel_dir.mkdir(parents=True)
@@ -183,141 +148,56 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
         assert commands == []
         assert validated == [(wheel_dir, expected)]
         return
-    assert len(commands) == 1
-    assert commands[0][:6] == [
-        "python",
-        "-m",
-        "pip",
-        "wheel",
-        "--no-build-isolation",
-        "--no-deps",
-    ]
-    assert commands[0][6] == "--wheel-dir"
+    [command] = commands
+    assert command[:4] == ["python", "-m", "pip", "wheel"]
+    assert "--no-build-isolation" in command
+    assert "--no-deps" in command
+    assert command[command.index("-r") + 1] == str(lock_path)
+    prepared = Path(command[command.index("--wheel-dir") + 1])
     initial = [(wheel_dir, expected)] if cache == "stale" else []
-    assert validated == initial + [(Path(commands[0][7]), expected)]
-    assert Path(commands[0][7]).parent.parent == wheel_dir.parent
-    assert commands[0][8:] == ["-r", str(lock_path)]
+    assert validated == initial + [(prepared, expected)]
+    assert prepared.parent.parent == wheel_dir.parent
 
 
-def test_sdk_python_build_environment_uses_pinned_tools(tmp_path, monkeypatch):
-    repo_root = tmp_path / "repo"
-    requirements = repo_root / sdk_build_support.SDK_BUILD_REQUIREMENTS_RELATIVE
+@pytest.fixture
+def build_requirements(tmp_path, monkeypatch):
+    monkeypatch.delenv("TERMIN_PYTHON_BUILD_ENV", raising=False)
+    requirements = tmp_path / sdk_build_support.SDK_BUILD_REQUIREMENTS_RELATIVE
     requirements.parent.mkdir(parents=True)
     requirements.write_text("pip==26.1.2\nsetuptools==83.0.0\n", encoding="utf-8")
-    environment_root = repo_root / "build" / "python-runtime" / "build-env"
-    build_python = environment_root / "bin" / "python"
-    build_python.parent.mkdir(parents=True)
-    build_python.touch()
-    commands = []
+    return requirements
+
+
+@pytest.mark.parametrize("missing_pip", [False, True], ids=["ready", "repair-pip"])
+def test_sdk_python_build_environment_uses_pinned_tools(tmp_path, monkeypatch, build_requirements, missing_pip):
+    environment = tmp_path / "build/python-runtime/build-env"
+    python = environment / "bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    commands = _record_commands(monkeypatch, sdk_build_support)
+    errors = iter(["No module named pip", None] if missing_pip else [None])
     monkeypatch.setattr(sdk_build_support, "_is_windows", lambda: False)
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_python_version_and_paths",
-        lambda _python: {
-            "version": "3.14",
-            "soabi": "cpython-314t-x86_64-linux-gnu",
-            "free_threaded": True,
-            "py_gil_disabled": True,
-        },
-    )
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
-    monkeypatch.setattr(sdk_build_support, "_python_pip_error", lambda _python: None)
+    monkeypatch.setattr(sdk_build_support, "_python_version_and_paths", lambda _python: LINUX_PYTHON)
+    monkeypatch.setattr(sdk_build_support, "_python_pip_error", lambda _python: next(errors))
 
-    result = sdk_build_support._ensure_sdk_python_build_environment(repo_root)
-
-    assert result == build_python
-    assert commands == [
-        [
-            str(build_python),
-            "-I",
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "--no-deps",
-            "-r",
-            str(requirements),
-        ]
-    ]
-    assert (environment_root / "python-sdk-build-requirements.txt").read_bytes() == (requirements.read_bytes())
-
-
-def test_sdk_python_build_environment_repairs_missing_pip(tmp_path, monkeypatch):
-    repo_root = tmp_path / "repo"
-    requirements = repo_root / sdk_build_support.SDK_BUILD_REQUIREMENTS_RELATIVE
-    requirements.parent.mkdir(parents=True)
-    requirements.write_text("pip==26.1.2\n", encoding="utf-8")
-    environment_root = repo_root / "build" / "python-runtime" / "build-env"
-    build_python = environment_root / "bin" / "python"
-    build_python.parent.mkdir(parents=True)
-    build_python.touch()
-    commands = []
-    pip_errors = iter(["No module named pip", None])
-    monkeypatch.setattr(sdk_build_support, "_is_windows", lambda: False)
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_python_version_and_paths",
-        lambda _python: {
-            "version": "3.14",
-            "soabi": "cpython-314t-x86_64-linux-gnu",
-            "free_threaded": True,
-            "py_gil_disabled": True,
-        },
-    )
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_python_pip_error",
-        lambda _python: next(pip_errors),
-    )
-
-    result = sdk_build_support._ensure_sdk_python_build_environment(repo_root)
-
-    assert result == build_python
-    assert commands == [
-        [
-            str(build_python),
-            "-I",
-            "-m",
-            "ensurepip",
-            "--upgrade",
-            "--default-pip",
-        ],
-        [
-            str(build_python),
-            "-I",
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "--no-deps",
-            "-r",
-            str(requirements),
-        ],
-    ]
+    assert sdk_build_support._ensure_sdk_python_build_environment(tmp_path, base_python=Path("python")) == python
+    prefix = [str(python), "-I", "-m"]
+    expected = []
+    if missing_pip:
+        expected.append([*prefix, "ensurepip", "--upgrade", "--default-pip"])
+    expected.append([*prefix, "pip", "install", "--upgrade", "--no-deps", "-r", str(build_requirements)])
+    assert commands == expected
+    assert (environment / "python-sdk-build-requirements.txt").read_bytes() == build_requirements.read_bytes()
 
 
 def test_windows_build_environment_accepts_versioned_base_executable_alias(
-    tmp_path,
-    monkeypatch,
+    tmp_path, monkeypatch, build_requirements,
 ):
-    repo_root = tmp_path / "repo"
-    requirements = repo_root / sdk_build_support.SDK_BUILD_REQUIREMENTS_RELATIVE
-    requirements.parent.mkdir(parents=True)
-    requirements.write_text("pip==26.1.2\n", encoding="utf-8")
-    environment_root = repo_root / "build" / "python-runtime" / "build-env"
-    build_python = environment_root / "Scripts" / "python.exe"
+    environment = tmp_path / "build/python-runtime/build-env"
+    build_python = environment / "Scripts/python.exe"
     build_python.parent.mkdir(parents=True)
     build_python.touch()
-    (environment_root / "python-sdk-build-requirements.txt").write_bytes(requirements.read_bytes())
+    (environment / "python-sdk-build-requirements.txt").write_bytes(build_requirements.read_bytes())
     runtime_root = tmp_path / "runtime"
     runtime_root.mkdir()
     python_alias = runtime_root / "python.exe"
@@ -330,24 +210,16 @@ def test_windows_build_environment_accepts_versioned_base_executable_alias(
         sdk_build_support,
         "_python_version_and_paths",
         lambda python: {
-            "version": "3.14",
-            "soabi": "cp314t-win_amd64",
-            "free_threaded": True,
-            "py_gil_disabled": True,
+            **WINDOWS_PYTHON,
             "base_prefix": str(runtime_root),
             "base_executable": str(canonical_python if Path(python) == build_python else python_alias),
         },
     )
-    commands = []
-    monkeypatch.setattr(
-        sdk_build_support,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
+    commands = _record_commands(monkeypatch, sdk_build_support)
     monkeypatch.setattr(sdk_build_support, "_python_pip_error", lambda _python: None)
 
     result = sdk_build_support._ensure_sdk_python_build_environment(
-        repo_root,
+        tmp_path,
         base_python=python_alias,
     )
 
@@ -355,296 +227,155 @@ def test_windows_build_environment_accepts_versioned_base_executable_alias(
     assert commands == []
 
 
-def test_target_metadata_cleanup_keeps_entry_point_discovery_deterministic(tmp_path):
-    target_dir = tmp_path / "site-packages"
-    target_dir.mkdir()
-    old_metadata = target_dir / "termin_voxels-0.1.0+old.dist-info"
-    old_metadata.mkdir()
-    (old_metadata / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: termin-voxels\nVersion: 0.1.0+old\n",
-        encoding="utf-8",
-    )
-    package = PackageEntry("termin-voxels", "termin-voxels", (), ())
-
-    sdk_runtime_metadata._clear_target_python_package_metadata(target_dir, [package])
-
-    fresh_metadata = target_dir / "termin_voxels-0.1.0+fresh.dist-info"
-    fresh_metadata.mkdir()
-    (fresh_metadata / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: termin-voxels\nVersion: 0.1.0+fresh\n",
-        encoding="utf-8",
-    )
-    (fresh_metadata / "entry_points.txt").write_text(
-        "[termin.asset_import_plugins]\nvoxel_grid = termin.default_assets.voxels.asset_plugin:create_import_plugin\n",
-        encoding="utf-8",
-    )
-
-    distributions = [
-        distribution
-        for distribution in importlib.metadata.distributions(path=[str(target_dir)])
-        if distribution.metadata["Name"] == "termin-voxels"
-    ]
-    entry_points = [
-        entry_point
-        for distribution in distributions
-        for entry_point in distribution.entry_points
-        if entry_point.group == "termin.asset_import_plugins"
-    ]
-
-    assert len(distributions) == 1
-    assert [entry_point.name for entry_point in entry_points] == ["voxel_grid"]
-
-
-def test_editable_install_is_sequential_and_no_deps(tmp_path, monkeypatch):
-    repo_root = tmp_path / "repo"
-    sdk_prefix = repo_root / "sdk"
-    (sdk_prefix / "lib").mkdir(parents=True)
-    for package_path in ("pkg-a", "pkg-b"):
-        (repo_root / package_path).mkdir(parents=True)
-
-    packages = [
-        PackageEntry("pkg-a", "pkg-a", (), ()),
-        PackageEntry("pkg-b", "pkg-b", (), ()),
-    ]
-    commands = []
-
-    monkeypatch.setattr(sdk_package_install, "_sdk_packages", lambda _repo_root: packages)
-    monkeypatch.setattr(sdk_package_install, "_python_bin", lambda: "python")
-    monkeypatch.setattr(
-        sdk_package_install,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
-
-    result = sdk_package_install.install_pip_packages(
-        repo_root=repo_root,
-        sdk_prefix=sdk_prefix,
-        build_dir=repo_root / "build" / "Release",
+def _install_editable(repo):
+    return sdk_package_install.install_pip_packages(
+        repo_root=repo,
+        sdk_prefix=repo / "sdk",
+        build_dir=repo / "build/Release",
         target_dir=None,
         editable=True,
         force=False,
     )
 
-    assert result == 0
-    assert len(commands) == 2
-    for command in commands:
-        assert command[:5] == [
-            "python",
-            "-m",
-            "pip",
-            "install",
-            "--no-build-isolation",
-        ]
+
+def test_editable_install_cleans_legacy_bindings_and_installs_sequentially(package_repo, monkeypatch):
+    source = package_repo / "editor/termin-app/termin"
+    source.mkdir()
+    stale = source / "_native.cp312-win_amd64.pyd"
+    current = source / "_editor_native.cp312-win_amd64.pyd"
+    stale.touch()
+    current.touch()
+    commands = _record_commands(monkeypatch, sdk_package_install)
+
+    assert _install_editable(package_repo) == 0
+    assert not stale.exists()
+    assert current.is_file()
+    for command, path in zip(commands, ("engine/termin-input", "editor/termin-app"), strict=True):
+        assert command[:4] == ["python", "-m", "pip", "install"]
+        assert "--no-build-isolation" in command
         assert "--no-deps" in command
-        assert "-e" in command
+        assert command[command.index("-e") + 1] == str(package_repo / path)
 
 
-def test_editable_install_removes_legacy_source_native_artifacts(tmp_path, monkeypatch):
-    repo_root = tmp_path / "repo"
-    sdk_prefix = repo_root / "sdk"
-    legacy_dir = repo_root / "editor/termin-app" / "termin"
-    legacy_dir.mkdir(parents=True)
-    (sdk_prefix / "lib").mkdir(parents=True)
-    stale_artifact = legacy_dir / "_native.cp312-win_amd64.pyd"
-    stale_artifact.write_text("old binding", encoding="utf-8")
-    keep_artifact = legacy_dir / "_editor_native.cp312-win_amd64.pyd"
-    keep_artifact.write_text("current binding", encoding="utf-8")
-
-    packages = [PackageEntry("editor/termin-app", "termin-app", (), ())]
-    commands = []
-
-    monkeypatch.setattr(sdk_package_install, "_sdk_packages", lambda _repo_root: packages)
-    monkeypatch.setattr(sdk_package_install, "_python_bin", lambda: "python")
-    monkeypatch.setattr(
-        sdk_package_install,
-        "_run",
-        lambda command, **_kwargs: commands.append(command) or 0,
-    )
-
-    result = sdk_package_install.install_pip_packages(
-        repo_root=repo_root,
-        sdk_prefix=sdk_prefix,
-        build_dir=repo_root / "build" / "Release",
-        target_dir=None,
-        editable=True,
-        force=False,
-    )
-
-    assert result == 0
-    assert not stale_artifact.exists()
-    assert keep_artifact.is_file()
-    assert len(commands) == 1
-
-
-def test_editable_install_failure_reports_windows_native_lock_context(
-    tmp_path,
-    monkeypatch,
-    capsys,
-):
-    repo_root = tmp_path / "repo"
-    sdk_prefix = repo_root / "sdk"
-    package_root = repo_root / "engine/termin-input"
-    native_dir = package_root / "python" / "termin" / "input"
-    native_dir.mkdir(parents=True)
-    (sdk_prefix / "lib").mkdir(parents=True)
-    native_artifact = native_dir / "_input_native.cp310-win_amd64.pyd"
-    native_artifact.write_text("native", encoding="utf-8")
-
-    packages = [PackageEntry("engine/termin-input", "termin-input", (), ())]
-
-    monkeypatch.setattr(sdk_package_install, "_sdk_packages", lambda _repo_root: packages)
-    monkeypatch.setattr(sdk_package_install, "_python_bin", lambda: "python")
+def test_editable_install_failure_reports_windows_native_lock_context(package_repo, monkeypatch, capsys):
+    native = package_repo / "engine/termin-input/python/termin/input/_input_native.cp310-win_amd64.pyd"
+    native.parent.mkdir(parents=True)
+    native.touch()
+    commands = _record_commands(monkeypatch, sdk_package_install, returncode=1)
     monkeypatch.setattr(sdk_package_install, "_is_windows", lambda: True)
-    monkeypatch.setattr(
-        sdk_package_install,
-        "_run",
-        lambda _command, **_kwargs: 1,
-    )
     monkeypatch.setattr(
         sdk_package_install,
         "_windows_module_users",
         lambda module_name: [f"python.exe 123 Console 1 100 K {module_name}"],
     )
     monkeypatch.setattr(
-        sdk_package_install,
-        "_windows_python_processes",
-        lambda: ["python.exe 123 Console 1 100 K"],
+        sdk_package_install, "_windows_python_processes", lambda: ["python.exe 123 Console 1 100 K"],
     )
 
-    result = sdk_package_install.install_pip_packages(
-        repo_root=repo_root,
-        sdk_prefix=sdk_prefix,
-        build_dir=repo_root / "build" / "Release",
-        target_dir=None,
-        editable=True,
-        force=False,
-    )
-
-    captured = capsys.readouterr()
-    assert result == 1
-    assert "pip install failed for termin-input (1/1)" in captured.err
-    assert "Python package sync stopped" in captured.err
-    assert str(native_artifact) in captured.err
-    assert "python.exe 123" in captured.err
-    assert "task install:packages -- --editable --force" in captured.err
+    assert _install_editable(package_repo) == 1
+    assert len(commands) == 1
+    error = capsys.readouterr().err
+    assert "pip install failed for termin-input (1/2)" in error
+    assert "Python package sync stopped" in error
+    assert str(native) in error
+    assert "python.exe 123" in error
+    assert "task install:packages -- --editable --force" in error
 
 
-@pytest.mark.parametrize(
-    ("is_windows", "bundled_python_parts"),
-    [
-        (False, ("lib", "python3.10")),
-        (True, ("python", "Lib")),
-    ],
-)
-def test_sdk_python_install_builds_wheels_then_installs_offline_and_writes_manifest(
-    tmp_path,
-    monkeypatch,
-    is_windows,
-    bundled_python_parts,
-):
+@pytest.mark.parametrize("is_windows", [False, True], ids=["linux", "windows"])
+def test_sdk_python_install_repairs_runtime_builds_wheels_and_installs_offline(tmp_path, monkeypatch, is_windows):
     repo_root = tmp_path / "repo"
     sdk_prefix = repo_root / "sdk"
-    build_dir = repo_root / "build" / "Release"
-    bundled_py_dir = sdk_prefix.joinpath(*bundled_python_parts)
-    source_stdlib = tmp_path / "host" / "stdlib"
-    (source_stdlib / "ensurepip").mkdir(parents=True)
-    (source_stdlib / "os.py").write_text("", encoding="utf-8")
-    site_packages = bundled_py_dir / "site-packages"
-    (bundled_py_dir / "ensurepip").mkdir(parents=True)
-    installed_artifact = site_packages / "example" / "_example_native.pyd"
-    installed_artifact.parent.mkdir(parents=True)
-    installed_artifact.write_bytes(b"installed")
-    (sdk_prefix / "lib").mkdir(exist_ok=True)
+    build_dir = repo_root / "build/Release"
     (build_dir / "bin").mkdir(parents=True)
-    if is_windows:
-        (tmp_path / "unused").mkdir()
-        (tmp_path / "unused" / "python310.lib").write_bytes(b"import")
-    else:
-        (sdk_prefix / "lib" / "libpython3.10.so").write_bytes(b"shared")
+    bundled = sdk_prefix / ("python/Lib" if is_windows else "lib/python3.14t")
+    site_packages = bundled / "site-packages"
+    existing = site_packages / "example" / ("_example_native.pyd" if is_windows else "_example_native.so")
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"installed")
+    (bundled / "ensurepip").mkdir()
 
+    host = tmp_path / "host"
+    (host / "stdlib/ensurepip").mkdir(parents=True)
+    (host / "stdlib/os.py").touch()
+    (host / "lib").mkdir()
+    if is_windows:
+        (host / "lib/python314t.lib").write_bytes(b"import")
+        info = {**WINDOWS_PYTHON, "ldlibrary": "python314t.dll"}
+    else:
+        config = bundled / "config-3.14t-x86_64-linux-gnu"
+        config.mkdir()
+        (config / "libpython3.14t.a").touch()
+        (host / "lib/libpython3.14t.so.1.0").write_bytes(b"shared")
+        info = LINUX_PYTHON.copy()
+    info.update(stdlib=str(host / "stdlib"), libdir=str(host / "lib"), base_prefix=str(host))
+    for module in (sdk_python_install, sdk_bundled_python, sdk_python_layout):
+        monkeypatch.setattr(module, "_is_windows", lambda: is_windows)
+    for module in (sdk_python_install, sdk_bundled_python):
+        monkeypatch.setattr(module, "_python_version_and_paths", lambda _python: info)
+
+    lock = repo_root / FULL_SDK_PROFILE.runtime_lock
+    lock.parent.mkdir(parents=True)
+    lock.write_text("numpy==2.2.6\n", encoding="utf-8")
+    wheel_root = tmp_path / "wheels"
+    monkeypatch.setenv("TERMIN_PYTHON_RUNTIME_BUILD_DIR", str(wheel_root))
+    wheel = wheel_root / "termin-wheels/example-1.0-py3-none-any.whl"
     calls = []
+
+    def prepare(root, wheels, python):
+        assert (root, wheels, python) == (repo_root, wheel_root / "external-wheels", Path("build-python"))
+        calls.append("external")
+        return 0
+
+    def build(*, wheel_dir, **_kwargs):
+        assert existing.read_bytes() == b"installed"
+        wheel_dir.mkdir(parents=True)
+        (wheel_dir / wheel.name).touch()
+        calls.append("build")
+        return 0
+
+    def install(command, **_kwargs):
+        assert not existing.exists()
+        assert command[:4] == ["build-python", "-m", "pip", "install"]
+        assert "--no-index" in command and "--no-deps" in command
+        assert command[command.index("--target") + 1] == str(site_packages)
+        assert command[command.index("--find-links") + 1] == str(wheel_root / "external-wheels")
+        assert command[command.index("-r") + 1] == str(lock)
+        assert str(wheel) in command
+        calls.append("install")
+        return 0
+
+    def manifest(*args, **_kwargs):
+        assert args == (repo_root, sdk_prefix, site_packages)
+        calls.append("manifest")
 
     monkeypatch.setattr(sdk_python_install, "_active_sdk_profile", lambda _root: FULL_SDK_PROFILE)
     monkeypatch.setattr(sdk_python_install, "_sdk_packages", lambda _root: [])
     monkeypatch.setattr(sdk_python_install, "_sdk_application_payloads", lambda _root: [])
     monkeypatch.setattr(sdk_python_install, "_installed_core_input", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(sdk_python_install, "_is_windows", lambda: is_windows)
-    monkeypatch.setattr(sdk_bundled_python, "_is_windows", lambda: is_windows)
-    monkeypatch.setattr(sdk_python_layout, "_is_windows", lambda: is_windows)
-    monkeypatch.setattr(sdk_python_install, "_python_executable", lambda: "python")
+    monkeypatch.setattr(sdk_python_install, "ensure_bundled_python_cli", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        sdk_python_install,
-        "_python_version_and_paths",
-        lambda _py_exec: {
-            "version": "3.10",
-            "soabi": "cpython-310-x86_64-linux-gnu",
-            "free_threaded": False,
-            "py_gil_disabled": False,
-            "stdlib": str(source_stdlib),
-            "libdir": str(tmp_path / "unused"),
-            "ldlibrary": "python310.dll" if is_windows else "libpython3.10.so",
-            "sitepackages": [],
-        },
+        sdk_python_install, "_ensure_sdk_python_build_environment", lambda _root, **_kwargs: Path("build-python"),
     )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "ensure_bundled_python_cli",
-        lambda _sdk_prefix, **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        sdk_bundled_python,
-        "_python_version_and_paths",
-        sdk_python_install._python_version_and_paths,
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "_ensure_sdk_python_build_environment",
-        lambda _root, **_kwargs: Path("build-python"),
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "_runtime_wheel_dirs",
-        lambda _root: (Path("external"), Path("local")),
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "_prepare_external_runtime_wheels",
-        lambda root, wheels, python: calls.append(("external", root, wheels, python)) or 0,
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "_build_local_package_wheels",
-        lambda **kwargs: calls.append(("build", kwargs, installed_artifact.is_file())) or 0,
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "_install_prepared_runtime_wheels",
-        lambda **kwargs: calls.append(("install", kwargs)) or 0,
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "install_application_payloads",
-        lambda **_kwargs: Path("application-manifest"),
-    )
-    monkeypatch.setattr(
-        sdk_python_install,
-        "write_python_runtime_manifest",
-        lambda *args, **_kwargs: calls.append(("manifest", args)) or Path("manifest"),
-    )
+    monkeypatch.setattr(sdk_python_install, "_prepare_external_runtime_wheels", prepare)
+    monkeypatch.setattr(sdk_python_install, "_build_local_package_wheels", build)
+    monkeypatch.setattr(sdk_python_install, "supported_wheel_tags", lambda _python: {"py3-none-any"})
+    monkeypatch.setattr(sdk_python_install, "validate_locked_wheelhouse", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sdk_python_install, "_composed_sdk_wheel_count", lambda _root, **_kwargs: 1)
+    monkeypatch.setattr(sdk_python_install, "validate_local_wheel_artifact_set", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sdk_python_install, "_run", install)
+    monkeypatch.setattr(sdk_python_install, "install_application_payloads", lambda **_kwargs: None)
+    monkeypatch.setattr(sdk_python_install, "write_python_runtime_manifest", manifest)
 
     result = sdk_python_install.install_python_packages(
-        repo_root=repo_root,
-        sdk_prefix=sdk_prefix,
-        build_dir=build_dir,
+        repo_root=repo_root, sdk_prefix=sdk_prefix, build_dir=build_dir, python_executable=Path("python"),
     )
 
     assert result == 0
-    assert [call[0] for call in calls] == ["external", "build", "install", "manifest"]
-    assert calls[1][2] is True
-    assert calls[2][1]["site_packages"] == site_packages
-    assert calls[2][1]["external_wheels"] == Path("external")
-    assert calls[2][1]["local_wheels"] == Path("local")
-    assert calls[3][1] == (repo_root, sdk_prefix, site_packages)
+    assert calls == ["external", "build", "install", "manifest"]
+    if not is_windows:
+        assert (sdk_prefix / "lib/libpython3.14t.so.1.0").read_bytes() == b"shared"
+        assert not config.exists()
 
 
 def test_install_packages_rejects_unknown_options(capsys):

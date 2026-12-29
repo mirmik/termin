@@ -52,7 +52,7 @@ def test_reconfigure_sdk_target_graph_in_place(tmp_path: Path) -> None:
         "-DCMAKE_DISABLE_FIND_PACKAGE_Python=OFF",
     )
     bindings = {"_robotics_native", "_editor_native", "termin_editor", "termin_launcher"}
-    windows = {"termin_gui_native_showcase", "termin_profiler"}
+    windows = {"termin_gui_native_showcase", "termin_gui_native_window_adapter", "termin_profiler"}
     examples = {"termin_visual_scene_draggable_example", "termin_gui_native_showcase"}
     initial = configure(
         *editor,
@@ -61,6 +61,7 @@ def test_reconfigure_sdk_target_graph_in_place(tmp_path: Path) -> None:
         "-DTERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS=OFF",
         "-DTERMIN_ENABLE_OPENGL=OFF",
         "-DTERMIN_ENABLE_VULKAN=OFF",
+        "-DTERMIN_ENABLE_WEBGL2=OFF",
     )
     assert bindings | windows | examples <= initial
 
@@ -71,9 +72,17 @@ def test_reconfigure_sdk_target_graph_in_place(tmp_path: Path) -> None:
         "-DTERMIN_BUILD_TESTS=OFF",
         "-DTERMIN_ENABLE_SDL=OFF",
         "-DCMAKE_DISABLE_FIND_PACKAGE_Python=ON",
+        # Simulate stale package options in a reused build directory.
+        "-DTERMIN_GUI_NATIVE_BUILD_WINDOW_INTEGRATION:BOOL=ON",
+        "-DTGFX2_ENABLE_OPENGL:BOOL=ON",
+        "-DTGFX2_ENABLE_VULKAN:BOOL=ON",
+        "-DTGFX2_ENABLE_WEBGL2:BOOL=ON",
     )
     assert {"termin_robotics", "termin_profiler_cli"} <= native
     assert not (bindings | windows) & native
+    cache = (tmp_path / "CMakeCache.txt").read_text(encoding="utf-8").splitlines()
+    for backend in ("OPENGL", "VULKAN", "WEBGL2"):
+        assert f"TGFX2_ENABLE_{backend}:BOOL=OFF" in cache
 
     graphics = configure("-DTERMIN_SDK_PROFILE=graphics", "-DTERMIN_ENABLE_SDL=ON")
     assert "termin_gui_native_window_adapter" in graphics

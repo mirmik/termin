@@ -1666,7 +1666,8 @@
       "excluded_roots": [
         "graphics/termin-glb/tests/test_glb_loader.py",
         "graphics/termin-glb/tests/test_glb_native_backend.py",
-        "graphics/termin-glb/tests/test_glb_native_reference_models.py"
+        "graphics/termin-glb/tests/test_glb_native_reference_models.py",
+        "graphics/termin-glb/tests/test_glb_player_window.py"
       ]
     },
     {
@@ -1679,6 +1680,14 @@
         "graphics/termin-glb/tests/test_glb_native_backend.py",
         "graphics/termin-glb/tests/test_glb_native_reference_models.py"
       ]
+    },
+    {
+      "id": "termin-glb-player-window-tests",
+      "module": "termin-glb",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": ["graphics/termin-glb/tests/test_glb_player_window.py"],
+      "required_capabilities": ["window"]
     },
     {
       "id": "termin-glb-adapters-tests",

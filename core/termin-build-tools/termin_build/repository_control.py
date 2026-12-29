@@ -1043,7 +1043,8 @@ def run_pytest_plan(
     capabilities: Iterable[str] = (),
     jobs: int = 1,
     sdk_profile: str = "full",
-) -> tuple[int, list[str]]:
+) -> tuple[list[str], dict[str, str]]:
+    """Return failed suite IDs and the reason for each capability skip."""
     if jobs < 1:
         raise ManifestError("pytest jobs must be greater than zero")
 
@@ -1055,7 +1056,7 @@ def run_pytest_plan(
     plan = build_plan(catalog, profile_id, platform, sdk_profile)
     enabled_capabilities = set(capabilities)
     pytest_suites = []
-    skipped_suites = []
+    skipped_suites = {}
     for suite in plan["suites"]:
         if suite["executor"] != "pytest":
             continue
@@ -1063,7 +1064,7 @@ def run_pytest_plan(
             set(suite.get("required_capabilities", ())) - enabled_capabilities
         )
         if missing:
-            skipped_suites.append((suite["id"], missing))
+            skipped_suites[suite["id"]] = "missing capabilities: " + ", ".join(missing)
         else:
             pytest_suites.append(suite)
     cache_root = repo_root / "build" / "pytest-cache"
@@ -1074,11 +1075,8 @@ def run_pytest_plan(
     historical_durations = duration_profiles.get(duration_profile_key, {})
     print(f"Pytest execution plan: {profile_id} / {platform}")
     print(f"Pytest suites: {len(pytest_suites)}")
-    for suite_id, missing in skipped_suites:
-        print(
-            f"Pytest suite skipped: {suite_id}: missing capabilities: "
-            + ", ".join(missing)
-        )
+    for suite_id, reason in skipped_suites.items():
+        print(f"Pytest suite skipped: {suite_id}: {reason}")
     print(f"Pytest workers: {jobs}")
     print(
         "Pytest timing history: "
@@ -1109,8 +1107,7 @@ def run_pytest_plan(
         print("Python suite failures:", file=sys.stderr)
         for suite_id in failures:
             print(f"  - {suite_id}", file=sys.stderr)
-        return 1, failures
-    return 0, []
+    return failures, skipped_suites
 
 
 def _selected_pytest_suites(
@@ -1665,10 +1662,11 @@ def _cmd_run(
             "local planner run has no executor for: " + ", ".join(sorted(unsupported))
         )
     exit_code = 0
-    failures = []
+    pytest_failures = []
+    pytest_skips = {}
     process_run: ProcessSmokeRun | None = None
     if "pytest" in executors:
-        pytest_exit_code, pytest_failures = run_pytest_plan(
+        pytest_failures, pytest_skips = run_pytest_plan(
             repo_root,
             catalog,
             profile,
@@ -1679,8 +1677,7 @@ def _cmd_run(
             pytest_jobs,
             sdk_profile,
         )
-        exit_code |= pytest_exit_code
-        failures.extend(pytest_failures)
+        exit_code = int(bool(pytest_failures))
     if "process-smoke" in executors:
         process_run = run_process_smoke_plan(
             repo_root,
@@ -1694,7 +1691,6 @@ def _cmd_run(
             sdk_profile,
         )
         exit_code |= process_run.exit_code
-        failures.extend(process_run.failed)
     if report_output is not None:
         report_executors = set(executor_filter) if executor_filter else executors
         if len(report_executors) != 1:
@@ -1719,20 +1715,20 @@ def _cmd_run(
             )
         else:
             selected = [suite["id"] for suite in plan["suites"]]
-            failure_ids = set(failures)
+            failed = {
+                suite_id: "executor returned a failing result"
+                for suite_id in pytest_failures
+            }
             manifest = build_execution_manifest(
                 expected,
                 executor,
                 selected=selected,
                 executed=[
-                    suite_id for suite_id in selected if suite_id not in failure_ids
+                    suite_id for suite_id in selected
+                    if suite_id not in failed and suite_id not in pytest_skips
                 ],
-                skipped={},
-                failed={
-                    suite_id: "executor returned a failing result"
-                    for suite_id in selected
-                    if suite_id in failure_ids
-                },
+                skipped=pytest_skips,
+                failed=failed,
             )
         report_output.parent.mkdir(parents=True, exist_ok=True)
         report_output.write_text(
