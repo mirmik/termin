@@ -1,7 +1,5 @@
-from __future__ import annotations
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-
-from dataclasses import dataclass
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -13,119 +11,116 @@ from termin.editor_core.component_editor_extension import (
 from termin.editor_native.component_extensions import NativeComponentExtensionProjectorRegistry
 
 
-@dataclass
-class _Extension:
-    name: str
-    events: list[str]
-    fail_detach: bool = False
-
-    def attach(self, _editor, _entity, _component_ref) -> None:
-        self.events.append(f"attach:{self.name}")
-
-    def detach(self) -> None:
-        self.events.append(f"detach:{self.name}")
-        if self.fail_detach:
-            raise RuntimeError(f"detach failed: {self.name}")
-
-
-def test_component_extension_session_replaces_and_clears_exactly_once():
-    events: list[str] = []
+@pytest.fixture
+def session():
+    events = Mock()
     registry = ComponentEditorExtensionRegistry()
-    registry.register("First", lambda: _Extension("first", events))
-    registry.register("Second", lambda: _Extension("second", events))
+    registry.register("First", lambda: events.first)
+    registry.register("Second", lambda: events.second)
+    events.project.side_effect = lambda extension, name: ComponentExtensionPresentation(close=extension.close)
+    return ComponentEditorExtensionSession(
+        editor=lambda: "editor", presenter=events.project, present=events.present,
+        clear_presentation=events.clear, registry=registry,
+    ), events
 
-    def presenter(extension, type_name):
-        events.append(f"project:{type_name}")
-        return ComponentExtensionPresentation(
-            right_panel=f"right:{extension.name}",
-            close=lambda: events.append(f"close:{extension.name}"),
-        )
 
-    session = ComponentEditorExtensionSession(
-        editor=lambda: "editor",
-        presenter=presenter,
-        present=lambda type_name, _presentation: events.append(f"present:{type_name}"),
-        clear_presentation=lambda: events.append("clear"),
-        registry=registry,
-    )
-
-    session.select_component("entity", "ref", "First")
-    assert session.active_type_name == "First"
-    session.select_component("entity", "ref", "Second")
-    assert session.active_type_name == "Second"
-    session.clear()
-    assert session.active_type_name == ""
-    assert events == [
-        "clear",
-        "attach:first",
-        "project:First",
-        "present:First",
-        "detach:first",
-        "clear",
-        "close:first",
-        "attach:second",
-        "project:Second",
-        "present:Second",
-        "detach:second",
-        "clear",
-        "close:second",
+def test_component_extension_session_replaces_and_clears_exactly_once(session):
+    extensions, events = session
+    extensions.select_component("entity", "ref", "First")
+    assert extensions.active_type_name == "First"
+    extensions.select_component("entity", "ref", "Second")
+    assert extensions.active_type_name == "Second"
+    extensions.clear()
+    assert extensions.active_type_name == ""
+    assert events.mock_calls == [
+        call.clear(),
+        call.first.attach("editor", "entity", "ref"), call.project(events.first, "First"),
+        call.present("First", ComponentExtensionPresentation(close=events.first.close)),
+        call.first.detach(), call.clear(), call.first.close(),
+        call.second.attach("editor", "entity", "ref"), call.project(events.second, "Second"),
+        call.present("Second", ComponentExtensionPresentation(close=events.second.close)),
+        call.second.detach(), call.clear(), call.second.close(),
     ]
 
 
-def test_component_extension_session_detaches_and_clears_failed_projection():
-    events: list[str] = []
-    registry = ComponentEditorExtensionRegistry()
-    registry.register("Broken", lambda: _Extension("broken", events))
-
-    def fail_projection(_extension, _type_name):
-        events.append("project")
-        raise RuntimeError("projection failed")
-
-    session = ComponentEditorExtensionSession(
-        editor=lambda: object(),
-        presenter=fail_projection,
-        present=lambda _type_name, _presentation: events.append("present"),
-        clear_presentation=lambda: events.append("clear"),
-        registry=registry,
-    )
-
+def test_component_extension_session_detaches_and_clears_failed_projection(session):
+    extensions, events = session
+    events.project.side_effect = RuntimeError("projection failed")
     with pytest.raises(RuntimeError, match="projection failed"):
-        session.select_component(object(), object(), "Broken")
-    assert session.active_type_name == ""
-    assert events == ["clear", "attach:broken", "project", "detach:broken", "clear"]
+        extensions.select_component("entity", "ref", "First")
+    assert extensions.active_type_name == ""
+    assert events.mock_calls == [
+        call.clear(), call.first.attach("editor", "entity", "ref"), call.project(events.first, "First"),
+        call.first.detach(), call.clear(),
+    ]
 
 
-def test_component_extension_session_clears_presentation_when_detach_fails():
-    events: list[str] = []
-    registry = ComponentEditorExtensionRegistry()
-    registry.register("Broken", lambda: _Extension("broken", events, fail_detach=True))
-    session = ComponentEditorExtensionSession(
-        editor=lambda: object(),
-        presenter=lambda _extension, _type_name: ComponentExtensionPresentation(),
-        present=lambda _type_name, _presentation: events.append("present"),
-        clear_presentation=lambda: events.append("clear"),
-        registry=registry,
-    )
-    session.select_component(object(), object(), "Broken")
-
+def test_component_extension_session_clears_presentation_when_detach_fails(session):
+    extensions, events = session
+    extensions.select_component("entity", "ref", "First")
+    events.first.detach.side_effect = RuntimeError("detach failed")
     with pytest.raises(RuntimeError, match="detach failed"):
-        session.clear()
-    assert session.active_type_name == ""
-    assert events[-2:] == ["detach:broken", "clear"]
+        extensions.clear()
+    assert extensions.active_type_name == ""
+    assert events.mock_calls[-3:] == [call.first.detach(), call.clear(), call.first.close()]
 
 
-def test_native_component_extension_projector_registry_owns_frontend_boundary():
-    document = tc_ui_document_create()
+def test_native_component_extension_projector_registry_owns_frontend_boundary(document):
     registry = NativeComponentExtensionProjectorRegistry(document)
-    extension = _Extension("native", [])
-
-    def project(_extension, owner_document):
-        panel = owner_document.create_vstack("native-extension-test-panel")
-        return ComponentExtensionPresentation(right_panel=panel)
-
+    project = Mock(return_value=ComponentExtensionPresentation(right_panel=document.create_vstack("panel")))
     registry.register("Native", project)
-    presentation = registry.project(extension, "Native")
-    assert presentation.right_panel.debug_name == "native-extension-test-panel"
+    extension = object()
+    assert registry.project(extension, "Native") is project.return_value
+    project.assert_called_once_with(extension, document)
     with pytest.raises(KeyError, match="Missing"):
         registry.project(extension, "Missing")
-    tc_ui_document_destroy(document)
+
+
+def _pointer(phase, button=0):
+    return SimpleNamespace(phase=phase, button=button)
+
+
+def test_native_component_extension_context_dispatches_latest_handler_first(extension_context):
+    context = extension_context
+    handlers = Mock()
+    handlers.first.return_value = True
+    handlers.second.return_value = False
+    for handler in (handlers.first, handlers.second):
+        context.add_viewport_click_interceptor(handler)
+        context.add_viewport_pointer_handler(handler)
+    event = _pointer("down")
+    assert context.dispatch_viewport_click(event)
+    assert context.dispatch_viewport_pointer(event)
+    assert handlers.mock_calls == [call.second(event), call.first(event)] * 2
+
+
+def test_native_component_extension_context_retains_pointer_owner_until_terminal_event(extension_context):
+    context = extension_context
+    owner = Mock(side_effect=lambda event: event.phase == "down")
+    late = Mock(return_value=False)
+    context.add_viewport_pointer_handler(owner)
+    context.add_viewport_pointer_handler(late)
+    down, move, wrong_up, up = _pointer("down"), _pointer("move", -1), _pointer("up", 1), _pointer("up")
+    assert context.dispatch_viewport_pointer(down)
+    late.return_value = True
+    for event in (move, wrong_up, up):
+        assert context.dispatch_viewport_pointer(event)
+    assert owner.call_args_list == [call(down), call(move), call(wrong_up), call(up)]
+    late.assert_called_once_with(down)
+
+    cancel = _pointer("cancel")
+    assert context.dispatch_viewport_pointer(down)
+    assert context.dispatch_viewport_pointer(cancel)
+    assert late.call_args_list == [call(down), call(down), call(cancel)]
+    assert not context.dispatch_viewport_pointer(cancel)
+
+
+def test_native_component_extension_context_retains_provisional_owner_after_down_failure(extension_context):
+    owner = Mock(side_effect=[RuntimeError("expected down failure"), True])
+    extension_context.add_viewport_pointer_handler(owner)
+    down, cancel = _pointer("down"), _pointer("cancel")
+    with pytest.raises(RuntimeError, match="expected down failure"):
+        extension_context.dispatch_viewport_pointer(down)
+    assert extension_context.dispatch_viewport_pointer(cancel)
+    assert not extension_context.dispatch_viewport_pointer(cancel)
+    assert owner.call_args_list == [call(down), call(cancel)]

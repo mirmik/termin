@@ -1,49 +1,41 @@
-from __future__ import annotations
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-
 import math
 from itertools import combinations
-from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import numpy as np
 import pytest
 
-from termin.editor_core.foliage_layer_editor_extension import FoliageLayerEditorExtension, _StampSurface, _color
-from termin.editor_native.component_extensions import NativeComponentExtensionContext
+from termin.editor._editor_native import EditorEntityClickEvent
+from termin.editor_core.foliage_layer_editor_extension import FoliageLayerEditorExtension, _StampSurface
 from termin.editor_native.foliage_extension import project_native_foliage_extension
 from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.foliage import FoliageInstance, TcFoliageData
+from termin.foliage import FoliageInstance, FoliageLayerComponent, TcFoliageData
 from termin.geombase import Quat, SrgbColor, Vec3
 from termin.gui_native import Rect
 from termin.mesh import Mesh3, TcMesh
 from termin.mesh.components import MeshComponent
-from termin.scene import TcScene
-
-
-class _ComponentRef:
-    def __init__(self, component: object) -> None:
-        self._component = component
-
-    def to_python(self) -> object:
-        return self._component
 
 
 @pytest.fixture
-def brush(tmp_path):
-    scene = TcScene.create("brush")
+def foliage_layer(scene, extension_context):
     layer = scene.create_entity("layer")
+    component = FoliageLayerComponent()
+    layer.add_component(component)
+    extension = FoliageLayerEditorExtension()
+    extension.attach(extension_context, layer, layer.get_tc_component("FoliageLayerComponent"))
+    yield layer, component, extension
+    extension.detach()
+
+
+@pytest.fixture
+def brush(tmp_path, scene, extension_context, foliage_layer):
+    layer, component, extension = foliage_layer
     parent = scene.create_entity("parent")
     layer.set_parent(parent)
     handle = TcFoliageData.declare(str(uuid4()), "brush", str(tmp_path / "brush.tfoliage"))
     assert handle.set_instances([])
-    component = SimpleNamespace(foliage_uuid=handle.uuid, scale_min=1.0, scale_max=1.0)
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(), document=document, request_render=lambda: None, resource_manager=object()
-    )
-    extension = FoliageLayerEditorExtension()
-    extension.attach(context, layer, _ComponentRef(component))
+    component.foliage_uuid = handle.uuid
 
     def click(mode, point, normal, *, mesh=None, count=1, density=1.0, spacing=0.25, slope=50.0):
         component.density = density
@@ -51,19 +43,19 @@ def brush(tmp_path):
         component.slope_limit_degrees = slope
         extension.set_mode(mode)
         extension.change_count(count - extension.snapshot.stamp_count)
-        surface = SimpleNamespace(has_mesh_hit=True, mesh_point=point, mesh_normal=normal, entity=mesh)
-        assert context.dispatch_viewport_click(SimpleNamespace(surface=surface))
+        event = EditorEntityClickEvent()
+        event.surface.has_mesh_hit = True
+        event.surface.mesh_point = point
+        event.surface.mesh_normal = normal
+        if mesh is not None:
+            event.surface.entity = mesh
+        assert extension_context.dispatch_viewport_click(event)
 
-    try:
-        yield handle, parent.transform, layer.transform, click
-    finally:
-        extension.detach()
-        tc_ui_document_destroy(document)
-        scene.destroy()
+    return handle, parent.transform, layer.transform, click
 
 
 @pytest.fixture
-def ledge():
+def ledge(scene):
     """Two quads meet at world x=2. The right quad rises 0.5 m per metre."""
     data = Mesh3(
         vertices=np.array([
@@ -73,17 +65,13 @@ def ledge():
         triangles=np.array([[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]], dtype=np.uint32),
         name="brush-ledge",
     )
-    scene = TcScene.create("support")
-    try:
-        entity = scene.create_entity("ledge")
-        entity.transform.set_local_position(Vec3(2, 1, -1))
-        entity.transform.set_local_scale(Vec3(2, 1, 1))
-        component = MeshComponent()
-        component.mesh = TcMesh.from_mesh3(data, f"brush-ledge-{uuid4()}")
-        entity.add_component(component)
-        yield entity
-    finally:
-        scene.destroy()
+    entity = scene.create_entity("ledge")
+    entity.transform.set_local_position(Vec3(2, 1, -1))
+    entity.transform.set_local_scale(Vec3(2, 1, 1))
+    component = MeshComponent()
+    component.mesh = TcMesh.from_mesh3(data, f"brush-ledge-{uuid4()}")
+    entity.add_component(component)
+    return entity
 
 
 def test_dense_stamp_matches_simple_surface_on_transformed_ledge(ledge):
@@ -214,166 +202,45 @@ def test_brush_uses_full_parent_basis_for_roots_and_rotation_for_growth(brush):
     assert [root.px for root in handle.instances] == [outside.px]
 
 
-def _find(root, debug_name: str):
-    if root.debug_name == debug_name:
-        return root
-    for child in root.children:
-        found = _find(child, debug_name)
-        if found is not None:
-            return found
-    return None
-
-
-def test_native_foliage_projector_tracks_shared_extension_state_and_lifetime():
-    document = tc_ui_document_create()
-    renders: list[bool] = []
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: renders.append(True),
-        resource_manager=SimpleNamespace(external_assets=object()),
-    )
-    component = SimpleNamespace(foliage_uuid="", scale_min=0.8, scale_max=1.2)
-    extension = FoliageLayerEditorExtension()
-    extension.attach(context, object(), _ComponentRef(component))
-
-    presentation = project_native_foliage_extension(extension, document)
-    root = presentation.right_panel
-    assert root is not None
-    root.layout(Rect(0.0, 0.0, 340.0, 178.0))
+def test_native_foliage_projector_tracks_shared_extension_state_and_lifetime(
+    foliage_layer, extension_context, text_document, click_widget,
+):
+    _, _, extension = foliage_layer
+    root = project_native_foliage_extension(extension, text_document).right_panel
+    root.layout(Rect(0, 0, 340, 178))
     assert root.stable_id == "editor.inspector.extension.foliage"
-    assert root.children[0].bounds.x == EDITOR_UI_METRICS.embedded_panel_padding
-    assert root.children[0].bounds.height == EDITOR_UI_METRICS.section_row
-    assert root.children[3].bounds.height == EDITOR_UI_METRICS.compact_row
-    mode_label = _find(root, "native-foliage-mode")
-    radius_label = _find(root, "native-foliage-radius")
-    count_label = _find(root, "native-foliage-count")
-    assert mode_label is not None
-    assert radius_label is not None
-    assert count_label is not None
-    assert mode_label.name == "Mode: Off"
+    widgets = {widget.debug_name: widget for row in root.children for widget in (row, *row.children)}
+    title = widgets["native-foliage-title"]
+    assert title.bounds.x == EDITOR_UI_METRICS.embedded_panel_padding
+    assert title.bounds.height == EDITOR_UI_METRICS.section_row
+    assert widgets["native-foliage-mode-row"].bounds.height == EDITOR_UI_METRICS.compact_row
+    assert widgets["native-foliage-mode"].name == "Mode: Off"
 
-    extension.set_mode("paint")
-    extension.change_radius(0.1)
-    extension.change_count(2)
-    assert context.active_viewport_tools == 1
-    assert mode_label.name == "Mode: Paint"
-    assert radius_label.name == "Radius: 0.60 m"
-    assert count_label.name == "Count (max): 3"
-    assert renders
+    click_widget(widgets["native-foliage-mode-paint"])
+    click_widget(widgets["native-foliage-radius-plus"])
+    click_widget(widgets["native-foliage-count-plus"])
+    assert extension_context.active_viewport_tools == 1
+    assert widgets["native-foliage-mode"].name == "Mode: Paint"
+    assert widgets["native-foliage-radius"].name == "Radius: 0.60 m"
+    assert widgets["native-foliage-count"].name == "Count (max): 2"
+    extension_context.request_render.assert_called()
 
     extension.detach()
-    assert context.active_viewport_tools == 0
-    assert not context.dispatch_viewport_click(object())
-    assert not context.dispatch_viewport_key(object())
-    tc_ui_document_destroy(document)
+    assert extension_context.active_viewport_tools == 0
+    assert not extension_context.dispatch_viewport_click(object())
+    assert not extension_context.dispatch_viewport_key(object())
+    assert not extension_context.draw_viewport_overlays()
 
 
-def test_foliage_overlay_colors_are_authored_srgb_colors():
-    color = _color((0.35, 1.0, 0.25, 0.5))
-    assert isinstance(color, SrgbColor)
-    assert tuple(color) == pytest.approx((0.35, 1.0, 0.25, 0.5))
+def test_foliage_overlay_colors_are_authored_srgb_colors(brush, extension_context, monkeypatch):
+    from termin.render import ImmediateRenderer
 
-
-def test_native_component_extension_context_dispatches_latest_handler_first():
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=object(),
-    )
-    calls: list[str] = []
-
-    def first(_event: object) -> bool:
-        calls.append("first")
-        return True
-
-    def second(_event: object) -> bool:
-        calls.append("second")
-        return False
-
-    context.add_viewport_click_interceptor(first)
-    context.add_viewport_click_interceptor(second)
-    context.add_viewport_pointer_handler(first)
-    context.add_viewport_pointer_handler(second)
-    assert context.dispatch_viewport_click(object())
-    assert calls == ["second", "first"]
-    calls.clear()
-    assert context.dispatch_viewport_pointer(SimpleNamespace(phase="down", button=0))
-    assert calls == ["second", "first"]
-    context.remove_viewport_pointer_handler(second)
-    context.remove_viewport_pointer_handler(first)
-    context.remove_viewport_click_interceptor(second)
-    context.remove_viewport_click_interceptor(first)
-    tc_ui_document_destroy(document)
-
-
-def test_native_component_extension_context_retains_pointer_owner_until_terminal_event():
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=object(),
-    )
-    calls: list[tuple[str, str, int]] = []
-    late_enabled = False
-
-    def owner(event: object) -> bool:
-        calls.append(("owner", event.phase, event.button))
-        return event.phase == "down"
-
-    def late(event: object) -> bool:
-        calls.append(("late", event.phase, event.button))
-        return late_enabled
-
-    context.add_viewport_pointer_handler(owner)
-    context.add_viewport_pointer_handler(late)
-    down = SimpleNamespace(phase="down", button=0)
-    move = SimpleNamespace(phase="move", button=-1)
-    wrong_up = SimpleNamespace(phase="up", button=1)
-    up = SimpleNamespace(phase="up", button=0)
-
-    assert context.dispatch_viewport_pointer(down)
-    late_enabled = True
-    assert context.dispatch_viewport_pointer(move)
-    assert context.dispatch_viewport_pointer(wrong_up)
-    assert context.dispatch_viewport_pointer(up)
-    assert calls == [
-        ("late", "down", 0),
-        ("owner", "down", 0),
-        ("owner", "move", -1),
-        ("owner", "up", 1),
-        ("owner", "up", 0),
-    ]
-
-    assert context.dispatch_viewport_pointer(down)
-    assert context.dispatch_viewport_pointer(SimpleNamespace(phase="cancel", button=0))
-    assert calls[-2:] == [("late", "down", 0), ("late", "cancel", 0)]
-    tc_ui_document_destroy(document)
-
-
-def test_native_component_extension_context_retains_provisional_owner_after_down_failure():
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=object(),
-    )
-    phases: list[str] = []
-
-    def failing_owner(event: object) -> bool:
-        phases.append(event.phase)
-        if event.phase == "down":
-            raise RuntimeError("expected down failure")
-        return True
-
-    context.add_viewport_pointer_handler(failing_owner)
-    with pytest.raises(RuntimeError, match="expected down failure"):
-        context.dispatch_viewport_pointer(SimpleNamespace(phase="down", button=0))
-    assert context.dispatch_viewport_pointer(SimpleNamespace(phase="cancel", button=0))
-    assert phases == ["down", "cancel"]
-    assert context._pointer_owner is None
-    tc_ui_document_destroy(document)
+    renderer = Mock(spec=ImmediateRenderer)
+    monkeypatch.setattr(ImmediateRenderer, "instance", lambda: renderer)
+    _, _, _, click = brush
+    click("paint", Vec3.zero(), Vec3.up())
+    assert extension_context.draw_viewport_overlays()
+    instance, radius = renderer.sphere_wireframe.call_args_list
+    for draw in (instance, radius, renderer.line.call_args):
+        assert isinstance(draw.args[2], SrgbColor)
+    assert tuple(instance.args[2]) == pytest.approx((0.35, 1.0, 0.25, 1.0))

@@ -28,6 +28,17 @@ if TYPE_CHECKING:
     from termin.engine import RenderingManager, RenderTopology
 
 
+def destroy_viewport(manager: RenderingManager, display: Display, viewport: Viewport, camera) -> None:
+    """Release a viewport and its camera binding, keeping the render target alive."""
+    if camera is not None:
+        camera.remove_viewport(viewport)
+    manager.remove_viewport_state(viewport)
+    manager.unregister_viewport_attachment(viewport)
+    # Removing a viewport from a display also supports moving it to another display.
+    display.remove_viewport(viewport)
+    viewport.destroy()
+
+
 class RenderingModel:
     def __init__(
         self,
@@ -216,15 +227,10 @@ class RenderingModel:
                 if vp.scene is not None and vp.scene.equal(scene)
             ]
             for vp in viewports_to_remove:
-                if vp.render_target is not None and vp.render_target.pipeline is not None:
-                    vp.render_target.pipeline.destroy()
-                state = self._manager.get_viewport_state(vp)
-                if state is not None:
-                    state.clear_all()
-                self._manager.remove_viewport_state(vp)
-                self._manager.unregister_viewport_attachment(vp)
-                display.remove_viewport(vp)
-                vp.destroy()
+                target = vp.render_target
+                if target is not None and target.pipeline is not None:
+                    target.pipeline.destroy()
+                destroy_viewport(self._manager, display, vp, target.camera if target is not None else None)
 
     # ------------------------------------------------------------------
     # Scene attach / detach

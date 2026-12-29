@@ -367,15 +367,16 @@ namespace termin::gui_native {
         if (event->type == TC_UI_POINTER_DOWN &&
             event->button == tcbase::mouse_button_value(tcbase::MouseButton::LEFT) &&
             rect_contains(bounds(), event->x, event->y)) {
+            // Focusing may scroll the widget. Hit-test against the geometry the user clicked.
+            const bool up = rect_contains(up_button_rect(), event->x, event->y);
+            const bool down = rect_contains(down_button_rect(), event->x, event->y);
+            const float content_x = event->x - text_clip_rect(document).x;
             tc_ui_document_set_focus(document, handle());
-            if (rect_contains(up_button_rect(), event->x, event->y)) {
-                step_value(true);
-            } else if (rect_contains(down_button_rect(), event->x, event->y)) {
-                step_value(false);
+            if (up || down) {
+                step_value(up);
             } else {
                 begin_edit();
-                const tc_ui_rect clip = text_clip_rect(document);
-                const size_t next = caret_from_content_x(document, std::max(0.0f, event->x - clip.x));
+                const size_t next = caret_from_content_x(document, std::max(0.0f, content_x));
                 if ((event->modifiers & TC_UI_MOD_SHIFT) != 0)
                     move_caret(next, true);
                 else {

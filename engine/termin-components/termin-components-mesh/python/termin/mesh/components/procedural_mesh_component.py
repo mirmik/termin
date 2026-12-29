@@ -185,6 +185,8 @@ class ProceduralMeshComponent(PythonComponent):
     def regenerate_if_needed(self) -> bool:
         key = self._build_key()
         if not self._dirty and self._last_build_key == key:
+            if not self.document.operations:
+                return True
             output = self._mesh_component()
             if output is not None and output.mesh_is_generated and output.mesh.is_valid:
                 return True
@@ -210,9 +212,20 @@ class ProceduralMeshComponent(PythonComponent):
         return comp
 
     def regenerate(self) -> bool:
+        build_key = self._build_key()
+        if not self.document.operations:
+            # An empty document or a sketch alone has no generated geometry.
+            output = self._mesh_component()
+            if output is None:
+                return False
+            if output.mesh_is_generated and output.mesh.is_valid:
+                output.set_generated_mesh(TcMesh())
+            self._last_build_key = build_key
+            self._dirty = False
+            return True
+
         from termin.csg.document_mesh import document_to_mesh3
 
-        build_key = self._build_key()
         mesh3 = document_to_mesh3(self.document, self.document_name)
         if mesh3 is None:
             log.error(

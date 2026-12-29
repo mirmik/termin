@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -23,17 +22,58 @@ def scene(player_runtime):
 
 
 @pytest.fixture
-def viewport_display(scene, request):
+def editor_scene(scene):
+    from termin.editor_core.resource_loader import register_editor_builtin_resources
+
+    register_editor_builtin_resources(Mock(register_builtin_meshes=Mock(return_value=[])))
+    return scene
+
+
+@pytest.fixture
+def surface_factory():
+    class Surface:
+        def __init__(self, width, height):
+            self.size = (width, height)
+
+        def framebuffer_size(self):
+            return self.size
+
+        def resize(self, width, height):
+            self.size = (width, height)
+            return True
+
+        def get_tgfx_color_tex_id(self):
+            return 17
+
+        def graphics_domain_key(self):
+            return 1
+
+    return Surface
+
+
+@pytest.fixture
+def offscreen_display(monkeypatch, surface_factory):
+    """Keep the native display and input path without allocating a GPU surface."""
+    from termin.display import Display
+
+    def create(device=None, width=1280, height=720, **options):
+        return Display.from_surface(surface_factory(width, height), **options)
+
+    monkeypatch.setattr(Display, "offscreen", create)
+    return create
+
+
+@pytest.fixture
+def viewport_display(scene, offscreen_display, request):
     from termin.render_framework import render_target_new
-    from termin.viewport import Viewport
 
     target = render_target_new("Main")
     request.addfinalizer(target.free)
-    viewport = Viewport("Game", scene, render_target=target)
-    request.addfinalizer(viewport.destroy)
-    return SimpleNamespace(
-        name="Editor", handle=(10, 1), get_size=lambda: (1280, 720), viewports=[viewport],
-    )
+    display = offscreen_display(name="Editor")
+    request.addfinalizer(display.destroy)
+    viewport = display.create_viewport(scene, None, name="Game")
+    viewport.render_target = target
+    return display
 
 
 @pytest.fixture
@@ -46,6 +86,15 @@ def document():
         yield doc
     finally:
         tc_ui_document_destroy(doc)
+
+
+@pytest.fixture
+def extension_context(document):
+    from termin.editor_native.component_extensions import NativeComponentExtensionContext
+
+    return NativeComponentExtensionContext(
+        engine=None, document=document, request_render=Mock(), resource_manager=None,
+    )
 
 
 @pytest.fixture
@@ -64,11 +113,28 @@ def text_document(document):
 
 
 @pytest.fixture
+def request_ui_render():
+    return Mock()
+
+
+@pytest.fixture
+def editor_viewport(editor_scene, text_document, request_ui_render, offscreen_display):
+    from termin.editor_native.editor_viewport import NativeEditorViewport
+
+    viewport = NativeEditorViewport.create(
+        text_document, text_document.create_vstack("parent"), device=None,
+        rendering_manager=Mock(), scene=editor_scene, request_ui_render=request_ui_render,
+    )
+    yield viewport
+    viewport.close()
+
+
+@pytest.fixture
 def click_widget():
     from termin.gui_native import EventResult, PointerEvent, PointerEventType
 
     def click(widget):
-        bounds = widget.bounds
+        bounds = widget.bounds_in_document
         event = PointerEvent()
         event.x = bounds.x + bounds.width * 0.5
         event.y = bounds.y + bounds.height * 0.5

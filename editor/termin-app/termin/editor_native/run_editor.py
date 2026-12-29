@@ -71,6 +71,7 @@ from termin.editor_core.editor_log_model import EditorLogModel
 from termin.editor_core.editor_log_capture import EditorLogCapture
 from termin.editor_core.editor_session_presentation import EditorSessionPresentationModel
 from termin.editor_core.render_scene_session import RenderSceneSession
+from termin.editor_core.rendering_model import destroy_viewport
 from termin.editor_core.rendering_factories import (
     PipelineAssetResolver,
     RenderingFactoryRegistration,
@@ -798,15 +799,14 @@ def _compose_native_editor(
             rect=(0.0, 0.0, 1.0, 1.0),
         )
         if not engine.rendering_manager.register_viewport_attachment(display, viewport):
-            display.remove_viewport(viewport)
+            destroy_viewport(engine.rendering_manager, display, viewport, native_viewport.camera)
             dialog_service.show_error("Add Viewport", "Failed to register viewport attachment.")
             return
         try:
             display_workspace.configure_viewport_input(display, viewport)
         except Exception:
             _logger.exception("Native workspace failed to configure viewport input")
-            engine.rendering_manager.unregister_viewport_attachment(viewport)
-            display.remove_viewport(viewport)
+            destroy_viewport(engine.rendering_manager, display, viewport, native_viewport.camera)
             dialog_service.show_error("Add Viewport", "Failed to configure viewport input.")
             return
         sync_viewport_list()
@@ -826,8 +826,8 @@ def _compose_native_editor(
             return
         if display_workspace is not None:
             display_workspace.release_viewport_input(display, viewport)
-        engine.rendering_manager.unregister_viewport_attachment(viewport)
-        display.remove_viewport(viewport)
+        camera = native_viewport.camera if native_viewport is not None else None
+        destroy_viewport(engine.rendering_manager, display, viewport, camera)
         sync_viewport_list()
         request_editor_render()
 

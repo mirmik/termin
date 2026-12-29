@@ -17,6 +17,7 @@ from termin.editor_core.debug_geometry import (
     scene_debug_geometry_flags,
 )
 from termin.editor_core.editor_state_io import take_legacy_camera_metadata
+from termin.editor_core.rendering_model import destroy_viewport
 
 if TYPE_CHECKING:
     from termin.scene import TcScene as Scene
@@ -192,14 +193,12 @@ class EditorSceneAttachment:
         self._viewport.name = "(Editor)"
         self._viewport.render_target = rt
         self._viewport.internal_entities = self._camera_manager.editor_entities
-        self._camera_manager.camera.add_viewport(self._viewport)
         if not self._rendering_manager.register_viewport_attachment(
             self._display,
             self._viewport,
             False,
         ):
-            self._camera_manager.camera.remove_viewport(self._viewport)
-            self._display.remove_viewport(self._viewport)
+            destroy_viewport(self._rendering_manager, self._display, self._viewport, self.camera)
             self._viewport = None
             raise RuntimeError("Failed to register editor viewport attachment")
 
@@ -241,21 +240,8 @@ class EditorSceneAttachment:
             # (prevents crash when viewport_list.refresh() accesses stale pointers)
             self._viewport.internal_entities = None
 
-            # Remove from camera
-            if self._camera_manager is not None and self._camera_manager.camera is not None:
-                self._camera_manager.camera.remove_viewport(self._viewport)
-
-            if self._rendering_controller is not None:
-                # Clear viewport state (output_fbo)
-                state = self._rendering_controller.get_viewport_state(self._viewport)
-                if state is not None:
-                    state.clear_all()
-                    self._rendering_controller._manager.remove_viewport_state(self._viewport)
-
-            # Keep the editor render target/pipeline alive across scene
-            # switches. Only remove the viewport binding.
-            self._rendering_manager.unregister_viewport_attachment(self._viewport)
-            self._display.remove_viewport(self._viewport)
+            # The editor target and pipeline outlive this scene's viewport.
+            destroy_viewport(self._rendering_manager, self._display, self._viewport, self.camera)
             self._viewport = None
 
         if self._render_target is not None:
@@ -355,20 +341,8 @@ class EditorSceneAttachment:
 
     def _remove_display_viewports(self) -> None:
         """Remove all viewports from this display."""
-        if not self._display.viewports:
-            return
-
         for vp in list(self._display.viewports):
-            # Remove from camera
-            if vp.render_target is not None and vp.render_target.camera is not None:
-                vp.render_target.camera.remove_viewport(vp)
-            # Destroy pipeline
-            if vp.render_target is not None and vp.render_target.pipeline is not None:
-                vp.render_target.pipeline.destroy()
-            if self._rendering_controller is not None:
-                state = self._rendering_controller.get_viewport_state(vp)
-                if state is not None:
-                    state.clear_all()
-                    self._rendering_controller._manager.remove_viewport_state(vp)
-            self._rendering_manager.unregister_viewport_attachment(vp)
-            self._display.remove_viewport(vp)
+            target = vp.render_target
+            if target is not None and target.pipeline is not None:
+                target.pipeline.destroy()
+            destroy_viewport(self._rendering_manager, self._display, vp, target.camera if target is not None else None)

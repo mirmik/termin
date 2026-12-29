@@ -1,560 +1,288 @@
-from __future__ import annotations
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-
-from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from termin.base._geom_native import Affine3d, Basis3d, Ray3, Vec3
-from termin.csg.procedural_document import ProceduralMeshDocument, ProceduralPlane
+from termin.csg.procedural_document import ProceduralPlane
+from termin.editor._editor_native import EditorEntityClickEvent, ViewportPointerEvent
 from termin.editor_core.procedural_mesh_editor_extension import ProceduralMeshExtensionModel
-from termin.editor_core.procedural_mesh_viewport_interaction import ProceduralMeshViewportInteraction
-from termin.editor_native.component_extensions import NativeComponentExtensionContext
+from termin.editor_core.viewport_geometry_controller import ViewportGeometryController
 from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.editor_native.procedural_mesh_extension import (
-    project_native_procedural_mesh_extension,
-)
-from termin.geombase import SrgbColor
+from termin.editor_native.procedural_mesh_extension import project_native_procedural_mesh_extension
+from termin.geombase import Affine3d, Basis3d, Quat, Ray3, SrgbColor, Vec2f, Vec3
 from termin.gui_native import EventResult, PointerEvent, PointerEventType, Rect
+from termin.mesh.components import MeshComponent, ProceduralMeshComponent
+from termin.render_components import CameraComponent
 
 
-class _Component:
-    def __init__(self) -> None:
-        self.document = ProceduralMeshDocument()
-        self.auto_regenerate = True
-        self.dirty_count = 0
-        self.regenerate_count = 0
-
-    def mark_dirty(self) -> None:
-        self.dirty_count += 1
-
-    def regenerate_if_needed(self) -> None:
-        self.regenerate_count += 1
-
-
-class _ComponentRef:
-    def __init__(self, component: _Component) -> None:
-        self._component = component
-
-    def to_python(self) -> _Component:
-        return self._component
-
-
-def _find(root, debug_name: str):
-    if root.debug_name == debug_name:
-        return root
-    for child in root.children:
-        found = _find(child, debug_name)
-        if found is not None:
-            return found
-    return None
-
-
-def _click(widget) -> None:
-    widget.bounds = Rect(0.0, 0.0, 80.0, 28.0)
-    event = PointerEvent()
-    event.x = 4.0
-    event.y = 4.0
-    event.type = PointerEventType.Down
-    assert widget.dispatch_pointer_event(event) == EventResult.Handled
-    event.type = PointerEventType.Up
-    assert widget.dispatch_pointer_event(event) == EventResult.Handled
-
-
-def _increment(widget) -> None:
-    widget.bounds = Rect(0.0, 0.0, 80.0, 28.0)
-    event = PointerEvent()
-    event.type = PointerEventType.Down
-    event.x = 75.0
-    event.y = 4.0
-    assert widget.dispatch_pointer_event(event) == EventResult.Handled
-
-
-class _EntityTransform:
-    def __init__(self, affine: Affine3d | None = None) -> None:
-        self._affine = affine if affine is not None else Affine3d.identity()
-
-    @property
-    def global_position(self) -> Vec3:
-        return self._affine.translation
-
-    def global_affine(self) -> Affine3d:
-        return self._affine
-
-    def transform_point(self, point: Vec3) -> Vec3:
-        return self._affine.transform_point(point)
-
-
-class _Entity:
-    name = "ProceduralMesh"
-
-    def __init__(self, affine: Affine3d | None = None) -> None:
-        self.transform = _EntityTransform(affine)
-
-    def valid(self) -> bool:
-        return True
-
-
-class _Geometry:
-    def __init__(self, world_ray: Ray3 | None = None) -> None:
-        self._world_ray = world_ray
-
-    def world_ray_from_viewport_point(self, x: float, y: float):
-        if self._world_ray is not None:
-            return self._world_ray
-        return Ray3(
-            Vec3((x - 100.0) / 100.0, (y - 100.0) / 100.0, 1.0),
-            Vec3(0.0, 0.0, -1.0),
-        )
-
-    def project_world_point_to_viewport(self, point):
-        return (100.0 + float(point.x) * 100.0, 100.0 + float(point.y) * 100.0)
-
-    def world_point_on_entity_local_oxy_plane(self, x: float, y: float, _entity):
-        return Vec3((x - 100.0) / 100.0, (y - 100.0) / 100.0, 0.0)
-
-
-class _WallGeometry(_Geometry):
-    def project_world_point_to_viewport(self, point):
-        return (
-            100.0 + float(point.x) * 100.0,
-            100.0 + float(point.y) * 100.0 - float(point.z) * 100.0,
-        )
-
-
-def _viewport_pointer(phase: str, x: float, y: float, button: int = 0):
-    return SimpleNamespace(
-        phase=phase,
-        screen=SimpleNamespace(x=x, y=y),
-        delta=SimpleNamespace(x=0.0, y=0.0),
-        button=button,
-        action=1 if phase == "down" else 0,
-        mods=0,
-    )
-
-
-def _viewport_click(x: float, y: float):
-    return SimpleNamespace(
-        entity=None,
-        screen=SimpleNamespace(x=x, y=y),
-        surface=SimpleNamespace(
-            has_mesh_hit=False,
-            has_world_point=False,
-            mesh_triangle_index=0,
-        ),
-    )
-
-
-def test_native_procedural_mesh_projector_mutates_shared_document_and_state():
-    document = tc_ui_document_create()
-    renders: list[bool] = []
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: renders.append(True),
-        resource_manager=SimpleNamespace(),
-    )
-    component = _Component()
+@pytest.fixture
+def model(scene, extension_context):
+    entity = scene.create_entity("Shape")
+    entity.add_component(ProceduralMeshComponent())
     extension = ProceduralMeshExtensionModel()
-    extension.attach(context, object(), _ComponentRef(component))
+    extension.attach(extension_context, entity, entity.get_tc_component("ProceduralMeshComponent"))
+    yield extension
+    extension.detach()
 
-    presentation = project_native_procedural_mesh_extension(extension, document)
+
+@pytest.fixture
+def panel(model, text_document, request):
+    presentation = project_native_procedural_mesh_extension(model, text_document)
+    request.addfinalizer(presentation.close)
     root = presentation.right_panel
-    assert root is not None
-    root.layout(Rect(0.0, 0.0, 340.0, 702.0))
-    assert root.stable_id == "editor.inspector.extension.procedural-mesh"
-    assert root.children[0].bounds.x == EDITOR_UI_METRICS.embedded_panel_padding
-    title = _find(root, "native-procedural-title")
-    assert title is not None
-    assert title.bounds.height == EDITOR_UI_METRICS.section_row
-    for debug_name in (
-        "native-procedural-tool-row",
-        "native-procedural-primitive-row",
-        "native-procedural-operation-row",
-        "native-procedural-action-row",
-    ):
-        row = _find(root, debug_name)
-        assert row is not None
-        assert row.bounds.height == EDITOR_UI_METRICS.compact_row
-    summary = _find(root, "native-procedural-summary")
-    selection = _find(root, "native-procedural-selection")
-    status = _find(root, "native-procedural-status")
-    assert summary is not None
-    assert selection is not None
-    assert status is not None
+    root.layout(Rect(0, 0, 340, 1050))
+    return root
 
-    box_button = _find(root, "native-procedural-primitive-box")
-    assert box_button is not None
-    _click(box_button)
-    assert component.document is extension.controller.document
-    assert len(component.document.operations) == 1
-    operation = component.document.operations[0]
-    assert extension.snapshot.selection == ("operation", operation.id)
-    assert component.dirty_count == 1
-    assert component.regenerate_count == 1
+
+@pytest.fixture
+def contour(model):
+    return model.component.document.add_contour_on_plane_from_points(
+        [(0, 0, 0), (1, 0, 0), (1, 1, 0)], ProceduralPlane(),
+    )
+
+
+def _widget(root, name):
+    pending = [root]
+    while pending:
+        widget = pending.pop()
+        if widget.debug_name == f"native-procedural-{name}":
+            return widget
+        pending.extend(widget.children)
+    pytest.fail(f"Missing procedural mesh control: {name}")
+
+
+def _pointer_down(widget, x, y):
+    bounds = widget.bounds_in_document
+    event = PointerEvent()
+    event.type = PointerEventType.Down
+    event.x, event.y = bounds.x + x, bounds.y + y
+    assert widget.dispatch_pointer_event(event) == EventResult.Handled
+
+
+def _increment(panel, name):
+    # Every edit rebuilds the parameter controls.
+    panel.layout(panel.bounds)
+    widget = _widget(panel, f"param-{name}")
+    _pointer_down(widget, widget.bounds.width - 5, widget.bounds.height * 0.25)
+
+
+def test_native_procedural_mesh_projector_mutates_shared_document_and_state(
+    model, panel, extension_context, click_widget,
+):
+    assert panel.stable_id == "editor.inspector.extension.procedural-mesh"
+    assert panel.children[0].bounds.x == EDITOR_UI_METRICS.embedded_panel_padding
+    assert _widget(panel, "title").bounds.height == EDITOR_UI_METRICS.section_row
+    for name in ("tool-row", "primitive-row", "operation-row", "action-row"):
+        assert _widget(panel, name).bounds.height == EDITOR_UI_METRICS.compact_row
+
+    component = model.component
+    summary = _widget(panel, "summary")
+    status = _widget(panel, "status")
+    click_widget(_widget(panel, "primitive-box"))
+    assert component.document is model.controller.document
+    operation, = component.document.operations
+    assert model.snapshot.selection == ("operation", operation.id)
     assert "operations=1" in summary.name
-    assert selection.name.startswith("Selection: operation ")
+    assert _widget(panel, "selection").name.startswith("Selection: operation ")
     assert status.name == "Status: Box added"
-    assert renders
+    extension_context.request_render.assert_called()
+    output = component.entity.get_component(MeshComponent)
+    assert output.mesh_is_generated and output.mesh.is_valid
 
-    size_x = _find(root, "native-procedural-param-size-x")
-    assert size_x is not None
-    _increment(size_x)
-    assert component.document.operations[0].params["size"] == pytest.approx([1.1, 1.0, 1.0])
-    assert component.dirty_count == 2
-    assert component.regenerate_count == 2
+    _increment(panel, "size-x")
+    assert operation.params["size"] == pytest.approx([1.1, 1.0, 1.0])
+    vertices = output.mesh.vertices
+    assert vertices.max(axis=0) - vertices.min(axis=0) == pytest.approx((1.1, 1, 1))
     assert status.name == "Status: Parameters updated"
 
-    sphere_button = _find(root, "native-procedural-primitive-sphere")
-    subtract_button = _find(root, "native-procedural-boolean-subtract")
-    tree_widget = _find(root, "native-procedural-document-tree")
-    assert sphere_button is not None
-    assert subtract_button is not None
-    assert tree_widget is not None
-    _click(sphere_button)
-    _click(subtract_button)
-    assert len(component.document.operations) == 3
-    assert extension.snapshot.selection == (
-        "operation",
-        component.document.operations[-1].id,
-    )
+    click_widget(_widget(panel, "primitive-sphere"))
+    click_widget(_widget(panel, "boolean-subtract"))
+    box, sphere, subtract = component.document.operations
+    assert subtract.kind == "subtract" and subtract.inputs == [box.id, sphere.id]
+    assert model.snapshot.selection == ("operation", subtract.id)
+    _pointer_down(_widget(panel, "document-tree"), 60, 34)
+    assert model.snapshot.selection == ("operation", operation.id)
 
-    tree_widget.bounds = Rect(0.0, 0.0, 330.0, 176.0)
-    event = PointerEvent()
-    event.type = PointerEventType.Down
-    event.x = 60.0
-    event.y = 34.0
-    assert tree_widget.dispatch_pointer_event(event) == EventResult.Handled
-    assert extension.snapshot.selection == ("operation", operation.id)
-
-    assert extension.clear_document()
+    click_widget(_widget(panel, "clear"))
     assert component.document.operations == []
-    assert component.dirty_count == 5
     assert "operations=0" in summary.name
-    extension.detach()
-    tc_ui_document_destroy(document)
+    assert not output.mesh.is_valid
 
 
 def test_procedural_mesh_model_rejects_commands_without_component_cleanly():
-    extension = ProceduralMeshExtensionModel()
-    assert not extension.ensure_component_document()
+    assert not ProceduralMeshExtensionModel().ensure_component_document()
 
 
-def test_procedural_viewport_overlay_styles_are_authored_srgb_colors():
-    selected = ProceduralMeshViewportInteraction._solid_style(True)
-    unselected = ProceduralMeshViewportInteraction._solid_style(False)
+def test_procedural_viewport_overlay_preserves_downward_extrusion_winding(model, extension_context, monkeypatch):
+    from termin.render import ImmediateRenderer
 
-    assert isinstance(selected.fill_color, SrgbColor)
-    assert isinstance(selected.edge_color, SrgbColor)
-    assert isinstance(unselected.fill_color, SrgbColor)
-    assert isinstance(unselected.edge_color, SrgbColor)
-    assert selected.fill_color.a == pytest.approx(0.32)
-    assert unselected.edge_color.a == pytest.approx(0.85)
-
-
-def test_procedural_viewport_overlay_preserves_downward_extrusion_winding():
-    component = _Component()
-    document = component.document
+    renderer = Mock(spec=ImmediateRenderer)
+    monkeypatch.setattr(ImmediateRenderer, "instance", lambda: renderer)
+    document = model.component.document
     contour = document.add_contour_from_points([(0, 0, 1), (2, 0, 1), (2, 1, 1), (0, 1, 1)])
     sketch = document.find_sketch_id_for_contour(contour.id)
-    assert document.add_extrude_operation_for_sketch(sketch, vector=(0, 0, -0.5)) is not None
-    controller = SimpleNamespace(document=document, selection=None, draft=SimpleNamespace(points=[]))
-    interaction = ProceduralMeshViewportInteraction(SimpleNamespace(component=component, controller=controller))
-    triangles = []
-    renderer = SimpleNamespace(
-        triangle=lambda a, b, c, *_: triangles.append((a, b, c)),
-        line=lambda *_: None,
-        sphere_wireframe=lambda *_: None,
-    )
-    interaction._draw_document_debug(renderer, _EntityTransform())
-    assert sum(a.dot(b.cross(c)) for a, b, c in triangles) / 6 == pytest.approx(1.0)
+    operation = document.add_extrude_operation_for_sketch(sketch, vector=(0, 0, -0.5))
+
+    for selection, fill_alpha in [(None, 0.20), (("operation", operation.id), 0.32)]:
+        assert model.select_node(selection)
+        renderer.reset_mock()
+        assert extension_context.draw_viewport_overlays()
+        triangles = [call.args for call in renderer.triangle.call_args_list]
+        assert sum(a.dot(b.cross(c)) for a, b, c, *_ in triangles) / 6 == pytest.approx(1.0)
+        for _, _, _, fill, _ in triangles:
+            assert isinstance(fill, SrgbColor) and fill.a == pytest.approx(fill_alpha)
+        colors = [call.args[2] for call in renderer.line.call_args_list]
+        assert all(isinstance(color, SrgbColor) for color in colors)
+        if selection is None:
+            assert any(color.a == pytest.approx(0.85) for color in colors)
+
+
+def _local_ray(affine, ray):
+    editor, entity = Mock(), Mock()
+    editor.world_ray_from_viewport_point.return_value = ray
+    entity.transform.global_affine.return_value = affine
+    interaction = ProceduralMeshExtensionModel().viewport_interaction
+    interaction.attach(editor, entity)
+    return interaction._local_ray_from_viewport(0, 0)
 
 
 def test_procedural_viewport_ray_roundtrips_oriented_nonuniform_entity_transform():
     affine = Affine3d(
-        Basis3d(
-            Vec3(0.0, 0.0, -2.0),
-            Vec3(0.0, 3.0, 0.0),
-            Vec3(0.5, 0.0, 0.0),
-        ),
+        Basis3d(Vec3(0, 0, -2), Vec3(0, 3, 0), Vec3(0.5, 0, 0)),
         Vec3(1.0e12, -2.0e12, 3.0e12),
     )
-    local_origin = Vec3(0.25, -0.5, 2.0)
-    local_direction = Vec3(0.0, 0.0, -1.0)
-    world_direction = affine.transform_vector(local_direction).try_normalized()
-    assert world_direction is not None
-
-    interaction = ProceduralMeshViewportInteraction(SimpleNamespace())
-    interaction._editor = _Geometry(Ray3(affine.transform_point(local_origin), world_direction))
-    interaction._entity = _Entity(affine)
-
-    ray = interaction._local_ray_from_viewport(0.0, 0.0)
-
+    origin, direction = Vec3(0.25, -0.5, 2), Vec3(0, 0, -1)
+    world = Ray3(affine.transform_point(origin), affine.transform_vector(direction).try_normalized())
+    ray = _local_ray(affine, world)
     assert isinstance(ray, Ray3)
-    assert tuple(ray.origin) == pytest.approx(tuple(local_origin))
-    assert tuple(ray.direction) == pytest.approx(tuple(local_direction))
+    assert tuple(ray.origin) == pytest.approx(tuple(origin))
+    assert tuple(ray.direction) == pytest.approx(tuple(direction))
 
 
-@pytest.mark.parametrize(
-    "affine",
-    [
-        Affine3d.scaling(1.0, 0.0, 1.0),
-        Affine3d.from_translation(Vec3(float("nan"), 0.0, 0.0)),
-    ],
-)
+@pytest.mark.parametrize("affine", [
+    Affine3d.scaling(1, 0, 1),
+    Affine3d.from_translation(Vec3(float("nan"), 0, 0)),
+])
 def test_procedural_viewport_ray_rejects_invalid_entity_transform(affine):
-    interaction = ProceduralMeshViewportInteraction(SimpleNamespace())
-    interaction._editor = _Geometry(Ray3(Vec3(0.0, 0.0, 1.0), Vec3(0.0, 0.0, -1.0)))
-    interaction._entity = _Entity(affine)
-
-    assert interaction._local_ray_from_viewport(0.0, 0.0) is None
+    assert _local_ray(affine, Ray3(Vec3(0, 0, 1), Vec3(0, 0, -1))) is None
 
 
-def test_native_procedural_wall_and_transform_params_use_shared_commands():
-    component = _Component()
-    path = component.document.add_path_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
-        ProceduralPlane(),
-        purpose="wall",
+def test_native_procedural_wall_and_transform_params_use_shared_commands(model, panel, click_widget):
+    document = model.component.document
+    path = document.add_path_on_plane_from_points([(0, 0, 0), (1, 0, 0)], ProceduralPlane(), purpose="wall")
+    sketch = document.find_sketch_id_for_path(path.id)
+    wall = document.add_wall_operation_for_sketch(sketch, height=3.0, thickness=0.2)
+    assert model.select_node(("operation", wall.id))
+    _increment(panel, "height")
+    assert wall.params["height"] == pytest.approx(3.1)
+    panel.layout(panel.bounds)
+    click_widget(_widget(panel, "param-alignment-left"))
+    assert wall.params["alignment"] == "left"
+    _increment(panel, "center-x")
+    assert wall.params["center"] == pytest.approx([0.1, 0, 0])
+    _increment(panel, f"wall-offset-{path.id}-1")
+    assert wall.params["corner_height_offsets"][path.id] == pytest.approx([0, 0.1])
+
+    assert model.select_node(("path", path.id))
+    _increment(panel, "point-0-y")
+    assert path.points[0] == pytest.approx((0, 0.1))
+    output = model.component.entity.get_component(MeshComponent)
+    assert output.mesh.vertices[:, 2].max() == pytest.approx(3.2)
+
+
+def test_native_procedural_extrude_and_edit_source_sketch(model, panel, contour, click_widget):
+    document = model.component.document
+    sketch, _ = document.find_contour_ref(contour.id)
+    assert model.select_node(("sketch", sketch.id))
+    click_widget(_widget(panel, "extrude"))
+    operation, = document.operations
+    output = model.component.entity.get_component(MeshComponent)
+    _increment(panel, "vector-z")
+    assert operation.params["vector"] == pytest.approx([0, 0, 1.1])
+
+    assert model.select_node(("plane", sketch.id))
+    _increment(panel, "origin-x")
+    assert sketch.plane.origin == pytest.approx((0.1, 0, 0))
+    assert model.select_node(("contour", contour.id))
+    _increment(panel, "point-1-x")
+    assert contour.points[1] == pytest.approx((1.1, 0))
+    assert output.mesh.vertices.max(axis=0) == pytest.approx((1.2, 1, 1.1))
+
+
+@pytest.fixture
+def viewport(scene, extension_context):
+    # Orthographic view at an angle so sketch points and wall handles are distinct.
+    eye = scene.create_entity("Eye")
+    camera = CameraComponent()
+    eye.add_component(camera)
+    camera.projection_type = "orthographic"
+    camera.ortho_size = 2
+    eye.transform.set_global_position(Vec3(0, -3, 4))
+    eye.transform.set_local_rotation(Quat.look_rotation(Vec3(0, 3, -4), Vec3.unit_z()))
+    extension_context.viewport_geometry = ViewportGeometryController(
+        get_camera=lambda: camera,
+        get_viewport_widget=lambda: Rect(0, 0, 400, 400),
+        get_interaction_system=lambda: None,
+        get_editor_display=lambda: None,
+        get_scene_tree_controller=lambda: None,
     )
-    assert path is not None
-    sketch_id = component.document.find_sketch_id_for_path(path.id)
-    operation = component.document.add_wall_operation_for_sketch(
-        sketch_id,
-        height=3.0,
-        thickness=0.2,
-    )
-    assert operation is not None
-
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, object(), _ComponentRef(component))
-    presentation = project_native_procedural_mesh_extension(extension, document)
-    root = presentation.right_panel
-    assert root is not None
-    assert extension.select_node(("operation", operation.id))
-
-    height = _find(root, "native-procedural-param-height")
-    assert height is not None
-    _increment(height)
-    assert operation.params["height"] == pytest.approx(3.1)
-
-    align_left = _find(root, "native-procedural-param-alignment-left")
-    assert align_left is not None
-    _click(align_left)
-    assert operation.params["alignment"] == "left"
-
-    center_x = _find(root, "native-procedural-param-center-x")
-    assert center_x is not None
-    _increment(center_x)
-    assert operation.params["center"] == pytest.approx([0.1, 0.0, 0.0])
-
-    corner = _find(root, f"native-procedural-param-wall-offset-{path.id}-1")
-    assert corner is not None
-    _increment(corner)
-    assert operation.params["corner_height_offsets"][path.id] == pytest.approx([0.0, 0.1])
-    assert component.dirty_count == 4
-    assert component.regenerate_count == 4
-    extension.detach()
-    tc_ui_document_destroy(document)
+    return extension_context
 
 
-def test_native_procedural_extrude_vector_uses_shared_command():
-    component = _Component()
-    contour = component.document.add_contour_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
-        ProceduralPlane(),
-    )
-    assert contour is not None
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, object(), _ComponentRef(component))
-    presentation = project_native_procedural_mesh_extension(extension, document)
-    root = presentation.right_panel
-    assert root is not None
-    sketch_id = component.document.find_sketch_id_for_contour(contour.id)
-    assert extension.select_node(("sketch", sketch_id))
-    assert extension.extrude_selected()
-    operation = component.document.operations[-1]
-    vector_z = _find(root, "native-procedural-param-vector-z")
-    assert vector_z is not None
-    _increment(vector_z)
-    assert operation.params["vector"] == pytest.approx([0.0, 0.0, 1.1])
-    assert component.dirty_count == 2
-    assert component.regenerate_count == 2
-    extension.detach()
-    tc_ui_document_destroy(document)
+def _pointer(phase, x, y):
+    event = ViewportPointerEvent()
+    event.phase = phase
+    event.button = 0
+    event.action = int(phase == "down")
+    event.screen = Vec2f(x, y)
+    return event
 
 
-def test_native_procedural_plane_contour_and_path_point_params():
-    component = _Component()
-    contour = component.document.add_contour_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
-        ProceduralPlane(),
-    )
-    path = component.document.add_path_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
-        ProceduralPlane(),
-        purpose="wall",
-    )
-    assert contour is not None
-    assert path is not None
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, object(), _ComponentRef(component))
-    presentation = project_native_procedural_mesh_extension(extension, document)
-    root = presentation.right_panel
-    assert root is not None
-
-    sketch_id = component.document.find_sketch_id_for_contour(contour.id)
-    assert extension.select_node(("plane", sketch_id))
-    origin_x = _find(root, "native-procedural-param-origin-x")
-    assert origin_x is not None
-    _increment(origin_x)
-    sketch = component.document.find_sketch(sketch_id)
-    assert sketch is not None
-    assert sketch.plane.origin == pytest.approx((0.1, 0.0, 0.0))
-
-    assert extension.select_node(("contour", contour.id))
-    contour_x = _find(root, "native-procedural-param-point-1-x")
-    assert contour_x is not None
-    _increment(contour_x)
-    assert contour.points[1] == pytest.approx((1.1, 0.0))
-
-    assert extension.select_node(("path", path.id))
-    path_y = _find(root, "native-procedural-param-point-0-y")
-    assert path_y is not None
-    _increment(path_y)
-    assert path.points[0] == pytest.approx((0.0, 0.1))
-    assert component.dirty_count == 3
-    assert component.regenerate_count == 3
-    extension.detach()
-    tc_ui_document_destroy(document)
+def _drag(viewport, start, phase):
+    states = []
+    viewport.on_viewport_tool_state_changed = states.append
+    assert viewport.dispatch_viewport_pointer(_pointer("down", *start))
+    assert viewport.active_viewport_tools == 1
+    assert viewport.dispatch_viewport_pointer(_pointer(phase, 350, 100))
+    assert viewport.active_viewport_tools == 0
+    assert states == [1, 0]
+    assert not viewport.dispatch_viewport_pointer(_pointer("move", 300, 300))
 
 
-def test_native_procedural_viewport_drag_uses_shared_interaction_and_updates_panel():
-    component = _Component()
-    contour = component.document.add_contour_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
-        ProceduralPlane(),
-    )
-    assert contour is not None
-    document = tc_ui_document_create()
-    tool_states: list[int] = []
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-        viewport_geometry=_Geometry(),
-        on_viewport_tool_state_changed=tool_states.append,
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, _Entity(), _ComponentRef(component))
-    presentation = project_native_procedural_mesh_extension(extension, document)
-    root = presentation.right_panel
-    assert root is not None
-    assert extension.select_node(("contour", contour.id))
-
-    assert context.dispatch_viewport_pointer(_viewport_pointer("down", 200.0, 200.0))
-    assert context.active_viewport_tools == 1
-    assert context.dispatch_viewport_pointer(_viewport_pointer("up", 250.0, 225.0))
-
-    assert context.active_viewport_tools == 0
-    assert tool_states == [1, 0]
+def test_native_procedural_viewport_drag_uses_shared_interaction_and_updates_panel(model, panel, contour, viewport):
+    document = model.component.document
+    document.add_extrude_operation_for_sketch(document.find_sketch_id_for_contour(contour.id))
+    assert model.select_node(("contour", contour.id))
+    _drag(viewport, (300, 120), "up")
     assert contour.points[2] == pytest.approx((1.5, 1.25))
-    point_x = _find(root, "native-procedural-param-point-2-x")
-    point_y = _find(root, "native-procedural-param-point-2-y")
-    status = _find(root, "native-procedural-status")
-    assert point_x is not None
-    assert point_y is not None
-    assert status is not None
-    assert status.name == "Status: Contour point P2 moved"
-    assert component.dirty_count == 1
-    assert component.regenerate_count == 1
-    extension.detach()
-    tc_ui_document_destroy(document)
+    assert _widget(panel, "status").name == "Status: Contour point P2 moved"
+    output = model.component.entity.get_component(MeshComponent)
+    assert output.mesh.vertices[:, 0].max() == pytest.approx(1.5)
+    _increment(panel, "point-2-x")
+    assert contour.points[2] == pytest.approx((1.6, 1.25))
 
 
 @pytest.mark.parametrize("drag_kind", ["sketch", "wall_height"])
-def test_native_procedural_viewport_cancel_ends_drag_without_final_update(drag_kind: str):
-    component = _Component()
-    contour = component.document.add_contour_on_plane_from_points(
-        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
-        ProceduralPlane(),
-    )
-    assert contour is not None
-    document = tc_ui_document_create()
-    tool_states: list[int] = []
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-        viewport_geometry=_Geometry(),
-        on_viewport_tool_state_changed=tool_states.append,
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, _Entity(), _ComponentRef(component))
+def test_native_procedural_viewport_cancel_ends_drag_without_final_update(model, contour, viewport, drag_kind):
+    document = model.component.document
     if drag_kind == "sketch":
-        assert extension.select_node(("contour", contour.id))
-        down = _viewport_pointer("down", 200.0, 200.0)
+        assert model.select_node(("contour", contour.id))
+        start = (300, 120)
     else:
-        sketch = component.document.items[0]
-        wall = component.document.add_wall_operation_for_sketch(sketch.id, height=1.0)
-        assert wall is not None
-        assert extension.select_node(("operation", wall.id))
-        context.viewport_geometry = _WallGeometry()
-        down = _viewport_pointer("down", 100.0, 0.0)
+        wall = document.add_wall_operation_for_sketch(document.find_sketch_id_for_contour(contour.id), height=1)
+        assert model.select_node(("operation", wall.id))
+        start = (200, 140)
 
-    before = component.document.to_dict()
-    assert context.dispatch_viewport_pointer(down)
-    assert context.active_viewport_tools == 1
-    assert context.dispatch_viewport_pointer(_viewport_pointer("cancel", 250.0, 225.0))
-
-    assert context.active_viewport_tools == 0
-    assert tool_states == [1, 0]
-    assert component.document.to_dict() == before
-    assert extension.snapshot.status == "Viewport drag cancelled"
-    assert not context.dispatch_viewport_pointer(_viewport_pointer("move", 300.0, 300.0))
-    extension.detach()
-    tc_ui_document_destroy(document)
+    before = document.to_dict()
+    _drag(viewport, start, "cancel")
+    assert document.to_dict() == before
+    assert model.snapshot.status == "Viewport drag cancelled"
 
 
-def test_native_procedural_draw_click_uses_native_geometry_fallback():
-    component = _Component()
-    document = tc_ui_document_create()
-    context = NativeComponentExtensionContext(
-        engine=object(),
-        document=document,
-        request_render=lambda: None,
-        resource_manager=SimpleNamespace(),
-        viewport_geometry=_Geometry(),
-    )
-    extension = ProceduralMeshExtensionModel()
-    extension.attach(context, _Entity(), _ComponentRef(component))
-
-    assert extension.start_draw_sketch()
-    assert context.dispatch_viewport_click(_viewport_click(150.0, 175.0))
-    assert extension.controller.draft.points == pytest.approx([(0.5, 0.75, 0.0)])
-    assert extension.snapshot.mode == "draw_sketch"
-    extension.detach()
-    tc_ui_document_destroy(document)
+def test_native_procedural_draw_click_uses_native_geometry_fallback(model, viewport):
+    assert model.start_draw_sketch()
+    click = EditorEntityClickEvent()
+    click.screen = Vec2f(250, 140)
+    assert viewport.dispatch_viewport_click(click)
+    point, = model.controller.draft.points
+    assert point == pytest.approx((0.5, 0.75, 0))
+    assert model.snapshot.mode == "draw_sketch"

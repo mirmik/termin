@@ -1,198 +1,94 @@
-from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
-from termin.base._geom_native import Pose3, Quat, Ray3, Rect2, Vec2, Vec3
 
 from termin.editor_core.viewport_geometry_controller import ViewportGeometryController
+from termin.geombase import Pose3, Quat, Ray3, Rect2, Vec3
+from termin.gui_native import Rect
+from termin.render_components import CameraComponent
 
 
-class _Operations:
-    def __init__(self):
-        self.drops = []
-
-    def drop_glb(self, path, parent, *, world_position):
-        self.drops.append((path, parent, world_position))
-
-
-def test_viewport_geometry_routes_project_glb_drop_to_scene_operations():
-    operations = _Operations()
-    scene_tree = SimpleNamespace(operations=operations)
-    controller = ViewportGeometryController(
-        get_camera=lambda: None,
-        get_viewport_widget=lambda: None,
+def _controller(camera, *, width=640, scene_tree=None):
+    return ViewportGeometryController(
+        get_camera=lambda: camera,
+        get_viewport_widget=lambda: Rect(100, 50, width, 480),
         get_interaction_system=lambda: None,
         get_editor_display=lambda: None,
         get_scene_tree_controller=lambda: scene_tree,
     )
 
-    assert controller.drop_project_file("/project/model.glb", ".GLB", 20.0, 30.0)
-    assert operations.drops[0][0:2] == ("/project/model.glb", None)
-    assert not controller.drop_project_file("/project/albedo.png", ".png", 20.0, 30.0)
+
+def test_viewport_geometry_routes_project_glb_drop_to_scene_operations():
+    tree = Mock()
+    controller = _controller(None, scene_tree=tree)
+    assert controller.drop_project_file("/project/model.glb", ".GLB", 20, 30)
+    assert not controller.drop_project_file("/project/albedo.png", ".png", 20, 30)
+    assert tree.operations.mock_calls == [call.drop_glb("/project/model.glb", None, world_position=Vec3.zero())]
 
 
-@pytest.mark.parametrize(("extension", "operation"), ((".sprite", "drop_sprite"), (".tilemap", "drop_tile_map")))
-def test_planar_asset_drop_uses_work_plane_pose_and_local_pointer_coordinates(extension, operation):
-    rotation = Quat.from_axis_angle(Vec3.unit_x(), -0.75)
-    work_plane = Pose3(rotation, Vec3(4.0, 5.0, 6.0))
-    origin = work_plane.transform_point(Vec3(1.0, -4.0, 2.0))
-    expected = work_plane.transform_point(Vec3(1.0, 0.0, 2.0))
-    dropped = []
-
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, screen_point, viewport):
-            _assert_screen_request(screen_point, viewport)
-            return Ray3(origin, work_plane.forward_in_global())
-
-    camera = Camera()
-    camera.work_plane = work_plane
-    camera.entity = SimpleNamespace(
-        transform=SimpleNamespace(global_position=origin, transform_direction=lambda v: rotation.rotate(v))
-    )
-    operations = SimpleNamespace(**{operation: lambda path, pose: dropped.append((path, pose)) or True})
-    controller = ViewportGeometryController(
-        get_camera=lambda: camera,
-        get_viewport_widget=lambda: SimpleNamespace(x=100.0, y=50.0, width=640.0, height=480.0),
-        get_interaction_system=lambda: None,
-        get_editor_display=lambda: None,
-        get_scene_tree_controller=lambda: SimpleNamespace(operations=operations),
-    )
-
-    assert controller.drop_project_file(f"/project/probe{extension}", extension.upper(), 112.0, 84.0)
-    path, pose = dropped[0]
-    assert path == f"/project/probe{extension}"
-    assert (pose.lin - expected).norm() < 1.0e-9
-    assert (pose.up_in_global() - work_plane.up_in_global()).norm() < 1.0e-9
+@pytest.mark.parametrize("extension", [".sprite", ".tilemap"])
+def test_planar_asset_drop_uses_work_plane_pose_and_local_pointer_coordinates(editor_scene, extension):
+    eye = editor_scene.create_entity("Eye")
+    eye.add_component_by_name("EditorCameraComponent")
+    eye.add_component_by_name("OrbitCameraController")
+    camera = eye.get_component_by_type("EditorCameraComponent")
+    plane = Pose3(Quat.from_axis_angle(Vec3.unit_x(), -0.75), Vec3(4, 5, 6))
+    assert camera.set_work_plane(plane)
+    expected = plane.transform_point(Vec3(1, 0, 2))
+    screen = camera.try_project_world_point(expected, Rect2(0, 0, 640, 480)).screen
+    tree = Mock()
+    drop = tree.operations.drop_sprite if extension == ".sprite" else tree.operations.drop_tile_map
+    drop.return_value = True
+    controller = _controller(camera, scene_tree=tree)
+    path = f"/project/probe{extension}"
+    assert controller.drop_project_file(path, extension.upper(), screen.x + 100, screen.y + 50)
+    drop.assert_called_once()
+    actual_path, pose = drop.call_args.args
+    assert actual_path == path
+    assert (pose.lin - expected).norm() < 1e-9
+    assert (pose.up_in_global() - plane.up_in_global()).norm() < 1e-9
 
 
-def _ray_controller(camera, width=640.0, height=480.0):
-    return ViewportGeometryController(
-        get_camera=lambda: camera,
-        get_viewport_widget=lambda: SimpleNamespace(width=width, height=height),
-        get_interaction_system=lambda: None,
-        get_editor_display=lambda: None,
-        get_scene_tree_controller=lambda: None,
-    )
+def test_world_projection_and_ray_round_trip_in_viewport_coordinates(scene):
+    camera = CameraComponent()
+    scene.create_entity("Eye").add_component(camera)
+    camera.aspect = 4 / 3
+    controller = _controller(camera)
+    ray = controller.world_ray_from_viewport_point(12, 34)
+    assert isinstance(ray, Ray3)
+    point = controller.world_point_on_plane(12, 34, Vec3(0, 5, 0), Vec3.unit_y())
+    assert point.y == pytest.approx(5)
+    assert (point - ray.origin).cross(ray.direction).norm() < 1e-9
+    assert controller.project_world_point_to_viewport(point) == pytest.approx((12, 34))
 
-
-def _assert_screen_request(screen_point, viewport, *, width=640.0, height=480.0):
-    assert type(screen_point) is Vec2
-    assert (screen_point.x, screen_point.y) == (12.0, 34.0)
-    assert type(viewport) is Rect2
-    assert (viewport.x, viewport.y, viewport.width, viewport.height) == (0.0, 0.0, width, height)
-
-
-def test_viewport_geometry_keeps_checked_ray_as_semantic_value():
-    expected = Ray3(Vec3(1.0, 2.0, 3.0), Vec3(0.0, 1.0, 0.0))
-
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, screen_point, viewport):
-            _assert_screen_request(screen_point, viewport)
-            return expected
-
-    ray = _ray_controller(Camera()).world_ray_from_viewport_point(12.0, 34.0)
-    assert ray is expected
-
-
-def test_viewport_geometry_returns_none_for_checked_projection_failure():
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, screen_point, viewport):
-            _assert_screen_request(screen_point, viewport, width=0.0)
-            return None
-
-    assert _ray_controller(Camera(), width=0.0).world_ray_from_viewport_point(12.0, 34.0) is None
+    collapsed = _controller(camera, width=0)
+    assert collapsed.world_ray_from_viewport_point(12, 34) is None
+    assert collapsed.project_world_point_to_viewport(point) is None
 
 
 def test_viewport_geometry_does_not_hide_camera_api_regressions():
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, _screen_point, _viewport):
-            raise AttributeError("camera binding regression")
-
+    camera = Mock()
+    camera.try_screen_point_to_ray.side_effect = AttributeError("camera binding regression")
     with pytest.raises(AttributeError, match="camera binding regression"):
-        _ray_controller(Camera()).world_ray_from_viewport_point(12.0, 34.0)
+        _controller(camera).world_ray_from_viewport_point(12, 34)
 
 
-def test_viewport_geometry_projects_through_checked_camera_api():
-    point = Vec3(4.0, 5.0, 6.0)
-
-    class Camera:
-        entity = object()
-
-        def try_project_world_point(self, world_point, viewport):
-            assert world_point is point
-            assert type(viewport) is Rect2
-            assert (viewport.x, viewport.y, viewport.width, viewport.height) == (0.0, 0.0, 640.0, 480.0)
-            return SimpleNamespace(screen=SimpleNamespace(x=123.5, y=234.5))
-
-    assert _ray_controller(Camera()).project_world_point_to_viewport(point) == (123.5, 234.5)
+@pytest.mark.parametrize(("direction", "origin", "normal"), [
+    pytest.param(Vec3.unit_x(), Vec3.zero(), Vec3.unit_z(), id="parallel"),
+    pytest.param(Vec3.unit_z(), Vec3.zero(), Vec3.unit_z(), id="behind"),
+    pytest.param(-Vec3.unit_z(), Vec3.zero(), Vec3.zero(), id="zero-normal"),
+    pytest.param(-Vec3.unit_z(), Vec3(0, 0, float("nan")), Vec3.unit_z(), id="nonfinite-plane"),
+])
+def test_viewport_geometry_plane_pick_rejects_checked_misses(direction, origin, normal):
+    camera = Mock()
+    camera.try_screen_point_to_ray.return_value = Ray3(Vec3.unit_z(), direction)
+    assert _controller(camera).world_point_on_plane(12, 34, origin, normal) is None
 
 
-def test_viewport_geometry_returns_none_for_checked_world_projection_failure():
-    class Camera:
-        entity = object()
-
-        def try_project_world_point(self, _world_point, viewport):
-            assert type(viewport) is Rect2
-            assert (viewport.x, viewport.y, viewport.width, viewport.height) == (0.0, 0.0, 0.0, 480.0)
-            return None
-
-    assert _ray_controller(Camera(), width=0.0).project_world_point_to_viewport(Vec3.zero()) is None
-
-
-@pytest.mark.parametrize(
-    ("ray", "plane_origin", "plane_normal"),
-    [
-        (Ray3(Vec3(0.0, 0.0, 1.0), Vec3.unit_x()), Vec3.zero(), Vec3.unit_z()),
-        (Ray3(Vec3(0.0, 0.0, 1.0), Vec3.unit_z()), Vec3.zero(), Vec3.unit_z()),
-        (Ray3(Vec3(0.0, 0.0, 1.0), -Vec3.unit_z()), Vec3.zero(), Vec3.zero()),
-        (Ray3(Vec3(0.0, 0.0, 1.0), -Vec3.unit_z()), Vec3(0.0, 0.0, float("nan")), Vec3.unit_z()),
-    ],
-)
-def test_viewport_geometry_plane_pick_rejects_checked_misses(ray, plane_origin, plane_normal):
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, screen_point, viewport):
-            _assert_screen_request(screen_point, viewport)
-            return ray
-
-    assert _ray_controller(Camera()).world_point_on_plane(12.0, 34.0, plane_origin, plane_normal) is None
-
-
-def test_viewport_geometry_plane_pick_returns_forward_checked_intersection():
-    expected = Vec3(1.0, 2.0, 0.0)
-
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, screen_point, viewport):
-            _assert_screen_request(screen_point, viewport)
-            return Ray3(Vec3(1.0, 2.0, 3.0), -Vec3.unit_z())
-
-    assert _ray_controller(Camera()).world_point_on_plane(12.0, 34.0, Vec3.zero(), Vec3.unit_z()) == expected
-
-
-@pytest.mark.parametrize("transformed_axis", [Vec3.unit_x(), Vec3(float("nan"), 0.0, 0.0)])
-def test_viewport_geometry_entity_plane_rejects_degenerate_transformed_axes_before_projection(transformed_axis):
-    class Transform:
-        global_position = Vec3.zero()
-
-        def transform_vector(self, _axis):
-            return transformed_axis
-
-    entity = SimpleNamespace(valid=lambda: True, transform=Transform())
-
-    class Camera:
-        entity = object()
-
-        def try_screen_point_to_ray(self, _screen_point, _viewport):
-            pytest.fail("degenerate entity plane must be rejected before camera projection")
-
-    assert _ray_controller(Camera()).world_point_on_entity_local_oxy_plane(12.0, 34.0, entity) is None
+@pytest.mark.parametrize("axis", [Vec3.unit_x(), Vec3(float("nan"), 0, 0)], ids=["parallel", "nonfinite"])
+def test_degenerate_entity_plane_is_rejected_before_projection(axis):
+    camera, entity = Mock(), Mock()
+    entity.transform.global_position = Vec3.zero()
+    entity.transform.transform_vector.return_value = axis
+    assert _controller(camera).world_point_on_entity_local_oxy_plane(12, 34, entity) is None
+    camera.try_screen_point_to_ray.assert_not_called()

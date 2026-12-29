@@ -343,11 +343,10 @@ class _SceneActiveProbe(PythonComponent):
         self.inactive_count += 1
 
 
-def test_editor_view_reuses_target_without_driving_scene_lifecycle(engine):
+def test_editor_view_reuses_target_without_driving_scene_lifecycle(engine, offscreen_display):
     from termin.editor._editor_native import EditorCameraComponent
     from termin.render import DebugGeometryTypeRegistration, scene_render_mount
     from termin.render_framework import RenderPipeline
-    from termin.viewport import Viewport
 
     EditorCameraComponent.register_type()
     debug_id = "tests.editor.game-mode-debug"
@@ -362,21 +361,22 @@ def test_editor_view_reuses_target_without_driving_scene_lifecycle(engine):
     scene_render_mount(authoring).set_debug_geometry_enabled(debug_id, True)
     assert not scene_render_mount(runtime).debug_geometry_enabled(debug_id)
 
-    display = Mock(viewports=[])
-    display.create_viewport.side_effect = lambda scene, camera, rect: Viewport("Editor", scene, rect=rect)
-    display.remove_viewport.side_effect = lambda vp: vp.destroy()
+    display = offscreen_display(editor_only=True)
+    manager = engine.rendering_manager
+    manager.add_editor_display(display)
     rendering = Mock()
-    rendering.get_viewport_state.return_value = None
     pipeline = RenderPipeline("Editor test")
-    attachment = EditorSceneAttachment(display, rendering, Mock(), lambda: pipeline)
+    attachment = EditorSceneAttachment(display, rendering, manager, lambda: pipeline)
     try:
         attachment.attach(authoring, restore_state=False)
-        target = attachment.viewport.render_target
+        previous, = display.viewports
+        target = previous.render_target
         assert editor_probe.active_count == 0
         assert scenes.set_mode(EDITOR, SceneMode.STOP)
         assert editor_probe.active_count == 1
 
         attachment.attach(runtime, transfer_camera_state=True)
+        assert not previous.is_valid()
         assert attachment.scene.equal(runtime)
         assert scene_render_mount(runtime).debug_geometry_enabled(debug_id)
         current = attachment.viewport.render_target
@@ -402,6 +402,8 @@ def test_editor_view_reuses_target_without_driving_scene_lifecycle(engine):
         assert editor_probe.active_count == 2
     finally:
         attachment.close(save_state=False)
+        manager.remove_editor_display(display)
+        display.destroy()
     assert not target.alive
 
 

@@ -5,6 +5,11 @@ disabled widgets are excluded by document routing before their control handler
 is called. Primary pointer actions use the left button; middle and secondary
 buttons are ignored unless a control explicitly documents a different gesture.
 
+A pointer press gives the control focus before its handler runs. The document
+notifies ancestors after routing the press, so a scroll area can reveal the
+focused control without moving a different button under the initial click.
+Keyboard and programmatic focus changes reveal the control immediately.
+
 | Control | Focus | Pointer | Keyboard |
 | --- | --- | --- | --- |
 | `Button`, `IconButton` | Tab | left press/release with capture | Enter activates once on non-repeat key-down; Space arms on key-down and activates on key-up |

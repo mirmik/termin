@@ -765,15 +765,11 @@ tc_ui_rect tc_ui_document_layout_rect(tc_ui_document_handle document_handle) {
     return document && document->has_layout_rect ? document->layout_rect : (tc_ui_rect){0};
 }
 
-bool tc_ui_internal_change_focus(tc_ui_document* document, tc_widget_handle next) {
-    tc_widget_handle previous;
-    tc_widget_handle* route = NULL;
-    size_t route_count = 0;
-    size_t route_index;
-    if (!document || tc_ui_internal_same_handle(document->focused_widget, next)) {
-        return document != NULL;
+static tc_widget_handle update_focus(tc_ui_document* document, tc_widget_handle next) {
+    if (tc_ui_internal_same_handle(document->focused_widget, next)) {
+        return tc_widget_handle_invalid();
     }
-    previous = document->focused_widget;
+    const tc_widget_handle previous = document->focused_widget;
     document->focused_widget = next;
     if (!tc_widget_handle_is_invalid(previous)) {
         dispatch_focus_event_to_widget(document, previous, false);
@@ -781,6 +777,13 @@ bool tc_ui_internal_change_focus(tc_ui_document* document, tc_widget_handle next
     if (!tc_widget_handle_is_invalid(next) && tc_ui_internal_same_handle(document->focused_widget, next)) {
         dispatch_focus_event_to_widget(document, next, true);
     }
+    return next;
+}
+
+static void notify_focus_ancestors(tc_ui_document* document, tc_widget_handle next) {
+    tc_widget_handle* route = NULL;
+    size_t route_count = 0;
+    size_t route_index;
     if (!tc_widget_handle_is_invalid(next) && tc_ui_internal_same_handle(document->focused_widget, next) &&
         snapshot_route(document, next, &route, &route_count)) {
         for (route_index = 1; route_index < route_count; ++route_index) {
@@ -795,19 +798,25 @@ bool tc_ui_internal_change_focus(tc_ui_document* document, tc_widget_handle next
         }
         free(route);
     }
+}
+
+bool tc_ui_internal_change_focus(tc_ui_document* document, tc_widget_handle next) {
+    if (!document) {
+        return false;
+    }
+    notify_focus_ancestors(document, update_focus(document, next));
     return true;
 }
 
-static void focus_from_pointer_target(tc_ui_document* document, tc_widget_handle target) {
+static tc_widget_handle focus_from_pointer_target(tc_ui_document* document, tc_widget_handle target) {
     tc_widget* widget = tc_ui_document_resolve_widget(document->handle, target);
     while (widget) {
         if (tc_ui_internal_widget_effectively_interactive(widget) && tc_widget_is_focusable(widget)) {
-            tc_ui_internal_change_focus(document, widget->handle);
-            return;
+            return update_focus(document, widget->handle);
         }
         widget = widget->parent;
     }
-    tc_ui_internal_change_focus(document, tc_widget_handle_invalid());
+    return update_focus(document, tc_widget_handle_invalid());
 }
 
 void tc_ui_internal_update_hover(tc_ui_document* document, tc_widget_handle next, const tc_ui_pointer_event* source) {
@@ -1009,6 +1018,7 @@ tc_ui_event_result tc_ui_document_dispatch_pointer_event(tc_ui_document_handle d
     tc_widget_handle hit;
     tc_widget_handle target;
     tc_widget_handle handler = tc_widget_handle_invalid();
+    tc_widget_handle pointer_focus = tc_widget_handle_invalid();
     uint64_t route_pointer_revision;
     tc_ui_event_result result;
     tc_ui_document* document =
@@ -1046,7 +1056,8 @@ tc_ui_event_result tc_ui_document_dispatch_pointer_event(tc_ui_document_handle d
     if (event->type == TC_UI_POINTER_DOWN) {
         document->pressed_widget = tc_widget_handle_invalid();
         if (!hit_resolution.blocked) {
-            focus_from_pointer_target(document, hit);
+            // Deliver focus now, but let the press reach its hit point before a parent scrolls it into view.
+            pointer_focus = focus_from_pointer_target(document, hit);
         }
         document = tc_ui_internal_resolve_document(document_handle);
         if (!document || document->pointer_interaction_revision != route_pointer_revision) {
@@ -1091,6 +1102,9 @@ tc_ui_event_result tc_ui_document_dispatch_pointer_event(tc_ui_document_handle d
         if (tc_ui_internal_widget_effectively_interactive(handled_widget)) {
             document->pressed_widget = handler;
         }
+    }
+    if (document && document->pointer_interaction_revision == route_pointer_revision) {
+        notify_focus_ancestors(document, pointer_focus);
     }
     return result == TC_UI_EVENT_IGNORED && !tc_widget_handle_is_invalid(modal_at_start) ? TC_UI_EVENT_HANDLED : result;
 }

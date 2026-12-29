@@ -26,7 +26,8 @@ def test_native_viewport_list_projects_selection_actions_and_rename(viewport_dis
 
     viewport_id = controller.viewport_stable_id(viewport)
     panel.tree_widget.select(panel.id_nodes[viewport_id])
-    events.selected.assert_called_once_with(viewport)
+    events.selected.assert_called_once()
+    assert controller.viewport_stable_id(events.selected.call_args.args[0]) == viewport_id
 
     panel.context_id = controller.display_stable_id(display)
     panel.execute_action("add-display")

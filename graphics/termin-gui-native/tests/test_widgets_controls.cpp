@@ -373,19 +373,27 @@ namespace termin_gui_native_test {
         auto [document, ui] = WidgetFixture{};
         install_test_text_measurer(document);
         install_test_clipboard(document, clipboard);
-        auto& spin = ui.make_root<SpinBox>(5.0f);
+        auto& scroll = ui.make_root<ScrollArea>();
+        auto& content = ui.make<VStack>();
+        auto& spin = ui.make<SpinBox>(5.0f);
+        content.add_fixed_child(ui.make<Panel>(), 80.0f);
+        content.add_fixed_child(spin, 28.0f);
+        scroll.set_content(content);
         spin.set_range(-10.0f, 10.0f);
         spin.set_step(0.5f);
         spin.set_decimals(1);
-        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 120.0f, 34.0f});
-        assert(document.set_focus(spin));
+        document.layout_roots(tc_ui_rect{0.0f, 0.0f, 240.0f, 96.0f});
         spin.changed().connect([&changes](SpinBox&, float) { ++changes; });
+
+        // Focusing the partly visible spin box scrolls its lower button under the pointer.
+        const auto before = spin.bounds();
+        assert(pointer_event(document, TC_UI_POINTER_DOWN, before.x + before.width - 15.0f, before.y + 7.0f) ==
+               TC_UI_EVENT_HANDLED);
+        assert(scroll.scroll_y() > 0.0f);
+        assert(near(spin.value(), 5.5f));
 
         const auto bounds = spin.bounds();
         const float y = bounds.y + 4.0f;
-        assert(pointer_event(document, TC_UI_POINTER_DOWN, bounds.x + bounds.width - 4.0f, y) == TC_UI_EVENT_HANDLED);
-        assert(near(spin.value(), 5.5f));
-
         assert(pointer_event(document, TC_UI_POINTER_DOWN, bounds.x + 18.0f, y) == TC_UI_EVENT_HANDLED);
         assert(spin.editing());
         assert(spin.caret() < spin.edit_text().size());
