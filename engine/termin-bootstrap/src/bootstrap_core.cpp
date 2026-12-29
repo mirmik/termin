@@ -164,6 +164,8 @@ void tc_shutdown(void) {
     tc_animation_shutdown();
 #endif
     tc_skeleton_shutdown();
+    tc_navmesh_shutdown();
+    tc_voxel_grid_shutdown();
     // Programs own phase shader handles, so release their payloads while the
     // shader registry generation they refer to is still alive.
     tc_shader_program_shutdown();

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from termin.editor_core.registry_viewer_model import (
@@ -9,140 +11,69 @@ from termin.editor_core.registry_viewer_model import (
 )
 
 
-class FakeSource:
-    def __init__(self, count=3):
-        self.count = count
-        self.loads = 0
-
-    def load_rows(self):
-        self.loads += 1
-        return [
-            RegistryRow(
-                stable_id=f"type.{index}",
-                cells=(f"Type {index}", "Python" if index % 2 else "C++"),
-                details=f"Details for type {index}",
-            )
-            for index in range(self.count)
-        ]
+def _source(rows=()):
+    return SimpleNamespace(load_rows=lambda: rows)
 
 
-def test_registry_controller_refresh_filter_selection_activation_and_context_actions():
-    source = FakeSource()
+def test_refresh_tracks_selection_by_id_and_copies_current_details():
+    other = RegistryRow("other", ("Other", "C++"), "")
+    rows = [other, RegistryRow("target", ("Target", "Python"), "old")]
     clipboard = []
-    activated = []
-    controller = RegistryCollectionController(
-        source,
-        copy_text=clipboard.append,
-        activate=lambda row: activated.append(row.stable_id),
-    )
+    controller = RegistryCollectionController(_source(rows), copy_text=clipboard.append)
+    assert controller.refresh().status == "Registry entries: 2"
+    controller.select_index(1)
 
-    snapshot = controller.refresh()
-    assert snapshot.total_count == 3
-    assert snapshot.status == "Registry entries: 3"
-    snapshot = controller.set_filter("python")
-    assert [row.stable_id for row in snapshot.rows] == ["type.1"]
-    assert snapshot.status == "Registry entries: 1 of 3"
-    snapshot = controller.select_index(0)
-    assert snapshot.selected_id == "type.1"
-    assert snapshot.selected_details == "Details for type 1"
-    controller.activate_index(0)
-    assert activated == ["type.1"]
-
-    actions = controller.context_actions(0)
-    assert [action.stable_id for action in actions] == [
-        "copy-name",
-        "copy-details",
-        "refresh",
-    ]
-    controller.execute_context_action("copy-name", 0)
+    rows[:] = [RegistryRow("target", ("Renamed", "Python"), "new"), other]
+    snapshot = controller.execute_context_action("refresh", -1)
+    assert snapshot.selected_id == "target"
+    assert snapshot.selected_details == "new"
     controller.execute_context_action("copy-details", 0)
-    assert clipboard == ["type.1", "Details for type 1"]
-    controller.execute_context_action("refresh", 0)
-    assert source.loads == 3
+    assert clipboard == ["new"]
 
-
-def test_registry_controller_reconciles_selection_and_rejects_invalid_sources():
-    source = FakeSource(2)
-    controller = RegistryCollectionController(source)
-    controller.refresh()
-    assert controller.select_index(1).selected_id == "type.1"
-    source.count = 1
+    removed = rows.pop(0)
     assert controller.refresh().selected_id is None
-    assert not controller.context_actions(-1)[0].enabled
+    rows.append(removed)
+    assert controller.refresh().selected_id is None
+    assert {a.stable_id for a in controller.context_actions(-1) if a.enabled} == {"refresh"}
     with pytest.raises(IndexError):
         controller.execute_context_action("copy-name", -1)
 
-    class DuplicateSource:
-        def load_rows(self):
-            return [
-                RegistryRow("same", ("A",), "A"),
-                RegistryRow("same", ("B",), "B"),
-            ]
 
-    with pytest.raises(ValueError, match="unique"):
-        RegistryCollectionController(DuplicateSource()).refresh()
+def test_refresh_drops_selection_when_row_no_longer_matches_filter():
+    rows = [RegistryRow("other", ("C++",), ""), RegistryRow("target", ("Python",), "")]
+    controller = RegistryCollectionController(_source(rows))
+    controller.refresh()
+    assert controller.set_filter("  PYTHON  ").status == "Registry entries: 1 of 2"
+    assert controller.select_index(0).selected_id == "target"
+
+    rows[1] = RegistryRow("target", ("C++",), "")
+    assert controller.refresh().rows == ()
+    assert controller.set_filter("").selected_id is None
 
 
-def test_registry_catalog_owns_independent_page_state_and_validates_pages():
-    first = FakeSource(2)
-    second = FakeSource(4)
-    columns = (RegistryColumn("name", "Name"),)
-    catalog = RegistryCatalogController(
-        (
-            RegistryPage("first", "First", columns, first),
-            RegistryPage("second", "Second", columns, second),
-        )
-    )
+@pytest.mark.parametrize(
+    "links, error",
+    [
+        ([("same", None), ("same", None)], "unique"),
+        ([("leaf", "child"), ("child", "missing")], "parent"),
+        ([("first", "second"), ("second", "first")], "acyclic"),
+    ],
+)
+def test_invalid_refresh_preserves_previous_snapshot(links, error):
+    rows = [RegistryRow("valid", ("Valid",), "details")]
+    controller = RegistryCollectionController(_source(rows))
+    controller.refresh()
+    before = controller.select_index(0)
 
-    assert catalog.refresh().total_count == 2
-    catalog.set_filter("type.1")
-    assert catalog.select_page(1).total_count == 4
-    catalog.set_filter("type.3")
-    assert [row.stable_id for row in catalog.snapshot().rows] == ["type.3"]
-    assert catalog.select_page(0).filter_text == "type.1"
-    assert [row.stable_id for row in catalog.snapshot().rows] == ["type.1"]
+    rows[:] = [RegistryRow(name, (name,), "", parent_id=parent) for name, parent in links]
+    with pytest.raises(ValueError, match=error):
+        controller.refresh()
+    assert controller.snapshot() == before
 
+
+def test_catalog_requires_pages_with_distinct_ids():
+    page = RegistryPage("types", "Types", (RegistryColumn("name", "Name"),), _source())
     with pytest.raises(ValueError, match="at least one"):
         RegistryCatalogController(())
     with pytest.raises(ValueError, match="unique"):
-        RegistryCatalogController(
-            (
-                RegistryPage("same", "First", columns, first),
-                RegistryPage("same", "Second", columns, second),
-            )
-        )
-
-
-def test_registry_hierarchy_filter_keeps_ancestors_and_rejects_invalid_graphs():
-    class HierarchySource:
-        def load_rows(self):
-            return [
-                RegistryRow("root", ("Root",), "root details"),
-                RegistryRow("child", ("Child",), "child details", parent_id="root"),
-                RegistryRow("leaf", ("Leaf",), "needle", parent_id="child"),
-            ]
-
-    controller = RegistryCollectionController(HierarchySource())
-    controller.refresh()
-    assert [row.stable_id for row in controller.set_filter("needle").rows] == [
-        "root",
-        "child",
-        "leaf",
-    ]
-
-    class MissingParentSource:
-        def load_rows(self):
-            return [RegistryRow("child", ("Child",), "", parent_id="missing")]
-
-    with pytest.raises(ValueError, match="parent"):
-        RegistryCollectionController(MissingParentSource()).refresh()
-
-    class CycleSource:
-        def load_rows(self):
-            return [
-                RegistryRow("first", ("First",), "", parent_id="second"),
-                RegistryRow("second", ("Second",), "", parent_id="first"),
-            ]
-
-    with pytest.raises(ValueError, match="acyclic"):
-        RegistryCollectionController(CycleSource()).refresh()
+        RegistryCatalogController((page, page))

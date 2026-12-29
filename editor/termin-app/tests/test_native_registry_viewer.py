@@ -107,3 +107,5 @@ def test_registry_catalog_switches_table_and_tree_preserving_page_filters(text_d
     assert viewer.column_model.column_count == 1
     assert viewer.table_model.row_count == 1
     assert viewer.filter_input.text == "type.00001"
+    viewer.page_selector.selected_index = 1
+    assert viewer.tree_model.node(viewer.tree_widget.selected_node).item.stable_id == "leaf"

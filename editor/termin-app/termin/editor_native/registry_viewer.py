@@ -68,6 +68,7 @@ class NativeRegistryViewer:
     request_render: Callable[[], None]
     context_index: int = -1
     tree_node_indices: dict[int, int] | None = None
+    _applying_snapshot: bool = False
 
     def show(self) -> bool:
         if self.dialog.open:
@@ -108,10 +109,16 @@ class NativeRegistryViewer:
         self._apply_snapshot(snapshot)
 
     def select(self, index: int) -> None:
-        self._apply_details(self.controller.select_index(index))
+        if not self._applying_snapshot:
+            self._apply_details(self.controller.select_index(index))
 
     def activate(self, index: int) -> None:
-        self._apply_details(self.controller.activate_index(index))
+        previous_rows = self.controller.snapshot().rows
+        snapshot = self.controller.activate_index(index)
+        if snapshot.rows != previous_rows:
+            self._apply_snapshot(snapshot)
+        else:
+            self._apply_details(snapshot)
 
     def show_context_menu(self, index: int, x: float, y: float) -> bool:
         actions = self.controller.context_actions(index)
@@ -131,14 +138,23 @@ class NativeRegistryViewer:
         self._apply_snapshot(snapshot)
 
     def _apply_snapshot(self, snapshot: RegistrySnapshot) -> None:
-        self.table_model.set_rows([TableRowData(row.stable_id, list(row.cells)) for row in snapshot.rows])
         hierarchical = (
             isinstance(self.controller, RegistryCatalogController) and self.controller.current_page.hierarchical
         )
         self.table_root.visible = not hierarchical
         self.tree_root.visible = hierarchical
-        if hierarchical:
-            self._apply_tree(snapshot)
+        # Replacing native rows emits selection changes before the selected ID is restored.
+        self._applying_snapshot = True
+        try:
+            if hierarchical:
+                self._apply_tree(snapshot)
+            else:
+                self.table_model.set_rows([TableRowData(row.stable_id, list(row.cells)) for row in snapshot.rows])
+                if snapshot.selected_id is not None:
+                    index = next(i for i, row in enumerate(snapshot.rows) if row.stable_id == snapshot.selected_id)
+                    self.table_widget.select(index)
+        finally:
+            self._applying_snapshot = False
         self._apply_details(snapshot)
 
     def _apply_tree(self, snapshot: RegistrySnapshot) -> None:
@@ -180,6 +196,8 @@ class NativeRegistryViewer:
                 break
             pending = remaining
         self.tree_expansion_model.reconcile(self.tree_model)
+        if snapshot.selected_id is not None:
+            self.tree_widget.select(nodes_by_id[snapshot.selected_id], reveal=True)
 
     def _apply_details(self, snapshot: RegistrySnapshot) -> None:
         self.details_model.set_text(snapshot.selected_details)

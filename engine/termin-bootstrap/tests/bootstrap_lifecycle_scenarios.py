@@ -262,16 +262,24 @@ def player_shutdown_cleans_python_and_render_globals() -> None:
 def runtime_shutdown_allows_later_rebootstrap() -> None:
     import termin.bootstrap
     from termin.inspect import KindRegistry
+    from termin.navmesh import TcNavMesh
+    from termin.voxels import TcVoxelGrid
 
     try:
         termin.bootstrap.bootstrap_player()
         assert "tc_mesh" in set(KindRegistry.instance().kinds())
+        old = {kind: kind.declare(kind.__name__, "old") for kind in (TcNavMesh, TcVoxelGrid)}
+        assert all(handle.is_valid for handle in old.values())
 
         termin.bootstrap.shutdown_player()
         assert "tc_mesh" not in set(KindRegistry.instance().kinds())
 
         termin.bootstrap.bootstrap_player()
         assert "tc_mesh" in set(KindRegistry.instance().kinds())
+        for kind, handle in old.items():
+            assert not kind.from_uuid(kind.__name__).is_valid
+            assert kind.declare(kind.__name__, "new").name == "new"
+            assert not handle.is_valid
     finally:
         termin.bootstrap.shutdown_player()
 

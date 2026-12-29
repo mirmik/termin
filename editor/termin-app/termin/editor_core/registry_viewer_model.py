@@ -87,45 +87,43 @@ class RegistryCollectionController:
         except Exception:
             _logger.exception("Failed to refresh registry viewer source")
             raise
-        identifiers = [row.stable_id for row in rows]
-        if any(not identifier for identifier in identifiers):
+        parents = {row.stable_id: row.parent_id for row in rows}
+        if not all(parents):
             _logger.error("Registry source returned an empty stable id")
             raise ValueError("registry rows require non-empty stable ids")
-        if len(set(identifiers)) != len(identifiers):
+        if len(parents) != len(rows):
             _logger.error("Registry source returned duplicate stable ids")
             raise ValueError("registry rows require unique stable ids")
-        by_id = {row.stable_id: row for row in rows}
-        for row in rows:
-            if row.parent_id is not None and row.parent_id not in by_id:
-                _logger.error(
-                    "Registry row %s references missing parent %s",
-                    row.stable_id,
-                    row.parent_id,
-                )
-                raise ValueError("registry row parent must exist in the same snapshot")
-            ancestor_ids: set[str] = set()
-            current = row
-            while current.parent_id is not None:
-                if current.parent_id == row.stable_id or current.parent_id in ancestor_ids:
-                    _logger.error("Registry hierarchy contains a cycle at %s", row.stable_id)
+        checked: set[str] = set()
+        for stable_id, parent_id in parents.items():
+            if parent_id is None or stable_id in checked:
+                continue
+            chain = {stable_id}
+            while parent_id is not None and parent_id not in checked:
+                if parent_id not in parents:
+                    _logger.error("Registry row %s has missing ancestor %s", stable_id, parent_id)
+                    raise ValueError("registry row parent must exist in the same snapshot")
+                if parent_id in chain:
+                    _logger.error("Registry hierarchy contains a cycle at %s", parent_id)
                     raise ValueError("registry row hierarchy must be acyclic")
-                ancestor_ids.add(current.parent_id)
-                current = by_id[current.parent_id]
+                chain.add(parent_id)
+                parent_id = parents[parent_id]
+            checked.update(chain)
         self._all_rows = rows
-        if self._selected_id not in set(identifiers):
-            self._selected_id = None
-        self._revision += 1
-        return self.snapshot()
+        return self._rows_changed()
 
     def set_filter(self, text: str) -> RegistrySnapshot:
         normalized = text.strip().casefold()
-        if normalized != self._filter_text:
-            self._filter_text = normalized
-            visible = {row.stable_id for row in self._visible_rows()}
-            if self._selected_id not in visible:
-                self._selected_id = None
-            self._revision += 1
-        return self.snapshot()
+        if normalized == self._filter_text:
+            return self.snapshot()
+        self._filter_text = normalized
+        return self._rows_changed()
+
+    def _rows_changed(self) -> RegistrySnapshot:
+        self._revision += 1
+        snapshot = self.snapshot()
+        self._selected_id = snapshot.selected_id
+        return snapshot
 
     def select_index(self, index: int) -> RegistrySnapshot:
         rows = self._visible_rows()
@@ -200,7 +198,7 @@ class RegistryCollectionController:
             by_id = {row.stable_id: row for row in self._all_rows}
             for stable_id in tuple(matching):
                 parent_id = by_id[stable_id].parent_id
-                while parent_id is not None:
+                while parent_id is not None and parent_id not in matching:
                     matching.add(parent_id)
                     parent_id = by_id[parent_id].parent_id
         return tuple(row for row in self._all_rows if row.stable_id in matching)
