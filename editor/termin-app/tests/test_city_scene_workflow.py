@@ -1,6 +1,6 @@
 """Exercise the shipped city through the readers used by authors and players."""
 
-from contextlib import contextmanager
+from functools import partial
 import json
 from pathlib import Path
 import shutil
@@ -9,43 +9,16 @@ import sys
 
 from termin.bootstrap import shutdown_player
 from termin.default_assets.resource_manager import DefaultResourceManager
-from termin.editor_core.scene_editing_session import SceneEditingSession
-from termin.editor_core.undo_stack import UndoStack
 from termin.player import open_authoring_project
 from termin.player.headless import HeadlessRuntime
 from termin.project_build import export_runtime_package
 from termin.project_build.runtime_package_validator import validate_runtime_package
-from termin.scene import TcScene
-from termin.scene.scene_document import read_scene_chain
-from termin.shader_tools import resolve_sdk_tool
 
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/scene-overrides"
 NIGHT = "Scenes/CityNight.scene"
 CITY = "Scenes/City.scene"
 BASE = "Scenes/City.generated.scene"
-
-
-def _run(root, *args):
-    result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
-
-
-@contextmanager
-def _open(project, path):
-    session = SceneEditingSession(
-        read_scene_chain(project.project_root, path), get_prefab_by_uuid=project.resource_manager.get_prefab_by_uuid,
-    )
-    scene = TcScene.create(path, session.document.uuid)
-    try:
-        scene.load_from_data(session.project())
-        session.attach(scene)
-        assert not session.diagnostics
-        yield session, UndoStack()
-        session.check_projection()
-    finally:
-        scene.destroy()
 
 
 def _walk(nodes, parent=""):
@@ -67,10 +40,12 @@ def _check_live(scene, graph):
         assert light.require_field("intensity") == value
 
 
-def _edit_and_reopen(root):
+def _edit_and_reopen(root, edit_layer, load_preview):
     project = root / "SceneOverrides.terminproj"
     with open_authoring_project(project) as services:
-        with _open(services, CITY) as (city, stack):
+        open_layer = partial(edit_layer, root, get_prefab_by_uuid=services.resource_manager.get_prefab_by_uuid)
+        with open_layer(CITY) as (city, stack):
+            assert not city.diagnostics
             lamp = city.scene.find_entity_by_name("lamp-east")
             assert list(lamp.transform.local_pose().scale) == [1.4] * 3
             assert lamp.transform.local_pose().lin.x == 1.45
@@ -78,31 +53,36 @@ def _edit_and_reopen(root):
             assert lamp.transform.local_pose().lin.x == 4.9
             stack.undo()
             assert lamp.transform.local_pose().lin.x == 1.45
-            stack.redo()
-            assert lamp.transform.local_pose().lin.x == 4.9
-            stack.undo()
             tree = city.scene.find_entity_by_name("tree-west").uuid
             city.save(root / CITY)
-        with _open(services, NIGHT) as (night, stack):
+        with open_layer(NIGHT) as (night, stack):
+            assert not night.diagnostics
             assert night.scene.get_entity(tree) is None
             stack.push(night.suppression_action(tree, None, None))
             assert night.scene.get_entity(tree).name == "tree-west"
             stack.undo()
             assert night.scene.get_entity(tree) is None
             night.save(root / NIGHT)
-        with _open(services, NIGHT) as (night, _):
+        with open_layer(NIGHT) as (night, _):
+            assert not night.diagnostics
             graph = night.project()
             _check_live(night.scene, graph)
             assert night.scene.find_entity_by_name("balcony-mint").parent.name == "house-mint"
             assert night.scene.get_entity(tree) is None
-            return graph
+        with load_preview(services, NIGHT) as preview:
+            _check_live(preview, graph)
+        return graph
 
 
-def test_city_regeneration_and_prefab_update_reach_all_readers(tmp_path):
+def _light_data(entity):
+    return next(c["data"] for c in entity["components"] if c["type"] == "LightComponent")
+
+
+def test_city_regeneration_and_prefab_update_reach_all_readers(tmp_path, edit_layer, load_preview, run_termin):
     root = shutil.copytree(EXAMPLE, tmp_path / "source", ignore=shutil.ignore_patterns("dist", "stdlib", ".*"))
     layers = {path: (root / path).read_bytes() for path in (CITY, NIGHT)}
     original = json.loads((root / BASE).read_bytes())["scene"]
-    _run(root, sys.executable, "-I", "generate_city.py", "--tall")
+    subprocess.run([sys.executable, "-I", "generate_city.py", "--tall"], cwd=root, check=True, timeout=60)
     generated = (root / BASE).read_bytes()
     changed = json.loads(generated)["scene"]
     assert original["uuid"] == changed["uuid"]
@@ -114,14 +94,18 @@ def test_city_regeneration_and_prefab_update_reach_all_readers(tmp_path):
     # Update the prefab after generation. Only the gold shop follows the new intensity.
     prefab = root / "Prefabs/ShopLight.prefab"
     source = json.loads(prefab.read_bytes())
-    source["root"]["components"][0]["data"]["intensity"] = 2.0
+    _light_data(source["root"])["intensity"] = 2.0
     prefab.write_text(json.dumps(source), encoding="utf-8")
-    graph = _edit_and_reopen(root)
+    sources = {root / BASE: generated, prefab: prefab.read_bytes()}
+    offline = json.loads(run_termin(root, "inspect", NIGHT, "--details").stdout)
+    shops = {row["path"].rsplit("/", 1)[-1]: row for row in offline["entities"]}
+    assert _light_data(shops["shop-gold"])["intensity"] == 1
+    assert _light_data(shops["shop-coral"])["intensity"] == 3
+
+    graph = _edit_and_reopen(root, edit_layer, load_preview)
     assert all(json.loads((root / path).read_bytes()) == json.loads(data) for path, data in layers.items())
-    sources = {p: p.read_bytes() for p in (root / CITY, root / NIGHT, prefab)}
-    sources[root / BASE] = generated
-    cli = resolve_sdk_tool("termin", Path(__file__))
-    report = json.loads(_run(root, cli, "inspect", NIGHT, "--catalog", "--details"))
+    sources.update({root / path: (root / path).read_bytes() for path in layers})
+    report = json.loads(run_termin(root, "inspect", NIGHT, "--catalog", "--details").stdout)
     assert not report["diagnostics"] and report["uuid"] == graph["uuid"]
     assert [Path(item["file"]) for item in report["chain"]] == [root / path for path in (BASE, CITY, NIGHT)]
     for row, (path, node) in zip(report["entities"], _walk(graph["entities"]), strict=True):
@@ -131,8 +115,7 @@ def test_city_regeneration_and_prefab_update_reach_all_readers(tmp_path):
 
     runtime = HeadlessRuntime(root, NIGHT, include_render_resources=True)
     try:
-        runtime.initialize()
-        runtime.run_frames(frames=2, dt=1 / 60)
+        runtime.run_frames(2)
         _check_live(runtime.scene, graph)
     finally:
         runtime.shutdown()

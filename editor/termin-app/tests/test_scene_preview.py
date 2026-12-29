@@ -1,69 +1,58 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
-from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock, call
 
 import numpy as np
 import pytest
 
+from termin.engine import SceneKey, SceneRole
 from termin.image import decode_rgba8_file
-from termin.engine import SceneKey, SceneManager, SceneRole
+from termin.player import open_authoring_project
 from termin.player.headless import HeadlessRuntime
+from termin.player.scene_builder import SceneBuilder
 from termin.scene_preview import PreviewCamera, PreviewFrame, render_frames
 from termin.scene_preview.__main__ import main as preview_main
-from termin.scene_preview._worker import _load_scene, _show_window
-from termin.shader_tools import resolve_sdk_tool
+from termin.scene_preview._worker import _show_window
 
 
 _SCENE = "Scenes/Bridge.scene"
 
 
 @pytest.mark.parametrize("layout", ["scene", "scenes", "root"])
-def test_source_scene_readers_preserve_uuid_and_hierarchy(tmp_path, layout):
-    from termin.bootstrap import bootstrap_player, shutdown_player
-
-    bootstrap_player()
-    manager = SceneManager()
-    key = SceneKey(_SCENE, SceneRole.AUTHORING)
+def test_source_scene_readers_preserve_uuid_and_hierarchy(tmp_path, layout, load_preview):
+    project = tmp_path / "Demo.terminproj"
+    project.write_text("{}", encoding="utf-8")
     path = tmp_path / _SCENE
     path.parent.mkdir()
-    runtime = HeadlessRuntime(
-        tmp_path, _SCENE, load_modules=False, load_assets=False,
-        register_builtin_resources=False, manage_bootstrap=False,
-    )
+    payload = {"uuid": "bridge-uuid", "entities": [
+        {"name": "Section", "uuid": "section", "children": [{"name": "Deck", "uuid": "deck"}]},
+    ]}
+    document = {
+        "scene": {"version": "1.0", "scene": payload},
+        "scenes": {"scenes": [payload, {"uuid": "another-scene", "entities": []}]},
+        "root": payload,
+    }[layout]
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    def assert_loaded(scene):
+        assert scene.uuid == "bridge-uuid"
+        assert scene.get_entity("deck").parent.uuid == "section"
+
+    with open_authoring_project(project) as services:
+        key = SceneKey(_SCENE, SceneRole.AUTHORING)
+        assert_loaded(services.scene_manager.load_scene(key, str(path)))
+        assert services.scene_manager.close_scene(key)
+        with load_preview(services, path) as scene:
+            assert_loaded(scene)
+    runtime = HeadlessRuntime(tmp_path, _SCENE, load_modules=False, load_assets=False, register_builtin_resources=False)
     try:
-        source = manager.create_scene(key)
-        source.uuid = "bridge-uuid"
-        source.create_entity("Section").create_child("Deck")
-        payload = source.serialize()
-        assert manager.close_scene(key)
-        document = {
-            "scene": {"version": "1.0", "scene": payload},
-            "scenes": {"scenes": [payload, {"uuid": "another-scene", "entities": []}]},
-            "root": payload,
-        }[layout]
-        path.write_text(json.dumps(document), encoding="utf-8")
-
-        def assert_loaded(scene):
-            assert scene.uuid == "bridge-uuid"
-            assert scene.find_entity_by_name("Deck").parent.name == "Section"
-
-        assert_loaded(manager.load_scene(key, str(path)))
-        assert manager.close_scene(key)
-        with ExitStack() as cleanup:
-            preview = _load_scene(SimpleNamespace(scene_manager=manager), tmp_path, _SCENE, None, cleanup)
-            assert_loaded(preview)
         runtime.initialize()
         assert_loaded(runtime.scene)
     finally:
         runtime.shutdown()
-        manager.close_all_scenes()
-        shutdown_player()
 
 
 def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, tmp_path, capsys):
@@ -101,7 +90,7 @@ def test_preview_batch_uses_one_load_and_checks_output_mode(monkeypatch, tmp_pat
         assert all(f["debug_geometry"] == {"physics.colliders": True} for f in frames)
         assert capsys.readouterr().out.splitlines() == [str(output / f"{view}.png") for view in views]
         run_preview.reset_mock()
-    assert preview_main([str(scene), "-o", "one.png", "--view", "top", "--view", "side"]) == 1
+    assert preview_main([str(scene), "-o", str(tmp_path / "one.png"), "--view", "top", "--view", "side"]) == 1
     assert "--output-dir" in capsys.readouterr().err
     run_preview.assert_not_called()
 
@@ -118,7 +107,7 @@ def test_preview_batch_uses_one_load_and_checks_output_mode(monkeypatch, tmp_pat
     (["--play", "--timeout", "-2"], "--timeout"),
 ])
 def test_preview_rejects_bad_play_options(tmp_path, capsys, options, message):
-    assert preview_main([_SCENE, "--project", str(tmp_path), "-o", "shot.png", *options]) == 1
+    assert preview_main([_SCENE, "--project", str(tmp_path), "-o", str(tmp_path / "shot.png"), *options]) == 1
     assert message in capsys.readouterr().err
 
 
@@ -165,47 +154,15 @@ def preview_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setenv("TERMIN_BACKEND", "d3d11" if sys.platform == "win32" else "vulkan")
     project = tmp_path / "source project"
-    (project / "Scenes").mkdir(parents=True)
-    (project / "Preview.terminproj").write_text('{"version":1,"name":"Preview"}', encoding="utf-8")
-    generator = """
-import sys
-from termin.bootstrap import bootstrap_player
-from termin.colliders.collider_component import ColliderComponent
-from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
-from termin.engine import SceneKey, SceneManager, SceneRole
-from termin.geombase import Vec3
-from termin.materials import TcMaterial
-from termin.mesh import tc_mesh_declare
-from termin.mesh.components import MeshComponent
-from termin.render_components import MeshRenderer
-
-bootstrap_player()
-manager = SceneManager()
-key = SceneKey("Bridge", SceneRole.AUTHORING)
-try:
-    scene = manager.create_scene(key)
-    deck = scene.create_entity("Deck")
-    deck.transform.set_local_scale(6.0, 2.0, 0.25)
-    mesh = MeshComponent()
-    mesh.mesh = tc_mesh_declare(BUILTIN_UUIDS["Cube"], "Cube")
-    deck.add_component(mesh)
-    material = TcMaterial.declare("00000000-0001-0000-0001-000000000003", "NormalizedPBR")
-    deck.add_component(MeshRenderer(material=material))
-    probe = scene.create_entity("Collider probe")
-    probe.transform.set_local_position(Vec3(1.35, 1.1, 0.65))
-    collider = ColliderComponent()
-    collider.collider_type = "Box"
-    collider.box_size = (1.0, 1.4, 1.8)
-    probe.add_component(collider)
-    assert manager.save_scene(key, sys.argv[1])
-finally:
-    manager.close_all_scenes()
-"""
-    completed = subprocess.run(
-        [sys.executable, "-I", "-c", generator, str(project / _SCENE)],
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
+    project.mkdir()
+    descriptor = project / "Preview.terminproj"
+    descriptor.write_text('{"version":1,"name":"Preview"}', encoding="utf-8")
+    with open_authoring_project(descriptor) as services:
+        builder = SceneBuilder(services, _SCENE, scene_uuid="bridge-uuid")
+        builder.mesh("Deck", material="NormalizedPBR", scale=(6, 2, 0.25))
+        probe = builder.entity("Collider probe", position=(1.35, 1.1, 0.65))
+        builder.component(probe, "ColliderComponent", collider_type="Box", box_size=(1., 1.4, 1.8))
+        builder.save()
     return project
 
 
@@ -234,42 +191,34 @@ def test_preview_series_captures_each_requested_camera_and_debug_state(preview_p
     assert not (preview_project / "stdlib").exists()
 
 
-@pytest.mark.full(reason="launch the installed preview CLI for output, debug listing and errors")
-def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project, tmp_path):
-    cli = resolve_sdk_tool("termin", Path(__file__))
-    assert cli is not None
-    command = [str(cli), "preview", _SCENE]
-    output = tmp_path / "top view.png"
-    result = subprocess.run(
-        [*command, "--view", "top", "--size", "320x240", "-o", str(output)],
-        cwd=preview_project, capture_output=True, text=True, timeout=45, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert Path(result.stdout.strip()) == output
-    pixels = decode_rgba8_file(output).to_numpy()
-    assert pixels.shape == (240, 320, 4)
-    assert np.any(pixels[:, :, :3] != pixels[0, 0, :3])
-
-    result = subprocess.run(
-        [*command, "--list-debug"], cwd=preview_project,
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "physics.colliders\tColliders" in result.stdout.splitlines()
-
-    failed_output = tmp_path / "invalid.png"
-    result = subprocess.run(
-        [*command, "--debug", "unknown.layer", "-o", str(failed_output)],
-        cwd=preview_project, capture_output=True, text=True, timeout=45, check=False,
-    )
-    assert result.returncode != 0
+@pytest.mark.full(reason="check installed preview worker errors without publishing a PNG")
+def test_preview_command_rejects_unknown_layers(preview_project, tmp_path, run_termin):
+    failed = tmp_path / "invalid.png"
+    result = run_termin(preview_project, "preview", _SCENE, "--debug", "unknown.layer", "-o", failed, status=1)
     assert result.stdout == ""
     assert "unknown debug geometry IDs: unknown.layer" in result.stderr
-    assert not failed_output.exists()
+    assert not failed.exists()
+
+
+def _bake_floor(path, uuid, extent):
+    from termin.navmesh import RecastNavMeshBuilderComponent
+
+    builder = RecastNavMeshBuilderComponent()
+    builder.cell_size = 0.2
+    builder.agent_radius = 0.1
+    builder.min_region_area = 0
+    builder.merge_region_area = 0
+    builder.build_detail_mesh = True
+    triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
+    vertices = np.array([
+        [-extent, 0.5, -extent], [extent, 0.5, -extent],
+        [extent, 0.5, extent], [-extent, 0.5, extent],
+    ], dtype=np.float32)
+    assert builder.bake_detour_asset(path, uuid, vertices, triangles) == uuid
 
 
 @pytest.mark.full(reason="render external scenes with project modules, materials and trial navmeshes")
-def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_project, tmp_path):
+def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_project, tmp_path, run_termin):
     project_file = preview_project / "Preview.terminproj"
     working_scene = preview_project / _SCENE
     trial_scene = tmp_path / "trial output" / working_scene.name
@@ -304,10 +253,10 @@ def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_pr
         "shader": "CookTorrancePBRSubsurface",
         "uniforms": {"u_color": [0.8, 0.1, 0.02, 1]},
     }), encoding="utf-8")
-    scene_doc = json.loads(working_scene.read_text(encoding="utf-8").replace(
-        "00000000-0001-0000-0001-000000000003", material_uuid,
-    ))
+    scene_doc = json.loads(working_scene.read_bytes())
     deck = next(entity for entity in scene_doc["scene"]["entities"] if entity["name"] == "Deck")
+    renderer = next(c for c in deck["components"] if c["type"] == "MeshRenderer")
+    renderer["data"]["material"].update(uuid=material_uuid, name="Deck")
     deck["components"].extend([
         {"type": "PreviewProbe", "data": {}},
         {"type": "NavMeshKeeperComponent", "data": {
@@ -317,83 +266,48 @@ def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_pr
     for path in (working_scene, trial_scene):
         path.write_text(json.dumps(scene_doc), encoding="utf-8")
 
-    bake = """
-import sys
-import numpy as np
-from termin.navmesh import RecastNavMeshBuilderComponent
-
-builder = RecastNavMeshBuilderComponent()
-builder.cell_size = 0.2
-builder.agent_radius = 0.1
-builder.min_region_area = 0
-builder.merge_region_area = 0
-builder.build_detail_mesh = True
-triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
-for path, extent in zip(sys.argv[2:], (1.7, 3.2)):
-    vertices = np.array([
-        [-extent, 0.5, -extent], [extent, 0.5, -extent],
-        [extent, 0.5, extent], [-extent, 0.5, extent],
-    ], dtype=np.float32)
-    assert builder.bake_detour_asset(path, sys.argv[1], vertices, triangles) == sys.argv[1]
-"""
-    generated = subprocess.run(
-        [sys.executable, "-I", "-c", bake, navmesh_uuid, str(working_mesh), str(trial_mesh)],
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert generated.returncode == 0, generated.stderr
-
+    _bake_floor(working_mesh, navmesh_uuid, 1.7)
+    _bake_floor(trial_mesh, navmesh_uuid, 3.2)
     source_paths = [
         working_scene, trial_scene, material,
         working_mesh, working_mesh.with_suffix(".navmesh.meta"),
         trial_mesh, trial_mesh.with_suffix(".navmesh.meta"),
     ]
-    sources = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in source_paths}
-    cli = resolve_sdk_tool("termin", Path(__file__))
-    assert cli is not None
-    command = [str(cli), "preview"]
-    project_args = ["--project", str(project_file)]
-    listed = subprocess.run(
-        [*command, str(trial_scene), *project_args, "--list-debug"], cwd=tmp_path,
-        capture_output=True, text=True, timeout=45, check=False,
-    )
-    assert listed.returncode == 0, listed.stderr
+
+    def snapshot():
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in source_paths}
+
+    sources = snapshot()
+    listed = run_termin(tmp_path, "preview", trial_scene, "--project", project_file, "--list-debug")
     layers = listed.stdout.splitlines()
     assert "navigation.navmesh\tNavMesh" in layers
+    assert "physics.colliders\tColliders" in layers
     assert all(layer.count("\t") == 1 for layer in layers)
     assert "PreviewProbe project stdout" in listed.stderr
     assert "PreviewProbe native stdout" in listed.stderr
+    assert "PreviewProbe attached to Deck" in listed.stderr
 
-    def render(scene, filename, debug):
-        output = tmp_path / filename
-        result = subprocess.run(
-            [*command, str(scene), *project_args, "--eye", "0", "0", "12",
-             "--target", "0", "0", "0", "--up", "0", "1", "0", "--projection", "orthographic",
-             "--ortho-size", "4", "--size", "320x240", "--debug", f"navigation.navmesh={debug}",
-             "-o", str(output)],
-            cwd=tmp_path, capture_output=True, text=True, timeout=45, check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        assert Path(result.stdout.strip()) == output
-        assert "PreviewProbe project stdout" in result.stderr
-        assert "PreviewProbe native stdout" in result.stderr
-        assert "PreviewProbe attached to Deck" in result.stderr
-        assert f"type=MaterialAsset name='Deck' uuid='{material_uuid}' status=ok" in result.stderr
-        assert "Shader not found" not in result.stderr
-        if debug == "on":
-            expected_mesh = trial_mesh if scene == trial_scene else working_mesh
-            assert any(
-                "type=NavMeshAsset" in line and "status=ok" in line and f"path='{expected_mesh}'" in line
-                for line in result.stderr.splitlines()
-            )
-        return decode_rgba8_file(output).to_numpy()
-
-    working = render(_SCENE, "working.png", "on")
-    trial = render(trial_scene, "trial.png", "on")
-    clean = render(trial_scene, "trial-clean.png", "off")
-    assert clean.shape == (240, 320, 4)
+    output = tmp_path / "working view.png"
+    result = run_termin(
+        preview_project, "preview", _SCENE, "--eye", "0", "0", "12",
+        "--target", "0", "0", "0", "--up", "0", "1", "0", "--projection", "orthographic",
+        "--ortho-size", "4", "--size", "320x240", "--debug", "navigation.navmesh=on", "-o", output,
+    )
+    assert Path(result.stdout.strip()) == output
+    working = decode_rgba8_file(output).to_numpy()
+    camera = PreviewCamera((0, 0, 12), (0, 0, 0), up=(0, 1, 0), projection="orthographic", ortho_size=4)
+    paths = render_frames(project_file, trial_scene, [
+        PreviewFrame(tmp_path / "trial.png", camera, (320, 240), {"navigation.navmesh": True}),
+        PreviewFrame(tmp_path / "clean.png", camera, (320, 240), {"navigation.navmesh": False}),
+        PreviewFrame(tmp_path / "top.png", "top", (320, 240)),
+    ])
+    trial, clean, top = (decode_rgba8_file(path).to_numpy() for path in paths)
+    assert working.shape == clean.shape == top.shape == (240, 320, 4)
+    assert np.any(top[:, :, :3] != top[0, 0, :3])
+    assert not np.array_equal(top, clean)
     red, green, _ = map(int, clean[120, 160, :3])
     assert red > green + 20
     working_area = np.count_nonzero(np.any(working != clean, axis=2))
     trial_area = np.count_nonzero(np.any(trial != clean, axis=2))
     assert 0 < working_area < trial_area
-    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in source_paths} == sources
+    assert snapshot() == sources

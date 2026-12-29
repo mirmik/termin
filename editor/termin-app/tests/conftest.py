@@ -1,5 +1,7 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -73,7 +75,7 @@ def scene(player_runtime):
 
 
 @pytest.fixture
-def open_scene_session(player_runtime, tmp_path):
+def edit_layer():
     """Reopen a saved layer and check the live scene against its document before closing."""
     from termin.editor_core.scene_editing_session import SceneEditingSession
     from termin.editor_core.undo_stack import UndoStack
@@ -81,8 +83,8 @@ def open_scene_session(player_runtime, tmp_path):
     from termin.scene.scene_document import read_scene_chain
 
     @contextmanager
-    def open_session(path):
-        session = SceneEditingSession(read_scene_chain(tmp_path, path))
+    def open_session(root, path, *, get_prefab_by_uuid=None):
+        session = SceneEditingSession(read_scene_chain(root, path), get_prefab_by_uuid=get_prefab_by_uuid)
         scene = TcScene.create(session.document.path.stem, session.document.uuid)
         try:
             scene.load_from_data(session.project())
@@ -93,6 +95,46 @@ def open_scene_session(player_runtime, tmp_path):
             scene.destroy()
 
     return open_session
+
+
+@pytest.fixture
+def open_scene_session(player_runtime, tmp_path, edit_layer):
+    return partial(edit_layer, tmp_path)
+
+
+@pytest.fixture
+def run_termin():
+    from termin.shader_tools import resolve_sdk_tool
+
+    cli = resolve_sdk_tool("termin", Path(__file__))
+    assert cli is not None
+
+    def run(root, *args, status=0):
+        result = subprocess.run([cli, *args], cwd=root, capture_output=True, text=True, timeout=60)
+        assert result.returncode == status, result.stdout + result.stderr
+        return result
+
+    return run
+
+
+@pytest.fixture
+def load_preview():
+    from termin.engine import SceneKey, SceneRole
+    from termin.project.scene_paths import project_scene_identity
+    from termin.scene_preview._worker import _load_scene
+
+    @contextmanager
+    def load(services, path):
+        root = services.project_root
+        identity = project_scene_identity(root, path)
+        key = SceneKey(identity, SceneRole.AUTHORING)
+        with ExitStack() as cleanup:
+            scene = _load_scene(services, root, identity, services.resource_manager, cleanup)
+            assert services.scene_manager.get_scene_path(key) == str(root / identity)
+            yield scene
+        assert not services.scene_manager.has_scene(key)
+
+    return load
 
 
 @pytest.fixture
