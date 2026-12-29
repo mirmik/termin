@@ -88,7 +88,10 @@ class EditorLogCapture:
     def drain(self) -> bool:
         if self._closed:
             return False
-        records, dropped_count = log.capture_drain(self._drain_batch_size)
+        return self._drain(self._drain_batch_size)
+
+    def _drain(self, limit: int) -> bool:
+        records, dropped_count = log.capture_drain(limit)
         lines: list[str] = []
         if dropped_count:
             lines.append(
@@ -108,9 +111,13 @@ class EditorLogCapture:
         log.capture_set_wakeup(None)
         self._python_logger.removeHandler(self._handler)
         self._python_logger.setLevel(self._previous_python_level)
-        self.drain()
-        log.capture_stop()
         self._closed = True
+        try:
+            # Flush the queued tail once, even when it spans several UI frames.
+            if pending := log.capture_pending():
+                self._drain(pending)
+        finally:
+            log.capture_stop()
 
 
 __all__ = ["EditorLogCapture"]

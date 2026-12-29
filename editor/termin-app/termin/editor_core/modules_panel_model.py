@@ -64,6 +64,7 @@ class ModulesPanelController:
         self.runtime = runtime
         self._progress_callback = progress_callback
         self._selected_module: str | None = None
+        self._artifact_flags: dict[str, str | None] = {}
         self._operation_running = False
         self._operation_message = ""
         self._operation_log: list[str] = []
@@ -84,7 +85,18 @@ class ModulesPanelController:
         self._selected_module = module_id
         self._publish()
 
-    def snapshot(self) -> ModulesSnapshot:
+    def _artifact_flag(self, module_id: str) -> str | None:
+        # Selection changes should not walk source trees or compare whole libraries.
+        if module_id not in self._artifact_flags:
+            flag = None
+            if self.runtime.needs_rebuild(module_id):
+                flag = "stale"
+            elif self.runtime.needs_reload(module_id):
+                flag = "reload pending"
+            self._artifact_flags[module_id] = flag
+        return self._artifact_flags[module_id]
+
+    def snapshot(self, *, rescan: bool = True) -> ModulesSnapshot:
         if self._operation_running:
             return ModulesSnapshot(
                 (),
@@ -94,8 +106,13 @@ class ModulesPanelController:
                 tuple(self._operation_log),
             )
         records = sorted(self.runtime.records(), key=lambda record: record.id)
+        if self._selected_module is not None and not any(
+            record.id == self._selected_module for record in records
+        ):
+            self._selected_module = None
         dirty = self.runtime.dirty_modules()
-        stale = set(self.runtime.stale_modules())
+        if rescan:
+            self._artifact_flags.clear()
         loaded = failed = changed = 0
         rows: list[ModuleRow] = []
         for record in records:
@@ -109,14 +126,14 @@ class ModulesPanelController:
                 if record.state == ModuleState.CleanupFailed
                 else module_recovery_hint(record.state)
             )
-            if recovery is not None:
-                flags.append(recovery)
             if record.id in dirty:
                 flags.append("dirty")
-            if record.id in stale:
-                flags.append("stale")
+            if artifact_flag := self._artifact_flag(record.id):
+                flags.append(artifact_flag)
             if flags:
                 changed += 1
+            if recovery is not None:
+                flags.insert(0, recovery)
             details = record.kind.name.lower()
             if flags:
                 details += f" ({', '.join(flags)})"
@@ -263,21 +280,22 @@ class ModulesPanelController:
         self._operation_log.append("Complete." if success else f"Failed: {error}")
         self._operation_running = False
         self._operation_message = ""
-        self._publish()
+        self._publish(rescan=True)
 
     def _on_runtime_event(self, event: ModuleEvent) -> None:
+        self._artifact_flags.pop(event.module_id, None)
         _logger.info("Module %s: %s", event.kind.name.lower(), event.module_id)
         if event.message:
             _logger.info("Module %s", event.message)
         if not self._operation_running:
             self._publish()
 
-    def _publish(self) -> None:
+    def _publish(self, *, rescan: bool = False) -> None:
         if self._changed is None or self._publishing:
             return
         self._publishing = True
         try:
-            self._changed(self.snapshot())
+            self._changed(self.snapshot(rescan=rescan))
         finally:
             self._publishing = False
         if self._progress_callback is not None:

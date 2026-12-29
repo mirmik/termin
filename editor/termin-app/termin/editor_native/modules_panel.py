@@ -19,7 +19,7 @@ from termin.gui_native import (
 )
 
 
-@dataclass(frozen=True)
+@dataclass
 class NativeModulesPanel:
     root: WidgetRef
     controller: ModulesPanelController
@@ -30,6 +30,7 @@ class NativeModulesPanel:
     status: object
     log_view: object
     commands: dict[str, int]
+    _updating: bool = False
 
     def refresh(self, snapshot: ModulesSnapshot | None = None) -> None:
         snapshot = snapshot or self.controller.snapshot()
@@ -44,8 +45,21 @@ class NativeModulesPanel:
             (row.data.stable_id, list(row.data.cells)) for row in self.table_model.rows
         ]
         incoming = [(row.stable_id, list(row.cells)) for row in rows]
-        if current != incoming:
-            self.table_model.set_rows(rows)
+        # Resetting the table emits an empty selection even for a status-only change.
+        self._updating = True
+        try:
+            if current != incoming:
+                self.table_model.set_rows(rows)
+            selected = next(
+                (i for i, row in enumerate(rows) if row.stable_id == snapshot.selected_module),
+                None,
+            )
+            if selected is None:
+                self.table.clear_selection()
+            elif self.table.selected_indices != [selected]:
+                self.table.select(selected)
+        finally:
+            self._updating = False
         self.status.text = snapshot.status
         self.log_view.text = "\n".join(snapshot.operation_log)
         for command_id in self.commands.values():
@@ -132,6 +146,8 @@ def build_native_modules_panel(
             action()
 
     def selected(indices) -> None:
+        if panel._updating:
+            return
         if not indices:
             controller.select(None)
             return

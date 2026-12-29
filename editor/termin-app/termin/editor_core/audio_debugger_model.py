@@ -54,7 +54,8 @@ class AudioDebuggerController:
         total = self._engine.num_channels
         active = []
         for channel in range(total):
-            if not self._engine.is_channel_playing(channel):
+            paused = self._engine.is_channel_paused(channel)
+            if not paused and not self._engine.is_channel_playing(channel):
                 continue
             angle, distance = self._engine.get_channel_position(channel)
             active.append(
@@ -63,7 +64,7 @@ class AudioDebuggerController:
                     volume=self._engine.get_channel_volume(channel),
                     angle=angle,
                     distance=distance,
-                    paused=self._engine.is_channel_paused(channel),
+                    paused=paused,
                 )
             )
         channels = tuple(active)

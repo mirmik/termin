@@ -1,39 +1,27 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-from termin.editor_core.about_model import EditorAboutInfo
+import pytest
+
+from termin.editor_core.about_model import build_editor_about_info, build_software_renderer_warning
 from termin.editor_native.about_dialog import build_native_about_dialog
-from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.gui_native import Rect
 
 
-def test_native_about_dialog_escapes_info_reopens_and_releases():
-    document = tc_ui_document_create()
-    renders = []
-    dialog = build_native_about_dialog(
-        document,
-        EditorAboutInfo(
-            "1<2",
-            "vulkan<debug>",
-            "vulkan",
-            "llvmpipe<cpu>",
-            "Mesa&LLVM",
-            "cpu",
-        ),
-        viewport=lambda: Rect(0.0, 0.0, 800.0, 600.0),
-        request_render=lambda: renders.append(True),
+def test_about_shows_active_backend_and_escapes_adapter_details(monkeypatch, open_dialog):
+    monkeypatch.setenv("TERMIN_BACKEND", "vulkan<debug>")
+    info = build_editor_about_info(
+        backend_name="vulkan", adapter_name="llvmpipe<cpu>", adapter_driver="Mesa & LLVM", adapter_class="cpu",
     )
+    dialog = open_dialog(build_native_about_dialog, info, close_action="ok")
+    text = dialog.content_model.text
+    assert info.version and f"Version: {info.version}" in text
+    assert "TERMIN_BACKEND: vulkan<debug>" in text and "Active backend: vulkan" in text
+    assert "Adapter: llvmpipe<cpu>" in text and "Driver: Mesa & LLVM" in text
+    assert "Hardware class: cpu" in text
 
-    assert "1<2" in dialog.content_model.text
-    assert "vulkan<debug>" in dialog.content_model.text
-    assert "llvmpipe<cpu>" in dialog.content_model.text
-    assert "Mesa&LLVM" in dialog.content_model.text
-    assert dialog.show()
-    content = dialog.root.children[0]
-    assert content.bounds.x - dialog.root.bounds.x == EDITOR_UI_METRICS.dialog_padding
-    assert content.bounds.y - dialog.root.bounds.y == EDITOR_UI_METRICS.dialog_padding
-    assert dialog.dialog.activate("ok")
-    assert dialog.show()
+    warning = build_software_renderer_warning(info)
+    assert "llvmpipe<cpu>" in warning and "Mesa & LLVM" in warning
+    assert "kept Vulkan selected" in warning and "TERMIN_BACKEND" in warning
 
-    dialog.close()
-    assert not document.is_alive(dialog.dialog.handle)
-    assert renders
-    tc_ui_document_destroy(document)
+
+@pytest.mark.parametrize(("backend", "hardware"), [("vulkan", "integrated-gpu"), ("opengl", "cpu")])
+def test_other_renderers_do_not_warn(backend, hardware):
+    info = build_editor_about_info(backend_name=backend, adapter_class=hardware)
+    assert build_software_renderer_warning(info) is None

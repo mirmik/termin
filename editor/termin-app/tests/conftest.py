@@ -176,6 +176,31 @@ def request_ui_render():
 
 
 @pytest.fixture
+def open_dialog(text_document, request_ui_render):
+    """Reopen an editor dialog and check that it releases its overlay and widgets."""
+    from termin.gui_native import Rect
+
+    dialogs = []
+
+    def show(build, model, *, close_action="close", **options):
+        dialog = build(
+            text_document, model, viewport=lambda: Rect(0, 0, 1000, 700),
+            request_render=request_ui_render, **options,
+        )
+        dialogs.append(dialog)
+        assert dialog.show()
+        assert dialog.dialog.activate(close_action)
+        assert dialog.show()
+        return dialog
+
+    yield show
+    for dialog in reversed(dialogs):
+        dialog.close()
+    request_ui_render.assert_called()
+    assert text_document.overlay_count == text_document.live_widget_count == 0
+
+
+@pytest.fixture
 def editor_viewport(editor_scene, text_document, request_ui_render, offscreen_display):
     from termin.editor_native.editor_viewport import NativeEditorViewport
 
@@ -205,6 +230,23 @@ def click_widget():
 
 
 @pytest.fixture
+def click_label(text_document, click_widget):
+    """Click the topmost control with this visible label, including modal actions."""
+    from termin.gui_native import DrawCommandType, DrawList, PaintContext, Rect
+
+    def click(label):
+        draw = DrawList()
+        text_document.paint(PaintContext(draw))
+        for command in reversed(draw.commands):
+            if command.type == DrawCommandType.Text and command.text == label:
+                click_widget(text_document, Rect(command.p0.x, command.p0.y, 0, 0))
+                return
+        pytest.fail(f"No visible control labelled {label!r}")
+
+    return click
+
+
+@pytest.fixture
 def debug_menu(text_document):
     """Dispatch a Debug command without a default shortcut through the editor menu."""
     from termin.editor_native.shell import build_native_editor_shell
@@ -212,8 +254,9 @@ def debug_menu(text_document):
 
     shell = build_native_editor_shell(text_document)
 
-    def activate(command_id, connect, tool):
-        connect(shell.menu_route("debug"), command_id, tool)
+    def activate(command_id, connect=None, tool=None):
+        if connect is not None:
+            connect(shell.menu_route("debug"), command_id, tool)
         command = shell.debug_menu_model.command(command_id).data
         command.shortcut = "F12"
         shell.debug_menu_model.update(command_id, command)

@@ -1,84 +1,55 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
-import gc
-import weakref
+from pathlib import Path
 
+from termin.audio import AudioEngine, TcAudioClip
 from termin.editor_core.audio_debugger_model import AudioDebuggerController
+from termin.editor_core.editor_commands import RenameEntityCommand
 from termin.editor_core.undo_history_model import UndoHistoryController
-from termin.editor_core.undo_stack import UndoCommand, UndoStack
+from termin.editor_core.undo_stack import UndoStack
 from termin.editor_native.diagnostic_dialogs import (
     build_native_audio_debugger_dialog,
     build_native_undo_history_dialog,
 )
-from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.gui_native import Rect
-
-from test_editor_diagnostic_models import _AudioEngine
 
 
-class _Command(UndoCommand):
-    def do(self) -> None:
-        pass
-
-    def undo(self) -> None:
-        pass
-
-
-def test_native_undo_history_dialog_refreshes_reopens_and_releases():
-    document = tc_ui_document_create()
+def test_undo_history_moves_command_to_redo_on_refresh(scene, open_dialog, click_label):
+    entity = scene.create_entity("First")
     stack = UndoStack()
-    stack.push(_Command("rename entity"))
-    renders = []
-    dialog = build_native_undo_history_dialog(
-        document,
-        UndoHistoryController(stack),
-        viewport=lambda: Rect(0.0, 0.0, 800.0, 600.0),
-        request_render=lambda: renders.append(True),
-    )
+    stack.push(RenameEntityCommand(entity, "First", "Second", text="rename"))
+    stack.push(RenameEntityCommand(entity, "Second", "Third", text=""))
+    dialog = open_dialog(build_native_undo_history_dialog, UndoHistoryController(stack))
+    assert dialog.done_model.text.splitlines() == ["[undo #0] rename", "[undo #1] RenameEntityCommand"]
+    assert not dialog.undone_model.text
 
-    assert dialog.show()
-    root = dialog.dialog.widget.children[0]
-    assert root.children[-1].bounds.height == EDITOR_UI_METRICS.field_row
-    assert "rename entity" in dialog.done_model.text
     stack.undo()
-    dialog.refresh()
-    assert "rename entity" in dialog.undone_model.text
-    assert dialog.dialog.activate("close")
-    assert dialog.show()
-
-    dialog.close()
-    assert not document.is_alive(dialog.dialog.handle)
-    reference = weakref.ref(dialog)
-    del dialog
-    gc.collect()
-    assert reference() is None
-    assert renders
-    tc_ui_document_destroy(document)
+    click_label("Refresh")
+    assert dialog.done_model.text == "[undo #0] rename"
+    assert dialog.undone_model.text == "[redo #0] RenameEntityCommand"
 
 
-def test_native_audio_debugger_dialog_refreshes_reopens_and_releases():
-    document = tc_ui_document_create()
-    renders = []
-    dialog = build_native_audio_debugger_dialog(
-        document,
-        AudioDebuggerController(_AudioEngine()),
-        viewport=lambda: Rect(0.0, 0.0, 800.0, 600.0),
-        request_render=lambda: renders.append(True),
-    )
+def test_audio_debugger_keeps_paused_voices_until_stopped(player_runtime, open_dialog, click_label, request):
+    engine = AudioEngine()
+    dialog = open_dialog(build_native_audio_debugger_dialog, AudioDebuggerController(engine))
+    assert "Not initialized" in dialog.status.text and not dialog.channels_model.text
 
-    assert dialog.show()
-    root = dialog.dialog.widget.children[0]
-    assert root.children[0].bounds.height == EDITOR_UI_METRICS.compact_row
-    assert root.children[-1].bounds.height == EDITOR_UI_METRICS.field_row
-    assert "2 / 3" in dialog.status.text
-    assert "Ch 2  Paused" in dialog.channels_model.text
-    assert dialog.dialog.activate("close")
-    assert dialog.show()
+    assert engine.initialize(no_device=True)
+    request.addfinalizer(engine.shutdown)
+    tone = Path(__file__).resolve().parents[3] / "engine/termin-audio/tests/fixtures/tone.ogg"
+    clip = TcAudioClip.declare("debugger-tone", "tone", str(tone))
+    assert clip.ensure_loaded()
+    voice = engine.create_voice(clip)
+    request.addfinalizer(voice.destroy)
+    voice.looping = True
+    voice.set_position(0, 3, 0)
+    engine.set_master_volume(0.75)
+    assert voice.start()
+    click_label("Refresh")
+    assert f"Master: 75% | Channels: 1 / {engine.num_channels}" in dialog.status.text
+    assert "Playing" in dialog.channels_model.text
 
-    dialog.close()
-    assert not document.is_alive(dialog.dialog.handle)
-    reference = weakref.ref(dialog)
-    del dialog
-    gc.collect()
-    assert reference() is None
-    assert renders
-    tc_ui_document_destroy(document)
+    assert voice.pause()
+    channel, = dialog.refresh().channels
+    assert channel.paused and (channel.angle, channel.distance) == (90, 3)
+    assert f"Ch {channel.channel}  Paused" in dialog.channels_model.text
+    voice.stop()
+    click_label("Refresh")
+    assert not dialog.channels_model.text

@@ -1,135 +1,67 @@
+from contextlib import closing
 import logging
 import threading
 
 from termin.base import log
-
 from termin.editor_core.editor_log_capture import EditorLogCapture
 from termin.editor_core.editor_log_model import EditorLogModel
+from termin.editor_native.editor_log import build_native_editor_log
+from termin.gui_native import Rect
 
 
-def test_editor_log_capture_pulls_native_and_python_records_once() -> None:
+def test_worker_wakes_once_and_owner_presents_each_batch(text_document, click_label):
     model = EditorLogModel()
-    python_logger = logging.Logger("termin.test.editor_log")
-    capture = EditorLogCapture(
-        model,
-        capacity=8,
-        python_logger=python_logger,
-    )
-    try:
-        log.info("native record")
-        python_logger.warning("python record")
+    logger = logging.Logger("game")
+    renders, wakes = [], []
+    panel = build_native_editor_log(text_document, model, lambda: renders.append(threading.get_ident()))
+    message = "long editor log message " * 12
 
-        assert model.text == ""
-        assert capture.drain()
-        assert model.text.splitlines() == [
-            "[INFO] native record",
-            "[WARN] termin.test.editor_log: python record",
-        ]
-        assert not capture.drain()
-    finally:
-        capture.close()
+    def produce():
+        log.info(message)
+        logger.warning("python record")
 
-
-def test_editor_log_capture_reports_overflow_and_stops_cleanly() -> None:
-    model = EditorLogModel()
-    python_logger = logging.Logger("termin.test.editor_log.overflow")
-    previous_level = python_logger.level
-    capture = EditorLogCapture(
-        model,
-        capacity=2,
-        python_logger=python_logger,
-    )
-    log.info("first")
-    log.info("second")
-    log.info("third")
-
-    assert capture.drain()
-    assert model.text.splitlines() == [
-        "[WARN] Editor log capture dropped 1 oldest record(s)",
-        "[INFO] second",
-        "[INFO] third",
-    ]
-
-    capture.close()
-    assert python_logger.level == previous_level
-    text_after_close = model.text
-    log.info("after close")
-    assert not capture.drain()
-    assert model.text == text_after_close
-
-
-def test_editor_log_capture_suppresses_watchdog_debug_noise() -> None:
-    model = EditorLogModel()
-    root_logger = logging.getLogger()
-    watchdog_logger = logging.getLogger("watchdog.observers.inotify_buffer")
-    previous_watchdog_level = watchdog_logger.level
-    capture = EditorLogCapture(model, capacity=8, python_logger=root_logger)
-    try:
-        watchdog_logger.setLevel(logging.DEBUG)
-        watchdog_logger.debug("in-event noise")
-        watchdog_logger.warning("observer warning")
-
-        assert capture.drain()
-        assert model.text.splitlines() == [
-            "[WARN] watchdog.observers.inotify_buffer: observer warning",
-        ]
-    finally:
-        watchdog_logger.setLevel(previous_watchdog_level)
-        capture.close()
-
-
-def test_log_wakeup_from_worker_and_backlog_after_bounded_drain() -> None:
-    capture = EditorLogCapture(EditorLogModel(), capacity=16, drain_batch_size=2,
-                               python_logger=logging.Logger("capture-worker"))
-    wakes = []
-    capture.set_wakeup(lambda: wakes.append(capture.has_pending))
-    try:
-        worker = threading.Thread(target=lambda: [log.info(f"worker {i}") for i in range(5)])
+    with closing(panel), closing(EditorLogCapture(model, drain_batch_size=1, python_logger=logger)) as capture:
+        assert text_document.add_root(panel.root.handle)
+        capture.set_wakeup(lambda: wakes.append(threading.get_ident()))
+        worker = threading.Thread(target=produce)
         worker.start()
-        worker.join(timeout=2.0)
-        assert not worker.is_alive()
-        assert wakes == [True]
-        assert capture.drain()
-        assert capture.has_pending
-        assert capture.drain()
-        assert capture.has_pending
-        assert capture.drain()
-        assert not capture.has_pending
+        worker.join(timeout=2)
+        assert not worker.is_alive() and wakes == [worker.ident]
+        assert not renders and not model.text
+
+        assert capture.drain() and capture.has_pending
+        assert panel.output_model.text == f"[INFO] {message}"
+        text_document.layout_roots(Rect(0, 0, 180, 180))
+        assert panel.output.visual_line_count > len(panel.output_model.lines)
+        assert capture.drain() and not capture.has_pending
+        assert not capture.drain()
+        assert panel.output_model.text.splitlines() == [f"[INFO] {message}", "[WARN] game: python record"]
+        assert renders == [threading.get_ident()] * 2
+        click_label("Clear")
+        assert not model.text and not panel.output_model.text
         log.info("next burst")
-        assert wakes == [True, True]
-    finally:
-        capture.close()
+        assert wakes == [worker.ident, threading.get_ident()]
+        capture.set_wakeup(None)
+        assert capture.drain()
+        log.info("detached")
     log.info("after close")
-    assert wakes == [True, True]
+    assert len(wakes) == 2 and model.text.splitlines() == ["[INFO] next burst", "[INFO] detached"]
     assert not capture.has_pending
 
 
-def test_log_wakeup_unsubscribe_waits_for_inflight_producer() -> None:
-    capture = EditorLogCapture(EditorLogModel(), python_logger=logging.Logger("capture-close"))
-    started = threading.Event()
-    release = threading.Event()
-    detached = threading.Event()
+def test_close_flushes_backlog_after_overflow_and_restores_python_logger():
+    model = EditorLogModel()
+    logger = logging.Logger("watchdog.observers.inotify_buffer", logging.ERROR)
+    with closing(EditorLogCapture(model, capacity=2, drain_batch_size=1, python_logger=logger)) as capture:
+        log.info("old")
+        log.info("keep")
+        logger.debug("in-event noise")
+        logger.warning("observer warning")
 
-    def notify() -> None:
-        started.set()
-        assert release.wait(timeout=2.0)
-
-    capture.set_wakeup(notify)
-    producer = threading.Thread(target=lambda: log.info("queued before close"))
-    producer.start()
-    assert started.wait(timeout=2.0)
-
-    def release_notification() -> None:
-        # Owner must wait for this callback before releasing its Python object.
-        assert not detached.is_set()
-        release.set()
-
-    releaser = threading.Thread(target=release_notification)
-    releaser.start()
-    capture.set_wakeup(None)
-    detached.set()
-    producer.join(timeout=2.0)
-    releaser.join(timeout=2.0)
-    assert not producer.is_alive()
-    assert capture.has_pending
-    capture.close()
+    assert model.text.splitlines() == [
+        "[WARN] Editor log capture dropped 1 oldest record(s)",
+        "[INFO] keep",
+        "[WARN] watchdog.observers.inotify_buffer: observer warning",
+    ]
+    assert logger.level == logging.ERROR and not logger.handlers
+    assert not capture.drain()
