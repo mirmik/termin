@@ -10,9 +10,40 @@ full_runtime_package_exporter = pytest.mark.full(
 )
 
 
-def write_json(path: Path, data: dict) -> None:
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, data: dict | list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def write_project(tmp_path: Path, scene: dict | None = None, *, name: str = "Game") -> Path:
+    project = tmp_path / name
+    if scene is None:
+        scene = {"uuid": "root-scene", "entities": []}
+    write_json(project / "Main.scene", scene)
+    return project
+
+
+def mesh_scene(*, material: dict | None = None, mesh: dict | None = None) -> dict:
+    components = []
+    if mesh is not None:
+        components.append({"type": "MeshComponent", "data": {"mesh": mesh}})
+    if material is not None:
+        components.append({"type": "MeshRenderer", "data": {"material": material}})
+    return {"uuid": "scene-uuid", "entities": [{"uuid": "entity-uuid", "components": components}]}
+
+
+def write_glb(path: Path, document: dict, binary: bytes) -> None:
+    header = json.dumps(document).encode()
+    header += b" " * (-len(header) % 4)
+    binary += b"\x00" * (-len(binary) % 4)
+    path.write_bytes(
+        struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A)
+        + header + struct.pack("<II", len(binary), 0x004E4942) + binary
+    )
 
 
 def write_rig(project: Path, skeleton_uuid: str = "rig") -> None:
@@ -35,36 +66,11 @@ def write_rig(project: Path, skeleton_uuid: str = "rig") -> None:
             "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
         } for name in ("Unused", "Walk")],
     }
-    header = json.dumps(document).encode()
-    header += b" " * (-len(header) % 4)
-    (project / "Actor.glb").write_bytes(
-        struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A)
-        + header + struct.pack("<II", len(binary), 0x004E4942) + binary
-    )
-    (project / "Actor.glb.meta").write_text(json.dumps({
+    write_glb(project / "Actor.glb", document, binary)
+    write_json(project / "Actor.glb.meta", {
         "uuid": "model", "convert_to_z_up": True,
         "resources": {"animations": {"Walk": "walk", "Unused": "unused"}, "skeletons": {"skeleton": skeleton_uuid}},
-    }))
-
-
-def write_target_marking_shader_compiler(tmp_path: Path) -> Path:
-    compiler = tmp_path / "fake_target_termin_shaderc.py"
-    calls_path = tmp_path / "target_shaderc_calls.jsonl"
-    compiler.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        f"calls = pathlib.Path({str(calls_path)!r})\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
-        "target = sys.argv[sys.argv.index('--target') + 1]\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(('ARTIFACT-' + target).encode('ascii'))\n"
-        "pathlib.Path(str(out) + '.layout.json').write_text(json.dumps({'version': 1, 'resources': []}), encoding='utf-8')\n"
-        "with calls.open('a', encoding='utf-8') as f:\n"
-        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n",
-        encoding="utf-8",
-    )
-    compiler.chmod(0o755)
-    return compiler
+    })
 
 
 def write_fake_distribution(

@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -400,6 +401,59 @@ def _rpc(session: dict, request_id: int, method: str, params: dict) -> dict:
     return payload["result"]
 
 
+def _verify_scene_round_trip(session: dict) -> None:
+    def check(request_id: int, expected_scene: str, script: str) -> None:
+        result = _rpc(session, request_id, "termin/execute_python", {"script": dedent(script)})
+        if not result["ok"] or result["output"].strip() != expected_scene:
+            raise SmokeError(f"unexpected player state for {expected_scene}: {result!r}")
+
+    # The MCP console keeps user variables and refreshes the active scene and viewport on each call.
+    check(1, "scene.scene", """
+        from termin.display import _viewport_get_input_manager
+        from termin.engine import require_world_context
+        from termin.engine import scene as engine_scene
+
+        def require(condition, message):
+            if not condition:
+                raise RuntimeError(message)
+
+        def active_probe(label):
+            print(scene_name)
+            probe, = scene.get_components_of_type('SmokeProbe')
+            require(probe.label == label, f"unexpected probe: {probe.label}")
+            require(probe.started and probe.updates > 0, f"{label} probe has not updated")
+            require(scene.get_mode() == engine_scene.SceneMode.PLAY, f"{label} is not playing")
+            require(runtime.rendering_manager.topology.is_attached(scene), f"{label} has no render output")
+            require(_viewport_get_input_manager(*viewport._viewport_handle()) != 0, f"{label} has no input")
+            return probe
+
+        def check_inactive(previous):
+            require(previous.get_mode() == engine_scene.SceneMode.INACTIVE, "previous scene still active")
+            require(not runtime.rendering_manager.topology.is_attached(previous), "previous scene still attached")
+
+        entry_scene = scene
+        entry_probe = active_probe('entry')
+        director = require_world_context(scene, 'packaged smoke').controller
+        require(director.started, "world controller has not started")
+        secondary_key = engine_scene.SceneKey('secondary.scene', engine_scene.SceneRole.RUNTIME)
+        manager = runtime._engine.scene_manager
+        require(manager.get_scene(secondary_key) is None, "secondary scene was loaded before transition")
+        require(director.rotate('secondary.scene'), "transition to secondary rejected")
+    """)
+    check(2, "secondary.scene", """
+        secondary_scene = scene
+        active_probe('secondary')
+        require(manager.key_of(secondary_scene) == secondary_key, "wrong secondary scene key")
+        check_inactive(entry_scene)
+        require(director.rotate('scene.scene'), "transition back to entry rejected")
+    """)
+    check(3, "scene.scene", """
+        require(scene.equal(entry_scene), "entry scene was recreated")
+        require(active_probe('entry') is entry_probe, "entry probe was recreated")
+        check_inactive(secondary_scene)
+    """)
+
+
 def _wait_for_cleanup(
     process: subprocess.Popen[str],
     session_file: Path,
@@ -696,114 +750,7 @@ def main() -> int:
                         raise SmokeError(f"wrong MCP bearer token returned HTTP {exc.code}, expected 401") from exc
                 else:
                     raise SmokeError("native player accepted an incorrect MCP bearer token")
-                context = _rpc(
-                    session,
-                    1,
-                    "termin/execute_python",
-                    {
-                        "script": (
-                            "from termin.display import _viewport_get_input_manager\n"
-                            "from termin.engine import require_world_context\n"
-                            "from termin.engine import scene as engine_scene\n"
-                            "entry_scene = scene\n"
-                            "entry_probe = scene.get_components_of_type('SmokeProbe')[0]\n"
-                            "director = require_world_context(scene, 'packaged smoke').controller\n"
-                            "secondary_key = engine_scene.SceneKey('secondary.scene', engine_scene.SceneRole.RUNTIME)\n"
-                            "secondary_scene = runtime._engine.scene_manager.get_scene(secondary_key)\n"
-                            "print(scene_name)\n"
-                            "print(entry_probe.label)\n"
-                            "print(entry_probe.started)\n"
-                            "print(entry_probe.updates > 0)\n"
-                            "print(director.started)\n"
-                            "print(runtime.rendering_manager.topology.is_attached(entry_scene))\n"
-                            "print(not runtime.rendering_manager.topology.is_attached(secondary_scene))\n"
-                            "print(_viewport_get_input_manager(*viewport._viewport_handle()) != 0)\n"
-                            "print(director.rotate('secondary.scene'))"
-                        )
-                    },
-                )
-                context_lines = context["output"].splitlines()
-                if context_lines != [
-                    "scene.scene",
-                    "entry",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                ]:
-                    raise SmokeError(f"unexpected live runtime context: {context_lines!r}")
-
-                secondary = _rpc(
-                    session,
-                    2,
-                    "termin/execute_python",
-                    {
-                        "script": (
-                            "secondary_probe = scene.get_components_of_type('SmokeProbe')[0]\n"
-                            "print(scene_name)\n"
-                            "print(secondary_probe.label)\n"
-                            "print(secondary_probe.started)\n"
-                            "print(secondary_probe.updates > 0)\n"
-                            "print(entry_scene.get_mode() == engine_scene.SceneMode.INACTIVE)\n"
-                            "print(scene.get_mode() == engine_scene.SceneMode.PLAY)\n"
-                            "print(not runtime.rendering_manager.topology.is_attached(entry_scene))\n"
-                            "print(runtime.rendering_manager.topology.is_attached(scene))\n"
-                            "print(_viewport_get_input_manager(*viewport._viewport_handle()) != 0)\n"
-                            "print(director.rotate('scene.scene'))"
-                        )
-                    },
-                )
-                secondary_lines = secondary["output"].splitlines()
-                if secondary_lines != [
-                    "secondary.scene",
-                    "secondary",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                ]:
-                    raise SmokeError(
-                        f"unexpected secondary scene runtime state: {secondary_lines!r}"
-                    )
-
-                returned = _rpc(
-                    session,
-                    3,
-                    "termin/execute_python",
-                    {
-                        "script": (
-                            "print(scene_name)\n"
-                            "print(scene.equal(entry_scene))\n"
-                            "print(scene.get_components_of_type('SmokeProbe')[0] is entry_probe)\n"
-                            "print(scene.get_mode() == engine_scene.SceneMode.PLAY)\n"
-                            "print(secondary_scene.get_mode() == engine_scene.SceneMode.INACTIVE)\n"
-                            "print(runtime.rendering_manager.topology.is_attached(scene))\n"
-                            "print(not runtime.rendering_manager.topology.is_attached(secondary_scene))\n"
-                            "print(_viewport_get_input_manager(*viewport._viewport_handle()) != 0)"
-                        )
-                    },
-                )
-                returned_lines = returned["output"].splitlines()
-                if returned_lines != [
-                    "scene.scene",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                    "True",
-                ]:
-                    raise SmokeError(
-                        f"unexpected retained entry scene runtime state: {returned_lines!r}"
-                    )
+                _verify_scene_round_trip(session)
 
                 captured = _rpc(
                     session,
@@ -849,14 +796,14 @@ def main() -> int:
             "[WorldControllerSmoke] controller:start",
             "[WorldControllerSmoke] probe:entry:start",
         )
-        _assert_log_order(
-            selected_log,
-            "[WorldControllerSmoke] controller:stop",
-            "[WorldControllerSmoke] controller:destroy",
-            "[WorldControllerSmoke] probe:entry:destroy",
-            "[WorldControllerSmoke] probe:secondary:destroy",
-            "termin_player: module game unloaded",
-        )
+        for label in ("entry", "secondary"):
+            _assert_log_order(
+                selected_log,
+                "[WorldControllerSmoke] controller:stop",
+                "[WorldControllerSmoke] controller:destroy",
+                f"[WorldControllerSmoke] probe:{label}:destroy",
+                "termin_player: module game unloaded",
+            )
 
         print(
             "[native-player-mcp-smoke] PASS "

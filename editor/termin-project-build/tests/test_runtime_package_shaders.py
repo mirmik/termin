@@ -8,7 +8,8 @@ from termin.project_build.runtime_package.models import ShaderSpec
 from termin.project_build.runtime_package.shaders import shader_program_to_spec, write_shader
 
 
-def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
+@pytest.fixture
+def program():
     shader = SimpleNamespace(is_valid=True, uuid="phase-shader")
     state = {
         "polygon_mode": 0,
@@ -20,7 +21,7 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
         "blend_dst": 0,
         "depth_func": 0,
     }
-    program = SimpleNamespace(
+    return SimpleNamespace(
         is_valid=True,
         uuid="program",
         name="Program",
@@ -28,38 +29,10 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
         language="slang",
         features=0,
         properties=[
-            {
-                "name": "u_albedo",
-                "property_type": "Texture",
-                "expected_encoding": "srgb",
-                "default": "white",
-                "range_min": None,
-                "range_max": None,
-            },
-            {
-                "name": "u_normal",
-                "property_type": "Texture",
-                "expected_encoding": "linear",
-                "default": "normal",
-                "range_min": None,
-                "range_max": None,
-            },
-            {
-                "name": "u_input",
-                "property_type": "Texture",
-                "expected_encoding": None,
-                "default": "white",
-                "range_min": None,
-                "range_max": None,
-            },
-            {
-                "name": "u_tint",
-                "property_type": "SrgbColor",
-                "expected_encoding": None,
-                "default": SrgbColor(0.25, 0.5, 0.75, 1.0),
-                "range_min": None,
-                "range_max": None,
-            },
+            {"name": "u_albedo", "property_type": "Texture", "expected_encoding": "srgb", "default": "white"},
+            {"name": "u_normal", "property_type": "Texture", "expected_encoding": "linear", "default": "normal"},
+            {"name": "u_input", "property_type": "Texture", "expected_encoding": None, "default": "white"},
+            {"name": "u_tint", "property_type": "SrgbColor", "default": SrgbColor(0.25, 0.5, 0.75, 1.0)},
         ],
         phases=[
             {
@@ -76,9 +49,13 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
         ],
     )
 
+
+def test_shader_program_spec_preserves_expected_texture_encoding(program) -> None:
     spec = shader_program_to_spec(program)
 
-    assert spec["phases"][0]["alternatives"] == program.phases[0]["alternatives"]
+    [phase] = spec["phases"]
+    assert phase["alternatives"] == program.phases[0]["alternatives"]
+    assert phase["state"] == program.phases[0]["state"]
     assert spec["source_path"] == "Assets/Program.shader"
     program.source_path = "/private/build/Assets/Program.shader"
     assert shader_program_to_spec(program)["source_path"] == "Program.shader"
@@ -90,26 +67,8 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
     assert spec["properties"][3]["default"] == [0.25, 0.5, 0.75, 1.0]
 
 
-def test_shader_program_spec_rejects_legacy_color_kind() -> None:
-    program = SimpleNamespace(
-        is_valid=True,
-        uuid="legacy-program",
-        name="Legacy",
-        source_path="Assets/Legacy.shader",
-        language="slang",
-        features=0,
-        properties=[
-            {
-                "name": "u_color",
-                "property_type": "Color",
-                "default": [1.0, 1.0, 1.0, 1.0],
-                "range_min": None,
-                "range_max": None,
-            }
-        ],
-        phases=[],
-    )
-
+def test_shader_program_spec_rejects_legacy_color_kind(program) -> None:
+    program.properties[-1]["property_type"] = "Color"
     with pytest.raises(ValueError, match="SrgbColor.*LinearColor"):
         shader_program_to_spec(program)
 

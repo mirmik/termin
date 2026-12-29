@@ -1,179 +1,66 @@
-import json
 from pathlib import Path
 
-from termin.project_build.runtime_package.textures import (
-    collect_material_texture_refs,
-    write_textures,
-)
+from termin.project_build.runtime_package.textures import collect_material_texture_refs, write_textures
+
+from desktop_runtime_packager_test_support import read_json, write_json
 
 
-def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+def _texture(project: Path, filename: str, uuid: str, **settings) -> bytes:
+    source = project / "Textures" / filename
+    write_json(Path(f"{source}.meta"), {"uuid": uuid, **settings})
+    payload = f"pixels of {filename}".encode("ascii")
+    source.write_bytes(payload)
+    return payload
 
 
-def test_runtime_texture_export_copies_source_and_import_settings(tmp_path: Path) -> None:
+def test_runtime_texture_export_copies_sources_with_their_own_import_settings(tmp_path: Path) -> None:
     project = tmp_path / "project"
-    source_path = project / "Textures" / "Albedo.png"
-    source_path.parent.mkdir(parents=True)
-    source_path.write_bytes(b"PNG source bytes")
-    _write_json(
-        Path(f"{source_path}.meta"),
-        {
-            "uuid": "albedo-uuid",
-            "flip_x": True,
-            "flip_y": False,
-            "transpose": True,
-        },
-    )
+    package = tmp_path / "package"
+    sources = {
+        "albedo-uuid": _texture(project, "Albedo.png", "albedo-uuid", flip_x=True, flip_y=False, transpose=True),
+        "normal-uuid": _texture(project, "Normal.png", "normal-uuid", encoding="linear"),
+    }
 
-    package_dir = tmp_path / "package"
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_textures(
-        project,
-        package_dir,
-        {"albedo-uuid": "Albedo"},
-        resources,
-        diagnostics,
-    )
-
+    resources, diagnostics = [], []
+    names = {"albedo-uuid": "Albedo", "normal-uuid": "Normal"}
+    write_textures(project, package, names, resources, diagnostics)
     assert diagnostics == []
-    assert resources == [
-        {
-            "type": "texture",
-            "uuid": "albedo-uuid",
-            "name": "Albedo",
-            "path": "textures/albedo-uuid.texture.json",
+    assert len(resources) == len(names)
+    settings = {}
+    for entry in resources:
+        uuid = entry["uuid"]
+        assert entry == {
+            "type": "texture", "uuid": uuid, "name": names[uuid], "path": f"textures/{uuid}.texture.json",
         }
-    ]
-    assert (package_dir / "textures" / "albedo-uuid.png").read_bytes() == b"PNG source bytes"
-    assert json.loads((package_dir / "textures" / "albedo-uuid.texture.json").read_text(encoding="utf-8")) == {
-        "uuid": "albedo-uuid",
-        "name": "Albedo",
-        "source_path": "textures/albedo-uuid.png",
-        "import_settings": {
-            "flip_x": True,
-            "flip_y": False,
-            "transpose": True,
-            "filter": "linear",
-            "mipmaps": False,
-            "wrap": "clamp",
-            "encoding": "srgb",
-            "alpha_mode": "straight",
-        },
+        spec = read_json(package / entry["path"])
+        assert (spec["uuid"], spec["name"]) == (uuid, names[uuid])
+        assert spec["source_path"] == f"textures/{uuid}.png"
+        assert (package / spec["source_path"]).read_bytes() == sources[uuid]
+        settings[uuid] = spec["import_settings"]
+    assert settings["normal-uuid"]["encoding"] == "linear"
+    assert settings["albedo-uuid"] == {
+        "flip_x": True, "flip_y": False, "transpose": True, "filter": "linear",
+        "mipmaps": False, "wrap": "clamp", "encoding": "srgb", "alpha_mode": "straight",
     }
 
 
-def test_runtime_texture_export_preserves_linear_encoding(tmp_path: Path) -> None:
+def test_invalid_textures_are_reported_once_and_excluded_from_the_manifest(tmp_path: Path) -> None:
     project = tmp_path / "project"
-    source_path = project / "Textures" / "Normal.png"
-    source_path.parent.mkdir(parents=True)
-    source_path.write_bytes(b"PNG source bytes")
-    _write_json(
-        Path(f"{source_path}.meta"),
-        {"uuid": "normal-uuid", "encoding": "linear"},
-    )
+    _texture(project, "Legacy.png", "legacy", color_space="linear")
+    _texture(project, "Albedo.dds", "albedo")
+    _texture(project, "Mask.tga", "mask")
+    names = {"legacy": "Legacy", "albedo": "Albedo", "mask": "Mask", "missing": "Missing"}
+    resources, diagnostics = [], []
+    write_textures(project, tmp_path / "package", names, resources, diagnostics)
 
-    package_dir = tmp_path / "package"
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_textures(
-        project,
-        package_dir,
-        {"normal-uuid": "Normal"},
-        resources,
-        diagnostics,
-    )
-
-    assert diagnostics == []
-    spec = json.loads(
-        (package_dir / "textures" / "normal-uuid.texture.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert spec["import_settings"]["encoding"] == "linear"
-
-
-def test_runtime_texture_export_rejects_obsolete_color_space(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    source_path = project / "Textures" / "Legacy.png"
-    source_path.parent.mkdir(parents=True)
-    source_path.write_bytes(b"PNG source bytes")
-    _write_json(
-        Path(f"{source_path}.meta"),
-        {"uuid": "legacy-uuid", "color_space": "linear"},
-    )
-
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_textures(
-        project,
-        tmp_path / "package",
-        {"legacy-uuid": "Legacy"},
-        resources,
-        diagnostics,
-    )
-
-    assert resources == []
-    assert len(diagnostics) == 1
-    assert "field 'color_space' is obsolete" in diagnostics[0].message
-
-
-def test_runtime_texture_export_reports_missing_or_unsupported_source(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    unsupported_path = project / "Textures" / "Albedo.dds"
-    unsupported_path.parent.mkdir(parents=True)
-    unsupported_path.write_bytes(b"DDS")
-    _write_json(Path(f"{unsupported_path}.meta"), {"uuid": "unsupported-uuid"})
-
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_textures(
-        project,
-        tmp_path / "package",
-        {"missing-uuid": "Missing", "unsupported-uuid": "Unsupported"},
-        resources,
-        diagnostics,
-    )
-
-    assert resources == []
-    assert [(item.level, item.path, item.message) for item in diagnostics] == [
-        (
-            "error",
-            "Textures/Albedo.dds",
-            "Runtime exporter does not support texture source format '.dds' for UUID 'unsupported-uuid'",
-        ),
-        (
-            "error",
-            "textures/missing-uuid.texture.json",
-            "Runtime exporter could not export texture because no project texture source with UUID 'missing-uuid' was found",
-        ),
-    ]
-
-
-def test_runtime_texture_export_rejects_formats_missing_from_runtime_codec_contract(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    source_path = project / "Textures" / "Legacy.tga"
-    source_path.parent.mkdir(parents=True)
-    source_path.write_bytes(b"TGA")
-    _write_json(Path(f"{source_path}.meta"), {"uuid": "legacy-uuid"})
-
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_textures(
-        project,
-        tmp_path / "package",
-        {"legacy-uuid": "Legacy"},
-        resources,
-        diagnostics,
-    )
-
-    assert resources == []
-    assert len(diagnostics) == 1
-    assert diagnostics[0].message == (
-        "Runtime exporter does not support texture source format '.tga' for UUID 'legacy-uuid'"
-    )
+    assert not resources
+    assert len(diagnostics) == len(names)
+    assert all(item.level == "error" for item in diagnostics)
+    errors = {item.path: item.message for item in diagnostics}
+    assert "field 'color_space' is obsolete" in errors["Textures/Legacy.png.meta"]
+    assert "no project texture source with UUID 'missing'" in errors["textures/missing.texture.json"]
+    for path, uuid in [("Textures/Albedo.dds", "albedo"), ("Textures/Mask.tga", "mask")]:
+        assert f"does not support texture source format '{Path(path).suffix}' for UUID '{uuid}'" in errors[path]
 
 
 def test_material_texture_reference_collection_excludes_builtins() -> None:

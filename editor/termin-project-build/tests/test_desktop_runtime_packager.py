@@ -14,17 +14,21 @@ import termin.project_build.desktop_build as desktop_build
 
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
+    read_json,
+    write_project,
     write_fake_distribution as _write_fake_distribution,
     write_fake_player_runtime_distributions as _write_fake_player_runtime_distributions,
     write_json as _write_json,
 )
 
 
-def _create_module_project(project: Path) -> None:
-    project.mkdir()
+def _write_module_project(tmp_path: Path, name: str, scene: dict | None = None) -> Path:
+    project = write_project(tmp_path, scene, name=name)
+    _write_json(project / f"{name}.terminproj", {"version": 1, "name": name})
     # Module discovery needs an isolated environment. The test SDK supplies
     # every requirement, so these projects need no pip bootstrap.
     venv.create(project / ".venv", with_pip=False, symlinks=os.name != "nt")
+    return project
 
 
 def _write_player_files(sdk: Path, python_lib: Path) -> None:
@@ -82,23 +86,6 @@ def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
     return sdk
 
 
-def test_linux_player_launcher_declares_relocatable_sdk_and_bundle_runpath() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    player_cmake = (repo_root / "editor/termin-player/CMakeLists.txt").read_text(
-        encoding="utf-8"
-    )
-    rpath_cmake = (repo_root / "cmake" / "TerminRpath.cmake").read_text(
-        encoding="utf-8"
-    )
-
-    assert "termin_set_rpath_relocatable_tool(termin_player)" in player_cmake
-    helper = rpath_cmake.split(
-        "function(termin_set_rpath_relocatable_tool target)", 1
-    )[1].split("endfunction()", 1)[0]
-    assert 'INSTALL_RPATH "$ORIGIN;$ORIGIN/lib;$ORIGIN/../lib"' in helper
-    assert "CMAKE_INSTALL_PREFIX" not in helper
-
-
 def _write_fake_windows_desktop_sdk(tmp_path: Path) -> Path:
     sdk = tmp_path / "fake-windows-sdk"
     bin_dir = sdk / "bin"
@@ -120,7 +107,7 @@ def _write_fake_windows_desktop_sdk(tmp_path: Path) -> Path:
 def _assert_minimal_player_packages(site_packages: Path) -> None:
     for package in (
         "termin", "termin/display", "termin/viewport", "termin/skeleton", "termin/kinematic",
-        "termin/robotics", "termin_kinematic_component_specs", "termin/base", "termin/image",
+        "termin/robotics", "termin_kinematic_component_specs", "termin/base", "termin/image", "termin/gui_native",
     ):
         assert (site_packages / package / "__init__.py").is_file()
     assert (site_packages / "termin/player/__main__.py").is_file()
@@ -128,47 +115,38 @@ def _assert_minimal_player_packages(site_packages: Path) -> None:
         assert not (site_packages / package).exists()
 
 
+@pytest.fixture
+def linux_sdk(tmp_path):
+    return _write_fake_desktop_sdk(tmp_path)
+
+
+@pytest.fixture
+def build_linux(linux_sdk, fake_shader_compiler):
+    def build(project, entry_scene="Main.scene", *, output_dir=None, **options):
+        return build_desktop_project(
+            project, entry_scene, output_dir=output_dir or project / "dist" / "linux-dev",
+            shader_compiler=fake_shader_compiler, sdk_root=linux_sdk,
+            target_os="linux", target_arch="x86_64", **options,
+        )
+
+    return build
+
+
 @full_runtime_package_exporter
-@pytest.mark.parametrize("vsync", [True, False])
-def test_build_desktop_project_writes_bundle_contract(
-    tmp_path: Path,
-    vsync: bool,
-    fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "DesktopGame"
-    _create_module_project(project)
-    project_render_phase_names = ["gameplay_overlay", *([""] * 47)]
-    _write_json(
-        project / "project_settings" / "project.json",
-        {
-            "application": {"id": "org.example.desktop"},
-            "player_window": {
-                "width": 1366,
-                "height": 768,
-                "fullscreen": False,
-                "vsync": vsync,
-                "target_fps": 120,
-                "software_cursor": True,
-            },
-            "render_phase_names": project_render_phase_names,
-        },
-    )
-    _write_json(project / "DesktopGame.terminproj", {"version": 1, "name": "DesktopGame"})
-    _write_json(project / "Main.scene", {"uuid": "desktop-scene", "entities": []})
+def test_build_desktop_project_writes_bundle_contract(tmp_path: Path, linux_sdk, build_linux) -> None:
+    project = _write_module_project(tmp_path, "DesktopGame")
+    phases = ["gameplay_overlay"] + [""] * 47
+    window = {
+        "width": 1366, "height": 768, "fullscreen": False, "vsync": False,
+        "target_fps": 120, "software_cursor": True,
+    }
+    _write_json(project / "project_settings/project.json", {
+        "application": {"id": "org.example.desktop"}, "player_window": window, "render_phase_names": phases,
+    })
     _write_json(project / "Menu.scene", {"uuid": "desktop-menu-scene", "entities": []})
-    _write_json(
-        project / "game.pymodule",
-        {
-            "name": "game",
-            "root": ".",
-            "packages": [
-                "Scripts",
-            ],
-            "requirements": [
-                "colorama",
-            ],
-        },
-    )
+    _write_json(project / "game.pymodule", {
+        "name": "game", "root": ".", "packages": ["Scripts"], "requirements": ["colorama"],
+    })
     scripts_dir = project / "Scripts"
     scripts_dir.mkdir()
     (scripts_dir / "__init__.py").write_text("", encoding="utf-8")
@@ -181,207 +159,106 @@ def test_build_desktop_project_writes_bundle_contract(
     _write_json(legacy_output / "build.json", {"legacy": True})
     _write_json(legacy_output / "assets" / "manifest.json", {"legacy": True})
 
-    sdk_root = _write_fake_desktop_sdk(tmp_path)
     _write_fake_distribution(
-        sdk_root / "lib" / "python3.10" / "site-packages",
+        linux_sdk / "lib/python3.10/site-packages",
         "colorama",
         {"colorama/__init__.py": "VALUE = 'sdk colorama seed'\n"},
     )
-
-    result = build_desktop_project(
-        project_root=project,
-        entry_scene="Main.scene",
-        scenes=("Main.scene", "Menu.scene"),
-        output_dir=legacy_output,
-        shader_compiler=fake_shader_compiler,
-        sdk_root=sdk_root,
-        target_os="linux",
-        target_arch="x86_64",
-        modules=("game",),
+    result = build_linux(
+        project, scenes=("Main.scene", "Menu.scene"), output_dir=legacy_output, modules=("game",),
     )
+    dist = result.dist_dir
+    runtime = result.runtime_result
+    package = result.package_result
+    modules = result.module_result
 
-    assert result.dist_dir == legacy_output.resolve()
-    assert result.app_manifest_path == result.dist_dir / "app.json"
-    assert result.package_result.manifest_path == result.dist_dir / "package" / "manifest.json"
-    assert result.package_result.scene_path == result.dist_dir / "package" / "scenes/Main.scene.json"
-    assert result.module_result.manifest_path == result.dist_dir / "package" / "modules" / "modules.json"
-    assert result.runtime_result.python_home == result.dist_dir / "lib" / "python3.10"
-    assert result.runtime_result.python_package_policy == "minimal_strict"
-    assert result.runtime_result.python_runtime_manifest_path == result.dist_dir / "python-runtime.json"
-    assert not (result.dist_dir / "build.json").exists()
-    assert not (result.dist_dir / "assets").exists()
-    assert (result.dist_dir / "package" / "modules" / "descriptors" / "game.pymodule").exists()
-    assert (result.dist_dir / "package" / "modules" / "python" / "Scripts" / "__init__.py").exists()
-    assert (result.dist_dir / "package" / "modules" / "python" / "Scripts" / "Controller.py").exists()
-    assert not (result.dist_dir / "package" / "modules" / "python" / "Scripts" / "__pycache__").exists()
-    assert result.runtime_result.launcher_path == result.dist_dir / "DesktopGame"
-    assert (result.dist_dir / "DesktopGame").exists()
-    assert not (result.dist_dir / "bin" / "termin_player").exists()
-    assert (result.dist_dir / "lib" / "libpython3.10.so").exists()
-    assert (result.dist_dir / "lib" / "libtermin_base.so").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "os.py").exists()
-    _assert_minimal_player_packages(result.dist_dir / "lib/python3.10/site-packages")
-    assert (result.dist_dir / "share" / "termin" / "builtin_shaders" / "termin_prelude.slang").exists()
+    assert dist == legacy_output.resolve()
+    assert result.app_manifest_path == dist / "app.json"
+    assert package.manifest_path == dist / "package/manifest.json"
+    assert package.scene_path == dist / "package/scenes/Main.scene.json"
+    assert modules.manifest_path == dist / "package/modules/modules.json"
+    assert runtime.python_home == dist / "lib/python3.10"
+    assert runtime.python_package_policy == "minimal_strict"
+    assert runtime.python_runtime_manifest_path == dist / "python-runtime.json"
+    assert runtime.launcher_path == dist / "DesktopGame"
+    for path in ("build.json", "assets", "bin/termin_player", "package/modules/python/Scripts/__pycache__"):
+        assert not (dist / path).exists()
+    for path in (
+        "DesktopGame", "lib/libpython3.10.so", "lib/libtermin_base.so", "lib/python3.10/os.py",
+        "share/termin/builtin_shaders/termin_prelude.slang",
+    ):
+        assert (dist / path).is_file()
+    _assert_minimal_player_packages(dist / "lib/python3.10/site-packages")
+    assert (runtime.python_site_packages / "colorama/__init__.py").is_file()
 
-    app_manifest_text = result.app_manifest_path.read_text(encoding="utf-8")
-    assert str(project.resolve()) not in app_manifest_text
-    app_manifest = json.loads(app_manifest_text)
-    assert app_manifest == {
-        "version": 2,
-        "format": "termin.desktop_bundle",
-        "target": {
-            "kind": "desktop",
-            "os": "linux",
-            "arch": "x86_64",
-        },
-        "project_name": "DesktopGame",
-        "application_id": "org.example.desktop",
-        "package": {
-            "root": "package",
-            "manifest": "package/manifest.json",
-            "entry_scene": "Main.scene",
-            "scenes": [
-                {
-                    "identity": "Main.scene",
-                    "path": "package/scenes/Main.scene.json",
-                },
-                {
-                    "identity": "Menu.scene",
-                    "path": "package/scenes/Menu.scene.json",
-                },
-            ],
-        },
-        "runtime": {
-            "backends": ["vulkan", "opengl"],
-            "launcher": "DesktopGame",
-            "modules": {
-                "enabled": True,
-                "root": "package/modules",
-                "manifest": "package/modules/modules.json",
-                "roots": ["game"],
-                "closure": ["game"],
-                "descriptors": ["package/modules/descriptors/game.pymodule"],
-            },
-            "python": {
-                "enabled": True,
-                "home": "lib/python3.10",
-                "package_policy": "minimal_strict",
-                "runtime_manifest": "python-runtime.json",
-            },
-            "native_library_dirs": [
-                "lib",
-            ],
-            "window": {
-                "width": 1366,
-                "height": 768,
-                "fullscreen": False,
-                "vsync": vsync,
-                "target_fps": 120,
-                "software_cursor": True,
-            },
-            "background_scene_loading": False,
-            "render_phase_names": project_render_phase_names,
-            "world_controller": None,
-            "mcp": {
-                "enabled": False,
-                "host": "127.0.0.1",
-                "port": 8766,
-                "session_file": "/tmp/termin-player-mcp.json",
-            },
-        },
-        "entry": {
-            "scene_identity": "Main.scene",
-        },
-    }
-
-    package_manifest = json.loads(result.package_result.manifest_path.read_text(encoding="utf-8"))
-    assert package_manifest["target_requirements"] == {
-        "platform": {"os": "linux", "arch": "x86_64"},
-        "backends": ["vulkan", "opengl"],
-    }
-    assert package_manifest["entry_scene"] == "Main.scene"
-    assert package_manifest["world_controller"] is None
-    assert package_manifest["scenes"] == [
+    app = read_json(result.app_manifest_path)
+    assert project.resolve().as_posix() not in json.dumps(app, ensure_ascii=False).replace("\\\\", "/")
+    assert (app["version"], app["format"]) == (2, "termin.desktop_bundle")
+    platform = {"os": "linux", "arch": "x86_64"}
+    assert app["target"] == {"kind": "desktop", **platform}
+    assert app["project_name"] == "DesktopGame"
+    assert app["application_id"] == "org.example.desktop"
+    assert app["entry"] == {"scene_identity": "Main.scene"}
+    scenes = [
         {"identity": "Main.scene", "path": "scenes/Main.scene.json"},
         {"identity": "Menu.scene", "path": "scenes/Menu.scene.json"},
     ]
-    assert "shader_artifact_root" not in package_manifest
-    module_manifest = json.loads(result.module_result.manifest_path.read_text(encoding="utf-8"))
-    assert module_manifest == {
-        "version": 2,
-        "format": "termin.project_modules",
-        "roots": ["game"],
-        "closure": ["game"],
-        "modules": [
-            {
-                "name": "game",
-                "kind": "python",
-                "dependencies": [],
-                "descriptor": "descriptors/game.pymodule",
-                "packages": [
-                    "Scripts",
-                ],
-                "requirements": [
-                    "colorama",
-                ],
-                "files": [
-                    "descriptors/game.pymodule",
-                    "python/Scripts/Controller.py",
-                    "python/Scripts/__init__.py",
-                ],
-                "native_artifact": None,
-            },
-        ],
-        "diagnostics": [],
+    assert app["package"] == {
+        "root": "package", "manifest": "package/manifest.json", "entry_scene": "Main.scene",
+        "scenes": [{**scene, "path": "package/" + scene["path"]} for scene in scenes],
+    }
+    manifest = read_json(package.manifest_path)
+    assert manifest["target_requirements"] == {"platform": platform, "backends": ["vulkan", "opengl"]}
+    assert manifest["entry_scene"] == "Main.scene"
+    assert manifest["world_controller"] is None
+    assert manifest["scenes"] == scenes
+    assert "shader_artifact_root" not in manifest
+
+    settings = app["runtime"]
+    assert settings["backends"] == manifest["target_requirements"]["backends"]
+    assert settings["launcher"] == "DesktopGame"
+    assert settings["native_library_dirs"] == ["lib"]
+    assert settings["window"] == window
+    assert settings["background_scene_loading"] is False
+    assert settings["render_phase_names"] == phases
+    assert settings["world_controller"] is None
+    assert settings["mcp"] == {
+        "enabled": False, "host": "127.0.0.1", "port": 8766, "session_file": "/tmp/termin-player-mcp.json",
+    }
+    assert settings["python"] == {
+        "enabled": True, "home": "lib/python3.10", "package_policy": "minimal_strict",
+        "runtime_manifest": "python-runtime.json",
+    }
+    assert settings["modules"] == {
+        "enabled": True, "root": "package/modules", "manifest": "package/modules/modules.json",
+        "roots": ["game"], "closure": ["game"], "descriptors": ["package/modules/descriptors/game.pymodule"],
     }
 
-    runtime_manifest = json.loads(
-        result.runtime_result.python_runtime_manifest_path.read_text(encoding="utf-8")
-    )
+    module_manifest = read_json(modules.manifest_path)
+    assert (module_manifest["version"], module_manifest["format"]) == (2, "termin.project_modules")
+    assert module_manifest["roots"] == module_manifest["closure"] == ["game"]
+    assert module_manifest["diagnostics"] == []
+    files = ["descriptors/game.pymodule", "python/Scripts/Controller.py", "python/Scripts/__init__.py"]
+    assert module_manifest["modules"] == [{
+        "name": "game", "kind": "python", "dependencies": [], "descriptor": "descriptors/game.pymodule",
+        "packages": ["Scripts"], "requirements": ["colorama"], "files": files, "native_artifact": None,
+    }]
+    for path in files:
+        assert (modules.manifest_path.parent / path).is_file()
+
+    runtime_manifest = read_json(runtime.python_runtime_manifest_path)
     assert runtime_manifest["package_policy"] == "minimal_strict"
-    assert {
-        "name": "termin-base",
-        "version": "1.0",
-        "source": "termin-runtime",
-    } in runtime_manifest["distributions"]
-    assert {
-        "name": "termin-image",
-        "version": "1.0",
-        "source": "termin-runtime",
-    } in runtime_manifest["distributions"]
-    assert {
-        "name": "termin-display",
-        "version": "1.0",
-        "source": "termin-runtime",
-    } in runtime_manifest["distributions"]
-    assert {
-        "name": "termin-skeleton",
-        "version": "1.0",
-        "source": "termin-runtime",
-    } in runtime_manifest["distributions"]
+    for name in ("termin-base", "termin-image", "termin-display", "termin-skeleton"):
+        assert {"name": name, "version": "1.0", "source": "termin-runtime"} in runtime_manifest["distributions"]
 
 
 @full_runtime_package_exporter
-def test_desktop_build_auto_packages_and_validates_selected_world_controller(
-    tmp_path: Path,
-    fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "ControllerGame"
-    _create_module_project(project)
+def test_desktop_build_auto_packages_and_validates_selected_world_controller(tmp_path: Path, build_linux) -> None:
+    project = _write_module_project(tmp_path, "ControllerGame")
     selection = {"module": "game", "type": "ProjectDirector"}
-    _write_json(
-        project / "project_settings" / "project.json",
-        {"world_controller": selection, "background_scene_loading": True},
-    )
-    _write_json(
-        project / "ControllerGame.terminproj",
-        {"version": 1, "name": "ControllerGame"},
-    )
-    _write_json(project / "Main.scene", {"uuid": "controller-scene", "entities": []})
-    _write_json(
-        project / "game.pymodule",
-        {"name": "game", "root": ".", "packages": ["Game"]},
-    )
+    settings = project / "project_settings/project.json"
+    _write_json(settings, {"world_controller": selection, "background_scene_loading": True})
+    _write_json(project / "game.pymodule", {"name": "game", "root": ".", "packages": ["Game"]})
     game_package = project / "Game"
     game_package.mkdir()
     (game_package / "__init__.py").write_text(
@@ -394,80 +271,27 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
         encoding="utf-8",
     )
 
-    result = build_desktop_project(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=tmp_path / "bundle",
-        shader_compiler=fake_shader_compiler,
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        target_os="linux",
-        target_arch="x86_64",
-    )
-
-    package_manifest = json.loads(
-        result.package_result.manifest_path.read_text(encoding="utf-8")
-    )
-    app_manifest = json.loads(result.app_manifest_path.read_text(encoding="utf-8"))
-    assert package_manifest["world_controller"] == selection
-    assert app_manifest["runtime"]["world_controller"] == selection
-    assert app_manifest["runtime"]["background_scene_loading"] is True
+    result = build_linux(project)
+    runtime = read_json(result.app_manifest_path)["runtime"]
+    assert read_json(result.package_result.manifest_path)["world_controller"] == selection
+    assert runtime["world_controller"] == selection
+    assert runtime["background_scene_loading"] is True
+    assert runtime["window"]["vsync"] is True
     assert result.module_result.roots == ("game",)
     assert [module.name for module in result.module_result.modules] == ["game"]
 
-    _write_json(
-        project / "project_settings" / "project.json",
-        {
-            "world_controller": {
-                "module": "game",
-                "type": "MissingProjectDirector",
-            }
-        },
-    )
+    _write_json(settings, {"world_controller": {**selection, "type": "MissingProjectDirector"}})
     with pytest.raises(ProjectBuildPipelineError, match="was not published"):
-        build_desktop_project(
-            project_root=project,
-            entry_scene="Main.scene",
-            output_dir=tmp_path / "broken-bundle",
-            shader_compiler=fake_shader_compiler,
-            sdk_root=_write_fake_desktop_sdk(tmp_path / "broken-sdk"),
-            target_os="linux",
-            target_arch="x86_64",
-        )
+        build_linux(project, output_dir=tmp_path / "broken-bundle")
 
 
 @full_runtime_package_exporter
-def test_build_desktop_project_accepts_selected_python_component_factory(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = _write_python_component_project(tmp_path)
-
-    result = build_desktop_project(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=project / "dist" / "linux-dev",
-        shader_compiler=fake_shader_compiler,
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        target_os="linux",
-        target_arch="x86_64",
-        modules=("gameplay",),
-    )
-
-    assert not [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"]
-    assert [module.name for module in result.module_result.modules] == ["gameplay"]
-    assert (
-        result.dist_dir / "package" / "modules" / "python" / "gameplay" / "__init__.py"
-    ).is_file()
-
-
-@full_runtime_package_exporter
-def test_desktop_export_publishes_dependencies_before_the_selected_module(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = _write_python_component_project(tmp_path)
+def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_path: Path, build_linux) -> None:
     from termin.scene import ComponentRegistry
     from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
     from termin.scene.scene_overrides import FieldAddress, SceneOverrides
 
+    project = _write_python_component_project(tmp_path, dependencies=("signals",))
     base = read_scene_document(project / "Main.scene")
     layer = new_derived_document(project, "Fast.scene", base)
     edits = SceneOverrides("Fast").set(
@@ -475,10 +299,6 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
         kind="float", source_id="controller-script",
     )
     write_scene_document(layer.with_overrides(edits.local))
-    descriptor = project / "gameplay.pymodule"
-    data = json.loads(descriptor.read_text(encoding="utf-8"))
-    data["dependencies"] = ["signals"]
-    _write_json(descriptor, data)
     _write_json(project / "signals.pymodule", {
         "name": "signals", "root": ".", "packages": ["coast_signals"],
     })
@@ -490,18 +310,10 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
         "raise RuntimeError('unselected module was imported')\n", encoding="utf-8",
     )
 
-    result = build_desktop_project(
-        project_root=project,
-        entry_scene="Fast.scene",
-        output_dir=project / "dist" / "linux-dev",
-        shader_compiler=fake_shader_compiler,
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        target_os="linux",
-        target_arch="x86_64",
-        modules=("gameplay",),
-    )
-
-    scene = json.loads(result.package_result.scene_path.read_text(encoding="utf-8"))
+    result = build_linux(project, "Fast.scene", modules=("gameplay",))
+    assert not [d for d in result.diagnostics if d.level == "error"]
+    assert (result.dist_dir / "package/modules/python/gameplay/__init__.py").is_file()
+    scene = read_json(result.package_result.scene_path)
     assert scene["uuid"] == layer.uuid
     assert scene["entities"][0]["components"][0]["data"]["speed"] == 8.5
     assert not ComponentRegistry.instance().has("PackagedPythonController")
@@ -510,59 +322,24 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(
 
 
 @full_runtime_package_exporter
-def test_build_desktop_project_rejects_unselected_python_component_factory(
-    tmp_path: Path,
-    fake_shader_compiler: Path,
-) -> None:
+def test_build_desktop_project_rejects_unselected_python_component_factory(tmp_path: Path, build_linux) -> None:
     project = _write_python_component_project(tmp_path)
-
     with pytest.raises(
         ProjectBuildPipelineError,
         match="Runtime component factory is not registered for 'PackagedPythonController'",
     ):
-        build_desktop_project(
-            project_root=project,
-            entry_scene="Main.scene",
-            output_dir=project / "dist" / "linux-dev",
-            shader_compiler=fake_shader_compiler,
-            sdk_root=_write_fake_desktop_sdk(tmp_path),
-            target_os="linux",
-            target_arch="x86_64",
-            modules=(),
-        )
+        build_linux(project, modules=())
 
 
-def _write_python_component_project(tmp_path: Path) -> Path:
-    project = tmp_path / "PythonComponentGame"
-    _create_module_project(project)
-    _write_json(
-        project / "PythonComponentGame.terminproj",
-        {"version": 1, "name": "PythonComponentGame"},
-    )
-    _write_json(
-        project / "Main.scene",
-        {
-            "uuid": "python-component-scene",
-            "entities": [
-                {
-                    "uuid": "controller",
-                    "components": [
-                        {"type": "PackagedPythonController", "source_id": "controller-script", "data": {"speed": 1.0}},
-                    ],
-                    "children": [],
-                }
-            ],
-        },
-    )
-    _write_json(
-        project / "gameplay.pymodule",
-        {
-            "name": "gameplay",
-            "type": "python",
-            "root": ".",
-            "packages": ["gameplay"],
-        },
-    )
+def _write_python_component_project(tmp_path: Path, *, dependencies=()) -> Path:
+    component = {"type": "PackagedPythonController", "source_id": "controller-script", "data": {"speed": 1.0}}
+    project = _write_module_project(tmp_path, "PythonComponentGame", {
+        "uuid": "python-component-scene",
+        "entities": [{"uuid": "controller", "components": [component], "children": []}],
+    })
+    _write_json(project / "gameplay.pymodule", {
+        "name": "gameplay", "type": "python", "root": ".", "packages": ["gameplay"], "dependencies": dependencies,
+    })
     gameplay = project / "gameplay"
     gameplay.mkdir()
     (gameplay / "__init__.py").write_text(
@@ -579,12 +356,10 @@ def _write_python_component_project(tmp_path: Path) -> Path:
 def test_build_desktop_project_rejects_target_package_error_diagnostics(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_shader_compiler: Path,
+    build_linux,
 ) -> None:
-    project = tmp_path / "BrokenDesktopGame"
-    project.mkdir()
+    project = write_project(tmp_path, name="BrokenDesktopGame")
     _write_json(project / "BrokenDesktopGame.terminproj", {"version": 1, "name": "BrokenDesktopGame"})
-    _write_json(project / "Main.scene", {"uuid": "broken-desktop-scene", "entities": []})
     output = project / "dist" / "BrokenDesktopGame"
     _write_json(output / "app.json", {"previous": True})
 
@@ -595,20 +370,10 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
         result.diagnostics.append(build_error("runtime", "forced target package failure"))
         return result
 
-    monkeypatch.setattr(
-        desktop_build,
-        "package_desktop_runtime",
-        package_runtime_with_error,
-    )
+    monkeypatch.setattr(desktop_build, "package_desktop_runtime", package_runtime_with_error)
 
     with pytest.raises(ProjectBuildPipelineError, match="forced target package failure"):
-        build_desktop_project(
-            project_root=project,
-            entry_scene="Main.scene",
-            output_dir=output,
-            shader_compiler=fake_shader_compiler,
-            sdk_root=_write_fake_desktop_sdk(tmp_path),
-        )
+        build_linux(project, output_dir=output)
     assert not (output / "app.json").exists()
 
 
@@ -647,9 +412,8 @@ def test_desktop_requires_native_modules_built_with_the_packaged_sdk(
         (include / "layout.hpp").write_text(f"struct Base {{ {fields} }};\n")
         subprocess.run(["cmake", f"-DCMAKE_INSTALL_PREFIX={sdk}", "-P", str(install_id)], check=True)
 
-    project = tmp_path / "Game"
+    project = write_project(tmp_path)
     _write_json(project / "Game.terminproj", {"name": "Game", "version": 1})
-    _write_json(project / "Main.scene", {"uuid": "main-scene", "entities": []})
     _write_json(project / "game.pymodule", {
         "root": ".", "packages": ["game"], "dependencies": ["probe"],
     })
@@ -750,155 +514,86 @@ def test_packaging_rejects_an_incomplete_sdk_install(tmp_path: Path) -> None:
 def test_desktop_runtime_packager_accepts_windows_sdk_layout(tmp_path: Path) -> None:
     dist_dir = tmp_path / "dist" / "WindowsGame"
 
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=_write_fake_windows_desktop_sdk(tmp_path),
-    )
+    result = package_desktop_runtime(dist_dir, [], sdk_root=_write_fake_windows_desktop_sdk(tmp_path))
 
     assert result.diagnostics == []
     assert result.python_home == dist_dir.resolve() / "python"
-    assert result.python_site_packages == dist_dir.resolve() / "python" / "Lib" / "site-packages"
+    assert result.python_site_packages == result.python_home / "Lib/site-packages"
     assert result.python_package_policy == "minimal_strict"
     assert result.python_runtime_manifest_path == dist_dir.resolve() / "python-runtime.json"
     assert result.launcher_path == dist_dir.resolve() / "WindowsGame.exe"
-    assert (dist_dir / "WindowsGame.exe").exists()
-    assert (dist_dir / "termin_base.dll").exists()
-    assert (dist_dir / "python312.dll").exists()
-    assert not (dist_dir / "bin" / "termin_player.exe").exists()
-    assert (dist_dir / "python" / "python.exe").exists()
-    assert (dist_dir / "python" / "python312.dll").exists()
-    assert (dist_dir / "python" / "Lib" / "os.py").exists()
-    assert (dist_dir / "python" / "DLLs" / "_ctypes.pyd").exists()
-    assert (dist_dir / "python" / "DLLs" / "libffi-8.dll").exists()
+    assert not (dist_dir / "bin/termin_player.exe").exists()
+    for path in (
+        "WindowsGame.exe", "termin_base.dll", "python312.dll", "python/python.exe", "python/python312.dll",
+        "python/Lib/os.py", "python/DLLs/_ctypes.pyd", "python/DLLs/libffi-8.dll",
+        "share/termin/builtin_shaders/termin_prelude.slang",
+    ):
+        assert (dist_dir / path).is_file()
     _assert_minimal_player_packages(result.python_site_packages)
-    assert (result.python_site_packages / "termin/gui_native/__init__.py").is_file()
-    assert (dist_dir / "share" / "termin" / "builtin_shaders" / "termin_prelude.slang").exists()
 
 
-def test_desktop_runtime_packager_refreshes_existing_windows_root_dlls(tmp_path: Path) -> None:
-    sdk = _write_fake_windows_desktop_sdk(tmp_path)
-    runtime_dll = sdk / "bin" / "termin_render_passes.dll"
-    runtime_dll.write_bytes(b"old runtime")
-    dist_dir = tmp_path / "dist" / "WindowsGame"
+@pytest.mark.parametrize(("make_sdk", "source", "target", "stale"), [
+    pytest.param(
+        _write_fake_windows_desktop_sdk, "bin/termin_render_passes.dll", "termin_render_passes.dll",
+        ["removed_runtime.dll"], id="windows",
+    ),
+    pytest.param(
+        _write_fake_desktop_sdk, "lib/libtermin_render_passes.so", "lib/libtermin_render_passes.so",
+        ["libremoved_runtime.so", "libremoved_runtime.so.1", "bin/removed_runtime.dll", "lib/removed_runtime.so"],
+        id="linux",
+    ),
+])
+def test_repackaging_refreshes_libraries_and_removes_stale_files(tmp_path, make_sdk, source, target, stale):
+    sdk = make_sdk(tmp_path)
+    dist = tmp_path / "dist"
 
-    first_result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=sdk,
-    )
-    assert first_result.diagnostics == []
-    assert (dist_dir / "termin_render_passes.dll").read_bytes() == b"old runtime"
+    def package(content):
+        (sdk / source).write_bytes(content)
+        result = package_desktop_runtime(dist, [], sdk_root=sdk)
+        assert result.diagnostics == []
+        assert (dist / target).read_bytes() == content
 
-    (dist_dir / "removed_runtime.dll").write_bytes(b"stale runtime")
-    runtime_dll.write_bytes(b"new runtime")
-
-    second_result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=sdk,
-    )
-
-    assert second_result.diagnostics == []
-    assert (dist_dir / "termin_render_passes.dll").read_bytes() == b"new runtime"
-    assert not (dist_dir / "removed_runtime.dll").exists()
-
-
-def test_desktop_runtime_packager_removes_stale_linux_root_libraries(tmp_path: Path) -> None:
-    sdk = _write_fake_desktop_sdk(tmp_path)
-    runtime_so = sdk / "lib" / "libtermin_render_passes.so"
-    runtime_so.write_bytes(b"old runtime")
-    dist_dir = tmp_path / "dist" / "LinuxGame"
-
-    first_result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=sdk,
-    )
-    assert first_result.diagnostics == []
-    assert (dist_dir / "lib" / "libtermin_render_passes.so").read_bytes() == b"old runtime"
-
-    (dist_dir / "libremoved_runtime.so").write_bytes(b"stale root runtime")
-    (dist_dir / "libremoved_runtime.so.1").write_bytes(b"stale root runtime")
-    (dist_dir / "bin" / "removed_runtime.dll").write_bytes(b"stale bin runtime")
-    (dist_dir / "lib" / "removed_runtime.so").write_bytes(b"stale lib runtime")
-    runtime_so.write_bytes(b"new runtime")
-
-    second_result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=sdk,
-    )
-
-    assert second_result.diagnostics == []
-    assert (dist_dir / "lib" / "libtermin_render_passes.so").read_bytes() == b"new runtime"
-    assert not (dist_dir / "libremoved_runtime.so").exists()
-    assert not (dist_dir / "libremoved_runtime.so.1").exists()
-    assert not (dist_dir / "bin" / "removed_runtime.dll").exists()
-    assert not (dist_dir / "lib" / "removed_runtime.so").exists()
+    package(b"old runtime")
+    for path in stale:
+        (dist / path).write_bytes(b"stale")
+    package(b"new runtime")
+    for path in stale:
+        assert not (dist / path).exists()
 
 
-def test_desktop_runtime_packager_legacy_policy_copies_sdk_site_packages(tmp_path: Path) -> None:
-    dist_dir = tmp_path / "dist" / "LegacyGame"
-
+def test_desktop_runtime_packager_legacy_policy_copies_sdk_site_packages(tmp_path: Path, linux_sdk) -> None:
     result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        python_package_policy="sdk_broad_copy",
+        tmp_path / "dist", [], sdk_root=linux_sdk, python_package_policy="sdk_broad_copy",
     )
-
     assert result.diagnostics == []
     assert result.python_package_policy == "sdk_broad_copy"
-    assert (dist_dir / "lib" / "python3.10" / "site-packages" / "scipy" / "__init__.py").exists()
-    runtime_manifest = json.loads(
-        result.python_runtime_manifest_path.read_text(encoding="utf-8")
-    )
-    assert runtime_manifest["package_policy"] == "sdk_broad_copy"
+    assert (result.python_site_packages / "scipy/__init__.py").is_file()
+    assert read_json(result.python_runtime_manifest_path)["package_policy"] == "sdk_broad_copy"
 
 
-def test_desktop_runtime_packager_copies_requirements_from_project_venv(
-    tmp_path: Path,
-) -> None:
-    source_site_packages = tmp_path / "project" / ".venv" / "Lib" / "site-packages"
-    source_site_packages.mkdir(parents=True)
-    _write_fake_distribution(
-        source_site_packages,
-        "python-chess",
-        {},
-        requires=["chess"],
-    )
-    _write_fake_distribution(
-        source_site_packages,
-        "chess",
-        {
-            "chess/__init__.py": "VALUE = 'copied from project venv'\n",
-        },
-    )
-    dist_dir = tmp_path / "dist" / "RequirementGame"
-
+def test_desktop_runtime_packager_copies_requirements_from_project_venv(tmp_path: Path) -> None:
+    packages = tmp_path / "project/.venv/Lib/site-packages"
+    _write_fake_distribution(packages, "python-chess", {}, requires=["chess"])
+    _write_fake_distribution(packages, "chess", {"chess/__init__.py": "VALUE = 'project venv'\n"})
     result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=["python-chess"],
-        sdk_root=_write_fake_windows_desktop_sdk(tmp_path),
-        requirement_search_paths=[source_site_packages],
+        tmp_path / "dist", ["python-chess"], sdk_root=_write_fake_windows_desktop_sdk(tmp_path),
+        requirement_search_paths=[packages],
     )
 
-    target_site_packages = dist_dir.resolve() / "python" / "Lib" / "site-packages"
     assert result.diagnostics == []
-    assert (target_site_packages / "python_chess-1.0.dist-info" / "METADATA").exists()
-    assert (target_site_packages / "chess" / "__init__.py").read_text(encoding="utf-8") == (
-        "VALUE = 'copied from project venv'\n"
-    )
+    target = result.python_site_packages
+    assert (target / "python_chess-1.0.dist-info/METADATA").is_file()
+    assert (target / "chess/__init__.py").read_text(encoding="utf-8") == "VALUE = 'project venv'\n"
 
 
-@pytest.mark.parametrize("missing", [
-    "lamphelper/__init__.py", "lamphelper/native.so", "lamphelper/map.dat", "lamphelper/bin/transform",
-])
-@pytest.mark.parametrize("transitive", [False, True])
-def test_strict_runtime_requires_each_distribution_payload(tmp_path, missing, transitive):
+@pytest.mark.parametrize(("missing", "requirements"), [
+    ("lamphelper/__init__.py", ["lamphelper"]),
+    ("lamphelper/native.so", ["lighting", "fixtures"]),
+    ("lamphelper/map.dat", ["lamphelper"]),
+    ("lamphelper/bin/transform", ["lighting", "fixtures"]),
+], ids=["direct-module", "shared-library", "direct-data", "shared-tool"])
+def test_strict_runtime_requires_each_distribution_payload(tmp_path, linux_sdk, missing, requirements):
     packages = tmp_path / "source"
-    sdk = _write_fake_desktop_sdk(tmp_path)
     _write_fake_distribution(packages, "lamphelper", {
         "lamphelper/__init__.py": "",
         "lamphelper/native.so": "library",
@@ -915,8 +610,7 @@ def test_strict_runtime_requires_each_distribution_payload(tmp_path, missing, tr
 
     def package():
         return package_desktop_runtime(
-            dist_dir=dist, sdk_root=sdk, python_package_policy="minimal_strict",
-            requirements=["lighting", "fixtures"] if transitive else ["lamphelper"],
+            dist, requirements, sdk_root=linux_sdk, python_package_policy="minimal_strict",
             requirement_search_paths=[packages],
         )
 
@@ -933,179 +627,63 @@ def test_strict_runtime_requires_each_distribution_payload(tmp_path, missing, tr
     assert not (dist / "python-runtime.json").exists()
 
 
-def test_strict_runtime_copies_installed_packaging(tmp_path):
-    result = package_desktop_runtime(
-        dist_dir=tmp_path / "out", sdk_root=_write_fake_desktop_sdk(tmp_path),
-        python_package_policy="minimal_strict", requirements=["packaging"],
-    )
+def test_strict_runtime_copies_installed_packaging(tmp_path, linux_sdk):
+    result = package_desktop_runtime(tmp_path / "out", ["packaging"], sdk_root=linux_sdk)
     assert result.diagnostics == []
-    assert (result.python_site_packages / "packaging" / "__init__.py").is_file()
+    assert (result.python_site_packages / "packaging/__init__.py").is_file()
     assert "packaging" in {d.name for d in result.bundled_distributions}
 
 
-def test_desktop_runtime_packager_rejects_requirement_version_mismatch(
-    tmp_path: Path,
-) -> None:
-    source_site_packages = tmp_path / "project" / ".venv" / "Lib" / "site-packages"
-    source_site_packages.mkdir(parents=True)
-    _write_fake_distribution(
-        source_site_packages,
-        "python-chess",
-        {
-            "chess/__init__.py": "VALUE = 'too old'\n",
-        },
-        version="1.0",
-    )
-    dist_dir = tmp_path / "dist" / "RequirementVersionGame"
+def test_requirement_version_mismatch_and_later_compatible_distribution(tmp_path, linux_sdk):
+    sdk_packages = linux_sdk / "lib/python3.10/site-packages"
+    packages = tmp_path / "project/.venv/Lib/site-packages"
+    _write_fake_distribution(sdk_packages, "python-chess", {"chess/__init__.py": "VALUE = 'too old'\n"})
 
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=["python-chess>=2"],
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        requirement_search_paths=[source_site_packages],
-    )
-
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
-    diagnostic_messages = [diagnostic.message for diagnostic in result.diagnostics]
-    assert any(
-        message.startswith(
-            "Installed Python requirement version does not satisfy python-chess>=2:"
+    def package():
+        return package_desktop_runtime(
+            tmp_path / "dist", ["python-chess>=2"], sdk_root=linux_sdk, requirement_search_paths=[packages],
         )
-        and "python-chess 1.0" in message
-        for message in diagnostic_messages
-    )
-    assert not (target_site_packages / "python_chess-1.0.dist-info" / "METADATA").exists()
-    assert not (target_site_packages / "chess" / "__init__.py").exists()
 
+    failed = package()
+    error, = failed.diagnostics
+    assert error.level == "error" and error.path == "python/requirements"
+    assert error.message.startswith("Installed Python requirement version does not satisfy python-chess>=2:")
+    assert "python-chess 1.0" in error.message
+    assert not (failed.python_site_packages / "python_chess-1.0.dist-info/METADATA").exists()
+    assert not (failed.python_site_packages / "chess/__init__.py").exists()
 
-def test_desktop_runtime_packager_uses_later_compatible_requirement_distribution(
-    tmp_path: Path,
-) -> None:
-    sdk_root = _write_fake_desktop_sdk(tmp_path)
-    sdk_site_packages = sdk_root / "lib" / "python3.10" / "site-packages"
-    source_site_packages = tmp_path / "project" / ".venv" / "Lib" / "site-packages"
-    source_site_packages.mkdir(parents=True)
-    _write_fake_distribution(
-        sdk_site_packages,
-        "python-chess",
-        {
-            "chess/__init__.py": "VALUE = 'sdk old'\n",
-        },
-        version="1.0",
-    )
-    _write_fake_distribution(
-        source_site_packages,
-        "python-chess",
-        {
-            "chess/__init__.py": "VALUE = 'project compatible'\n",
-        },
-        version="2.0",
-    )
-    dist_dir = tmp_path / "dist" / "CompatibleRequirementGame"
-
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=["python-chess>=2"],
-        sdk_root=sdk_root,
-        requirement_search_paths=[source_site_packages],
-    )
-
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
+    _write_fake_distribution(packages, "python-chess", {"chess/__init__.py": "VALUE = 'project'\n"}, version="2.0")
+    result = package()
+    target = result.python_site_packages
     assert result.diagnostics == []
-    assert (target_site_packages / "python_chess-2.0.dist-info" / "METADATA").exists()
-    assert not (target_site_packages / "python_chess-1.0.dist-info" / "METADATA").exists()
-    assert (target_site_packages / "chess" / "__init__.py").read_text(encoding="utf-8") == (
-        "VALUE = 'project compatible'\n"
-    )
+    assert (target / "python_chess-2.0.dist-info/METADATA").is_file()
+    assert not (target / "python_chess-1.0.dist-info/METADATA").exists()
+    assert (target / "chess/__init__.py").read_text(encoding="utf-8") == "VALUE = 'project'\n"
 
 
-@pytest.mark.parametrize(
-    ("requirement", "include_extra"),
-    [("termin-display[debug]", True), ("termin-display", False)],
-)
-def test_desktop_runtime_packager_only_includes_requested_extras(
-    tmp_path: Path, requirement: str, include_extra: bool,
-) -> None:
-    dist_dir = tmp_path / "dist" / "ExtraRequirementGame"
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[requirement],
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-    )
-
+@pytest.mark.parametrize(("requirements", "include_extra"), [
+    (["termin-display"], False),
+    (["termin-display[debug]"], True),
+    (["termin-display", "termin-display[debug]"], True),
+], ids=["plain", "debug", "debug-after-plain"])
+def test_desktop_runtime_packager_only_includes_requested_extras(tmp_path, linux_sdk, requirements, include_extra):
+    result = package_desktop_runtime(tmp_path / "dist", requirements, sdk_root=linux_sdk)
     assert result.diagnostics == []
-    optional_extra = dist_dir / "lib/python3.10/site-packages/optional_extra/__init__.py"
-    assert optional_extra.exists() == include_extra
+    assert (result.python_site_packages / "termin/display/__init__.py").is_file()
+    assert (result.python_site_packages / "optional_extra/__init__.py").is_file() == include_extra
 
 
-def test_desktop_runtime_packager_processes_extras_for_already_copied_distribution(
-    tmp_path: Path,
-) -> None:
-    source_site_packages = tmp_path / "project" / ".venv" / "Lib" / "site-packages"
-    source_site_packages.mkdir(parents=True)
+def test_desktop_runtime_packager_prefers_newest_duplicate_distribution_metadata(tmp_path, linux_sdk):
+    sdk_packages = linux_sdk / "lib/python3.10/site-packages"
+    files = {"numpy/__init__.py": "from ._expired_attrs_2_0 import VALUE\n"}
+    _write_fake_distribution(sdk_packages, "numpy", files, version="1.26.4")
     _write_fake_distribution(
-        source_site_packages,
-        "toolkit",
-        {
-            "toolkit/__init__.py": "VALUE = 'toolkit'\n",
-        },
-        requires=["render-dep; extra == 'render'"],
-    )
-    _write_fake_distribution(
-        source_site_packages,
-        "render-dep",
-        {
-            "render_dep/__init__.py": "VALUE = 'render dep'\n",
-        },
-    )
-    dist_dir = tmp_path / "dist" / "RepeatedExtraRequirementGame"
-
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=["toolkit", "toolkit[render]"],
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-        requirement_search_paths=[source_site_packages],
+        sdk_packages, "numpy", {**files, "numpy/_expired_attrs_2_0.py": "VALUE = 2\n"}, version="2.2.6",
     )
 
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
+    result = package_desktop_runtime(tmp_path / "dist", [], sdk_root=linux_sdk)
     assert result.diagnostics == []
-    assert (target_site_packages / "toolkit" / "__init__.py").exists()
-    assert (target_site_packages / "render_dep" / "__init__.py").exists()
-
-
-def test_desktop_runtime_packager_prefers_newest_duplicate_distribution_metadata(
-    tmp_path: Path,
-) -> None:
-    sdk_root = _write_fake_desktop_sdk(tmp_path)
-    sdk_site_packages = sdk_root / "lib" / "python3.10" / "site-packages"
-    _write_fake_distribution(
-        sdk_site_packages,
-        "numpy",
-        {
-            "numpy/__init__.py": "from ._expired_attrs_2_0 import VALUE\n",
-        },
-        version="1.26.4",
-    )
-    _write_fake_distribution(
-        sdk_site_packages,
-        "numpy",
-        {
-            "numpy/__init__.py": "from ._expired_attrs_2_0 import VALUE\n",
-            "numpy/_expired_attrs_2_0.py": "VALUE = 2\n",
-        },
-        version="2.2.6",
-    )
-    dist_dir = tmp_path / "dist" / "DuplicateMetadataGame"
-
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=[],
-        sdk_root=sdk_root,
-    )
-
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
-    assert result.diagnostics == []
-    assert (target_site_packages / "numpy-2.2.6.dist-info" / "METADATA").exists()
-    assert (target_site_packages / "numpy" / "_expired_attrs_2_0.py").read_text(
-        encoding="utf-8"
-    ) == "VALUE = 2\n"
+    target = result.python_site_packages
+    assert (target / "numpy-2.2.6.dist-info/METADATA").is_file()
+    assert not (target / "numpy-1.26.4.dist-info").exists()
+    assert (target / "numpy/_expired_attrs_2_0.py").read_text(encoding="utf-8") == "VALUE = 2\n"

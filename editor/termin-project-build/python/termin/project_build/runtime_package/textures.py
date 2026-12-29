@@ -220,6 +220,9 @@ def index_project_texture_sources(
 ) -> tuple[dict[str, Path], set[str]]:
     result: dict[str, Path] = {}
     rejected_uuids: set[str] = set()
+    if not required_uuids:
+        return result, rejected_uuids
+
     for source_path in iter_project_asset_paths(project_root):
         metadata_path = Path(f"{source_path}.meta")
         if not metadata_path.is_file():

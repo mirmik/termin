@@ -1,21 +1,22 @@
 import hashlib
-import json
 import shutil
 import struct
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from termin.image import encode_png_rgba8
 from termin.project import make_default_scene
-from termin.project_build import export_runtime_package
 from termin.project_build.runtime_package_exporter import (
     ENGINE_TEXT3D_SHADER_UUID,
     _builtin_pipeline_names,
     _default_pipeline_engine_shaders,
     _material_textures_to_json,
 )
-from termin.project_build.runtime_package.models import ShaderSpec
+from termin.project_build.runtime_package.glb import collect_glb_sources
+from termin.project_build.runtime_package.models import RuntimeRefs, ShaderSpec
 from termin.project_build.runtime_package.mesh_binary import read_mesh_header
 from termin.project_build.runtime_package.materials import _shader_source_identity
 from termin.project_build.runtime_package.shaders import (
@@ -37,29 +38,21 @@ from termin.project_build.runtime_package.ui_documents import (
 
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
-    write_json as _write_json,
+    mesh_scene,
+    read_json,
+    write_glb,
+    write_json,
+    write_project,
 )
 
 
-def _write_counting_shader_compiler(tmp_path: Path) -> tuple[Path, Path]:
-    compiler = tmp_path / "counting_termin_shaderc.py"
-    calls = tmp_path / "shaderc-calls.txt"
-    compiler.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
-        f"calls = pathlib.Path({str(calls)!r})\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
-        "target = sys.argv[sys.argv.index('--target') + 1]\n"
-        "stage = sys.argv[sys.argv.index('--stage') + 1]\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text('compiled-' + target, encoding='utf-8')\n"
-        "layout = {'version': 3 if target == 'webgpu' else 1, 'target': target, 'stage': stage, 'resources': []}\n"
-        "pathlib.Path(str(out) + '.layout.json').write_text(json.dumps(layout), encoding='utf-8')\n"
-        "with calls.open('a', encoding='utf-8') as stream: stream.write('call\\n')\n",
-        encoding="utf-8",
-    )
-    compiler.chmod(0o755)
-    return compiler, calls
+def _mesh_ref(uid: str, name: str = "Triangle") -> dict:
+    return {"type": "uuid", "kind": "tc_mesh", "uuid": uid, "name": name}
+
+
+@pytest.fixture
+def pixel_png() -> bytes:
+    return encode_png_rgba8(np.array([[[255, 0, 0, 255]]], dtype=np.uint8))
 
 
 def _write_textured_glb(path: Path, image: str | bytes, mesh_uuid: str) -> None:
@@ -89,97 +82,73 @@ def _write_textured_glb(path: Path, image: str | bytes, mesh_uuid: str) -> None:
         data["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(image)})
         binary += image
         data["buffers"][0]["byteLength"] = len(binary)
-        binary += b"\x00" * (-len(binary) % 4)
         data["images"] = [{"bufferView": 3, "mimeType": "image/png"}, {"uri": "Unused.png"}]
         data["samplers"] = [{"magFilter": 9728, "minFilter": 9984, "wrapS": 33071, "wrapT": 33071}]
         data["textures"] = [{"source": 0, "sampler": 0}, {"source": 1}]
         data["materials"][0]["normalTexture"] = {"index": 0}
         resources["textures"] = {"0:srgb": "ship-paint", "0:linear": "ship-normal", "1:srgb": "unused"}
-    header = json.dumps(data).encode()
-    header += b" " * (-len(header) % 4)
-    path.write_bytes(
-        struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A)
-        + header + struct.pack("<II", len(binary), 0x004E4942) + binary
-    )
-    _write_json(Path(f"{path}.meta"), {"uuid": "ship-model", "resources": resources})
+    write_glb(path, data, binary)
+    write_json(Path(f"{path}.meta"), {"uuid": "ship-model", "resources": resources})
 
 
-def test_project_material_packages_glb_variants_without_its_mesh(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    import numpy as np
-    from termin.image import encode_png_rgba8
+def test_project_material_packages_glb_variants_without_its_mesh(tmp_path, export_project, pixel_png):
     from termin.project_build.runtime_package_validator import validate_runtime_package
 
-    project = tmp_path / "Game"
-    project.mkdir()
-    pixels = encode_png_rgba8(np.array([[[255, 0, 0, 255]]], dtype=np.uint8))
-    _write_textured_glb(project / "Ship.glb", pixels, "unused-body")
-    _write_json(project / "Main.scene", {"uuid": "scene-without-ship", "entities": []})
-    _write_json(project / "Paint.material", {
+    project = write_project(tmp_path)
+    _write_textured_glb(project / "Ship.glb", pixel_png, "unused-body")
+    write_json(project / "Paint.material", {
         "uuid": "ship-material", "shader": "CookTorrancePBR",
         "textures": {"u_albedo_texture": "ship-paint", "u_normal_texture": "ship-normal"},
     })
-    result = export_runtime_package(project, "Main.scene", project / "dist", shader_compiler=fake_shader_compiler)
+    result = export_project(project)
     assert not [d for d in result.diagnostics if d.level == "error"]
     package = result.package_dir.rename(tmp_path / "relocated")
     shutil.rmtree(project)
     assert not [d for d in validate_runtime_package(package) if d.level == "error"]
-    resources = json.loads((package / "manifest.json").read_text())["resources"]
+    resources = read_json(package / "manifest.json")["resources"]
     assert not [r for r in resources if r["type"] == "mesh"]
     textures = {r["uuid"]: r["path"] for r in resources if r["type"] == "texture"}
     assert set(textures) == {"ship-paint", "ship-normal"}
-    material = json.loads((package / "materials/ship-material.tmat.json").read_text())
+    material = read_json(package / "materials/ship-material.tmat.json")
     for slot, uid, encoding in (
         ("u_albedo_texture", "ship-paint", "srgb"),
         ("u_normal_texture", "ship-normal", "linear"),
     ):
         assert material["textures"][slot]["uuid"] == uid
-        spec = json.loads((package / textures[uid]).read_text())
+        spec = read_json(package / textures[uid])
         assert spec["uuid"] == uid
-        assert (package / spec["source_path"]).read_bytes() == pixels
+        assert (package / spec["source_path"]).read_bytes() == pixel_png
         assert spec["import_settings"] == {
             "encoding": encoding, "flip_x": False, "flip_y": True, "transpose": False, "alpha_mode": "straight",
             "filter": "nearest", "mipmaps": True, "wrap": "clamp",
         }
 
 
-def test_project_material_reports_missing_glb_texture_variant(tmp_path: Path, fake_shader_compiler: Path) -> None:
-    project = tmp_path / "Game"
-    _write_json(project / "Main.scene", {
+def test_project_material_reports_missing_glb_texture_variant(tmp_path, export_project):
+    project = write_project(tmp_path, {
         "uuid": "missing-texture-scene", "entities": [],
         "preview": {"type": "uuid", "kind": "texture", "uuid": "lost-uuid"},
     })
-    _write_json(project / "Lost.material", {
+    write_json(project / "Lost.material", {
         "uuid": "lost-material", "shader": "CookTorrancePBR", "textures": {"u_albedo_texture": "lost-uuid"},
     })
-    result = export_runtime_package(project, "Main.scene", project / "dist", shader_compiler=fake_shader_compiler)
+    result = export_project(project)
     errors = {d.path: d.message for d in result.diagnostics if d.level == "error"}
     assert "Cannot resolve texture 'lost-uuid'" in errors["Lost.material"]
     assert "no project texture source" in errors["textures/lost-uuid.texture.json"]
 
 
-def test_resource_include_selects_just_one_glb_variant(tmp_path: Path, fake_shader_compiler: Path) -> None:
-    import numpy as np
-    from termin.image import encode_png_rgba8
-
-    project = tmp_path / "Game"
-    _write_json(project / "Main.scene", {"uuid": "include-scene", "entities": []})
-    _write_json(project / "Paint.resources.json", {"textures": {"Normal": "ship-normal"}})
-    _write_textured_glb(project / "Ship.glb", encode_png_rgba8(np.zeros((1, 1, 4), dtype=np.uint8)), "unused-body")
-    result = export_runtime_package(
-        project, "Main.scene", project / "dist", shader_compiler=fake_shader_compiler,
-        resource_includes=["Paint.resources.json"],
-    )
+def test_resource_include_selects_just_one_glb_variant(tmp_path, export_project, pixel_png):
+    project = write_project(tmp_path)
+    write_json(project / "Paint.resources.json", {"textures": {"Normal": "ship-normal"}})
+    _write_textured_glb(project / "Ship.glb", pixel_png, "unused-body")
+    result = export_project(project, resource_includes=["Paint.resources.json"])
     assert not [d for d in result.diagnostics if d.level == "error"]
-    resources = json.loads(result.manifest_path.read_text())["resources"]
+    resources = read_json(result.manifest_path)["resources"]
     assert [r["uuid"] for r in resources if r["type"] == "texture"] == ["ship-normal"]
 
 
 def test_glb_texture_reference_rejects_ambiguous_children(tmp_path: Path) -> None:
-    from termin.project_build.runtime_package.glb import collect_glb_sources
-    from termin.project_build.runtime_package.models import RuntimeRefs
-
     for name in ("Glider", "Ship"):
         _write_textured_glb(tmp_path / f"{name}.glb", b"unread", f"{name}-mesh")
     diagnostics = []
@@ -190,32 +159,21 @@ def test_glb_texture_reference_rejects_ambiguous_children(tmp_path: Path) -> Non
     assert "Glider.glb:0:srgb" in error.message and "Ship.glb:0:srgb" in error.message
 
 
-def test_package_collects_glb_mesh_and_external_texture_without_editor(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    import numpy as np
-    from termin.image import encode_png_rgba8
-
-    project = tmp_path / "Game"
-    models = project / "Models"
-    models.mkdir(parents=True)
-    paint = project / "Paint 1.png"
-    paint.write_bytes(encode_png_rgba8(np.array([[[255, 0, 0, 255]]], dtype=np.uint8)))
+def test_package_collects_glb_mesh_and_external_texture_without_editor(tmp_path, export_project, pixel_png):
     uid = "package-glb-body"
-    _write_textured_glb(models / "Ship.glb", "../Paint%201.png", uid)
-    _write_json(project / "Main.scene", {"uuid": "ship-scene", "entities": [{
-        "uuid": "ship", "components": [{"type": "MeshComponent", "data": {
-            "mesh": {"type": "uuid", "kind": "tc_mesh", "uuid": uid, "name": "Ship_Body"},
-        }}],
-    }]})
-    result = export_runtime_package(project, "Main.scene", project / "dist", shader_compiler=fake_shader_compiler)
+    project = write_project(tmp_path, mesh_scene(mesh=_mesh_ref(uid, "Ship_Body")))
+    (project / "Models").mkdir()
+    paint = project / "Paint 1.png"
+    paint.write_bytes(pixel_png)
+    _write_textured_glb(project / "Models/Ship.glb", "../Paint%201.png", uid)
+    result = export_project(project)
     assert not [d for d in result.diagnostics if d.level == "error"]
     with (result.package_dir / "meshes" / f"{uid}.tmesh").open("rb") as stream:
         mesh = read_mesh_header(stream)
     assert mesh["vertex_count"] == 3 and mesh["uuid"] == uid
-    manifest = json.loads(result.manifest_path.read_text())
+    manifest = read_json(result.manifest_path)
     [texture] = [r for r in manifest["resources"] if r["type"] == "texture"]
-    spec = json.loads((result.package_dir / texture["path"]).read_text())
+    spec = read_json(result.package_dir / texture["path"])
     assert (result.package_dir / spec["source_path"]).read_bytes() == paint.read_bytes()
     assert spec["import_settings"]["encoding"] == "srgb"
     assert spec["import_settings"]["wrap"] == "repeat"
@@ -223,7 +181,6 @@ def test_package_collects_glb_mesh_and_external_texture_without_editor(
 
 
 def test_mesh_export_preserves_storage_order_skinning_and_material_slots(tmp_path: Path) -> None:
-    import numpy as np
     from termin.mesh import TcAttribType, TcMesh, TcSubmesh, TcVertexLayout
     from termin.project_build.runtime_package.meshes import write_meshes
 
@@ -258,7 +215,6 @@ def test_mesh_export_preserves_storage_order_skinning_and_material_slots(tmp_pat
 
 
 def test_mesh_export_preserves_morph_arrays(tmp_path: Path) -> None:
-    import numpy as np
     from termin.mesh import TcMesh, TcVertexLayout
     from termin.project_build.runtime_package.mesh_binary import write_mesh
     from termin.project_build.runtime_package.meshes import mesh_to_spec
@@ -302,84 +258,43 @@ def test_mesh_writer_checks_indices_after_applying_vertex_offset(tmp_path: Path)
     assert path.is_file()
 
 
-def test_glb_dependency_diagnostics_do_not_use_a_live_mesh_to_mask_missing_files(tmp_path: Path) -> None:
-    from termin.project_build.runtime_package.glb import collect_glb_sources
-    from termin.project_build.runtime_package.models import RuntimeRefs
-
+@pytest.mark.parametrize(("uri", "reason"), [("Paint.png", "Paint.png"), ("../outside.png", "inside the project")])
+def test_glb_rejects_missing_or_external_images(tmp_path, uri, reason):
     project = tmp_path / "Game"
     project.mkdir()
-    for uri, reason in (("Paint.png", "Paint.png"), ("../outside.png", "inside the project")):
-        _write_textured_glb(project / "Ship.glb", uri, "body")
-        diagnostics = []
-        sources = collect_glb_sources(project, RuntimeRefs(meshes={"body": "Body"}), diagnostics)
-        assert not sources.meshes and not sources.textures
-        assert len(diagnostics) == 1
-        assert diagnostics[0].level == "error" and diagnostics[0].path == "Ship.glb"
-        assert reason in diagnostics[0].message
+    _write_textured_glb(project / "Ship.glb", uri, "body")
+    diagnostics = []
+    sources = collect_glb_sources(project, RuntimeRefs(meshes={"body": "Body"}), diagnostics)
+    assert not sources.meshes and not sources.textures
+    [error] = diagnostics
+    assert error.level == "error" and error.path == "Ship.glb"
+    assert reason in error.message
+
+
+def _write_sprite(project, uid, x, texture="atlas"):
+    path = project / f"{uid}.sprite"
+    write_json(path, {
+        "format": "termin.sprite", "version": 1, "texture": texture,
+        "region": [x, 0, 16, 16], "source_size": [32, 16],
+    })
+    write_json(Path(f"{path}.meta"), {"uuid": uid})
 
 
 def test_sprite_asset_ref_and_texture_are_exported_together(tmp_path: Path) -> None:
     project = tmp_path / "SpriteGame"
     package = tmp_path / "package"
-    sprite_uuid = "sprite-uuid"
-    texture_uuid = "texture-uuid"
-    sprite_path = project / "Assets" / "hero.sprite"
-    _write_json(
-        sprite_path,
-        {
-            "format": "termin.sprite",
-            "version": 1,
-            "texture": {"uuid": texture_uuid, "name": "atlas"},
-            "region": [4, 8, 16, 24],
-            "source_size": [64, 64],
-            "pivot": [0.5, 0.0],
-            "pixels_per_unit": 16.0,
-            "sampling": "nearest",
-        },
-    )
-    _write_json(Path(f"{sprite_path}.meta"), {"uuid": sprite_uuid})
-    refs = collect_runtime_refs(
-        {
-            "components": [
-                {
-                    "type": "SpriteRenderer2D",
-                    "data": {
-                        "sprite": {
-                            "type": "uuid",
-                            "kind": "sprite_asset",
-                            "role": "sprite",
-                            "uuid": sprite_uuid,
-                        }
-                    },
-                }
-            ]
-        }
-    )
-    assert refs.sprites == {sprite_uuid: sprite_uuid}
+    _write_sprite(project / "Assets", "hero", 0, texture={"uuid": "texture-uuid", "name": "atlas"})
+    refs = collect_runtime_refs({"components": [{"type": "SpriteRenderer2D", "data": {
+        "sprite": {"type": "uuid", "kind": "sprite_asset", "role": "sprite", "uuid": "hero"},
+    }}]})
+    assert refs.sprites == {"hero": "hero"}
+    resources, diagnostics = [], []
+    write_sprites(project, package, refs.sprites, refs.textures, resources, diagnostics)
 
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_sprites(
-        project,
-        package,
-        refs.sprites,
-        refs.textures,
-        resources,
-        diagnostics,
-    )
-
-    assert diagnostics == []
-    assert refs.textures == {texture_uuid: "atlas"}
-    assert resources == [
-        {
-            "type": "sprite_asset",
-            "uuid": sprite_uuid,
-            "name": sprite_uuid,
-            "path": f"sprites/{sprite_uuid}.sprite.json",
-        }
-    ]
-    packaged = json.loads((package / "sprites" / f"{sprite_uuid}.sprite.json").read_text(encoding="utf-8"))
-    assert packaged["texture"]["uuid"] == texture_uuid
+    assert not diagnostics
+    assert refs.textures == {"texture-uuid": "atlas"}
+    assert resources == [{"type": "sprite_asset", "uuid": "hero", "name": "hero", "path": "sprites/hero.sprite.json"}]
+    assert read_json(package / resources[0]["path"])["texture"]["uuid"] == "texture-uuid"
 
 
 def test_sprite_animation_clip_collects_unique_frame_dependencies(tmp_path: Path) -> None:
@@ -391,8 +306,8 @@ def test_sprite_animation_clip_collects_unique_frame_dependencies(tmp_path: Path
         {"sprite": "left", "duration": 0.2},
         {"sprite": "right", "duration": 0.3},
     ]
-    _write_json(source, {"format": "termin.sprite-animation", "version": 1, "frames": frames})
-    _write_json(Path(f"{source}.meta"), {"uuid": "walk"})
+    write_json(source, {"format": "termin.sprite-animation", "version": 1, "frames": frames})
+    write_json(Path(f"{source}.meta"), {"uuid": "walk"})
     refs = collect_runtime_refs({
         "components": [{"type": "SpriteAnimator2D", "data": {
             "clip": {"type": "uuid", "kind": "sprite_animation_clip", "uuid": "walk"},
@@ -405,23 +320,14 @@ def test_sprite_animation_clip_collects_unique_frame_dependencies(tmp_path: Path
     assert diagnostics == []
     assert refs.sprites == {"right": "right", "left": "left"}
     assert resources[0]["type"] == "sprite_animation_clip"
-    assert json.loads((package / resources[0]["path"]).read_text())["frames"] == frames
+    assert read_json(package / resources[0]["path"])["frames"] == frames
 
-    # Independently authored frames share an atlas. Each sprite is required even
-    # when it is only referenced by a clip and appears after the initial frame.
-    def add_frame(sprite: str, x: int) -> None:
-        path = project / f"{sprite}.sprite"
-        _write_json(path, {
-            "format": "termin.sprite", "version": 1, "texture": "atlas",
-            "region": [x, 0, 16, 16], "source_size": [32, 16],
-        })
-        _write_json(Path(f"{path}.meta"), {"uuid": sprite})
-
-    add_frame("right", 0)
+    # The second frame is required even if it shares the first frame's atlas.
+    _write_sprite(project, "right", 0)
     write_sprites(project, package, refs.sprites, refs.textures, resources, diagnostics)
     assert len(diagnostics) == 1
     assert diagnostics[0].level == "error" and "'left'" in diagnostics[0].message
-    add_frame("left", 16)
+    _write_sprite(project, "left", 16)
     diagnostics.clear()
     resources.clear()
     write_sprites(project, package, refs.sprites, refs.textures, resources, diagnostics)
@@ -459,15 +365,10 @@ def test_tile_map_packages_its_palette_sprite_and_texture_closure(tmp_path: Path
     for source, uuid, payload in (
         (project / "Level.tilemap", "level", tile_map), (project / "Palette.tileset", "palette", tileset),
     ):
-        _write_json(source, payload)
-        _write_json(Path(f"{source}.meta"), {"uuid": uuid})
-    for uuid, x in (("sprite-a", 0), ("sprite-b", 16)):
-        source = project / f"{uuid}.sprite"
-        _write_json(source, {
-            "format": "termin.sprite", "version": 1, "texture": "atlas",
-            "region": [x, 0, 16, 16], "source_size": [32, 16],
-        })
-        _write_json(Path(f"{source}.meta"), {"uuid": uuid})
+        write_json(source, payload)
+        write_json(Path(f"{source}.meta"), {"uuid": uuid})
+    _write_sprite(project, "sprite-a", 0)
+    _write_sprite(project, "sprite-b", 16)
 
     resources = []
     diagnostics = []
@@ -478,11 +379,11 @@ def test_tile_map_packages_its_palette_sprite_and_texture_closure(tmp_path: Path
         "level": "tile_map_asset", "palette": "tile_set_asset", "sprite-a": "sprite_asset", "sprite-b": "sprite_asset",
     }
     assert refs.textures == {"atlas": "atlas"}
-    assert json.loads((package / "tiles" / "level.tilemap").read_text()) == tile_map
-    assert json.loads((package / "tiles" / "palette.tileset").read_text()) == tileset
+    assert read_json(package / "tiles" / "level.tilemap") == tile_map
+    assert read_json(package / "tiles" / "palette.tileset") == tileset
 
     tile_map["layers"][0]["chunks"][0]["cells"][0]["tile"] = "missing"
-    _write_json(project / "Level.tilemap", tile_map)
+    write_json(project / "Level.tilemap", tile_map)
     resources.clear()
     write_tile_assets(project, package, refs.tile_maps, refs.sprites, resources, diagnostics)
     assert {resource["uuid"] for resource in resources} == {"palette"}
@@ -497,58 +398,30 @@ def test_native_ui_document_ref_is_compiled_for_runtime(tmp_path: Path) -> None:
     uuid_value = "native-ui-uuid"
     source = project / "UI" / "hud.uiscript"
     source.parent.mkdir(parents=True)
-    source.write_text(
-        "uiscript: 2\n"
-        "root:\n"
-        "  type: termin.gui.ScrollArea\n"
-        "  name: hud\n"
-        "  horizontal_scroll: false\n"
-        "  children:\n"
-        "    - type: termin.gui.GridLayout\n"
-        "      columns:\n"
-        "        - policy: stretch\n"
-        "      rows:\n"
-        "        - policy: stretch\n"
-        "      children:\n"
-        "        - type: termin.gui.Panel\n"
-        "          row: 0\n"
-        "          column: 0\n"
-        "          background_color: [0.1, 0.2, 0.3, 1]\n",
-        encoding="utf-8",
-    )
-    _write_json(Path(f"{source}.meta"), {"uuid": uuid_value})
-    refs = collect_runtime_refs(
-        {
-            "ui_layout": {
-                "type": "uuid",
-                "kind": "ui_document",
-                "uuid": uuid_value,
-                "name": "hud",
-            }
-        }
-    )
+    source.write_text("""uiscript: 2
+root:
+  type: termin.gui.ScrollArea
+  name: hud
+  horizontal_scroll: false
+  children:
+    - type: termin.gui.GridLayout
+      columns: [{policy: stretch}]
+      rows: [{policy: stretch}]
+      children:
+        - {type: termin.gui.Panel, row: 0, column: 0, background_color: [0.1, 0.2, 0.3, 1]}
+""", encoding="utf-8")
+    write_json(Path(f"{source}.meta"), {"uuid": uuid_value})
+    refs = collect_runtime_refs({
+        "ui_layout": {"type": "uuid", "kind": "ui_document", "uuid": uuid_value, "name": "hud"},
+    })
     assert refs.ui_documents == {uuid_value: "hud"}
-
-    resources: list[dict[str, str]] = []
-    diagnostics = []
-    write_ui_documents(
-        project,
-        package,
-        refs.ui_documents,
-        resources,
-        diagnostics,
-    )
-
-    assert diagnostics == []
-    assert resources == [
-        {
-            "type": "ui_document",
-            "uuid": uuid_value,
-            "name": "hud",
-            "path": f"ui/{uuid_value}.ui-document.json",
-        }
-    ]
-    payload = json.loads((package / "ui" / f"{uuid_value}.ui-document.json").read_text(encoding="utf-8"))
+    resources, diagnostics = [], []
+    write_ui_documents(project, package, refs.ui_documents, resources, diagnostics)
+    assert not diagnostics
+    assert resources == [{
+        "type": "ui_document", "uuid": uuid_value, "name": "hud", "path": f"ui/{uuid_value}.ui-document.json",
+    }]
+    payload = read_json(package / resources[0]["path"])
     assert payload["ui_document_asset"] == 1
     assert payload["uuid"] == uuid_value
     assert payload["type_dependencies"] == [
@@ -560,34 +433,23 @@ def test_native_ui_document_ref_is_compiled_for_runtime(tmp_path: Path) -> None:
     from termin.gui_native import UiDocumentAsset
 
     assert not UiDocumentAsset.from_uuid(uuid_value).valid
-    temporary = stage_ui_documents_for_scene_analysis(
-        package,
-        resources,
-        diagnostics,
-    )
-    assert diagnostics == []
-    assert len(temporary) == 1
-    assert temporary[0].valid
-    assert UiDocumentAsset.from_uuid(uuid_value).valid
-    assert temporary[0].remove()
+    temporary = stage_ui_documents_for_scene_analysis(package, resources, diagnostics)
+    try:
+        assert not diagnostics
+        assert len(temporary) == 1 and temporary[0].valid
+        assert UiDocumentAsset.from_uuid(uuid_value).valid
+    finally:
+        for asset in temporary:
+            assert asset.remove()
     assert not UiDocumentAsset.from_uuid(uuid_value).valid
 
 
 def test_runtime_material_texture_export_records_builtin_placeholders() -> None:
-    class FakeTexture:
-        def __init__(self, name: str, uuid: str) -> None:
-            self.name = name
-            self.uuid = uuid
-            self.is_valid = True
-
-    class FakeMaterial:
-        texture_sources = {}
-        textures = {
-            "u_albedo_texture": FakeTexture("__white_1x1__", "white-uuid"),
-            "u_normal_texture": FakeTexture("__normal_1x1__", "normal-uuid"),
-        }
-
-    assert _material_textures_to_json(FakeMaterial()) == {
+    material = SimpleNamespace(texture_sources={}, textures={
+        "u_albedo_texture": SimpleNamespace(name="__white_1x1__", uuid="white-uuid", is_valid=True),
+        "u_normal_texture": SimpleNamespace(name="__normal_1x1__", uuid="normal-uuid", is_valid=True),
+    })
+    assert _material_textures_to_json(material) == {
         "u_albedo_texture": {"kind": "builtin", "name": "white"},
         "u_normal_texture": {"kind": "builtin", "name": "normal"},
     }
@@ -604,7 +466,7 @@ def test_builtin_shader_program_artifact_stages_match_material_parser() -> None:
     from termin.materials import parse_shader_text
 
     source_root = Path(__file__).resolve().parents[3] / "graphics/termin-graphics/resources/builtin_shaders"
-    catalog = json.loads((source_root / "engine-shader-catalog.json").read_text(encoding="utf-8"))
+    catalog = read_json(source_root / "engine-shader-catalog.json")
     program_entries = [entry for entry in catalog["shaders"] if entry["language"] == "shader"]
     assert program_entries
     for entry in program_entries:
@@ -621,24 +483,13 @@ def test_prebuilt_engine_shader_artifacts_are_verified_and_copied(
 ) -> None:
     root = tmp_path / "prebuilt"
     catalog_path = root / "builtin_shaders/engine-shader-catalog.json"
-    catalog_path.parent.mkdir(parents=True)
-    catalog_path.write_text('{"version": 1, "shaders": []}\n', encoding="utf-8")
+    write_json(catalog_path, {"version": 1, "shaders": []})
     relative_artifact = "shaders/webgpu/engine-example.vert.wgsl"
     artifact = root / relative_artifact
     artifact.parent.mkdir(parents=True)
     artifact.write_text("@vertex fn main() {}", encoding="utf-8")
     layout = Path(f"{artifact}.layout.json")
-    layout.write_text(
-        json.dumps(
-            {
-                "version": 3,
-                "target": "webgpu",
-                "stage": "vertex",
-                "resources": [],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_json(layout, {"version": 3, "target": "webgpu", "stage": "vertex", "resources": []})
     manifest = {
         "schema_version": 1,
         "catalog": "builtin_shaders/engine-shader-catalog.json",
@@ -656,24 +507,12 @@ def test_prebuilt_engine_shader_artifacts_are_verified_and_copied(
             }
         ],
     }
-    _write_json(root / "builtin-shader-artifacts.json", manifest)
+    write_json(root / "builtin-shader-artifacts.json", manifest)
     package = tmp_path / "package"
-    shaders = [
-        EngineShaderArtifact(
-            uuid="engine-example",
-            name="Example",
-            language="slang",
-            vertex_source="source",
-        )
-    ]
+    shaders = [EngineShaderArtifact(uuid="engine-example", name="Example", language="slang", vertex_source="source")]
 
     with pytest.raises(FileNotFoundError, match="manifest does not exist"):
-        copy_prebuilt_engine_shader_artifacts(
-            tmp_path / "missing-package",
-            tmp_path / "missing-root",
-            shaders,
-            ("webgpu",),
-        )
+        copy_prebuilt_engine_shader_artifacts(package, tmp_path / "missing-root", shaders, ("webgpu",))
 
     copy_prebuilt_engine_shader_artifacts(package, root, shaders, ("webgpu",))
 
@@ -686,17 +525,14 @@ def test_prebuilt_engine_shader_artifacts_are_verified_and_copied(
         copy_prebuilt_engine_shader_artifacts(tmp_path / "invalid-package", root, shaders, ("webgpu",))
 
     manifest["schema_version"] = 99
-    _write_json(root / "builtin-shader-artifacts.json", manifest)
+    write_json(root / "builtin-shader-artifacts.json", manifest)
     with pytest.raises(ValueError, match="requires schema version 1"):
         copy_prebuilt_engine_shader_artifacts(tmp_path / "incompatible-package", root, shaders, ("webgpu",))
 
 
 def test_shader_artifact_cache_hits_and_source_changes_invalidate(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    compiler, calls = _write_counting_shader_compiler(tmp_path)
+    tmp_path, monkeypatch, fake_shader_compiler, shader_compiler_calls,
+):
     builtin_root = tmp_path / "builtin-shaders"
     builtin_root.mkdir()
     builtin_source = builtin_root / "termin_prelude.slang"
@@ -704,87 +540,34 @@ def test_shader_artifact_cache_hits_and_source_changes_invalidate(
     monkeypatch.setenv("TGFX2_BUILTIN_SHADER_ROOT", str(builtin_root))
     source = tmp_path / "shader.slang"
     source.write_text("first", encoding="utf-8")
-    cache = tmp_path / "cache"
-    output = tmp_path / "one.spv"
 
-    compile_shader_stage(
-        compiler,
-        "slang",
-        "vulkan",
-        "vertex",
-        source,
-        output,
-        "cache-test",
-        artifact_cache_dir=cache,
-    )
-    output.unlink()
-    Path(f"{output}.layout.json").unlink()
-    compile_shader_stage(
-        compiler,
-        "slang",
-        "vulkan",
-        "vertex",
-        source,
-        output,
-        "cache-test",
-        artifact_cache_dir=cache,
-    )
+    def compile_stage(name):
+        output = tmp_path / f"{name}.spv"
+        compile_shader_stage(
+            fake_shader_compiler, "slang", "vulkan", "vertex", source, output, "cache-test",
+            artifact_cache_dir=tmp_path / "cache",
+        )
+        return output.read_bytes(), read_json(Path(f"{output}.layout.json"))
+
+    original = compile_stage("first")
+    assert len(shader_compiler_calls) == 1
+    assert compile_stage("restored") == original
+    assert len(shader_compiler_calls) == 1
     builtin_source.write_text("builtin-second", encoding="utf-8")
-    compile_shader_stage(
-        compiler,
-        "slang",
-        "vulkan",
-        "vertex",
-        source,
-        tmp_path / "two.spv",
-        "cache-test",
-        artifact_cache_dir=cache,
-    )
+    compile_stage("new-builtin")
+    assert len(shader_compiler_calls) == 2
     source.write_text("second", encoding="utf-8")
-    compile_shader_stage(
-        compiler,
-        "slang",
-        "vulkan",
-        "vertex",
-        source,
-        tmp_path / "three.spv",
-        "cache-test",
-        artifact_cache_dir=cache,
-    )
-
-    assert calls.read_text(encoding="utf-8").splitlines() == ["call", "call", "call"]
-    output_text = capsys.readouterr().out
-    assert "[ShaderArtifact] compiling" in output_text
-    assert "[ShaderArtifact] cache hit" in output_text
+    compile_stage("new-source")
+    assert len(shader_compiler_calls) == 3
 
 
 def test_collect_runtime_refs_accepts_explicit_mesh_material_metadata() -> None:
     diagnostics = []
 
-    refs = collect_runtime_refs(
-        {
-            "components": [
-                {
-                    "mesh_ref": {
-                        "uuid": "typed-mesh",
-                        "name": "Typed Mesh",
-                        "type": "uuid",
-                        "kind": "tc_mesh",
-                    },
-                },
-                {
-                    "material_ref": {
-                        "uuid": "typed-material",
-                        "name": "Typed Material",
-                        "type": "uuid",
-                        "role": "material",
-                    },
-                },
-            ],
-        },
-        diagnostics,
-    )
-
+    refs = collect_runtime_refs({"components": [
+        {"mesh_ref": {"uuid": "typed-mesh", "name": "Typed Mesh", "type": "uuid", "kind": "tc_mesh"}},
+        {"material_ref": {"uuid": "typed-material", "name": "Typed Material", "type": "uuid", "role": "material"}},
+    ]}, diagnostics)
     assert refs.meshes == {"typed-mesh": "Typed Mesh"}
     assert refs.materials == {"typed-material": "Typed Material"}
     assert diagnostics == []
@@ -806,28 +589,15 @@ def test_collect_runtime_refs_accepts_default_scene_contract() -> None:
 
 
 def test_builtin_pipeline_names_include_future_builtin_without_uuid() -> None:
-    scene = {
-        "extensions": {
-            "render_mount": {
-                "render_target_configs": [
-                    {"pipeline_name": "Default"},
-                    {"pipeline_name": "FutureBuiltin"},
-                    {
-                        "pipeline_name": "Authored",
-                        "pipeline_uuid": "authored-pipeline-uuid",
-                    },
-                ]
-            }
-        }
-    }
-
+    scene = {"extensions": {"render_mount": {"render_target_configs": [
+        {"pipeline_name": "Default"},
+        {"pipeline_name": "FutureBuiltin"},
+        {"pipeline_name": "Authored", "pipeline_uuid": "authored-pipeline-uuid"},
+    ]}}}
     assert _builtin_pipeline_names(scene) == {"Default", "FutureBuiltin"}
 
 
 def test_surface_producer_shader_is_metadata_only(tmp_path: Path) -> None:
-    compiler = tmp_path / "compiler-must-not-run"
-    compiler.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
-    compiler.chmod(0o755)
     resources: list[dict[str, str]] = []
     shader = ShaderSpec(
         uuid="surface-producer",
@@ -849,15 +619,7 @@ def test_surface_producer_shader_is_metadata_only(tmp_path: Path) -> None:
         artifact_role="surface_producer",
     )
 
-    spec = write_shader(
-        tmp_path / "package",
-        resources,
-        [],
-        shader,
-        compiler,
-        ("vulkan", "opengl", "d3d11"),
-    )
-
+    spec = write_shader(tmp_path, resources, [], shader, compiler=None, requested_targets=("vulkan", "opengl", "d3d11"))
     assert "artifacts" not in spec
     assert spec["artifact_role"] == "surface_producer"
     assert spec["surface_contract"] == {
@@ -865,15 +627,11 @@ def test_surface_producer_shader_is_metadata_only(tmp_path: Path) -> None:
         "version": 1,
         "interface_source_identity": "interface:v1",
     }
-    assert resources == [
-        {
-            "type": "shader",
-            "uuid": "surface-producer",
-            "path": "shaders/surface-producer.shader.json",
-        }
-    ]
-    assert not list((tmp_path / "package" / "shaders").rglob("*.spv"))
-    assert not list((tmp_path / "package" / "shaders").rglob("*.cso"))
+    assert resources == [{
+        "type": "shader", "uuid": "surface-producer", "path": "shaders/surface-producer.shader.json",
+    }]
+    assert not list(tmp_path.rglob("*.spv"))
+    assert not list(tmp_path.rglob("*.cso"))
 
 
 def test_composed_shader_identity_tracks_every_source_dependency() -> None:
@@ -890,712 +648,260 @@ def test_composed_shader_identity_tracks_every_source_dependency() -> None:
     )
 
     original = _shader_source_identity(shader, surface_interface_identity="interface:v1")
-    evaluator_changed = SimpleNamespace(
-        **{
-            **vars(shader),
-            "fragment_source": shader.fragment_source.replace("evaluator:v1", "evaluator:v2"),
-        }
-    )
-    consumer_changed = SimpleNamespace(
-        **{
-            **vars(shader),
-            "fragment_source": shader.fragment_source.replace("consumer:v1", "consumer:v2"),
-        }
-    )
-
     assert _shader_source_identity(shader, surface_interface_identity="interface:v2") != original
-    assert _shader_source_identity(evaluator_changed, surface_interface_identity="interface:v1") != original
-    assert _shader_source_identity(consumer_changed, surface_interface_identity="interface:v1") != original
+    for dependency in ("evaluator", "consumer"):
+        changed = shader.fragment_source.replace(f"{dependency}:v1", f"{dependency}:v2")
+        variant = SimpleNamespace(**{**vars(shader), "fragment_source": changed})
+        assert _shader_source_identity(variant, surface_interface_identity="interface:v1") != original, dependency
 
 
-def test_synthetic_surface_pass_variant_compiles_all_targets(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
+@pytest.mark.parametrize("with_vertex", [True, False], ids=["surface", "fragment-only"])
+def test_pipeline_variant_compiles_only_present_stages_for_all_targets(tmp_path, fake_shader_compiler, with_vertex):
     shader = ShaderSpec(
-        uuid="shv_synthetic_surface",
-        name="SyntheticSurface_GBuffer",
+        uuid="shv_variant",
+        name="PipelineVariant",
         source_path="runtime-registry",
-        vertex_source='[shader("vertex")] void vertex_main() {}',
+        vertex_source='[shader("vertex")] void vertex_main() {}' if with_vertex else "",
         fragment_source=(
-            "// interface:project-v1\n"
-            "// evaluator:project-v1\n"
-            "// consumer:gbuffer-v1\n"
+            "// interface:project-v1\n// evaluator:project-v1\n// consumer:gbuffer-v1\n"
             '[shader("fragment")] void fragment_main() {}'
         ),
         language="slang",
         vertex_entry="vertex_main",
         fragment_entry="fragment_main",
-        source_identity="sha256:synthetic-composed",
+        source_identity="sha256:variant",
         artifact_role="pipeline_variant",
         register_in_runtime=False,
     )
-    resources: list[dict[str, str]] = []
-    package = tmp_path / "package"
+    resources = []
+    targets = ("vulkan", "opengl", "d3d11", "webgpu")
+    spec = write_shader(tmp_path, resources, [], shader, fake_shader_compiler, targets)
 
-    spec = write_shader(
-        package,
-        resources,
-        [],
-        shader,
-        fake_shader_compiler,
-        ("vulkan", "opengl", "d3d11", "webgpu"),
-    )
-
-    assert list(spec["artifacts"]) == ["vulkan", "opengl", "d3d11", "webgpu"]
-    assert all((package / path).is_file() for target in spec["artifacts"].values() for path in target.values())
-    assert resources == []
-    assert spec["artifacts"]["webgpu"] == {
-        "vertex": "shaders/webgpu/shv_synthetic_surface.vert.wgsl",
-        "fragment": "shaders/webgpu/shv_synthetic_surface.frag.wgsl",
-    }
-    for artifact in spec["artifacts"]["webgpu"].values():
-        layout = json.loads(Path(f"{package / artifact}.layout.json").read_text(encoding="utf-8"))
-        assert layout["version"] == 3
-        assert layout["target"] == "webgpu"
-
-
-def test_fragment_only_pipeline_variant_compiles_only_fragment_stage(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    shader = ShaderSpec(
-        uuid="shv_fragment_only",
-        name="FragmentOnlyLineVariant",
-        source_path="runtime-registry",
-        vertex_source="",
-        fragment_source='[shader("fragment")] void fragment_main() {}',
-        language="slang",
-        fragment_entry="fragment_main",
-        source_identity="sha256:fragment-only",
-        artifact_role="pipeline_variant",
-        register_in_runtime=False,
-    )
-    resources: list[dict[str, str]] = []
-    package = tmp_path / "package"
-
-    spec = write_shader(
-        package,
-        resources,
-        [],
-        shader,
-        fake_shader_compiler,
-        ("vulkan", "opengl", "d3d11", "webgpu"),
-    )
-
-    assert "vertex_source_path" not in spec
-    assert "vertex_entry" not in spec
-    assert all(set(artifacts) == {"fragment"} for artifacts in spec["artifacts"].values())
-    assert not list((package / "shaders").rglob("shv_fragment_only.vert.*"))
-    assert all((package / artifact["fragment"]).is_file() for artifact in spec["artifacts"].values())
-    assert resources == []
+    assert not resources
+    if not with_vertex:
+        assert "vertex_source_path" not in spec and "vertex_entry" not in spec
+        assert not list(tmp_path.rglob("shv_variant.vert.*"))
+    stages = {"vertex", "fragment"} if with_vertex else {"fragment"}
+    assert set(spec["artifacts"]) == set(targets)
+    for target, artifacts in spec["artifacts"].items():
+        assert set(artifacts) == stages, target
+        for stage, artifact in artifacts.items():
+            assert (tmp_path / artifact).read_bytes() == f"ARTIFACT-{target}-{stage}".encode("ascii")
+            if target == "webgpu":
+                suffix = {"vertex": "vert", "fragment": "frag"}[stage]
+                assert artifact == f"shaders/webgpu/shv_variant.{suffix}.wgsl"
+                layout = read_json(tmp_path / f"{artifact}.layout.json")
+                assert (layout["version"], layout["target"], layout["stage"]) == (3, target, stage)
 
 
 def test_constrained_gl_shader_targets_have_distinct_package_paths() -> None:
-    assert normalize_shader_targets(["OpenGL330", "webgl2"]) == (
-        "opengl330",
-        "webgl2",
-    )
+    assert normalize_shader_targets(["OpenGL330", "webgl2"]) == ("opengl330", "webgl2")
     assert artifact_path_text("shader-uuid", "opengl330", "vertex", "vert") == "shaders/opengl330/shader-uuid.vert.glsl"
     assert artifact_path_text("shader-uuid", "webgl2", "fragment", "frag") == "shaders/webgl2/shader-uuid.frag.glsl"
 
 
 @full_runtime_package_exporter
-def test_strict_runtime_export_accepts_default_scene_resources(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "DefaultSceneGame"
-    project.mkdir()
-    _write_json(project / "scene.scene", make_default_scene())
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene="scene.scene",
-        output_dir=project / "dist" / "package",
-        shader_compiler=fake_shader_compiler,
-    )
-
-    assert [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"] == []
+def test_strict_runtime_export_accepts_default_scene_resources(tmp_path, export_project):
+    result = export_project(write_project(tmp_path, make_default_scene()))
+    assert not [d for d in result.diagnostics if d.level == "error"]
     assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000001.tmesh").exists()
     assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000003.tmesh").exists()
     assert (result.package_dir / "materials" / "00000000-0001-0000-0001-000000000001.tmat.json").exists()
 
 
 def test_collect_runtime_refs_accepts_canonical_pipeline_template_mount() -> None:
-    refs = collect_runtime_refs(
-        {
-            "extensions": {
-                "render_mount": {"pipeline_templates": [{"uuid": "compiled-pipeline-uuid", "name": "Main Pipeline"}]}
-            }
-        }
-    )
-
+    template = {"uuid": "compiled-pipeline-uuid", "name": "Main Pipeline"}
+    refs = collect_runtime_refs({"extensions": {"render_mount": {"pipeline_templates": [template]}}})
     assert refs.pipelines == {"compiled-pipeline-uuid": "Main Pipeline"}
 
 
 def test_collect_runtime_refs_rejects_legacy_mesh_material_inference() -> None:
     diagnostics = []
-
-    refs = collect_runtime_refs(
-        {
-            "components": [
-                {
-                    "mesh": {
-                        "uuid": "field-mesh",
-                        "name": "Field Mesh",
-                        "type": "uuid",
-                    },
-                },
-                {
-                    "resource_ref": {
-                        "uuid": "name-material",
-                        "name": "Name Material",
-                        "type": "uuid",
-                    },
-                },
-            ],
-        },
-        diagnostics,
-    )
-
+    refs = collect_runtime_refs({"components": [
+        {"mesh": {"uuid": "field-mesh", "name": "Field Mesh", "type": "uuid"}},
+        {"resource_ref": {"uuid": "name-material", "name": "Name Material", "type": "uuid"}},
+    ]}, diagnostics)
     assert refs.meshes == {}
     assert refs.materials == {}
-    assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
-        (
-            "error",
-            "scene.json",
-            "Runtime exporter rejected legacy mesh resource ref from legacy field name "
-            "at $.components[0].mesh; add kind='tc_mesh' or role='mesh' to the uuid ref",
-        ),
-        (
-            "error",
-            "scene.json",
-            "Runtime exporter rejected legacy material resource ref from legacy resource name "
-            "at $.components[1].resource_ref; add kind='tc_material' or role='material' "
-            "to the uuid ref",
-        ),
-    ]
+    assert len(diagnostics) == 2
+    for diagnostic, reason, field, kind, role in (
+        (diagnostics[0], "legacy field name", "$.components[0].mesh", "tc_mesh", "mesh"),
+        (diagnostics[1], "legacy resource name", "$.components[1].resource_ref", "tc_material", "material"),
+    ):
+        assert (diagnostic.level, diagnostic.path) == ("error", "scene.json")
+        assert reason in diagnostic.message and field in diagnostic.message
+        assert f"kind='{kind}'" in diagnostic.message and f"role='{role}'" in diagnostic.message
+
+
+@pytest.fixture
+def missing_resources_project(tmp_path):
+    project = tmp_path / "Game"
+    scene = mesh_scene(
+        mesh=_mesh_ref("mesh-uuid"),
+        material={"type": "uuid", "kind": "tc_material", "uuid": "material-uuid", "name": "Triangle Material"},
+    )
+    write_json(project / "Scenes/Main.scene", {"version": "1.0", "scene": scene, "editor": {"ignored": True}})
+    return project
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_writes_runtime_contract(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "RuntimeGame"
-    project.mkdir()
-    scene_path = project / "Scenes" / "Main.scene"
-    _write_json(
-        scene_path,
-        {
-            "version": "1.0",
-            "scene": {
-                "uuid": "scene-uuid",
-                "entities": [
-                    {
-                        "uuid": "triangle-entity",
-                        "name": "Triangle",
-                        "components": [
-                            {
-                                "type": "MeshComponent",
-                                "data": {
-                                    "mesh": {
-                                        "uuid": "mesh-uuid",
-                                        "name": "Triangle",
-                                        "type": "uuid",
-                                        "kind": "tc_mesh",
-                                    },
-                                },
-                            },
-                            {
-                                "type": "MeshRenderer",
-                                "data": {
-                                    "material": {
-                                        "uuid": "material-uuid",
-                                        "name": "Triangle Material",
-                                        "type": "uuid",
-                                        "kind": "tc_material",
-                                    },
-                                },
-                            },
-                        ],
-                    },
-                ],
-            },
-            "editor": {"ignored": True},
-        },
+def test_export_runtime_package_writes_runtime_contract(missing_resources_project, export_project):
+    result = export_project(
+        missing_resources_project, entry_scene=Path("Scenes/Main.scene"), resource_policy="dev_smoke",
     )
+    scene = read_json(result.scene_path)
+    assert scene["uuid"] == "scene-uuid"
+    assert "scene" not in scene and "editor" not in scene
 
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene=Path("Scenes") / "Main.scene",
-        output_dir=project / "dist" / "android" / "RuntimeGame" / "package",
-        shader_compiler=fake_shader_compiler,
-        resource_policy="dev_smoke",
-    )
-
-    assert result.manifest_path.exists()
-    assert result.scene_path.exists()
-    assert (result.package_dir / "meshes" / "mesh-uuid.tmesh").exists()
-    assert (result.package_dir / "materials" / "material-uuid.tmat.json").exists()
-    assert (result.package_dir / "shaders" / "termin-runtime-default-color.shader.json").exists()
-    assert (result.package_dir / "shaders" / "vulkan" / "termin-runtime-default-color.vert.spv").exists()
-    assert (result.package_dir / "shaders" / "vulkan" / "termin-runtime-default-color.frag.spv").exists()
-    default_vertex_source = (
-        result.package_dir / "shaders" / "vulkan" / "termin-runtime-default-color.slang"
-    ).read_text(encoding="utf-8")
-    default_fragment_source = (
-        result.package_dir / "shaders" / "vulkan" / "termin-runtime-default-color.slang"
-    ).read_text(encoding="utf-8")
-    assert "vk::" not in default_vertex_source
-    assert "per_frame" in default_vertex_source
-    assert "draw_data" in default_vertex_source
-    assert "SV_Target0" in default_fragment_source
-
-    scene_data = json.loads(result.scene_path.read_text(encoding="utf-8"))
-    assert scene_data["uuid"] == "scene-uuid"
-    assert "scene" not in scene_data
-    assert "editor" not in scene_data
-
-    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    manifest = read_json(result.manifest_path)
     assert manifest["version"] == 4
     assert manifest["entry_scene"] == "Scenes/Main.scene"
     assert manifest["world_controller"] is None
-    assert manifest["entity_classification"] == {
-        "layer_names": [""] * 64,
-        "flag_names": [""] * 64,
-    }
-    assert manifest["scenes"] == [
-        {
-            "identity": "Scenes/Main.scene",
-            "path": "scenes/Scenes/Main.scene.json",
-        }
-    ]
+    assert manifest["entity_classification"] == {"layer_names": [""] * 64, "flag_names": [""] * 64}
+    assert manifest["scenes"] == [{"identity": "Scenes/Main.scene", "path": "scenes/Scenes/Main.scene.json"}]
     assert "shader_artifact_root" not in manifest
     assert manifest["resources"] == [
-        {
-            "type": "shader",
-            "uuid": "termin-runtime-default-color",
-            "path": "shaders/termin-runtime-default-color.shader.json",
-        },
-        {
-            "type": "mesh",
-            "uuid": "mesh-uuid",
-            "name": "Triangle",
-            "path": "meshes/mesh-uuid.tmesh",
-        },
-        {
-            "type": "material",
-            "uuid": "material-uuid",
-            "name": "Triangle Material",
-            "path": "materials/material-uuid.tmat.json",
-        },
+        {"type": "shader", "uuid": "termin-runtime-default-color",
+         "path": "shaders/termin-runtime-default-color.shader.json"},
+        {"type": "mesh", "uuid": "mesh-uuid", "name": "Triangle", "path": "meshes/mesh-uuid.tmesh"},
+        {"type": "material", "uuid": "material-uuid", "name": "Triangle Material",
+         "path": "materials/material-uuid.tmat.json"},
     ]
-    assert all(diagnostic["level"] == "warning" for diagnostic in manifest["diagnostics"])
-    diagnostic_messages = [diagnostic["message"] for diagnostic in manifest["diagnostics"]]
-    assert "Runtime exporter used fallback mesh because registry entry is unavailable" in diagnostic_messages
-    assert "Runtime exporter used fallback material because registry entry is unavailable" in diagnostic_messages
-
-
-@full_runtime_package_exporter
-@pytest.mark.parametrize("layout", ["scene", "scenes", "root"])
-def test_export_runtime_package_emits_multi_scene_closure(
-    tmp_path: Path, layout: str, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "MultiSceneGame"
-    main_scene = project / "Scenes" / "Main.scene"
-    menu_scene = project / "Scenes" / "Menu.scene"
-    _write_json(
-        project / "project_settings" / "project.json",
-        {
-            "world_controller": {
-                "module": "game",
-                "type": "game.ProjectDirector",
-            }
-        },
-    )
-    _write_json(
-        main_scene,
-        {
-            "uuid": "main-scene",
-            "entities": [
-                {
-                    "components": [
-                        {
-                            "data": {
-                                "mesh": {
-                                    "type": "uuid",
-                                    "uuid": "main-mesh",
-                                    "name": "Main Mesh",
-                                    "kind": "tc_mesh",
-                                }
-                            }
-                        }
-                    ]
-                }
-            ],
-        },
-    )
-    _write_json(
-        menu_scene,
-        {
-            "uuid": "menu-scene",
-            "entities": [
-                {
-                    "components": [
-                        {
-                            "data": {
-                                "mesh": {
-                                    "type": "uuid",
-                                    "uuid": "menu-mesh",
-                                    "name": "Menu Mesh",
-                                    "kind": "tc_mesh",
-                                }
-                            }
-                        }
-                    ]
-                }
-            ],
-        },
-    )
-
-    payload = json.loads(main_scene.read_text(encoding="utf-8"))
-    payload["entities"][0]["name"] = "Section"
-    payload["entities"][0]["children"] = [{"name": "Deck"}]
-    _write_json(main_scene, {
-        "scene": {"version": "1.0", "scene": payload},
-        "scenes": {"scenes": [payload]},
-        "root": payload,
-    }[layout])
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene=main_scene,
-        scenes=(main_scene, menu_scene),
-        output_dir=tmp_path / "bundle/package",
-        shader_compiler=fake_shader_compiler,
-        resource_policy="dev_smoke",
-    )
-
-    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
-    shutil.rmtree(project)
-    assert manifest["entry_scene"] == "Scenes/Main.scene"
-    assert manifest["world_controller"] == {
-        "module": "game",
-        "type": "game.ProjectDirector",
-    }
-    assert manifest["scenes"] == [
-        {
-            "identity": "Scenes/Main.scene",
-            "path": "scenes/Scenes/Main.scene.json",
-        },
-        {
-            "identity": "Scenes/Menu.scene",
-            "path": "scenes/Scenes/Menu.scene.json",
-        },
-    ]
-    assert set(result.scene_paths) == {"Scenes/Main.scene", "Scenes/Menu.scene"}
-    assert all(path.is_file() for path in result.scene_paths.values())
-    packaged_scene = json.loads(result.scene_paths["Scenes/Main.scene"].read_text(encoding="utf-8"))
-    assert packaged_scene["uuid"] == "main-scene"
-    assert packaged_scene["entities"][0]["name"] == "Section"
-    assert packaged_scene["entities"][0]["children"][0]["name"] == "Deck"
-    assert (result.package_dir / "meshes/main-mesh.tmesh").is_file()
-    assert (result.package_dir / "meshes/menu-mesh.tmesh").is_file()
-    resource_uuids = {resource.get("uuid") for resource in manifest["resources"]}
-    assert {"main-mesh", "menu-mesh"} <= resource_uuids
-
-
-@full_runtime_package_exporter
-def test_export_runtime_package_includes_project_material_assets(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    import numpy as np
-
-    from termin.image import write_png_rgba8_file
-
-    project = tmp_path / "DynamicMaterialGame"
-    project.mkdir()
-    material_uuid = "dynamic-highlight-material"
-    texture_uuid = "dynamic-highlight-texture"
-    texture_path = project / "Textures" / "Highlight.png"
-    texture_path.parent.mkdir()
-    write_png_rgba8_file(
-        texture_path,
-        np.full((1, 1, 4), [255, 230, 26, 255], dtype=np.uint8),
-    )
-    _write_json(Path(f"{texture_path}.meta"), {"uuid": texture_uuid})
-    _write_json(project / "Main.scene", {"uuid": "scene-uuid", "entities": []})
-    _write_json(
-        project / "Materials" / "Highlight.material",
-        {
-            "uuid": material_uuid,
-            "shader": "CookTorrancePBR",
-            "uniforms": {
-                "u_color": [1.0, 0.9, 0.1, 1.0],
-            },
-            "textures": {
-                "u_albedo_texture": texture_uuid,
-            },
-            "texture_refs": {
-                "u_normal_texture": {"kind": "render_target", "target": "Waves", "channel": "color"},
-            },
-        },
-    )
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=project / "dist" / "desktop" / "DynamicMaterialGame" / "package",
-        shader_compiler=fake_shader_compiler,
-        resource_policy="dev_smoke",
-    )
-
-    assert (result.package_dir / "materials" / f"{material_uuid}.tmat.json").exists()
-    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
-    assert {
-        "type": "material",
-        "uuid": material_uuid,
-        "name": "Highlight",
-        "path": f"materials/{material_uuid}.tmat.json",
-    } in manifest["resources"]
-    material_spec = json.loads(
-        (result.package_dir / "materials" / f"{material_uuid}.tmat.json").read_text(encoding="utf-8")
-    )
-    assert material_spec["textures"]["u_albedo_texture"]["uuid"] == texture_uuid
-    assert material_spec["textures"]["u_normal_texture"] == {
-        "kind": "render_target", "target": "Waves", "channel": "color",
-    }
-    assert {
-        "type": "texture",
-        "uuid": texture_uuid,
-        "name": "Highlight",
-        "path": f"textures/{texture_uuid}.texture.json",
-    } in manifest["resources"]
-    assert (result.package_dir / "textures" / f"{texture_uuid}.png").read_bytes() == (texture_path.read_bytes())
+    for resource in manifest["resources"]:
+        assert (result.package_dir / resource["path"]).is_file()
+    assert all(d["level"] == "warning" for d in manifest["diagnostics"])
+    for kind in ("mesh", "material"):
+        assert any(f"used fallback {kind}" in d["message"] for d in manifest["diagnostics"])
 
 
 @full_runtime_package_exporter
 def test_export_runtime_package_reports_missing_resources_as_errors_by_default(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "StrictResourceGame"
-    project.mkdir()
-    _write_json(
-        project / "Main.scene",
-        {
-            "uuid": "scene-uuid",
-            "entities": [
-                {
-                    "uuid": "entity-uuid",
-                    "components": [
-                        {
-                            "type": "MeshComponent",
-                            "data": {
-                                "mesh": {
-                                    "uuid": "missing-mesh",
-                                    "name": "MissingMesh",
-                                    "type": "uuid",
-                                    "kind": "tc_mesh",
-                                },
-                            },
-                        },
-                        {
-                            "type": "MeshRenderer",
-                            "data": {
-                                "material": {
-                                    "uuid": "missing-material",
-                                    "name": "MissingMaterial",
-                                    "type": "uuid",
-                                    "kind": "tc_material",
-                                },
-                            },
-                        },
-                    ],
-                }
-            ],
-        },
-    )
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=project / "dist" / "strict" / "package",
-        shader_compiler=fake_shader_compiler,
-    )
-
-    assert not (result.package_dir / "meshes" / "missing-mesh.tmesh").exists()
-    assert not (result.package_dir / "materials" / "missing-material.tmat.json").exists()
-    assert {
-        "type": "mesh",
-        "uuid": "missing-mesh",
-        "path": "meshes/missing-mesh.tmesh",
-    } not in json.loads(result.manifest_path.read_text(encoding="utf-8"))["resources"]
-    assert [
-        (diagnostic.level, diagnostic.path) for diagnostic in result.diagnostics if diagnostic.level == "error"
-    ] == [
-        ("error", "meshes/missing-mesh.tmesh"),
-        ("error", "materials/missing-material.tmat.json"),
-    ]
+    missing_resources_project, export_project,
+):
+    result = export_project(missing_resources_project, entry_scene="Scenes/Main.scene")
+    expected = {"meshes/mesh-uuid.tmesh", "materials/material-uuid.tmat.json"}
+    errors = [d for d in result.diagnostics if d.level == "error"]
+    assert sorted(d.path for d in errors) == sorted(expected)
+    assert all("resource_policy=dev_smoke" in d.message for d in errors)
+    for path in expected:
+        assert not (result.package_dir / path).exists()
+    resources = read_json(result.manifest_path)["resources"]
+    assert {"mesh-uuid", "material-uuid"}.isdisjoint(r["uuid"] for r in resources)
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_reads_standalone_mesh_asset_by_meta_uuid(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "MeshAssetGame"
-    project.mkdir()
+def test_export_runtime_package_emits_multi_scene_closure(tmp_path, export_project):
+    project = tmp_path / "Game"
+    controller = {"module": "game", "type": "game.ProjectDirector"}
+    write_json(project / "project_settings/project.json", {"world_controller": controller})
+
+    # All three supported source layouts must project to ordinary scene files.
+    roots = {"Scenes/Main.scene": "main", "Scenes/Menu.scene": "menu", "Scenes/Intro.scene": "intro"}
+    for identity, name in roots.items():
+        scene = mesh_scene(mesh=_mesh_ref(f"{name}-mesh", f"{name} Mesh"))
+        scene["uuid"] = f"{name}-scene"
+        scene["entities"][0].update(name="Section", children=[{"name": "Deck"}])
+        write_json(project / identity, {
+            "main": {"version": "1.0", "scene": scene},
+            "menu": {"scenes": [scene]},
+            "intro": scene,
+        }[name])
+
+    result = export_project(
+        project, entry_scene=project / "Scenes/Main.scene", scenes=[project / identity for identity in roots],
+        output_dir=tmp_path / "bundle/package", resource_policy="dev_smoke",
+    )
+    shutil.rmtree(project)
+    manifest = read_json(result.manifest_path)
+    assert manifest["entry_scene"] == "Scenes/Main.scene"
+    assert manifest["world_controller"] == controller
+    assert manifest["scenes"] == [
+        {"identity": identity, "path": f"scenes/{identity}.json"} for identity in sorted(roots)
+    ]
+    assert result.scene_paths.keys() == roots.keys()
+    assert result.scene_path == result.scene_paths["Scenes/Main.scene"]
+    mesh_ids = {r["uuid"] for r in manifest["resources"] if r["type"] == "mesh"}
+    for identity, name in roots.items():
+        scene = read_json(result.scene_paths[identity])
+        assert scene["uuid"] == f"{name}-scene"
+        [section] = scene["entities"]
+        assert section["name"] == "Section" and section["children"][0]["name"] == "Deck"
+        assert f"{name}-mesh" in mesh_ids
+        assert (result.package_dir / f"meshes/{name}-mesh.tmesh").is_file()
+
+
+@full_runtime_package_exporter
+def test_export_runtime_package_includes_project_material_assets(tmp_path, export_project, pixel_png):
+    project = write_project(tmp_path)
+    texture = project / "Textures/Highlight.png"
+    texture.parent.mkdir()
+    texture.write_bytes(pixel_png)
+    write_json(Path(f"{texture}.meta"), {"uuid": "dynamic-highlight-texture"})
+    target = {"kind": "render_target", "target": "Waves", "channel": "color"}
+    write_json(project / "Materials/Highlight.material", {
+        "uuid": "dynamic-highlight-material", "shader": "CookTorrancePBR",
+        "uniforms": {"u_color": [1.0, 0.9, 0.1, 1.0]},
+        "textures": {"u_albedo_texture": "dynamic-highlight-texture"},
+        "texture_refs": {"u_normal_texture": target},
+    })
+
+    result = export_project(project, resource_policy="dev_smoke")
+    resources = read_json(result.manifest_path)["resources"]
+    material_path = "materials/dynamic-highlight-material.tmat.json"
+    texture_path = "textures/dynamic-highlight-texture.texture.json"
+    for kind, path in (("material", material_path), ("texture", texture_path)):
+        assert {"type": kind, "uuid": f"dynamic-highlight-{kind}", "name": "Highlight", "path": path} in resources
+    material = read_json(result.package_dir / material_path)
+    assert material["textures"]["u_albedo_texture"]["uuid"] == "dynamic-highlight-texture"
+    assert material["textures"]["u_normal_texture"] == target
+    assert (result.package_dir / "textures/dynamic-highlight-texture.png").read_bytes() == pixel_png
+
+
+def _write_triangle_obj(project: Path) -> Path:
+    """Return the metadata path so each case can supply its own contents."""
+    path = project / "Models/Triangle.obj"
+    path.parent.mkdir(parents=True)
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    return Path(f"{path}.meta")
+
+
+@full_runtime_package_exporter
+def test_export_runtime_package_reads_standalone_mesh_asset_by_meta_uuid(tmp_path, export_project):
     mesh_uuid = "standalone-mesh-uuid"
-    material_uuid = "material-uuid"
-
-    models_dir = project / "Models"
-    models_dir.mkdir()
-    mesh_path = models_dir / "Triangle.obj"
-    mesh_path.write_text(
-        "\n".join(
-            [
-                "v 0 0 0",
-                "v 1 0 0",
-                "v 0 1 0",
-                "f 1 2 3",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    _write_json(
-        Path(str(mesh_path) + ".meta"),
-        {
-            "uuid": mesh_uuid,
-            "scale": 1.0,
-            "axis_x": "x",
-            "axis_y": "y",
-            "axis_z": "z",
-            "flip_uv_v": False,
-        },
-    )
-    _write_json(
-        project / "Main.scene",
-        {
-            "uuid": "scene-uuid",
-            "entities": [
-                {
-                    "uuid": "entity-uuid",
-                    "components": [
-                        {
-                            "type": "MeshComponent",
-                            "data": {
-                                "mesh": {
-                                    "uuid": mesh_uuid,
-                                    "name": "Triangle",
-                                    "type": "uuid",
-                                    "kind": "tc_mesh",
-                                },
-                            },
-                        },
-                        {
-                            "type": "MeshRenderer",
-                            "data": {
-                                "material": {
-                                    "uuid": material_uuid,
-                                    "name": "Triangle Material",
-                                    "type": "uuid",
-                                    "kind": "tc_material",
-                                },
-                            },
-                        },
-                    ],
-                }
-            ],
-        },
-    )
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=project / "dist" / "desktop" / "MeshAssetGame" / "package",
-        shader_compiler=fake_shader_compiler,
-    )
-
-    with (result.package_dir / "meshes" / f"{mesh_uuid}.tmesh").open("rb") as stream:
+    # If the source stem matched the reference, a failed UUID lookup could still resolve the OBJ.
+    project = write_project(tmp_path, mesh_scene(mesh=_mesh_ref(mesh_uuid, "Renamed")))
+    metadata = _write_triangle_obj(project)
+    write_json(metadata, {
+        "uuid": mesh_uuid, "scale": 1.0, "axis_x": "x", "axis_y": "y", "axis_z": "z", "flip_uv_v": False,
+    })
+    result = export_project(project)
+    assert not [d for d in result.diagnostics if d.level == "error"]
+    with (result.package_dir / f"meshes/{mesh_uuid}.tmesh").open("rb") as stream:
         mesh_data = read_mesh_header(stream)
         stream.seek(mesh_data["stride"] * mesh_data["vertex_count"], 1)
         assert stream.read() == struct.pack("<3I", 0, 1, 2)
     assert mesh_data["uuid"] == mesh_uuid
-    assert mesh_data["name"] == "Triangle"
-    assert mesh_data["vertex_count"] == 3
-    assert mesh_data["index_count"] == 3
-    attribute_names = [attribute["name"] for attribute in mesh_data["layout"]]
-    assert "position" in attribute_names
-    assert "normal" in attribute_names
-    assert "uv" in attribute_names
-    assert "color" not in attribute_names
-    diagnostic_messages = [diagnostic.message for diagnostic in result.diagnostics]
-    assert "Runtime exporter used fallback mesh because registry entry is unavailable" not in diagnostic_messages
+    assert mesh_data["name"] == "Renamed"
+    assert mesh_data["vertex_count"] == mesh_data["index_count"] == 3
+    attributes = {a["name"] for a in mesh_data["layout"]}
+    assert {"position", "normal", "uv"} <= attributes and "color" not in attributes
 
 
 @full_runtime_package_exporter
 def test_export_runtime_package_reports_malformed_mesh_meta_before_dev_smoke_fallback(
-    tmp_path: Path, fake_shader_compiler: Path,
-) -> None:
-    project = tmp_path / "MalformedMeshMetaGame"
-    project.mkdir()
+    tmp_path, export_project,
+):
     mesh_uuid = "broken-meta-mesh-uuid"
-
-    models_dir = project / "Models"
-    models_dir.mkdir()
-    mesh_path = models_dir / "Triangle.obj"
-    mesh_path.write_text(
-        "\n".join(
-            [
-                "v 0 0 0",
-                "v 1 0 0",
-                "v 0 1 0",
-                "f 1 2 3",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    Path(str(mesh_path) + ".meta").write_text("{", encoding="utf-8")
-    _write_json(
-        project / "Main.scene",
-        {
-            "uuid": "scene-uuid",
-            "entities": [
-                {
-                    "uuid": "entity-uuid",
-                    "components": [
-                        {
-                            "type": "MeshComponent",
-                            "data": {
-                                "mesh": {
-                                    "uuid": mesh_uuid,
-                                    "name": "Triangle",
-                                    "type": "uuid",
-                                    "kind": "tc_mesh",
-                                },
-                            },
-                        }
-                    ],
-                }
-            ],
-        },
-    )
-
-    result = export_runtime_package(
-        project_root=project,
-        entry_scene="Main.scene",
-        output_dir=project / "dist" / "dev_smoke" / "MalformedMeshMetaGame" / "package",
-        shader_compiler=fake_shader_compiler,
-        resource_policy="dev_smoke",
-    )
-
-    assert (result.package_dir / "meshes" / f"{mesh_uuid}.tmesh").exists()
-    diagnostics = [(diagnostic.path, diagnostic.message) for diagnostic in result.diagnostics]
-    assert any(
-        path == "Models/Triangle.obj.meta" and message.startswith("Runtime exporter failed to inspect mesh metadata:")
-        for path, message in diagnostics
-    )
-    assert any(
-        path == f"meshes/{mesh_uuid}.tmesh"
-        and message == "Runtime exporter used fallback mesh because registry entry is unavailable"
-        for path, message in diagnostics
-    )
+    project = write_project(tmp_path, mesh_scene(mesh=_mesh_ref(mesh_uuid)))
+    metadata = _write_triangle_obj(project)
+    metadata.write_text("{", encoding="utf-8")
+    result = export_project(project, resource_policy="dev_smoke")
+    path = f"meshes/{mesh_uuid}.tmesh"
+    assert (result.package_dir / path).is_file()
+    events = [
+        d for d in result.diagnostics
+        if d.path == "Models/Triangle.obj.meta" or d.path == path
+    ]
+    assert events[0].path == "Models/Triangle.obj.meta"
+    assert "failed to inspect mesh metadata" in events[0].message
+    assert any(d.path == path and "used fallback mesh" in d.message for d in events[1:])

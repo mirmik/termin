@@ -12,7 +12,7 @@ def compile_stage(argv):
     source = Path(argv[argv.index("--input") + 1]).read_text(encoding="utf-8")
     output = Path(argv[argv.index("--output") + 1])
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(b"SPIRV")
+    output.write_bytes(f"ARTIFACT-{target}-{stage}".encode("ascii"))
     resources = []
     for declaration, name, kind, scope in (
         ("ConstantBuffer<PerFrame> per_frame", "per_frame", "constant_buffer", "frame"),
