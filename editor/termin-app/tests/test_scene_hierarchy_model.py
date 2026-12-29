@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,41 +9,6 @@ from termin.editor_core.dialog_service import DialogService
 from termin.editor_core.scene_hierarchy_model import SceneHierarchyController
 from termin.editor_core.undo_stack import UndoStack
 from termin.scene import TcScene
-
-
-class ImmediateDialogService(DialogService):
-    def __init__(self) -> None:
-        self.input_result: str | None = None
-        self.choice_result: str | None = None
-
-    def show_error(
-        self,
-        title: str,
-        message: str,
-        on_close: Callable[[], None] | None = None,
-    ) -> None:
-        if on_close is not None:
-            on_close()
-
-    def show_input(
-        self,
-        title: str,
-        message: str,
-        default: str,
-        on_result: Callable[[str | None], None],
-    ) -> None:
-        on_result(self.input_result)
-
-    def show_choice(
-        self,
-        title: str,
-        message: str,
-        choices: list[str],
-        on_result: Callable[[str | None], None],
-        default: str | None = None,
-        cancel: str | None = None,
-    ) -> None:
-        on_result(self.choice_result if self.choice_result is not None else default)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -60,17 +25,15 @@ def scene():
     value.destroy()
 
 
-def _controller(scene):
+def _controller(scene, *, dialog=None, on_selected=None):
     stack = UndoStack()
-    dialog = ImmediateDialogService()
-    selected: list[object | None] = []
     controller = SceneHierarchyController(
         scene,
         undo_handler=stack.push,
-        dialog_service=dialog,
-        on_object_selected=selected.append,
+        dialog_service=dialog or Mock(spec=DialogService),
+        on_object_selected=on_selected or Mock(),
     )
-    return controller, stack, dialog, selected
+    return controller, stack
 
 
 def test_snapshot_is_preorder_and_selection_expands_ancestors(scene) -> None:
@@ -81,22 +44,32 @@ def test_snapshot_is_preorder_and_selection_expands_ancestors(scene) -> None:
     grandchild.transform.set_parent(child.transform)
     scene.create_entity("other")
 
-    controller, _stack, _dialog, selected = _controller(scene)
+    selected = Mock()
+    controller, _ = _controller(scene, on_selected=selected)
     snapshot = controller.select_object(grandchild)
 
     assert [node.name for node in snapshot.nodes] == ["root", "child", "grandchild", "other"]
     assert snapshot.selected_id == grandchild.uuid
     assert snapshot.expanded_ids == {root.uuid, child.uuid}
-    assert selected == [grandchild]
+    selected.assert_called_once_with(grandchild)
     assert snapshot.status == "Scene entities: 4"
+
+    saved = controller.get_expanded_entity_uuids()
+    assert set(saved) == snapshot.expanded_ids
+    assert controller.collapse_all().expanded_ids == frozenset()
+    assert controller.set_expanded(root.uuid, True).expanded_ids == {root.uuid}
+    restored = controller.set_expanded_entity_uuids([*saved, "missing"])
+    assert restored.expanded_ids == snapshot.expanded_ids
 
 
 def test_context_actions_are_undoable_and_refresh_projection(scene) -> None:
     entity = scene.create_entity("source")
-    controller, stack, dialog, _selected = _controller(scene)
+    dialog = Mock(spec=DialogService)
+    controller, stack = _controller(scene, dialog=dialog)
 
-    dialog.input_result = "renamed"
     controller.execute_context_action("rename", entity.uuid)
+    assert entity.name == "source" and not stack.can_undo
+    dialog.show_input.call_args.kwargs["on_result"]("renamed")
     assert entity.name == "renamed"
     assert controller.snapshot().nodes[0].name == "renamed"
 
@@ -106,11 +79,11 @@ def test_context_actions_are_undoable_and_refresh_projection(scene) -> None:
 
     stack.undo()
     assert entity.visible
-    controller.rebuild()
-    assert controller.snapshot().nodes[0].visible
+    assert controller.rebuild().nodes[0].visible
 
     stack.undo()
     assert entity.name == "source"
+    assert controller.rebuild().nodes[0].name == "source"
 
 
 def test_internal_drop_reparents_reorders_and_rejects_cycles(scene) -> None:
@@ -120,7 +93,7 @@ def test_internal_drop_reparents_reorders_and_rejects_cycles(scene) -> None:
     child = scene.create_entity("child")
     child.transform.set_parent(parent.transform)
 
-    controller, stack, _dialog, _selected = _controller(scene)
+    controller, stack = _controller(scene)
     snapshot = controller.drop_entity(second.uuid, first.uuid, "before")
     assert [node.name for node in snapshot.nodes] == ["parent", "child", "second", "first"]
     assert [item["name"] for item in scene.serialize()["entities"]] == [
@@ -138,15 +111,19 @@ def test_internal_drop_reparents_reorders_and_rejects_cycles(scene) -> None:
     ]
 
     stack.undo()
-    controller.rebuild()
+    before = controller.rebuild()
     assert first.transform.parent is None
 
     with pytest.raises(ValueError, match="cycle"):
         controller.drop_entity(parent.uuid, child.uuid, "inside")
+    assert controller.snapshot() == before
+    assert parent.transform.parent is None
+    stack.redo()
+    assert first.transform.parent.entity.uuid == parent.uuid
 
 
 def test_external_drop_contract_filters_extensions_and_positions(scene) -> None:
-    controller, _stack, _dialog, _selected = _controller(scene)
+    controller, stack = _controller(scene)
 
     assert controller.can_drop_project_file(".GLB")
     assert controller.can_drop_project_file(".prefab")
@@ -155,17 +132,5 @@ def test_external_drop_contract_filters_extensions_and_positions(scene) -> None:
         controller.drop_project_file("texture.png", ".png", None, "root")
     with pytest.raises(ValueError, match="position"):
         controller.drop_project_file("model.glb", ".glb", None, "sideways")
-
-
-def test_collapse_and_restore_expansion_are_stable_id_based(scene) -> None:
-    root = scene.create_entity("root")
-    child = scene.create_entity("child")
-    child.transform.set_parent(root.transform)
-    controller, _stack, _dialog, _selected = _controller(scene)
-
-    controller.set_expanded(root.uuid, True)
-    assert controller.get_expanded_entity_uuids() == [root.uuid]
-    controller.collapse_all()
-    assert controller.snapshot().expanded_ids == frozenset()
-    controller.set_expanded_entity_uuids([root.uuid, "missing"])
-    assert controller.snapshot().expanded_ids == {root.uuid}
+    assert not stack.can_undo
+    assert not controller.snapshot().nodes

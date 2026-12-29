@@ -32,7 +32,7 @@ class ComponentFileProcessor(FilePreLoader):
 
     @property
     def resource_type(self) -> str:
-        return "module_input"
+        return "python_module_input"
 
     def on_file_added(self, path: str) -> None:
         self._mark_owning_modules_dirty(path)

@@ -40,19 +40,20 @@ class ModuleFileProcessor(FilePreLoader):
         self._file_to_resources.setdefault(path, set())
 
     def on_file_removed(self, path: str) -> None:
+        self._file_to_resources.pop(path, None)
         self._mark_changed(path)
 
     def _mark_descriptor_changed(self, path: str) -> None:
-        self._mark_changed(path)
+        self._file_to_resources[path] = set(self._mark_changed(path))
 
-    def _mark_changed(self, path: str) -> None:
+    def _mark_changed(self, path: str) -> list[str]:
         runtime = self._modules_runtime()
         module_ids = runtime.mark_modules_dirty_for_path(Path(path))
         if not module_ids:
             log.info(f"[ModuleFileProcessor] Module descriptor change is pending rescan: {path}")
-            return
         for module_id in module_ids:
             log.info(f"[ModuleFileProcessor] Marked module '{module_id}' dirty after descriptor change: {path}")
+        return module_ids
 
     def _modules_runtime(self):
         if self._modules_runtime_provider is not None:

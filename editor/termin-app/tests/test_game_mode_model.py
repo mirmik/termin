@@ -1,374 +1,333 @@
-import importlib.util
 import json
-from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import DEFAULT, Mock, call, patch
 
+import pytest
+
+from termin.bootstrap import bootstrap_runtime
+from termin.editor_core.editor_scene_attachment import EditorSceneAttachment
+from termin.editor_core.game_mode_model import GameModeModel
+from termin.editor_core.game_mode_session_connectors import EditorGameModeConnector
+from termin.editor_core.render_scene_session import RenderSceneSession
+from termin.editor_core.rendering_model import RenderingModel
 from termin.engine import (
     EngineCore,
     SceneKey,
-    SceneManager,
+    SceneMode,
     SceneRole,
     WorldController,
     create_world_controller,
     publish_world_controllers,
-    scene as engine_scene,
     unregister_python_world_controller_owner,
+    world_context,
 )
-from termin.bootstrap import bootstrap_runtime
 from termin.scene import PythonComponent
 
-SceneMode = engine_scene.SceneMode
+
+EDITOR = SceneKey("Editor", SceneRole.AUTHORING)
+RUNTIME = SceneKey("Editor", SceneRole.RUNTIME)
 
 
-def _authoring_key(identity: str) -> SceneKey:
-    return SceneKey(identity, SceneRole.AUTHORING)
+@pytest.fixture
+def engine():
+    bootstrap_runtime()
+    engine = EngineCore()
+    try:
+        yield engine
+    finally:
+        assert engine.shutdown()
 
 
-def _runtime_key(identity: str) -> SceneKey:
-    return SceneKey(identity, SceneRole.RUNTIME)
+class _Play:
+    def __init__(self, engine, *, project=None, key=EDITOR, **options):
+        self.engine = engine
+        self.scenes = engine.scene_manager
+        self.topology = engine.rendering_manager.topology
+        self.key = key
+        self.runtime_key = SceneKey(key.identity, SceneRole.RUNTIME)
+        self.authoring = self.scenes.create_scene(key, [])
+        assert self.scenes.set_mode(key, SceneMode.STOP)
 
-
-def _load_source_module(name: str, relative_path: str):
-    repo_root = Path(__file__).resolve().parents[2]
-    path = repo_root / relative_path
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-GameModeModel = _load_source_module(
-    "game_mode_model_under_test",
-    "termin-app/termin/editor_core/game_mode_model.py",
-).GameModeModel
-
-
-class _CountingRenderingController:
-    def __init__(self):
-        self.editor_display = _Display()
-        self.editor_render_target = _RenderTarget("(Editor)")
-        self.editor_pipeline = _Pipeline()
-        editor_viewport = _Viewport()
-        editor_viewport.name = "(Editor)"
-        editor_viewport.render_target = self.editor_render_target
-        self.editor_display.viewports.append(editor_viewport)
-
-        self.scene_displays = []
-        self.render_targets = [self.editor_render_target]
-        self.pipelines = [self.editor_pipeline]
-        self.sync_calls = []
-        self.sync_render_target_calls = []
-        self.attach_calls = []
-        self.detach_calls = []
-
-    @property
-    def counts(self):
-        return {
-            "editor_viewports": len(self.editor_display.viewports),
-            "scene_displays": len(self.scene_displays),
-            "scene_viewports": sum(len(display.viewports) for display in self.scene_displays),
-            "render_targets": len(self.render_targets),
-            "pipelines": len(self.pipelines),
-        }
-
-    def sync_viewport_configs_to_scene(self, scene) -> None:
-        self.sync_calls.append(scene.name)
-
-    def sync_render_target_configs_to_scene(self, scene) -> None:
-        self.sync_render_target_calls.append(scene.name)
-
-    def attach_scene(self, scene) -> None:
-        self.attach_calls.append(scene.name)
-        display = _Display()
-        viewport = _Viewport()
-        viewport.name = scene.name
-        viewport.scene = scene
-        render_target = _RenderTarget(f"{scene.name}.RT")
-        pipeline = _Pipeline()
-        render_target.scene = scene
-        render_target.pipeline = pipeline
-        viewport.render_target = render_target
-        display.viewports.append(viewport)
-        self.scene_displays.append(display)
-        self.render_targets.append(render_target)
-        self.pipelines.append(pipeline)
-
-    def detach_scene(self, scene) -> None:
-        self.detach_calls.append(scene.name)
-        for display in list(self.scene_displays):
-            kept = []
-            for viewport in display.viewports:
-                if viewport.scene is scene or viewport.scene.equal(scene):
-                    render_target = viewport.render_target
-                    if render_target in self.render_targets:
-                        self.render_targets.remove(render_target)
-                    pipeline = render_target.pipeline
-                    if pipeline in self.pipelines:
-                        self.pipelines.remove(pipeline)
-                else:
-                    kept.append(viewport)
-            display.viewports = kept
-            if not display.viewports:
-                self.scene_displays.remove(display)
-
-
-class _EditorAttachment:
-    events: list[tuple]
-    attached_scene_name: str | None
-
-    def __init__(self):
-        self.events = []
-        self.attached_scene_name = None
-
-    def save_state(self) -> None:
-        self.events.append(("save_state",))
-
-    def attach(
-        self,
-        scene,
-        transfer_camera_state: bool = False,
-        restore_state: bool = False,
-    ) -> None:
-        self.attached_scene_name = scene.name
-        self.events.append(
-            ("attach", scene.name, transfer_camera_state, restore_state)
+        self.view = Mock(spec=EditorSceneAttachment)
+        self.connector = EditorGameModeConnector(self.scenes, self.view)
+        session = RenderSceneSession(
+            self.scenes, RenderingModel(engine.rendering_manager), SimpleNamespace(displays=[]),
+            sync_viewports=lambda: None, request_render=lambda: None,
+        )
+        assert session.attach(key)
+        self.render = Mock(spec=RenderSceneSession, wraps=session)
+        self.model = GameModeModel(
+            engine, self.connector, self.render,
+            get_editor_scene_name=lambda: key.identity,
+            get_project_path=lambda: str(project) if project else None,
+            **options,
         )
 
-    def detach(self, save_state: bool = True) -> None:
-        self.events.append(("detach", save_state))
-        self.attached_scene_name = None
+    def start(self):
+        assert self.model.set_game_mode(True)
+        assert self.engine.has_runtime_session
+        return world_context(self.scenes.get_scene(self.runtime_key))
+
+    def tick(self, expected=None):
+        expected = expected or self.runtime_key
+        self.engine.tick_and_render(0)
+        self.model.refresh_primary_scene()
+        assert self.model.is_game_ready
+        assert self.model.game_scene_name == expected.identity
+        scene = self.scenes.get_scene(expected)
+        self.check_displayed(scene)
+        return scene
+
+    def check_displayed(self, scene):
+        assert self.topology.is_attached(scene)
+        self.view.attach.assert_called()
+        self.render.reconcile_attached_scene.assert_called()
+        assert self.view.attach.call_args.args[0].equal(scene)
+        assert self.render.reconcile_attached_scene.call_args.args[0].equal(scene)
+
+    def check_stopped(self):
+        assert not self.model.is_game_mode and not self.engine.has_runtime_session
+        assert self.scenes.get_scene(self.key).equal(self.authoring)
+        assert self.scenes.get_mode(self.key) == SceneMode.STOP
+        assert self.topology.is_attached(self.authoring)
+
+    def check_rejected_start(self):
+        assert not self.model.set_game_mode(True)
+        self.check_stopped()
+        assert not self.scenes.has_scene(self.runtime_key)
+        self.view.attach.assert_not_called()
+
+    def stop(self):
+        assert self.model.set_game_mode(False)
+        self.check_stopped()
+        assert not self.scenes.has_scene(self.runtime_key)
+        self.check_displayed(self.authoring)
 
 
-class _EditorConnector:
-    events: list[tuple]
-    attached_scene_name: str | None
+def test_game_mode_model_routes_play_pause_and_stop_through_engine_session(engine):
+    expanded = ["entity-a", "entity-b"]
+    tree = SimpleNamespace(get_expanded_entity_uuids=lambda: expanded.copy())
+    game = _Play(engine, scene_tree_controller=tree)
+    model = game.model
+    states, modes = [], []
+    model.state_changed.connect(
+        lambda m: states.append((m.is_game_mode, m.is_game_ready, m.is_game_paused))
+    )
+    model.mode_entered.connect(
+        lambda playing, scene, ids: modes.append((playing, game.scenes.key_of(scene), ids))
+    )
 
-    def __init__(self):
-        self.events = []
-        self.attached_scene_name = None
-        self._failed_attach_scene_names: set[str] = set()
+    game.start()
+    assert model.set_game_mode(True)
+    assert model.is_game_mode and not model.is_game_ready
+    assert model.game_scene_name == "Editor"
+    for key in (EDITOR, RUNTIME):
+        assert game.scenes.has_scene(key)
+        assert game.scenes.get_mode(key) == SceneMode.INACTIVE
+    assert not game.topology.is_attached(game.authoring)
+    assert game.render.method_calls == [
+        call.sync_scene_render_state(EDITOR), call.detach(EDITOR, save_state=False),
+    ]
+    game.view.attach.assert_not_called()
+    assert states == [(True, False, False)] and modes == []
 
-    def fail_next_attach(self, scene_name: str) -> None:
-        self._failed_attach_scene_names.add(scene_name)
+    game.tick()
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.PLAY
+    assert modes == [(True, RUNTIME, expanded)]
+    assert model.set_pause(True)
+    assert model.set_pause(True)
+    assert model.is_game_paused and engine.has_runtime_session
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.STOP
+    assert model.set_pause(False)
+    assert not model.is_game_paused
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.PLAY
 
-    def attach_editor_to_scene(
-        self,
-        scene_key: SceneKey,
-        restore_state: bool = True,
-        transfer_camera_state: bool = False,
-        update_editor_scene_name: bool = True,
-    ) -> bool:
-        scene_name = scene_key.identity
-        self.events.append(
-            (
-                "attach_editor_to_scene",
-                scene_name,
-                restore_state,
-                transfer_camera_state,
-                update_editor_scene_name,
-            )
+    assert model.request_stop_play()
+    assert model.is_game_mode
+    model.refresh_primary_scene()
+    assert not model.request_stop_play()
+    game.stop()  # A second Stop must be a no-op.
+    game.render.attach.assert_called_once_with(EDITOR)
+    assert modes == [(True, RUNTIME, expanded), (False, EDITOR, expanded)]
+    assert states == [
+        (True, False, False), (True, True, False), (True, True, True),
+        (True, True, False), (False, False, False),
+    ]
+
+
+def test_failed_initial_resource_preparation_restores_authoring(engine):
+    from termin.materials import TcMaterial
+    from termin.render_components import MeshRenderer
+
+    game = _Play(engine)
+    game.start()
+    runtime = game.scenes.get_scene(RUNTIME)
+    cold = TcMaterial.declare("missing-play-resource", "missing")
+    runtime.create_entity("missing").add_component(MeshRenderer(material=cold))
+    game.model.refresh_primary_scene()
+    assert game.model.is_game_mode and not game.model.is_game_ready
+    engine.tick(0)
+    game.model.refresh_primary_scene()
+    game.check_stopped()
+    game.check_displayed(game.authoring)
+    assert not runtime.is_alive()
+
+
+def test_game_mode_model_blocks_play_when_code_prepare_fails(engine):
+    game = _Play(engine, prepare_code_for_play=lambda: False)
+    game.check_rejected_start()
+    assert not game.render.method_calls
+
+
+def test_selected_controller_starts_before_runtime_copy_and_stops_before_close(engine):
+    owner = "editor-game-mode-controller-owner"
+    events = []
+
+    class EditorDirector(WorldController):
+        def start(self, _context):
+            events.append(("start", engine.scene_manager.has_scene(RUNTIME)))
+
+        def stop(self, _context):
+            events.append(("stop", engine.scene_manager.has_scene(RUNTIME)))
+
+    def create_controller():
+        events.append("create")
+        return create_world_controller("EditorDirector", owner)
+
+    publish_world_controllers([EditorDirector], owner=owner)
+    try:
+        game = _Play(
+            engine,
+            prepare_code_for_play=lambda: events.append("modules ready") or True,
+            create_controller_for_play=create_controller,
         )
-        if scene_name in self._failed_attach_scene_names:
-            self._failed_attach_scene_names.remove(scene_name)
-            return False
-        self.attached_scene_name = scene_name
-        return True
+        game.start()
+        assert events == ["modules ready", "create", ("start", False)]
+        game.tick()
+        game.stop()
+        assert events == ["modules ready", "create", ("start", False), ("stop", True)]
+    finally:
+        unregister_python_world_controller_owner(owner)
 
-    def detach_editor_from_scene(
-        self,
-        save_state: bool = True,
-        clear_editor_scene_name: bool = True,
-    ) -> bool:
-        self.events.append(
-            ("detach_editor_from_scene", save_state, clear_editor_scene_name)
+
+def test_failed_play_setup_ends_session_and_restores_authoring_scene(engine):
+    game = _Play(engine)
+    game.render.detach.side_effect = RuntimeError("injected render detach failure")
+    game.check_rejected_start()
+    assert game.render.method_calls == [
+        call.sync_scene_render_state(EDITOR), call.detach(EDITOR, save_state=False),
+    ]
+
+
+def test_scene_provider_setup_failure_ends_session_before_copy(engine, tmp_path, monkeypatch):
+    from termin.project_modules import runtime_scene
+
+    game = _Play(engine, project=tmp_path)
+    calls = []
+
+    def reject_provider(current_engine, project_path):
+        calls.append((current_engine.has_runtime_session, project_path))
+        raise RuntimeError("injected scene provider failure")
+
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", reject_provider)
+    game.check_rejected_start()
+    assert calls == [(True, str(tmp_path))]
+    assert not game.render.method_calls
+
+
+def test_failed_play_name_collision_preserves_preexisting_runtime_scene(engine):
+    game = _Play(engine)
+    existing = game.scenes.create_scene(RUNTIME, [])
+    assert game.scenes.set_mode(RUNTIME, SceneMode.STOP)
+    assert not game.model.set_game_mode(True)
+    game.check_stopped()
+    assert game.scenes.get_scene(RUNTIME).equal(existing)
+    assert game.scenes.key_of(existing) == RUNTIME
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.STOP
+    game.view.attach.assert_not_called()
+    assert game.render.method_calls == [call.sync_scene_render_state(EDITOR)]
+
+
+def test_editor_presentation_failure_does_not_roll_back_committed_primary(engine):
+    game = _Play(engine)
+    world = game.start()
+    runtime = game.scenes.get_scene(RUNTIME)
+    with patch.object(game.connector, "attach_editor_to_scene", return_value=False) as attach:
+        engine.tick_and_render(0)
+        game.model.refresh_primary_scene()
+        attach.assert_called_once_with(
+            RUNTIME, restore_state=False, transfer_camera_state=True, update_editor_scene_name=False,
         )
-        self.attached_scene_name = None
-        return True
+    game.view.attach.assert_not_called()
+    assert world.primary_scene.equal(runtime)
+    assert game.topology.is_attached(runtime)
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.PLAY
+    assert game.model.is_game_mode
+    game.stop()
 
 
-class _RenderSession:
-    events: list[tuple]
+def test_stop_releases_borrowed_primary_without_destroying_it(engine):
+    game = _Play(engine)
+    world = game.start()
+    game.tick()
+    key = SceneKey("Secondary", SceneRole.RUNTIME)
+    secondary = game.scenes.create_scene(key, [])
+    assert engine.bind_runtime_scene(secondary)
+    assert world.transition_to(key.identity)
+    assert game.tick(key).equal(secondary)
+    assert game.scenes.get_mode(RUNTIME) == SceneMode.INACTIVE
+    assert game.scenes.get_mode(key) == SceneMode.PLAY
 
-    def __init__(self):
-        self.events = []
-        self._failures: set[tuple[str, str]] = set()
-
-    def fail_next(self, operation: str, scene_name: str) -> None:
-        self._failures.add((operation, scene_name))
-
-    def _should_fail(self, operation: str, scene_name: str) -> bool:
-        key = (operation, scene_name)
-        if key not in self._failures:
-            return False
-        self._failures.remove(key)
-        return True
-
-    def sync_scene_render_state(self, scene_key: SceneKey) -> bool:
-        scene_name = scene_key.identity
-        self.events.append(("sync_scene_render_state", scene_name))
-        if self._should_fail("sync", scene_name):
-            raise RuntimeError("injected render sync failure")
-        return True
-
-    def attach(self, scene_key: SceneKey) -> bool:
-        scene_name = scene_key.identity
-        self.events.append(("attach", scene_name))
-        if self._should_fail("attach", scene_name):
-            raise RuntimeError("injected render attach failure")
-        return True
-
-    def detach(
-        self,
-        scene_key: SceneKey,
-        save_state: bool = True,
-    ) -> bool:
-        scene_name = scene_key.identity
-        self.events.append(("detach", scene_name, save_state))
-        if self._should_fail("detach", scene_name):
-            raise RuntimeError("injected render detach failure")
-        return True
-
-    def reconcile_attached_scene(self, scene) -> bool:
-        self.events.append(("reconcile", scene.name))
-        if self._should_fail("reconcile", scene.name):
-            raise RuntimeError("injected render presentation failure")
-        return True
+    game.stop()
+    assert not world.valid
+    assert game.scenes.get_scene(key).equal(secondary)
+    assert game.scenes.get_mode(key) == SceneMode.INACTIVE
+    assert not game.topology.is_attached(secondary)
 
 
-class _SceneTreeController:
-    expanded_uuids: list[str]
+def test_game_mode_model_loads_project_scene_in_transition_tick(engine, tmp_path):
+    key = SceneKey("Secondary.scene", SceneRole.RUNTIME)
+    (tmp_path / key.identity).write_text(
+        json.dumps({"version": "1.0", "scene": {"entities": []}}), encoding="utf-8",
+    )
+    game = _Play(engine, project=tmp_path)
+    world = game.start()
+    engine.tick_and_render(0)
+    assert world.transition_to(key.identity)
+    assert not game.scenes.has_scene(key)
+    secondary = game.tick(key)
+    assert world.primary_scene.equal(secondary)
+    assert world.scene_identities == ("Editor", key.identity)
 
-    def __init__(self):
-        self.expanded_uuids = ["entity-a", "entity-b"]
+    game.view.attach.reset_mock()
+    game.render.attach.side_effect = [RuntimeError("injected render attach failure"), DEFAULT]
+    assert not game.model.set_game_mode(False)
+    game.render.attach.assert_called_once_with(EDITOR)
+    assert engine.has_runtime_session and game.model.is_game_ready
+    assert world.primary_scene.equal(secondary)
+    game.check_displayed(secondary)
 
-    def get_expanded_entity_uuids(self) -> list[str]:
-        return list(self.expanded_uuids)
-
-
-class _ViewportList:
-    refresh_count: int
-
-    def __init__(self):
-        self.refresh_count = 0
-
-    def refresh(self) -> None:
-        self.refresh_count += 1
-
-
-class _RenderingControllerForAttachment:
-    attach_calls: list[str]
-    render_target_refresh_count: int
-
-    def __init__(self):
-        self.attach_calls = []
-        self._viewport_list = _ViewportList()
-        self.render_target_refresh_count = 0
-        self._manager = self
-
-    def attach_scene(self, scene) -> None:
-        self.attach_calls.append(scene.name)
-
-    def _refresh_render_targets(self) -> None:
-        self.render_target_refresh_count += 1
-
-    def get_viewport_state(self, viewport):
-        return None
-
-    def register_viewport_attachment(self, display, viewport, destroy_on_scene_detach=True):
-        return True
-
-    def unregister_viewport_attachment(self, viewport):
-        return True
+    game.stop()
+    assert not world.valid
+    assert not game.scenes.has_scene(key)
 
 
-class _Camera:
-    def __init__(self):
-        self.viewports = []
-
-    def add_viewport(self, viewport) -> None:
-        self.viewports.append(viewport)
-
-    def remove_viewport(self, viewport) -> None:
-        if viewport in self.viewports:
-            self.viewports.remove(viewport)
-
-
-class _CameraManager:
-    def __init__(self, *, camera_overlay_factory=None, request_render=None):
-        self.camera_overlay_factory = camera_overlay_factory
-        self.camera = _Camera()
-        self.editor_entities = _Entity()
-
-    def attach_to_scene(self, scene) -> None:
-        self.scene = scene
-
-    def detach_from_scene(self) -> None:
-        self.scene = None
-        self.camera = None
-        self.editor_entities = None
-
-    def get_camera_data(self):
-        return {"camera": "data"}
-
-    def set_camera_data(self, data) -> None:
-        self.camera_data = data
-
-
-class _RenderTarget:
-    def __init__(self, name="(Editor)"):
-        self.name = name
-        self.scene = None
-        self.camera = None
-        self.pipeline = None
-        self.dynamic_resolution = False
-        self.color_format = "rgba16f"
-        self.depth_format = "depth32f"
-        self.locked = False
-        self.free_count = 0
-
-    def free(self) -> None:
-        self.free_count += 1
-
-
-class _Pipeline:
-    def __init__(self):
-        self.destroy_count = 0
-
-    def destroy(self) -> None:
-        self.destroy_count += 1
-
-
-class _Transform:
-    children = []
-
-
-class _Entity:
-    components = []
-    transform = _Transform()
-
-
-class _Viewport:
-    name = ""
-    render_target = None
-    internal_entities = None
-
-
-class _Display:
-    def __init__(self):
-        self.viewports = []
-
-    def create_viewport(self, scene, camera, rect):
-        viewport = _Viewport()
-        viewport.scene = scene
-        viewport.render_target = type("_RenderTarget", (), {"camera": camera})()
-        viewport.rect = rect
-        self.viewports.append(viewport)
-        return viewport
-
-    def remove_viewport(self, viewport) -> None:
-        if viewport in self.viewports:
-            self.viewports.remove(viewport)
+def test_repeated_play_stop_leaves_unbound_runtime_scenes_alone(engine, tmp_path):
+    game = _Play(engine, project=tmp_path)
+    before = SceneKey("Persistent", SceneRole.RUNTIME)
+    during = SceneKey("Foreign", SceneRole.RUNTIME)
+    persistent = game.scenes.create_scene(before, [])
+    for cycle in range(3):
+        game.start()
+        game.tick()
+        if cycle == 0:
+            foreign = game.scenes.create_scene(during, [])
+            assert game.scenes.set_mode(during, SceneMode.STOP)
+        game.stop()
+        assert game.scenes.get_scene(before).equal(persistent)
+        assert game.scenes.get_mode(before) == SceneMode.INACTIVE
+        assert game.scenes.get_scene(during).equal(foreign)
+        assert game.scenes.get_mode(during) == SceneMode.STOP
 
 
 class _SceneActiveProbe(PythonComponent):
@@ -384,647 +343,103 @@ class _SceneActiveProbe(PythonComponent):
         self.inactive_count += 1
 
 
-def _make_game_mode_model(
-    engine,
-    editor_connector,
-    render_session,
-    *,
-    prepare_code_for_play=None,
-    create_controller_for_play=None,
-    get_project_path=None,
-):
-    return GameModeModel(
-        engine=engine,
-        editor_connector=editor_connector,
-        render_scene_session=render_session,
-        get_editor_scene_name=lambda: "Editor",
-        get_project_path=get_project_path,
-        scene_tree_controller=_SceneTreeController(),
-        prepare_code_for_play=prepare_code_for_play,
-        create_controller_for_play=create_controller_for_play,
-    )
-
-
-def _new_game_mode_fixture(project_path: Path | None = None):
-    bootstrap_runtime()
-    engine = EngineCore()
-    editor_scene = engine.scene_manager.create_scene(_authoring_key("Editor"), [])
-    assert editor_scene is not None
-    engine.scene_manager.set_mode(_authoring_key("Editor"), SceneMode.STOP)
-    editor_connector = _EditorConnector()
-    editor_connector.attached_scene_name = "Editor"
-    render_session = _RenderSession()
-    model = _make_game_mode_model(
-        engine,
-        editor_connector,
-        render_session,
-        get_project_path=(
-            None if project_path is None else lambda: str(project_path)
-        ),
-    )
-    return engine, editor_scene, editor_connector, render_session, model
-
-
-def _stop_and_shutdown(engine, model) -> None:
-    if model.is_game_mode:
-        model.toggle_game_mode()
-    assert engine.shutdown()
-
-
-def test_game_mode_model_routes_play_pause_and_stop_through_engine_session():
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
-    )
-    state_events = []
-    mode_events = []
-    model.state_changed.connect(
-        lambda current: state_events.append(
-            (current.is_game_mode, current.is_game_paused)
-        )
-    )
-    model.mode_entered.connect(
-        lambda playing, scene, expanded: mode_events.append(
-            (playing, scene.name, expanded)
-        )
-    )
-
-    try:
-        assert model.set_game_mode(True)
-        assert model.set_game_mode(True)
-
-        assert engine.has_runtime_session
-        assert model.is_game_mode
-        assert not model.is_game_ready
-        assert model.game_scene_name == "Editor"
-        assert engine.scene_manager.has_scene(_authoring_key("Editor"))
-        assert engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.INACTIVE
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.INACTIVE
-        assert render_session.events == [
-            ("sync_scene_render_state", "Editor"),
-            ("detach", "Editor", False),
-        ]
-        assert connector.events == []
-        assert state_events == [(True, False)]
-        assert mode_events == []
-
-        engine.tick_and_render(0.016)
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
-        model.refresh_primary_scene()
-        assert model.is_game_ready
-        assert connector.attached_scene_name == "Editor"
-        assert render_session.events[-1] == ("reconcile", "Editor")
-        assert mode_events == [
-            (True, "Editor", ["entity-a", "entity-b"])
-        ]
-
-        assert model.set_pause(True)
-        assert model.set_pause(True)
-        assert model.is_game_paused
-        assert engine.has_runtime_session
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.STOP
-        assert model.set_pause(False)
-        assert not model.is_game_paused
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
-
-        assert model.request_stop_play()
-        assert model.is_game_mode
-        model.refresh_primary_scene()
-        assert not model.request_stop_play()
-        assert model.set_game_mode(False)
-
-        assert not engine.has_runtime_session
-        assert not model.is_game_mode
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert connector.attached_scene_name == "Editor"
-        assert render_session.events[-2:] == [
-            ("attach", "Editor"),
-            ("reconcile", "Editor"),
-        ]
-        assert mode_events[-1] == (
-            False,
-            "Editor",
-            ["entity-a", "entity-b"],
-        )
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_failed_initial_resource_preparation_restores_authoring():
-    from termin.materials import TcMaterial
-    from termin.render_components import MeshRenderer
-
-    engine, editor_scene, connector, render_session, model = _new_game_mode_fixture()
-    try:
-        assert model.set_game_mode(True)
-        runtime = engine.scene_manager.get_scene(_runtime_key("Editor"))
-        cold = TcMaterial.declare("missing-play-resource", "missing")
-        runtime.create_entity("missing").add_component(MeshRenderer(material=cold))
-        model.refresh_primary_scene()
-        assert model.is_game_mode and not model.is_game_ready
-        engine.tick(0.0)
-        model.refresh_primary_scene()
-        assert not model.is_game_mode
-        assert not engine.has_runtime_session and not runtime.is_alive()
-        assert editor_scene.is_alive() and connector.attached_scene_name == "Editor"
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert render_session.events[-1] == ("reconcile", "Editor")
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_game_mode_model_blocks_play_when_code_prepare_fails():
-    engine, _editor_scene, connector, render_session, _model = (
-        _new_game_mode_fixture()
-    )
-    model = _make_game_mode_model(
-        engine,
-        connector,
-        render_session,
-        prepare_code_for_play=lambda: False,
-    )
-
-    try:
-        model.toggle_game_mode()
-
-        assert not model.is_game_mode
-        assert not engine.has_runtime_session
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert connector.events == []
-        assert render_session.events == []
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_selected_controller_starts_before_runtime_copy_and_stops_before_close():
-    owner = "editor-game-mode-controller-owner"
-    events = []
-    engine, _editor_scene, connector, render_session, _model = (
-        _new_game_mode_fixture()
-    )
-
-    class EditorDirector(WorldController):
-        def start(self, _context) -> None:
-            assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-            events.append("controller:start")
-
-        def stop(self, _context) -> None:
-            assert engine.scene_manager.has_scene(_runtime_key("Editor"))
-            events.append("controller:stop")
-
-    publish_world_controllers([EditorDirector], owner=owner)
-    model = _make_game_mode_model(
-        engine,
-        connector,
-        render_session,
-        prepare_code_for_play=lambda: events.append("modules:ready") or True,
-        create_controller_for_play=lambda: (
-            events.append("controller:create")
-            or create_world_controller("EditorDirector", owner)
-        ),
-    )
-
-    try:
-        model.toggle_game_mode()
-        assert events == [
-            "modules:ready",
-            "controller:create",
-            "controller:start",
-        ]
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-        model.toggle_game_mode()
-        assert events == [
-            "modules:ready",
-            "controller:create",
-            "controller:start",
-            "controller:stop",
-        ]
-    finally:
-        _stop_and_shutdown(engine, model)
-        unregister_python_world_controller_owner(owner)
-
-
-def test_failed_play_setup_ends_session_and_restores_authoring_scene():
-    engine, _editor_scene, connector, render_session, _model = (
-        _new_game_mode_fixture()
-    )
-    render_session.fail_next("detach", "Editor")
-    model = _make_game_mode_model(engine, connector, render_session)
-
-    try:
-        model.toggle_game_mode()
-
-        assert not model.is_game_mode
-        assert not engine.has_runtime_session
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert render_session.events == [
-            ("sync_scene_render_state", "Editor"),
-            ("detach", "Editor", False),
-        ]
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_scene_provider_setup_failure_ends_session_before_copy(tmp_path, monkeypatch):
-    from termin.project_modules import runtime_scene
-
-    engine, editor_scene, connector, render_session, model = _new_game_mode_fixture(tmp_path)
-    calls = []
-
-    def reject_provider(current_engine, project_path):
-        calls.append((current_engine.has_runtime_session, project_path))
-        raise RuntimeError("injected scene provider failure")
-
-    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", reject_provider)
-    try:
-        assert not model.set_game_mode(True)
-        assert calls == [(True, str(tmp_path))]
-        assert not engine.has_runtime_session
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_scene(_authoring_key("Editor")).equal(editor_scene)
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert connector.events == []
-        assert render_session.events == []
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_failed_play_name_collision_preserves_preexisting_runtime_scene():
-    engine, editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
-    )
-    runtime_key = _runtime_key("Editor")
-    preexisting_runtime_scene = engine.scene_manager.create_scene(runtime_key, [])
-    assert preexisting_runtime_scene is not None
-    engine.scene_manager.set_mode(runtime_key, SceneMode.STOP)
-
-    try:
-        model.toggle_game_mode()
-
-        registered_runtime_scene = engine.scene_manager.get_scene(runtime_key)
-        assert registered_runtime_scene is not None
-        assert registered_runtime_scene.equal(preexisting_runtime_scene)
-        assert engine.scene_manager.key_of(registered_runtime_scene) == runtime_key
-        assert engine.scene_manager.get_mode(runtime_key) == SceneMode.STOP
-        registered_editor_scene = engine.scene_manager.get_scene(
-            _authoring_key("Editor")
-        )
-        assert registered_editor_scene is not None
-        assert registered_editor_scene.equal(editor_scene)
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-        assert not engine.has_runtime_session
-        assert not model.is_game_mode
-        assert connector.attached_scene_name == "Editor"
-        assert connector.events == []
-        assert render_session.events == [("sync_scene_render_state", "Editor")]
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_editor_presentation_failure_does_not_roll_back_committed_primary():
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
-    )
-    connector.fail_next_attach("Editor")
-
-    try:
-        model.toggle_game_mode()
-        runtime_scene = engine.scene_manager.get_scene(_runtime_key("Editor"))
-        assert runtime_scene is not None
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-
-        context = model._game_session.context
-        assert context.primary_scene.name == "Editor"
-        assert engine.rendering_manager.topology.is_attached(runtime_scene)
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
-        assert model.is_game_mode
-        assert connector.attached_scene_name == "Editor"
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_game_mode_model_observes_rotation_without_host_transition_binding():
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
-    )
-    try:
-        model.toggle_game_mode()
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-
-        secondary = engine.scene_manager.create_scene(_runtime_key("Secondary"), [])
-        assert secondary is not None
-        assert engine.bind_runtime_scene(secondary)
-        context = model._game_session.context
-        assert context.transition_to("Secondary")
-
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-
-        assert model.game_scene_name == "Secondary"
-        assert connector.attached_scene_name == "Secondary"
-        assert render_session.events[-1] == ("reconcile", "Secondary")
-        assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.INACTIVE
-        assert engine.scene_manager.get_mode(_runtime_key("Secondary")) == SceneMode.PLAY
-
-        model.toggle_game_mode()
-        assert not context.valid
-        # Binding a caller-created scene for gameplay does not transfer ownership.
-        assert engine.scene_manager.get_scene(_runtime_key("Secondary")).equal(secondary)
-        assert engine.scene_manager.get_mode(_runtime_key("Secondary")) == SceneMode.INACTIVE
-        assert not engine.rendering_manager.topology.is_attached(secondary)
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_game_mode_model_loads_project_scene_in_transition_tick(tmp_path):
-    secondary_path = tmp_path / "Secondary.scene"
-    secondary_path.write_text(
-        json.dumps({"version": "1.0", "scene": {"entities": []}}),
-        encoding="utf-8",
-    )
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture(tmp_path)
-    )
-
-    try:
-        model.toggle_game_mode()
-        engine.tick_and_render(0.0)
-        context = model._game_session.context
-        assert context.transition_to("Secondary.scene")
-        assert engine.scene_manager.get_scene(_runtime_key("Secondary.scene")) is None
-
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-
-        secondary = engine.scene_manager.get_scene(_runtime_key("Secondary.scene"))
-        assert secondary is not None
-        assert context.primary_scene.equal(secondary)
-        assert context.scene_identities == ("Editor", "Secondary.scene")
-        assert connector.attached_scene_name == "Secondary.scene"
-        assert render_session.events[-1] == ("reconcile", "Secondary.scene")
-
-        render_session.fail_next("attach", "Editor")
-        assert not model.set_game_mode(False)
-        assert engine.has_runtime_session
-        assert model.is_game_ready
-        assert connector.attached_scene_name == "Secondary.scene"
-        assert context.primary_scene.equal(secondary)
-        assert engine.rendering_manager.topology.is_attached(secondary)
-
-        assert model.set_game_mode(False)
-        assert not context.valid
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.get_scene(_runtime_key("Secondary.scene")) is None
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_stop_preserves_unbound_runtime_scene_created_during_play():
-    engine, _editor_scene, _connector, _render_session, model = _new_game_mode_fixture()
-    key = _runtime_key("ForeignRuntime")
-    try:
-        assert model.set_game_mode(True)
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-        foreign = engine.scene_manager.create_scene(key, [])
-        assert foreign is not None
-        assert engine.scene_manager.set_mode(key, SceneMode.STOP)
-        assert model.set_game_mode(False)
-
-        assert engine.scene_manager.get_scene(key).equal(foreign)
-        assert engine.scene_manager.get_mode(key) == SceneMode.STOP
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_stop_preserves_runtime_scene_that_predates_play_session():
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
-    )
-    persistent_key = _runtime_key("PersistentRuntime")
-    persistent_scene = engine.scene_manager.create_scene(persistent_key, [])
-    assert persistent_scene is not None
-
-    try:
-        model.toggle_game_mode()
-        engine.tick_and_render(0.0)
-        model.refresh_primary_scene()
-        model.toggle_game_mode()
-
-        assert engine.scene_manager.get_scene(persistent_key).equal(persistent_scene)
-        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert engine.scene_manager.has_scene(_authoring_key("Editor"))
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_game_mode_model_supports_repeated_play_stop_cycles(tmp_path):
-    engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture(tmp_path)
-    )
-
-    try:
-        for _ in range(3):
-            model.toggle_game_mode()
-            assert model.is_game_mode
-            assert engine.has_runtime_session
-            engine.tick_and_render(0.0)
-            model.refresh_primary_scene()
-            model.toggle_game_mode()
-            assert not model.is_game_mode
-            assert not engine.has_runtime_session
-            assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
-        assert connector.attached_scene_name == "Editor"
-        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
-    finally:
-        _stop_and_shutdown(engine, model)
-
-
-def test_editor_scene_attachment_reuses_editor_render_target(monkeypatch):
-    from termin.editor_core import editor_camera
+def test_editor_view_reuses_target_without_driving_scene_lifecycle(engine):
+    from termin.editor._editor_native import EditorCameraComponent
     from termin.render import DebugGeometryTypeRegistration, scene_render_mount
-    import termin.render_framework._render_framework_native as render_framework_native
+    from termin.render_framework import RenderPipeline
+    from termin.viewport import Viewport
 
-    EditorSceneAttachment = _load_source_module(
-        "editor_scene_attachment_under_test",
-        "termin-app/termin/editor_core/editor_scene_attachment.py",
-    ).EditorSceneAttachment
-
-    monkeypatch.setattr(editor_camera, "EditorCameraManager", _CameraManager)
-    render_targets = []
-
-    def _new_render_target(name):
-        rt = _RenderTarget(name)
-        render_targets.append(rt)
-        return rt
-
-    monkeypatch.setattr(render_framework_native, "render_target_new", _new_render_target)
-
-    bootstrap_runtime()
+    EditorCameraComponent.register_type()
     debug_id = "tests.editor.game-mode-debug"
     registration = DebugGeometryTypeRegistration(debug_id, "Play Probe", "Tests", False)
     assert registration
-    scene_manager = SceneManager()
-    scene = scene_manager.create_scene(_authoring_key("Editor"), [])
-    game_scene = scene_manager.create_scene(_runtime_key("Editor"), [])
-    assert scene is not None
-    assert game_scene is not None
-    scene_render_mount(scene).set_debug_geometry_enabled(debug_id, True)
-    assert not scene_render_mount(game_scene).debug_geometry_enabled(debug_id)
+    scenes = engine.scene_manager
+    authoring = scenes.create_scene(EDITOR, [])
+    runtime = scenes.create_scene(RUNTIME, [])
+    editor_probe, game_probe = _SceneActiveProbe(), _SceneActiveProbe()
+    authoring.create_entity("AuthoringProbe").add_component(editor_probe)
+    runtime.create_entity("GameProbe").add_component(game_probe)
+    scene_render_mount(authoring).set_debug_geometry_enabled(debug_id, True)
+    assert not scene_render_mount(runtime).debug_geometry_enabled(debug_id)
 
-    rendering = _RenderingControllerForAttachment()
-    pipeline = _Pipeline()
-    attachment = EditorSceneAttachment(
-        display=_Display(),
-        rendering_controller=rendering,
-        rendering_manager=rendering._manager,
-        make_editor_pipeline=lambda: pipeline,
-    )
-
+    display = Mock(viewports=[])
+    display.create_viewport.side_effect = lambda scene, camera, rect: Viewport("Editor", scene, rect=rect)
+    display.remove_viewport.side_effect = lambda vp: vp.destroy()
+    rendering = Mock()
+    rendering.get_viewport_state.return_value = None
+    pipeline = RenderPipeline("Editor test")
+    attachment = EditorSceneAttachment(display, rendering, Mock(), lambda: pipeline)
     try:
-        attachment.attach(scene, restore_state=False)
-        first_rt = attachment.viewport.render_target
+        attachment.attach(authoring, restore_state=False)
+        target = attachment.viewport.render_target
+        assert editor_probe.active_count == 0
+        assert scenes.set_mode(EDITOR, SceneMode.STOP)
+        assert editor_probe.active_count == 1
 
-        attachment.attach(game_scene, transfer_camera_state=True)
-
-        assert attachment.scene is game_scene
-        assert scene_render_mount(game_scene).debug_geometry_enabled(debug_id)
-        assert attachment.viewport is not None
-        assert attachment.viewport.render_target is first_rt
-        assert len(render_targets) == 1
-        assert first_rt.free_count == 0
-        assert pipeline.destroy_count == 0
-        assert first_rt.scene is game_scene
-        assert first_rt.camera is attachment.camera
-        assert first_rt.pipeline is pipeline
-        assert first_rt.dynamic_resolution is True
-        assert first_rt.locked is True
-        assert rendering.attach_calls == []
-        assert rendering._viewport_list.refresh_count == 3
-        assert rendering.render_target_refresh_count == 3
-    finally:
-        scene_manager.close_all_scenes()
-
-
-def test_editor_scene_attachment_leaves_lifecycle_notifications_to_scene_mode(
-    monkeypatch,
-):
-    from termin.editor_core import editor_camera
-    import termin.render_framework._render_framework_native as render_framework_native
-
-    EditorSceneAttachment = _load_source_module(
-        "editor_scene_attachment_lifecycle_under_test",
-        "termin-app/termin/editor_core/editor_scene_attachment.py",
-    ).EditorSceneAttachment
-
-    monkeypatch.setattr(editor_camera, "EditorCameraManager", _CameraManager)
-    monkeypatch.setattr(
-        render_framework_native,
-        "render_target_new",
-        lambda name: _RenderTarget(name),
-    )
-
-    scene_manager = SceneManager()
-    authoring_scene = scene_manager.create_scene(_authoring_key("Editor"), [])
-    game_scene = scene_manager.create_scene(_runtime_key("Editor"), [])
-    assert authoring_scene is not None
-    assert game_scene is not None
-    authoring_probe = _SceneActiveProbe()
-    game_probe = _SceneActiveProbe()
-    authoring_scene.create_entity("AuthoringProbe").add_component(authoring_probe)
-    game_scene.create_entity("GameProbe").add_component(game_probe)
-
-    rendering = _RenderingControllerForAttachment()
-    attachment = EditorSceneAttachment(
-        display=_Display(),
-        rendering_controller=rendering,
-        rendering_manager=rendering._manager,
-        make_editor_pipeline=_Pipeline,
-    )
-
-    try:
-        attachment.attach(authoring_scene, restore_state=False)
-        assert authoring_probe.active_count == 0
-        scene_manager.set_mode(_authoring_key("Editor"), SceneMode.STOP)
-        assert authoring_probe.active_count == 1
-
-        attachment.attach(game_scene, transfer_camera_state=True)
+        attachment.attach(runtime, transfer_camera_state=True)
+        assert attachment.scene.equal(runtime)
+        assert scene_render_mount(runtime).debug_geometry_enabled(debug_id)
+        current = attachment.viewport.render_target
+        assert (current.index, current.generation) == (target.index, target.generation)
+        assert target.alive and target.scene.equal(runtime)
+        assert target.camera is attachment.camera
+        assert target.pipeline.name == "Editor test"
+        assert target.dynamic_resolution and target.locked
+        rendering.attach_scene.assert_not_called()
+        rendering._viewport_list.refresh.assert_called()
+        rendering._refresh_render_targets.assert_called()
         assert game_probe.active_count == 0
-        scene_manager.set_mode(_runtime_key("Editor"), SceneMode.PLAY)
+        assert scenes.set_mode(RUNTIME, SceneMode.PLAY)
         assert game_probe.active_count == 1
 
-        # Rebinding presentation while a scene stays active is not a scene
-        # lifecycle transition and must not redeliver on_scene_active.
-        attachment.attach(authoring_scene, restore_state=False)
-        assert authoring_probe.active_count == 1
-
-        scene_manager.set_mode(_authoring_key("Editor"), SceneMode.INACTIVE)
-        assert authoring_probe.inactive_count == 1
-        attachment.attach(authoring_scene, restore_state=False)
-        assert authoring_probe.active_count == 1
-        scene_manager.set_mode(_authoring_key("Editor"), SceneMode.STOP)
-        assert authoring_probe.active_count == 2
+        attachment.attach(authoring, restore_state=False)
+        assert editor_probe.active_count == 1 and editor_probe.inactive_count == 0
+        assert scenes.set_mode(EDITOR, SceneMode.INACTIVE)
+        assert editor_probe.inactive_count == 1
+        attachment.attach(authoring, restore_state=False)
+        assert editor_probe.active_count == 1
+        assert scenes.set_mode(EDITOR, SceneMode.STOP)
+        assert editor_probe.active_count == 2
     finally:
         attachment.close(save_state=False)
-        scene_manager.close_all_scenes()
+    assert not target.alive
 
 
-def test_play_copy_retains_unsaved_changes_and_scene_file_provenance(tmp_path, monkeypatch):
+def test_play_copy_retains_unsaved_changes_and_scene_file_provenance(engine, tmp_path, monkeypatch):
     from termin.project_modules import runtime_scene
 
-    def unexpected_provider(_engine, _project_path):
-        raise AssertionError("Play without a project must not install a file provider")
+    provider = Mock()
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", provider)
+    game = _Play(engine)
+    scene = game.authoring
+    scene.uuid = "saved-editor-scene"
+    unsaved = scene.create_entity("Only in authoring memory")
+    path = str(tmp_path / "Scenes" / "Main.scene")
+    game.scenes.set_scene_path(EDITOR, path)
 
-    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", unexpected_provider)
-    engine, editor_scene, _connector, _render_session, model = _new_game_mode_fixture()
-    editor_scene.uuid = "saved-editor-scene"
-    unsaved = editor_scene.create_entity("Only in authoring memory")
-    scene_path = str(tmp_path / "Scenes" / "Main.scene")
-    engine.scene_manager.set_scene_path(_authoring_key("Editor"), scene_path)
-    try:
-        model.toggle_game_mode()
-        assert model.is_game_mode
-        runtime = engine.scene_manager.get_scene(_runtime_key("Editor"))
-        assert runtime is not None
-        assert runtime.source_path == scene_path
-        assert runtime.uuid == editor_scene.uuid
-        runtime_entity = runtime.get_entity(unsaved.uuid)
-        assert runtime_entity is not None
-        assert runtime_entity.name == unsaved.name
-        runtime_entity.name = "Changed during Play"
-        assert engine.scene_manager.get_scene_path(_runtime_key("Editor")) == scene_path
-        engine.tick(0)
-        model.refresh_primary_scene()
-        world = model._game_session.context
-        for _ in range(2):
-            assert world.replace_scene("Editor", "Editor")
-            engine.tick(0)
-            model.refresh_primary_scene()
-            assert not runtime.is_alive()
-            runtime = world.primary_scene
-            assert model.is_game_ready and model.game_scene_name == "Editor"
-            assert runtime.uuid == editor_scene.uuid and runtime.source_path == scene_path
-            assert runtime.get_entity(unsaved.uuid).name == "Only in authoring memory"
-            runtime.get_entity(unsaved.uuid).name = "Another attempt"
-            assert len(engine.runtime_scenes()) == 1
-        model.toggle_game_mode()
-        assert editor_scene.is_alive()
-        assert unsaved.name == "Only in authoring memory"
-        assert editor_scene.source_path == scene_path
-        assert engine.scene_manager.get_scene_path(_authoring_key("Editor")) == scene_path
-    finally:
-        _stop_and_shutdown(engine, model)
+    world = game.start()
+    provider.assert_not_called()
+    runtime = game.scenes.get_scene(RUNTIME)
+    assert runtime.source_path == game.scenes.get_scene_path(RUNTIME) == path
+    assert runtime.uuid == scene.uuid
+    assert runtime.get_entity(unsaved.uuid).name == unsaved.name
+    runtime.get_entity(unsaved.uuid).name = "Changed during Play"
+    game.tick()
+    for _ in range(2):
+        assert world.replace_scene("Editor", "Editor")
+        previous, runtime = runtime, game.tick()
+        assert not previous.is_alive()
+        assert world.primary_scene.equal(runtime)
+        assert runtime.uuid == scene.uuid and runtime.source_path == path
+        assert runtime.get_entity(unsaved.uuid).name == "Only in authoring memory"
+        runtime.get_entity(unsaved.uuid).name = "Another attempt"
+        assert len(engine.runtime_scenes()) == 1
+    game.stop()
+    assert unsaved.name == "Only in authoring memory"
+    assert scene.source_path == game.scenes.get_scene_path(EDITOR) == path
 
 
-def test_play_uses_open_layer_but_transitions_read_saved_documents(tmp_path):
+def test_play_uses_open_layer_but_transitions_read_saved_documents(engine, tmp_path):
     from termin.editor_core.scene_editing_session import SceneEditingSession
     from termin.editor_core.undo_stack import UndoStack
     from termin.scene.scene_document import new_derived_document, read_scene_document, write_scene_document
@@ -1043,61 +458,47 @@ def test_play_uses_open_layer_but_transitions_read_saved_documents(tmp_path):
         write_scene_document(doc)
     original = {doc.path: doc.path.read_bytes() for doc in (base, city, night)}
 
-    bootstrap_runtime()
-    engine = EngineCore()
-    model = GameModeModel(
-        engine, _EditorConnector(), _RenderSession(),
-        get_editor_scene_name=lambda: city.path.name, get_project_path=lambda: str(tmp_path),
-    )
-    try:
-        key = _authoring_key(city.path.name)
-        scene = engine.scene_manager.create_scene(key, [])
-        editing = SceneEditingSession((base, city))
-        scene.uuid = city.uuid
-        scene.load_from_data(editing.project(), update_settings=True)
-        engine.scene_manager.set_scene_path(key, str(city.path))
-        engine.scene_manager.set_mode(key, SceneMode.STOP)
-        editing.attach(scene)
-        history = UndoStack()
-        history.push(editing.edit_fields({position: [2, 0, 0]}, "Move lamp"))
-        history.push(editing.suppression_action("tree", None, True))
-        assert editing.dirty
 
-        def activate(identity):
-            engine.tick(0)
-            model.refresh_primary_scene()
-            assert model.is_game_ready and model.game_scene_name == identity
-            return engine.scene_manager.get_scene(_runtime_key(identity))
+    game = _Play(engine, project=tmp_path, key=SceneKey(city.path.name, SceneRole.AUTHORING))
+    scene = game.authoring
+    editing = SceneEditingSession((base, city))
+    scene.uuid = city.uuid
+    scene.load_from_data(editing.project(), update_settings=True)
+    game.scenes.set_scene_path(game.key, str(city.path))
+    editing.attach(scene)
+    history = UndoStack()
+    history.push(editing.edit_fields({position: [2, 0, 0]}, "Move lamp"))
+    history.push(editing.suppression_action("tree", None, True))
+    assert editing.dirty
 
-        assert model.set_game_mode(True)
-        runtime = activate(city.path.name)
-        assert runtime.uuid == city.uuid and runtime.source_path == str(city.path)
-        assert list(runtime.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
-        assert runtime.get_entity("tree") is None
-        runtime.get_entity("lamp").name = "Gameplay"
-        assert model._game_session.context.transition_to(night.path.name)
-        saved = activate(night.path.name)
-        assert saved.uuid == night.uuid
-        assert list(saved.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
-        assert saved.get_entity("tree") is not None
-        assert model._game_session.context.transition_to(city.path.name)
-        assert activate(city.path.name).equal(runtime)
-        assert model._game_session.context.replace_scene(city.path.name, city.path.name)
-        restarted = activate(city.path.name)
-        assert not runtime.is_alive() and saved.is_alive()
-        assert restarted.uuid == city.uuid and restarted.source_path == str(city.path)
-        assert restarted.get_entity("lamp").name == "Lamp"
-        assert list(restarted.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
-        assert restarted.get_entity("tree") is None
-        assert model.set_game_mode(False)
-        assert not restarted.is_alive() and not saved.is_alive()
-        assert editing.scene.equal(scene) and editing.dirty
-        assert scene.get_entity("lamp").name == "Lamp" and scene.get_entity("tree") is None
-        assert list(scene.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
-        history.undo()
-        history.undo()
-        assert not editing.dirty and scene.get_entity("tree") is not None
-        assert list(scene.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
-        assert {file: file.read_bytes() for file in original} == original
-    finally:
-        _stop_and_shutdown(engine, model)
+    def check_city(current):
+        assert current.uuid == city.uuid and current.source_path == str(city.path)
+        assert current.get_entity("lamp").name == "Lamp"
+        assert list(current.get_entity("lamp").transform.local_pose().lin) == [2, 0, 0]
+        assert current.get_entity("tree") is None
+
+    world = game.start()
+    runtime = game.tick()
+    check_city(runtime)
+    runtime.get_entity("lamp").name = "Gameplay"
+    assert world.transition_to(night.path.name)
+    saved = game.tick(SceneKey(night.path.name, SceneRole.RUNTIME))
+    assert saved.uuid == night.uuid
+    assert list(saved.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
+    assert saved.get_entity("tree") is not None
+    assert world.transition_to(city.path.name)
+    assert game.tick().equal(runtime)
+    assert world.replace_scene(city.path.name, city.path.name)
+    restarted = game.tick()
+    assert not runtime.is_alive() and saved.is_alive()
+    check_city(restarted)
+
+    game.stop()
+    assert not restarted.is_alive() and not saved.is_alive()
+    assert editing.scene.equal(scene) and editing.dirty
+    check_city(scene)
+    history.undo()
+    history.undo()
+    assert not editing.dirty and scene.get_entity("tree") is not None
+    assert list(scene.get_entity("lamp").transform.local_pose().lin) == [1, 0, 0]
+    assert {file: file.read_bytes() for file in original} == original
