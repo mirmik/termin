@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from unittest.mock import Mock
 
 import pytest
@@ -39,6 +40,29 @@ def scene(player_runtime):
     scene = TcScene.create("editor-test")
     yield scene
     scene.destroy()
+
+
+@pytest.fixture
+def open_scene_session(player_runtime, tmp_path):
+    """Reopen a saved layer and check the live scene against its document before closing."""
+    from termin.editor_core.scene_editing_session import SceneEditingSession
+    from termin.editor_core.undo_stack import UndoStack
+    from termin.scene import TcScene
+    from termin.scene.scene_document import read_scene_chain
+
+    @contextmanager
+    def open_session(path):
+        session = SceneEditingSession(read_scene_chain(tmp_path, path))
+        scene = TcScene.create(session.document.path.stem, session.document.uuid)
+        try:
+            scene.load_from_data(session.project())
+            session.attach(scene)
+            yield session, UndoStack()
+            session.check_projection()
+        finally:
+            scene.destroy()
+
+    return open_session
 
 
 @pytest.fixture

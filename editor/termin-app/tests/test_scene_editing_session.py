@@ -4,70 +4,63 @@ import json
 
 import pytest
 
-from termin.bootstrap import bootstrap_player, shutdown_player
-from termin.editor_core.editor_commands import ScenePropertyEditCommand
+from termin.editor_core.editor_commands import AddComponentCommand, AddEntityCommand, ScenePropertyEditCommand
 from termin.editor_core.entity_inspector_model import EntityInspectorController
 from termin.editor_core.scene_editing_session import SceneEditingSession
 from termin.editor_core.undo_stack import UndoStack
-from termin.scene import TcScene
 from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
+from termin.scene.scene_overrides import FieldAddress, SceneOverrides
 
 
-@pytest.fixture(scope="module", autouse=True)
-def player():
-    bootstrap_player()
-    yield
-    shutdown_player()
+LIGHT = FieldAddress("lamp", "LightComponent", "intensity")
 
 
 @pytest.fixture
-def night(tmp_path):
+def night(tmp_path, scene):
     base = tmp_path / "Base.scene"
     base.write_text(json.dumps({"scene": {"uuid": "base", "entities": [{
         "name": "Lamp", "uuid": "lamp", "components": [
             {"type": "LightComponent", "source_id": "light", "data": {"intensity": 10}},
         ],
     }]}}), encoding="utf-8")
-    a, = read_scene_chain(tmp_path, base)
-    b = new_derived_document(tmp_path, "City.scene", a)
-    write_scene_document(b.with_overrides({"entities": {"lamp": {
-        "components": {"LightComponent": {"source_id": "light", "fields": {
-            "intensity": {"kind": "double", "value": 20},
-        }}},
-    }}}))
-    c = new_derived_document(tmp_path, "Night.scene", b)
-    write_scene_document(c)
-    session = SceneEditingSession(read_scene_chain(tmp_path, c.path))
-    scene = TcScene.create("night", c.uuid)
-    try:
-        scene.load_from_data(session.project())
-        session.attach(scene)
-        yield session
-    finally:
-        scene.destroy()
+    root, = read_scene_chain(tmp_path, base)
+    city = new_derived_document(tmp_path, "City.scene", root)
+    layer = SceneOverrides("City").set(LIGHT, 20, kind="double", source_id="light")
+    write_scene_document(city.with_overrides(layer.local))
+    night = new_derived_document(tmp_path, "Night.scene", city)
+    write_scene_document(night)
+    session = SceneEditingSession(read_scene_chain(tmp_path, night.path))
+    scene.uuid = night.uuid
+    scene.load_from_data(session.project())
+    session.attach(scene)
+    return session
 
 
-def inspector_for(session, stack):
+def inspector_for(session, stack, uid="lamp"):
     def push(command, merge=False):
         stack.push(session.wrap(command), merge=merge)
 
-    def toggle(uid, component, field, reset):
-        push(session.field_action(uid, component, field, reset))
-
     inspector = EntityInspectorController(undo_handler=push)
-    inspector.set_scene_override_handlers(session.query, toggle)
+    inspector.set_scene_override_handlers(session.query, lambda *args: push(session.field_action(*args)))
     inspector.set_scene(session.scene)
-    inspector.set_target(session.scene.get_entity("lamp"))
-    inspector.select_component(0)
+    inspector.set_target(session.scene.get_entity(uid))
     return inspector
 
 
-def test_inspector_component_reset_and_pin_persist_only_top_layer(night, tmp_path):
+@pytest.fixture
+def lamp(night):
     stack = UndoStack()
     inspector = inspector_for(night, stack)
+    inspector.select_component(0)
+    return night, stack, inspector
+
+
+def test_inspector_component_reset_and_pin_persist_only_top_layer(lamp):
+    night, stack, inspector = lamp
     light = night.scene.get_entity("lamp").get_tc_component("LightComponent")
-    path = tmp_path / "Night.scene"
-    before = (tmp_path / "City.scene").read_bytes()
+    path = night.document.path
+    city = night.ancestors[-1]
+    before = city.read_bytes()
 
     def intensity():
         return next(item for item in inspector.snapshot.overrides if item.field == "intensity")
@@ -94,12 +87,11 @@ def test_inspector_component_reset_and_pin_persist_only_top_layer(night, tmp_pat
     stack.undo()
     assert light.require_field("intensity") == 32
     assert not night.dirty
-    assert (tmp_path / "City.scene").read_bytes() == before
+    assert city.read_bytes() == before
 
 
-def test_settings_edit_and_inspector_change_do_not_overwrite_each_other(night):
-    stack = UndoStack()
-    inspector = inspector_for(night, stack)
+def test_settings_edit_and_inspector_change_do_not_overwrite_each_other(lamp):
+    night, stack, inspector = lamp
     stack.push(night.wrap(ScenePropertyEditCommand(night.scene, "time_scale", 1.0, 0.5)))
     assert night.query("", None, "time_scale") == (True, 1, "Base.scene")
     stack.push(night.field_action("", None, "time_scale", reset=True))
@@ -121,9 +113,8 @@ def test_settings_edit_and_inspector_change_do_not_overwrite_each_other(night):
     night.check_projection()
 
 
-def test_failed_merge_leaves_old_undo_and_redo_intact(night, monkeypatch):
-    stack = UndoStack()
-    inspector = inspector_for(night, stack)
+def test_failed_merge_leaves_old_undo_and_redo_intact(lamp, monkeypatch):
+    night, stack, inspector = lamp
     inspector.set_transform((2, 0, 0), (0, 0, 0), (2, 2, 2))
     original = night._write_live
 
@@ -143,11 +134,8 @@ def test_failed_merge_leaves_old_undo_and_redo_intact(night, monkeypatch):
     assert night.layer.local["entities"]["lamp"]["fields"]["transform.position"] == [2, 0, 0]
 
 
-def test_local_child_edits_and_inherited_reset(night, tmp_path):
-    from termin.editor_core.editor_commands import AddEntityCommand, DuplicateEntityCommand
-
-    stack = UndoStack()
-    inspector = inspector_for(night, stack)
+def test_local_child_edits_and_inherited_reset(lamp, tmp_path, open_scene_session):
+    night, stack, inspector = lamp
     child = night.scene.get_entity("lamp").create_child("balcony")
     uid = child.uuid
     stack.push(night.wrap(AddEntityCommand(night.scene, child)))
@@ -173,42 +161,24 @@ def test_local_child_edits_and_inherited_reset(night, tmp_path):
         stack.redo()
         night.check_projection()
     assert night.layer.local == patch
-    duplicate = DuplicateEntityCommand(night.scene, night.scene.get_entity("lamp"))
-    stack.push(night.wrap(duplicate))
-    entries = night.layer.local["added_entities"]
-    assert len(entries) == 3
-    assert entries[1]["parent"] is None
-    assert entries[2]["parent"] == duplicate.entity.uuid
-    assert entries[2]["entity"]["uuid"] != uid
-    stack.undo()
     night.save(night.document.path)
 
     upper = new_derived_document(tmp_path, "Upper.scene", night.document)
     write_scene_document(upper)
-    session = SceneEditingSession(read_scene_chain(tmp_path, upper.path))
-    scene = TcScene.create("upper", upper.uuid)
-    try:
-        scene.load_from_data(session.project())
-        session.attach(scene)
+    with open_scene_session(upper.path) as (session, stack):
         assert session.query(uid, None, "transform.position") == (False, [1, 2, 3], "Night.scene")
         assert session.query(uid, "LightComponent", "intensity") == (False, 14.0, "Night.scene")
-        stack = UndoStack()
-        inspector = inspector_for(session, stack)
-        inspector.set_target(scene.get_entity(uid))
+        inspector = inspector_for(session, stack, uid)
         inspector.set_transform((4, 5, 6), (0, 0, 0), (1, 1, 1))
         assert session.layer.local == {"entities": {uid: {"fields": {"transform.position": [4, 5, 6]}}}}
         stack.push(session.field_action(uid, None, "transform.position", reset=True))
-        assert scene.get_entity(uid).serialize()["pose"]["position"] == [1, 2, 3]
+        assert tuple(session.scene.get_entity(uid).transform.local_pose().lin) == (1, 2, 3)
         assert not session.dirty
-        session.check_projection()
-    finally:
-        scene.destroy()
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_added_component_undo_includes_only_its_new_dependencies(night, existing):
-    stack = UndoStack()
-    inspector = inspector_for(night, stack)
+def test_added_component_undo_includes_only_its_new_dependencies(lamp, existing):
+    night, stack, inspector = lamp
     if existing:
         inspector.add_component("MeshComponent")
     previous = night.layer.local
@@ -226,8 +196,6 @@ def test_added_component_undo_includes_only_its_new_dependencies(night, existing
 
 
 def test_addition_cannot_absorb_unrecorded_changes(night):
-    from termin.editor_core.editor_commands import AddComponentCommand
-
     lamp = night.scene.get_entity("lamp")
     lamp.name = "Unrecorded"
     with pytest.raises(ValueError, match="Unrecorded"):
@@ -238,52 +206,9 @@ def test_addition_cannot_absorb_unrecorded_changes(night):
         night.save(night.document.path)
 
 
-def test_references_between_layers_resolve_both_ways_before_publication(tmp_path):
-    from termin.inspect import InspectField
-    from termin.scene import PythonComponent, publish_python_component
-    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
-
-    class LayerLink(PythonComponent):
-        inspect_fields = {"target": InspectField(path="target", label="Target", kind="entity")}
-
-        def __init__(self):
-            super().__init__()
-            self.target = None
-
-    publish_python_component(LayerLink, owner="termin-app-tests")
-
-    def link(uid):
-        return {"type": "LayerLink", "source_id": uid, "data": {"target": {"uuid": "house", "name": "House"}}}
-
-    root = tmp_path / "Base.scene"
-    house = {"uuid": "house", "name": "House", "components": [link("original")]}
-    root.write_text(json.dumps({"scene": {"uuid": "base", "entities": [house]}}))
-    a, = read_scene_chain(tmp_path, root)
-    b = new_derived_document(tmp_path, "Derived.scene", a)
-    layer = SceneOverrides("B").add_entity({
-        "uuid": "balcony", "name": "Balcony", "components": [link("local")],
-    }, "house").set(FieldAddress("house", "LayerLink", "target"),
-                    {"uuid": "balcony", "name": "Balcony"}, kind="entity", source_id="original")
-    write_scene_document(b.with_overrides(layer.local))
-    session = SceneEditingSession(read_scene_chain(tmp_path, b.path))
-    scene = TcScene.create("links", b.uuid)
-    try:
-        scene.load_from_data(session.project())
-        session.attach(scene)
-        for src, dst in (("house", "balcony"), ("balcony", "house")):
-            assert scene.get_entity(src).get_python_component("LayerLink").target.uuid == dst
-        session.layer = layer.set(FieldAddress("balcony", None, "suppressed"), True)
-        with pytest.raises(ValueError, match="missing referenced entity"):
-            session.project()
-        assert scene.get_entity("balcony").parent.uuid == "house"
-    finally:
-        scene.destroy()
-
-
-def test_editor_refuses_auto_recreation_of_suppressed_dependency(night):
-    from termin.scene.scene_overrides import FieldAddress
-
-    inspector_for(night, UndoStack()).add_component("MeshRenderer")
+def test_editor_refuses_auto_recreation_of_suppressed_dependency(lamp):
+    night, _, inspector = lamp
+    inspector.add_component("MeshRenderer")
     mesh = night.scene.get_entity("lamp").get_tc_component("MeshComponent")
     night.layer = night.layer.set(FieldAddress("lamp", "MeshComponent", "suppressed"), True,
                                   source_id=mesh.source_id)
@@ -292,8 +217,6 @@ def test_editor_refuses_auto_recreation_of_suppressed_dependency(night):
 
 
 def test_undo_cannot_capture_unrecorded_changes_inside_added_branch(night):
-    from termin.editor_core.editor_commands import AddEntityCommand
-
     stack = UndoStack()
     child = night.scene.get_entity("lamp").create_child("local")
     stack.push(night.wrap(AddEntityCommand(night.scene, child)))
@@ -307,10 +230,7 @@ def test_undo_cannot_capture_unrecorded_changes_inside_added_branch(night):
 
 
 def test_review_records_explicit_fields_as_one_undoable_change(night, tmp_path):
-    from termin.scene.scene_overrides import FieldAddress
-
-    sources = [tmp_path / name for name in ("Base.scene", "City.scene")]
-    originals = [path.read_bytes() for path in sources]
+    originals = [path.read_bytes() for path in night.ancestors]
     stack = UndoStack()
     stack.push(night.field_action("lamp", None, "transform.scale", reset=False))
     pinned = night.layer
@@ -322,7 +242,7 @@ def test_review_records_explicit_fields_as_one_undoable_change(night, tmp_path):
     review = night.review_projection()
     assert not review.unsupported
     assert review.edits == {
-        FieldAddress("lamp", "LightComponent", "intensity"): 42.5,
+        LIGHT: 42.5,
         FieldAddress("lamp", None, "name"): "Night lamp",
         FieldAddress("", None, "time_scale"): 0.5,
     }
@@ -342,7 +262,7 @@ def test_review_records_explicit_fields_as_one_undoable_change(night, tmp_path):
     saved = night.document.path.read_bytes()
     night.save(night.document.path)
     assert night.document.path.read_bytes() == saved
-    assert [path.read_bytes() for path in sources] == originals
+    assert [path.read_bytes() for path in night.ancestors] == originals
     reopened = SceneEditingSession(read_scene_chain(tmp_path, night.document.path))
     data = reopened.project()
     assert data["time_scale"] == 0.5
@@ -410,9 +330,6 @@ def test_review_rejects_stale_values_and_does_not_absorb_added_objects(night):
 
 
 def test_review_does_not_infer_structure_or_misattribute_reordered_fields(night):
-    from termin.editor_core.editor_commands import AddEntityCommand
-    from termin.scene.scene_overrides import FieldAddress
-
     child = night.scene.create_entity("Child")
     night.wrap(AddEntityCommand(night.scene, child)).do()
     child.sibling_index = 0

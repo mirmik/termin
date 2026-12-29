@@ -1,39 +1,27 @@
 """Suppressing an inherited prefab member changes only the projected bindings."""
 
-from contextlib import contextmanager
 import json
 
 import pytest
 
-from termin.bootstrap import bootstrap_player, shutdown_player
 from termin.editor_core import scene_structure_command
-from termin.editor_core.scene_editing_session import SceneEditingSession
-from termin.editor_core.undo_stack import UndoStack
 from termin.prefab import PrefabAsset, PrefabInstanceState, PrefabOverrideValue
 from termin.scene import TcScene
 from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
 from termin.scene.scene_overrides import FieldAddress, ResolvedSceneDocument, SceneOverrides
 
 
-@pytest.fixture(scope="module", autouse=True)
-def player():
-    bootstrap_player()
-    yield
-    shutdown_player()
-
-
 @pytest.fixture
-def city(tmp_path):
-    source = TcScene.create("Source")
+def city(tmp_path, scene):
+    house = scene.create_entity("House")
+    door = house.create_child("Door")
+    handle = door.create_child("Handle")
+    lamp = house.create_child("Lamp")
+    for owner in (handle, lamp):
+        owner.add_component_by_name("LightComponent")
+    asset = PrefabAsset.from_entity(house)
     base = TcScene.create("Base", "base")
     try:
-        house = source.create_entity("House")
-        door = house.create_child("Door")
-        handle = door.create_child("Handle")
-        lamp = house.create_child("Lamp")
-        for owner in (handle, lamp):
-            owner.add_component_by_name("LightComponent")
-        asset = PrefabAsset.from_entity(house)
         first = asset.instantiate(scene=base)
         asset.instantiate(scene=base)
         state = first.get_component(PrefabInstanceState)
@@ -43,38 +31,24 @@ def city(tmp_path):
             lamp.uuid, light.source_id, "intensity", "double", PrefabOverrideValue.from_python(15.0, "double"),
         )
         (tmp_path / "Base.scene").write_text(json.dumps({"scene": base.serialize()}))
-        parent, = read_scene_chain(tmp_path, "Base.scene")
-        for name in ("City", "Night"):
-            parent = new_derived_document(tmp_path, f"{name}.scene", parent)
-            write_scene_document(parent)
-
-        @contextmanager
-        def open_layer(name):
-            session = SceneEditingSession(read_scene_chain(tmp_path, f"{name}.scene"))
-            scene = TcScene.create(name, session.document.uuid)
-            try:
-                scene.load_from_data(session.project())
-                session.attach(scene)
-                yield session, UndoStack()
-                session.check_projection()
-            finally:
-                scene.destroy()
-
-        yield open_layer, door, handle, lamp
     finally:
         base.destroy()
-        source.destroy()
+    parent, = read_scene_chain(tmp_path, "Base.scene")
+    for name in ("City", "Night"):
+        parent = new_derived_document(tmp_path, f"{name}.scene", parent)
+        write_scene_document(parent)
+    return door, handle, lamp
 
 
 def _payload(root):
     return root.get_tc_component("PrefabInstanceState").serialize_data()
 
 
-def test_suppressed_mappings_are_instance_local_and_reversible_across_layers(city):
-    open_layer, door, handle, lamp = city
+def test_suppressed_mappings_are_instance_local_and_reversible_across_layers(city, open_scene_session):
+    door, handle, lamp = city
     handle_sid = handle.get_tc_component("LightComponent").source_id
     lamp_sid = lamp.get_tc_component("LightComponent").source_id
-    with open_layer("City") as (session, stack):
+    with open_scene_session("City.scene") as (session, stack):
         first, second = session.scene.root_entities
         original, other = _payload(first), _payload(second)
         state = first.get_component(PrefabInstanceState)
@@ -101,7 +75,7 @@ def test_suppressed_mappings_are_instance_local_and_reversible_across_layers(cit
         assert session.view.document.components[first.uuid, "PrefabInstanceState"]["data"] == original
         session.save(session.document.path)
 
-    with open_layer("Night") as (session, stack):
+    with open_scene_session("Night.scene") as (session, stack):
         first, second = session.scene.root_entities
         state = first.get_component(PrefabInstanceState)
         assert state.mapping_valid and state.property_override_count == 1
@@ -120,9 +94,9 @@ def test_suppressed_mappings_are_instance_local_and_reversible_across_layers(cit
         assert _payload(first) == original
 
 
-def test_binding_rollback_does_not_accept_unrelated_state_changes(city, monkeypatch):
-    open_layer, door, _, _ = city
-    with open_layer("City") as (session, stack):
+def test_binding_rollback_does_not_accept_unrelated_state_changes(city, open_scene_session, monkeypatch):
+    door, _, _ = city
+    with open_scene_session("City.scene") as (session, stack):
         first, _ = session.scene.root_entities
         state = first.get_component(PrefabInstanceState)
         door_uid = state.entity_for_source(door.uuid).uuid
@@ -144,9 +118,9 @@ def test_binding_rollback_does_not_accept_unrelated_state_changes(city, monkeypa
         first.get_tc_component("PrefabInstanceState").deserialize_data(original, session.scene)
 
 
-def test_suppression_uses_bindings_after_moving_a_member_to_another_house(city):
-    open_layer, door, handle, _ = city
-    with open_layer("City") as (session, stack):
+def test_suppression_uses_bindings_after_moving_a_member_to_another_house(city, open_scene_session):
+    door, handle, _ = city
+    with open_scene_session("City.scene") as (session, stack):
         first, second = session.scene.root_entities
         original, other = _payload(first), _payload(second)
         first_state = first.get_component(PrefabInstanceState)

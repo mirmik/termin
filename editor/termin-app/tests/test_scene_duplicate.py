@@ -1,23 +1,19 @@
-"""Cloning a visible subtree of a derived scene must preserve reference identity."""
+"""References between inherited and local entities survive edits to a derived scene."""
 
 import json
 
 import pytest
 
 from termin.animation_components import AnimationPlayer
-from termin.bootstrap import bootstrap_player, shutdown_player
 from termin.editor_core.editor_commands import DuplicateEntityCommand
-from termin.editor_core.scene_editing_session import SceneEditingSession
-from termin.editor_core.undo_stack import UndoStack
 from termin.inspect import InspectField
-from termin.scene import PythonComponent, TcScene, publish_python_component
+from termin.scene import PythonComponent, publish_python_component
 from termin.scene.scene_document import new_derived_document, read_scene_chain, write_scene_document
+from termin.scene.scene_overrides import FieldAddress, SceneOverrides
 
 
-@pytest.fixture(scope="module", autouse=True)
-def player():
-    bootstrap_player()
-
+@pytest.fixture(autouse=True)
+def branch_links(player_runtime):
     class BranchLinks(PythonComponent):
         inspect_fields = {
             "target": InspectField(path="target", kind="entity"),
@@ -32,8 +28,6 @@ def player():
             self.note = ""
 
     publish_python_component(BranchLinks, owner="termin-app-tests")
-    yield
-    shutdown_player()
 
 
 def _links(kind, target):
@@ -47,22 +41,43 @@ def _links(kind, target):
     }}
 
 
-@pytest.mark.parametrize("kind", ["BranchLinks", "AnimationPlayer"])
-def test_duplicate_mixed_branch_remaps_only_visible_internal_references(tmp_path, kind):
-    house = {"uuid": "house", "name": "House", "children": [{"uuid": "hidden", "name": "Hidden"}]}
+def _city(tmp_path, house):
     base = tmp_path / "Base.scene"
     base.write_text(json.dumps({"scene": {"uuid": "base", "entities": [
         house, {"uuid": "outside", "name": "Outside"},
-    ]}}))
+    ]}}), encoding="utf-8")
     parent, = read_scene_chain(tmp_path, base)
-    derived = new_derived_document(tmp_path, "City.scene", parent)
+    return new_derived_document(tmp_path, "City.scene", parent)
+
+
+def test_inherited_link_and_local_backlink_reject_hiding_only_the_child(tmp_path, open_scene_session):
+    house = {"uuid": "house", "name": "House", "components": [_links("BranchLinks", "house")]}
+    derived = _city(tmp_path, house)
+    layer = SceneOverrides("City").add_entity({
+        "uuid": "balcony", "name": "Balcony", "components": [_links("BranchLinks", "house")],
+    }, "house")
+    layer = layer.set(
+        FieldAddress("house", "BranchLinks", "target"), {"uuid": "balcony"}, kind="entity", source_id="to-house",
+    )
+    with open_scene_session(derived.with_overrides(layer.local)) as (session, stack):
+        for src, dst in (("house", "balcony"), ("balcony", "house")):
+            assert session.scene.get_entity(src).get_python_component("BranchLinks").target.uuid == dst
+        with pytest.raises(ValueError, match="missing referenced entity"):
+            stack.push(session.suppression_action("balcony", None, True))
+        assert not session.dirty and not stack.can_undo
+        assert session.scene.get_entity("balcony").parent.uuid == "house"
+
+
+@pytest.mark.parametrize("kind", ["BranchLinks", "AnimationPlayer"])
+def test_duplicate_mixed_branch_remaps_only_visible_internal_references(tmp_path, kind, open_scene_session):
+    house = {"uuid": "house", "name": "House", "children": [{"uuid": "hidden", "name": "Hidden"}]}
+    derived = _city(tmp_path, house)
     balcony = {"uuid": "balcony", "name": "Balcony", "components": [_links(kind, "house")]}
     patch = {
         "entities": {"house": {"added_components": [_links(kind, "balcony")]}, "hidden": {"suppressed": True}},
         "added_entities": [{"parent": "house", "entity": balcony}],
     }
     write_scene_document(derived.with_overrides(patch))
-    session = SceneEditingSession(read_scene_chain(tmp_path, derived.path))
 
     def check_branch(scene, root, child):
         for owner, target, note in ((root, child, "balcony"), (child, root, "house")):
@@ -76,12 +91,9 @@ def test_duplicate_mixed_branch_remaps_only_visible_internal_references(tmp_path
                 assert links.targets == targets
                 assert links.note == note
 
-    scene = TcScene.create("city", derived.uuid)
-    try:
-        scene.load_from_data(session.project())
-        session.attach(scene)
+    with open_scene_session(derived.path) as (session, stack):
+        scene = session.scene
         check_branch(scene, "house", "balcony")
-        stack = UndoStack()
         # A local target cannot disappear from the document while a surviving
         # component still references it, even when both are hidden by the house.
         for hidden in (False, True):
@@ -116,14 +128,7 @@ def test_duplicate_mixed_branch_remaps_only_visible_internal_references(tmp_path
         assert session.layer.local == copied
         check_branch(scene, root, child_id)
         session.save(derived.path)
-    finally:
-        scene.destroy()
 
-    reopened = SceneEditingSession(read_scene_chain(tmp_path, derived.path))
-    assert reopened.layer.local == copied
-    scene = TcScene.create("reopened", derived.uuid)
-    try:
-        scene.load_from_data(reopened.project())
-        check_branch(scene, root, child_id)
-    finally:
-        scene.destroy()
+    with open_scene_session(derived.path) as (reopened, _):
+        assert reopened.layer.local == copied
+        check_branch(reopened.scene, root, child_id)

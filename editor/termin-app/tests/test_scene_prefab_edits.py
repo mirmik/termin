@@ -1,10 +1,7 @@
 """Prefab properties belong to the scene layer that placed the instance."""
 
-import json
-
 import pytest
 
-from termin.bootstrap import bootstrap_player, shutdown_player
 from termin.editor_core.editor_commands import AddEntityCommand, EntityPropertyEditCommand
 from termin.editor_core.scene_editing_session import SceneEditingSession
 from termin.editor_core.undo_stack import UndoStack
@@ -14,44 +11,33 @@ from termin.scene.scene_document import new_derived_document, read_scene_chain, 
 from termin.scene.scene_overrides import FieldAddress
 
 
-@pytest.fixture(scope="module", autouse=True)
-def player():
-    bootstrap_player()
-    yield
-    shutdown_player()
-
-
 @pytest.fixture
-def city(tmp_path):
-    source = TcScene.create("Source")
-    scene = TcScene.create("City")
+def city(tmp_path, scene):
+    house = scene.create_entity("House")
+    window = house.create_child("Window")
+    window.add_component_by_name("LightComponent")
+    window.get_tc_component("LightComponent").set_field_checked("intensity", 10.)
+    asset = PrefabAsset.from_entity(house)
+    (tmp_path / "Base.scene").write_text('{"scene": {"uuid": "base", "entities": []}}', encoding="utf-8")
+    base, = read_scene_chain(tmp_path, "Base.scene")
+    doc = new_derived_document(tmp_path, "City.scene", base)
+    write_scene_document(doc)
+    session = SceneEditingSession((base, doc))
+    city_scene = TcScene.create("City", doc.uuid)
     try:
-        house = source.create_entity("House")
-        window = house.create_child("Window")
-        window.add_component_by_name("LightComponent")
-        window.get_tc_component("LightComponent").set_field_checked("intensity", 10.)
-        asset = PrefabAsset.from_entity(house)
-        (tmp_path / "Base.scene").write_text(json.dumps({"scene": {"uuid": "base", "entities": []}}))
-        base, = read_scene_chain(tmp_path, "Base.scene")
-        doc = new_derived_document(tmp_path, "City.scene", base)
-        write_scene_document(doc)
-        session = SceneEditingSession((base, doc))
-        scene.load_from_data(session.project())
-        session.attach(scene)
-        stack = UndoStack()
+        city_scene.load_from_data(session.project())
+        session.attach(city_scene)
         instances = []
         for _ in range(2):
-            root = asset.instantiate(scene=scene)
-            stack.push(session.wrap(AddEntityCommand(scene, root)))
+            root = asset.instantiate(scene=city_scene)
+            session.wrap(AddEntityCommand(city_scene, root)).do()
             instances.append(root.get_component(PrefabInstanceState))
-        stack.clear()
-        yield session, stack, window.uuid, *instances
+        yield session, UndoStack(), window.uuid, *instances
     finally:
-        scene.destroy()
-        source.destroy()
+        city_scene.destroy()
 
 
-def test_local_property_is_saved_in_instance_and_upper_field_does_not_change_it(city, tmp_path):
+def test_local_property_is_saved_in_instance_and_upper_field_does_not_change_it(city, tmp_path, open_scene_session):
     session, stack, source, first, second = city
     window = first.entity_for_source(source)
     light = window.get_tc_component("LightComponent")
@@ -74,19 +60,14 @@ def test_local_property_is_saved_in_instance_and_upper_field_does_not_change_it(
 
     upper = new_derived_document(tmp_path, "Night.scene", session.document)
     write_scene_document(upper)
-    night = SceneEditingSession(read_scene_chain(tmp_path, upper.path))
-    scene = TcScene.create("Night")
-    try:
-        scene.load_from_data(night.project())
-        night.attach(scene)
-        inherited = scene.get_entity(first.entity.uuid).get_component(PrefabInstanceState)
+    with open_scene_session(upper.path) as (night, _):
+        inherited = night.scene.get_entity(first.entity.uuid).get_component(PrefabInstanceState)
         assert inherited.property_override_count == 2
         night.edit_fields({address: 50.}, "Light").do()
+        edited_light = inherited.entity_for_source(source).get_tc_component("LightComponent")
+        assert edited_light.require_field("intensity") == 50
         assert inherited.get_property_override(source, light.source_id, "intensity").to_python() == 15
         assert set(night.layer.local["entities"]) == {window.uuid}
-        night.check_projection()
-    finally:
-        scene.destroy()
 
 
 def test_review_and_discard_preserve_instance_metadata(city):
@@ -131,7 +112,7 @@ def test_local_transform_and_flags_use_prefab_wire_kinds(city):
     session.check_projection()
 
 
-@pytest.mark.parametrize("hide_root", [True, False])
+@pytest.mark.parametrize("hide_root", [True, False], ids=["hidden-house", "hidden-window"])
 def test_hidden_local_field_uses_full_instance_bindings(city, hide_root):
     session, stack, source, first, _ = city
     root = first.entity.uuid
