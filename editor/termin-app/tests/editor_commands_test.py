@@ -1,5 +1,6 @@
 import math
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -121,6 +122,8 @@ def test_commands_resolve_restored_entity_and_parent_by_uuid(scene, stack):
 def _restored_subtrees(scene, command, *descendants):
     parent = command.entity.parent
     ids = [node.uuid for node in (command.entity, *descendants)]
+    neighbor = parent.create_child("next") if parent else scene.create_entity("next")
+    before = scene.serialize()
     stack = UndoStack()
     stack.push(command)
     if isinstance(command, AddEntityCommand):
@@ -135,19 +138,17 @@ def _restored_subtrees(scene, command, *descendants):
         assert command.entity is None
         for uid in ids:
             assert scene.get_entity(uid) is None
-        assert list(scene.root_entities) == ([parent] if parent else [])
+        assert list(scene.root_entities) == [parent or neighbor]
         if parent:
-            assert not list(parent.transform.children)
+            assert list(parent.children()) == [neighbor]
 
         restore()
+        assert scene.serialize() == before
         nodes = [scene.get_entity(uid) for uid in ids]
         assert command.entity.uuid == ids[0]
-        owner = parent
-        for child in nodes:
-            assert child.parent == owner
-            if owner:
-                assert [t.entity for t in owner.transform.children] == [child]
-            owner = child
+        assert nodes[0].parent == parent
+        for owner, child in pairwise(nodes):
+            assert child.parent == owner and list(owner.children()) == [child]
         yield nodes
 
 

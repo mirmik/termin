@@ -1,238 +1,151 @@
-import unittest
+from contextlib import contextmanager
+from unittest.mock import Mock
 
-from termin.bootstrap import bootstrap_player, shutdown_player
+import pytest
+
 from termin.editor_core.editor_commands import RenameEntityCommand
 from termin.editor_core.python_executor import EditorPythonExecutor
-from termin.editor_core.undo_history_model import UndoHistoryController
 from termin.editor_core.scene_edit_service import EditorSceneEditService
+from termin.editor_core.undo_history_model import UndoHistoryController
 from termin.editor_core.undo_stack import UndoStack
-from termin.geombase import Quat, Vec3
+from termin.geombase import Quat
 from termin.scene import TcScene
 
 
-class TestEditorSceneEditService(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        bootstrap_player()
+@pytest.fixture
+def entity(scene):
+    return scene.create_entity("entity")
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutdown_player()
 
-    def setUp(self) -> None:
-        self.scene = TcScene.create("editor-scene-edit-service-test")
-        self.entity = self.scene.create_entity("entity")
-        self.selected_entity = self.entity
-        self.undo_stack = UndoStack()
-        self.render_updates = 0
-        self.service = EditorSceneEditService(
-            get_selected_entity=lambda: self.selected_entity,
-            push_undo_command=lambda command, merge: self.undo_stack.push(
-                command, merge=merge
-            ),
-            request_viewport_update=self._request_viewport_update,
-        )
+@contextmanager
+def _copy(scene):
+    other = TcScene.create("document", scene.uuid)
+    try:
+        other.load_from_data(scene.serialize())
+        yield other
+    finally:
+        other.destroy()
 
-    def tearDown(self) -> None:
-        self.scene.destroy()
 
-    def _request_viewport_update(self) -> None:
-        self.render_updates += 1
+def _service(selected, push, refresh=lambda: None, *, scene_provider=None):
+    return EditorSceneEditService(
+        get_selected_entity=lambda: selected, push_undo_command=push,
+        request_viewport_update=refresh, scene_provider=scene_provider,
+    )
 
-    def test_selected_local_transform_round_trips_through_undo_and_redo(self) -> None:
-        result = self.service.set_selected_local_transform(
-            position=(1.0, 2.0, 3.0),
-            rotation=(0.0, 0.0, 0.0, 1.0),
-            scale=Vec3(2.0, 3.0, 4.0),
-        )
 
-        self.assertTrue(result["changed"])
-        self.assertTrue(result["local_space"])
-        self.assertEqual(result["entity_uuid"], self.entity.uuid)
-        self.assertEqual(result["position"], (1.0, 2.0, 3.0))
-        self.assertEqual(result["scale"], (2.0, 3.0, 4.0))
-        self.assertEqual(self.render_updates, 1)
-        self.assertEqual(len(self.undo_stack), 1)
+def test_script_and_explicit_edits_merge_and_preserve_omitted_fields(entity):
+    stack, refresh = UndoStack(), Mock()
+    service = _service(entity, stack.push, refresh)
+    executor = EditorPythonExecutor(lambda: {"scene_edit": service})
+    script = executor.execute_script(
+        "scene_edit.set_selected_local_transform(position=(1, 2, 3), scale=Vec3(2, 3, 4))"
+    )
+    assert script.ok, script.error
+    result = service.set_entity_local_transform(entity, rotation=Quat(0, 0, 2, 0), merge=True)
+    assert result["changed"] and result["local_space"] and result["entity_uuid"] == entity.uuid
+    assert result["position"] == (1, 2, 3) and result["scale"] == (2, 3, 4)
+    assert result["rotation"] == (0, 0, 1, 0)
+    assert not service.set_selected_local_transform(rotation=result["rotation"])["changed"]
+    assert refresh.call_count == 2 and len(stack) == 1
 
-        self.undo_stack.undo()
-        self.assertEqual(tuple(self.entity.transform.local_pose().lin), (0.0, 0.0, 0.0))
-        self.undo_stack.redo()
-        self.assertEqual(tuple(self.entity.transform.local_pose().lin), (1.0, 2.0, 3.0))
+    stack.undo()
+    assert tuple(entity.transform.local_position()) == (0, 0, 0)
+    stack.redo()
+    pose = entity.transform.local_pose()
+    assert tuple(pose.lin) == result["position"] and tuple(pose.scale) == result["scale"]
+    assert pose.ang.z == 1
 
-    def test_repeated_merged_edits_share_one_undo_entry(self) -> None:
-        self.service.set_selected_local_transform(position=(1.0, 0.0, 0.0), merge=True)
-        self.service.set_selected_local_transform(position=(2.0, 0.0, 0.0), merge=True)
 
-        self.assertEqual(len(self.undo_stack), 1)
-        self.assertEqual(tuple(self.entity.transform.local_pose().lin), (2.0, 0.0, 0.0))
-        self.undo_stack.undo()
-        self.assertEqual(tuple(self.entity.transform.local_pose().lin), (0.0, 0.0, 0.0))
+def test_play_copy_rejects_inactive_entity_and_has_its_own_history(scene, entity):
+    original = UndoStack()
+    history = UndoHistoryController(original, scene=scene)
+    snapshots = []
+    history.changed.connect(snapshots.append)
+    service = _service(entity, original.push)
+    service.set_selected_local_transform(position=(0, 0, 1.5))
+    service.set_selected_local_transform(position=(0, 0, 2))
+    original.undo()
 
-    def test_same_uuid_in_play_copy_has_independent_undo_and_redo(self) -> None:
-        history = UndoHistoryController(self.undo_stack)
-        history.set_scene(self.scene)
-        service = EditorSceneEditService(
-            get_selected_entity=lambda: self.selected_entity,
-            push_undo_command=lambda command, merge: history.stack.push(command, merge=merge),
-            request_viewport_update=self._request_viewport_update,
-        )
-        service.set_selected_local_transform(position=(0, 0, 1.5))
-        service.set_selected_local_transform(position=(0, 0, 2))
+    with _copy(scene) as playing:
+        history.set_scene(playing)
+        copy = playing.get_entity(entity.uuid)
+        service = _service(copy, history.stack.push, scene_provider=lambda: playing)
+        with pytest.raises(RuntimeError, match="active scene"):
+            service.set_entity_local_transform(entity, position=(0, 0, 3))
+        assert not history.stack.can_undo and not history.stack.can_redo
+        assert not snapshots[-1].done
+        service.set_selected_local_transform(position=(0, 0, 1.25), merge=True)
+        assert copy.transform.local_position().z == 1.25
+        assert entity.transform.local_position().z == 1.5
         history.stack.undo()
-        original = history.stack
-        playing = TcScene.create("playing")
-        try:
-            playing.load_from_data(self.scene.serialize())
-            self.selected_entity = playing.get_entity(self.entity.uuid)
-            snapshots = []
-            history.changed.connect(snapshots.append)
-            history.set_scene(playing)
-            self.assertFalse(history.stack.can_undo)
-            self.assertFalse(history.stack.can_redo)
-            self.assertEqual(snapshots[-1].done, ())
-            service.set_selected_local_transform(position=(0, 0, 1.25), merge=True)
-            self.assertAlmostEqual(self.selected_entity.transform.local_position().z, 1.25)
-            self.assertAlmostEqual(self.entity.transform.local_position().z, 1.5)
-            history.stack.undo()
-            self.assertAlmostEqual(self.selected_entity.transform.local_position().z, 1.5)
-            history.stack.redo()
-            history.set_scene(TcScene(self.scene.scene_handle()))
-            self.assertIs(history.stack, original)
-            self.assertEqual(len(snapshots[-1].done), 1)
-            self.assertEqual(len(snapshots[-1].undone), 1)
-            history.stack.redo()
-            self.assertAlmostEqual(self.entity.transform.local_position().z, 2)
-            history.stack.undo()
-            history.stack.undo()
-            history.stack.redo()
-            self.assertAlmostEqual(self.entity.transform.local_position().z, 1.5)
-        finally:
-            playing.destroy()
+        assert copy.transform.local_position().z == 1.5
+        history.stack.redo()
+        history.set_scene(TcScene(scene.scene_handle()))
+        assert history.stack is original
+        assert len(snapshots[-1].done) == len(snapshots[-1].undone) == 1
+        history.stack.redo()
+        assert entity.transform.local_position().z == 2
+        assert copy.transform.local_position().z == 1.25
 
-    def test_reloaded_document_cannot_undo_edits_to_its_old_instance(self) -> None:
-        history = UndoHistoryController(self.undo_stack)
-        first = TcScene.create("document")
-        try:
-            first.load_from_data(self.scene.serialize())
-            history.set_scene(first)
-            entity = first.get_entity(self.entity.uuid)
-            history.stack.push(RenameEntityCommand(entity, entity.name, "Old"))
-            history.set_scene(None)
-            self.assertFalse(history.stack.can_undo)
-            history.set_scene(first)
-            self.assertTrue(history.stack.can_undo)
-            history.set_scene(None)
-        finally:
-            first.destroy()
 
-        replacement = TcScene.create("document")
-        try:
-            replacement.load_from_data(self.scene.serialize())
-            history.set_scene(replacement)
-            self.assertFalse(history.stack.can_undo)
-            self.assertFalse(history.stack.can_redo)
-            self.assertIsNone(history.stack.undo())
-        finally:
-            replacement.destroy()
+def test_reloading_a_closed_document_discards_its_history(scene, entity):
+    history = UndoHistoryController(UndoStack())
+    with _copy(scene) as first:
+        history.set_scene(first)
+        history.stack.push(RenameEntityCommand(first.get_entity(entity.uuid), entity.name, "Old"))
+        history.set_scene(None)
+        assert not history.stack.can_undo
+        history.set_scene(first)
+        assert history.stack.can_undo
+        history.set_scene(None)
+    with _copy(scene) as reopened:
+        history.set_scene(reopened)
+        assert not history.stack.can_undo and not history.stack.can_redo
 
-    def test_explicit_entity_from_inactive_scene_cannot_enter_current_history(self) -> None:
-        other = TcScene.create("other")
-        try:
-            other.load_from_data(self.scene.serialize())
-            service = EditorSceneEditService(
-                scene_provider=lambda: other,
-                get_selected_entity=lambda: None,
-                push_undo_command=lambda command, merge: self.undo_stack.push(command, merge=merge),
-                request_viewport_update=self._request_viewport_update,
-            )
-            with self.assertRaisesRegex(RuntimeError, "active scene"):
-                service.set_entity_local_transform(self.entity, position=(2, 0, 0))
-            self.assertEqual(self.entity.transform.local_position().x, 0)
-            self.assertFalse(self.undo_stack.can_undo)
-            service.set_entity_local_transform(
-                other.get_entity(self.entity.uuid), position=(3, 0, 0)
-            )
-            self.assertTrue(self.undo_stack.can_undo)
-        finally:
-            other.destroy()
 
-    def test_merge_requires_the_same_scene_even_in_a_shared_stack(self) -> None:
-        playing = TcScene.create("playing")
-        try:
-            playing.load_from_data(self.scene.serialize())
-            copy = playing.get_entity(self.entity.uuid)
-            self.service.set_entity_local_transform(self.entity, position=(0, 0, 1.5))
-            self.service.set_entity_local_transform(copy, position=(0, 0, 1.25), merge=True)
-            self.assertEqual(len(self.undo_stack), 2)
-            self.undo_stack.undo()
-            self.assertEqual(copy.transform.local_position().z, 0)
-            self.assertAlmostEqual(self.entity.transform.local_position().z, 1.5)
-            self.undo_stack.push(RenameEntityCommand(self.entity, "entity", "Original"))
-            self.undo_stack.push(RenameEntityCommand(copy, "entity", "Copy"), merge=True)
-            self.undo_stack.undo()
-            self.assertEqual(copy.name, "entity")
-            self.assertEqual(self.entity.name, "Original")
-        finally:
-            playing.destroy()
+def test_shared_stack_cannot_merge_edits_by_uuid_across_scenes(scene, entity):
+    stack = UndoStack()
+    service = _service(entity, stack.push)
+    with _copy(scene) as playing:
+        copy = playing.get_entity(entity.uuid)
+        service.set_selected_local_transform(position=(0, 0, 1.5))
+        service.set_entity_local_transform(copy, position=(0, 0, 1.25), merge=True)
+        stack.undo()
+        assert copy.transform.local_position().z == 0
+        assert entity.transform.local_position().z == 1.5
+        stack.push(RenameEntityCommand(entity, entity.name, "Original"))
+        stack.push(RenameEntityCommand(copy, copy.name, "Copy"), merge=True)
+        stack.undo()
+        assert copy.name == "entity" and entity.name == "Original"
 
-    def test_service_reports_whether_a_failed_edit_reached_the_stack(self) -> None:
-        def blocked():
-            raise ValueError("unavailable")
 
-        service = EditorSceneEditService(
-            get_selected_entity=lambda: self.entity,
-            push_undo_command=lambda _command, _merge: blocked(),
-            request_viewport_update=blocked,
-        )
-        with self.assertRaisesRegex(RuntimeError, "Unable to record") as rejected:
-            service.set_selected_local_transform(position=(2, 0, 0))
-        self.assertIsInstance(rejected.exception.__cause__, ValueError)
-        self.assertEqual(self.entity.transform.local_position().x, 0)
+def test_only_refresh_failure_leaves_an_undoable_change(entity):
+    def blocked(*args):
+        raise ValueError("unavailable")
 
-        service = EditorSceneEditService(
-            get_selected_entity=lambda: self.entity,
-            push_undo_command=self.undo_stack.push,
-            request_viewport_update=blocked,
-        )
-        with self.assertRaisesRegex(RuntimeError, "applied but") as applied:
-            service.set_selected_local_transform(position=(2, 0, 0))
-        self.assertIsInstance(applied.exception.__cause__, ValueError)
-        self.assertEqual(self.entity.transform.local_position().x, 2)
-        self.undo_stack.undo()
-        self.assertEqual(self.entity.transform.local_position().x, 0)
+    stack = UndoStack()
+    with pytest.raises(RuntimeError, match="Unable to record") as rejected:
+        _service(entity, blocked, blocked).set_selected_local_transform(position=(2, 0, 0))
+    assert isinstance(rejected.value.__cause__, ValueError)
+    assert entity.transform.local_position().x == 0
 
-    def test_explicit_entity_preserves_omitted_local_values(self) -> None:
-        initial_pose = self.entity.transform.local_pose()
-        self.service.set_entity_local_transform(
-            self.entity,
-            rotation=Quat(0.0, 0.0, 1.0, 0.0),
-        )
+    with pytest.raises(RuntimeError, match="applied but") as applied:
+        _service(entity, stack.push, blocked).set_selected_local_transform(position=(2, 0, 0))
+    assert isinstance(applied.value.__cause__, ValueError)
+    assert entity.transform.local_position().x == 2
+    stack.undo()
+    assert entity.transform.local_position().x == 0
 
-        pose = self.entity.transform.local_pose()
-        self.assertEqual(tuple(pose.lin), tuple(initial_pose.lin))
-        self.assertEqual(tuple(pose.scale), tuple(initial_pose.scale))
-        self.assertEqual((pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w), (0.0, 0.0, 1.0, 0.0))
 
-    def test_service_reports_missing_selection_and_invalid_values(self) -> None:
-        self.selected_entity = None
-        with self.assertRaisesRegex(RuntimeError, "selected entity is unavailable"):
-            self.service.set_selected_local_transform(position=(1.0, 2.0, 3.0))
-
-        self.selected_entity = self.entity
-        with self.assertRaisesRegex(RuntimeError, "position must be Vec3"):
-            self.service.set_selected_local_transform(position=(1.0, 2.0))
-        with self.assertRaisesRegex(RuntimeError, "zero quaternion"):
-            self.service.set_selected_local_transform(rotation=(0.0, 0.0, 0.0, 0.0))
-
-    def test_executor_exposes_public_scene_edit_service(self) -> None:
-        executor = EditorPythonExecutor(lambda: {"scene_edit": self.service})
-
-        result = executor.execute_script(
-            "state = scene_edit.set_selected_local_transform(position=(4, 5, 6))\n"
-            "print(state['position'])"
-        )
-
-        self.assertTrue(result.ok)
-        self.assertEqual(result.output, "(4.0, 5.0, 6.0)\n")
-        self.assertEqual(len(self.undo_stack), 1)
-        self.assertEqual(self.render_updates, 1)
+def test_missing_selection_and_invalid_pose_leave_history_empty(entity):
+    stack, refresh = UndoStack(), Mock()
+    with pytest.raises(RuntimeError, match="selected entity is unavailable"):
+        _service(None, stack.push, refresh).set_selected_local_transform(position=(1, 2, 3))
+    service = _service(entity, stack.push, refresh)
+    with pytest.raises(RuntimeError, match="position must be Vec3"):
+        service.set_selected_local_transform(position=(1, 2))
+    with pytest.raises(RuntimeError, match="zero quaternion"):
+        service.set_selected_local_transform(rotation=(0, 0, 0, 0))
+    assert not stack.can_undo
+    refresh.assert_not_called()

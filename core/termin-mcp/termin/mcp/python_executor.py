@@ -268,10 +268,11 @@ class PythonScriptExecutor:
         return request.result
 
     def _refresh_context(self) -> None:
-        namespace = self._console.locals
-        namespace.update(self._context_provider())
+        # Build helpers from the current host context, never from a previous script's bindings.
+        namespace = self._context_provider().copy()
         self._add_common_context(namespace)
         self._add_runtime_context(namespace)
+        self._console.locals.update(namespace)
 
     def _add_common_context(self, namespace: dict[str, object | None]) -> None:
         try:

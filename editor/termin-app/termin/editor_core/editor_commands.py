@@ -176,14 +176,6 @@ def _require_editable_component_type(type_name: str) -> None:
         raise ValueError("UnknownComponent is a read-only placeholder")
 
 
-def _snapshot_entity(entity: Entity) -> dict:
-    data = entity.serialize()
-    if data is None:
-        _logger.error("Failed to serialize entity '%s' for undo command", entity.name)
-        raise RuntimeError(f"Failed to serialize entity '{entity.name}' for undo command")
-    return copy.deepcopy(data)
-
-
 def _resolve_scene_entity(scene, uuid: str | None) -> Entity | None:
     if uuid is None:
         return None
@@ -236,29 +228,30 @@ def _resolve_command_component(
     return ref
 
 
-def _deserialize_entity_snapshot(
-    scene,
-    data: dict,
-    parent_uuid: str | None,
-    command_text: str,
-    *,
-    with_children: bool = False,
-) -> Entity:
-    payload = copy.deepcopy(data)
-    if not with_children:
-        payload.pop("children", None)
-    # Restore the entire hierarchy before resolving component entity references.
-    # The canonical native path also preserves component source IDs and typed data.
-    entity = Entity.deserialize_hierarchy(payload, scene=scene)
-    if entity is None or not entity.valid():
-        name = data.get("name", "entity")
-        _logger.error("Failed to restore entity '%s' while applying undo command '%s'", name, command_text)
-        raise RuntimeError(f"Failed to restore entity '{name}'")
+class _EntitySnapshot:
+    """Keep the subtree and its position in the parent's child list or the scene roots."""
 
-    parent_transform = _resolve_parent_transform(scene, parent_uuid)
-    if parent_transform is not None:
-        entity.transform.set_parent(parent_transform)
-    return entity
+    def __init__(self, entity: Entity) -> None:
+        data = entity.serialize()
+        if data is None:
+            _logger.error("Failed to serialize entity '%s' for undo command", entity.name)
+            raise RuntimeError(f"Failed to serialize entity '{entity.name}' for undo command")
+        self.data = copy.deepcopy(data)
+        self.sibling_index = entity.sibling_index
+
+    def restore(self, scene: TcScene, parent_uuid: str | None, command_text: str) -> Entity:
+        # Restore the entire hierarchy before resolving component entity references.
+        entity = Entity.deserialize_hierarchy(copy.deepcopy(self.data), scene=scene)
+        if entity is None or not entity.valid():
+            name = self.data.get("name", "entity")
+            _logger.error("Failed to restore entity '%s' while applying undo command '%s'", name, command_text)
+            raise RuntimeError(f"Failed to restore entity '{name}'")
+
+        parent_transform = _resolve_parent_transform(scene, parent_uuid)
+        if parent_transform is not None:
+            entity.transform.set_parent(parent_transform)
+        entity.sibling_index = self.sibling_index
+        return entity
 
 
 def _remove_entity_tree(scene, entity: Entity) -> None:
@@ -990,7 +983,7 @@ class AddEntityCommand(SceneStructureEdit):
         if effective_parent_transform is None:
             effective_parent_transform = entity.transform.parent
         self._parent_uuid = _transform_entity_uuid(effective_parent_transform)
-        self._serialized_data = _snapshot_entity(entity)
+        self._snapshot = _EntitySnapshot(entity)
 
     def document_command(self, session) -> UndoCommand:
         if self._entity_uuid in session.view.document.entities:
@@ -1012,13 +1005,7 @@ class AddEntityCommand(SceneStructureEdit):
                 self._entity.transform.set_parent(parent_transform)
             self._entity = self._scene.add(self._entity)
         else:
-            self._entity = _deserialize_entity_snapshot(
-                self._scene,
-                self._serialized_data,
-                self._parent_uuid,
-                self.text,
-                with_children=True,
-            )
+            self._entity = self._snapshot.restore(self._scene, self._parent_uuid, self.text)
         self._entity_uuid = _entity_uuid(self._entity)
 
     def undo(self) -> None:
@@ -1028,7 +1015,7 @@ class AddEntityCommand(SceneStructureEdit):
         if entity is None:
             _logger.warning("AddEntityCommand.undo: entity uuid=%s is already absent", self._entity_uuid)
             return
-        self._serialized_data = _snapshot_entity(entity)
+        self._snapshot = _EntitySnapshot(entity)
         _remove_entity_tree(self._scene, entity)
         self._entity = None
 
@@ -1051,7 +1038,7 @@ class DeleteEntityCommand(SceneStructureEdit):
         self._entity = entity
         self._entity_uuid = _entity_uuid(entity)
         self._parent_uuid = _transform_entity_uuid(entity.transform.parent)
-        self._serialized_data = _snapshot_entity(entity)
+        self._snapshot = _EntitySnapshot(entity)
         self._prefab_suppression = capture_entity_suppression(entity)
 
     def document_command(self, session) -> UndoCommand:
@@ -1074,7 +1061,7 @@ class DeleteEntityCommand(SceneStructureEdit):
         if entity is None:
             _logger.warning("DeleteEntityCommand.do: entity uuid=%s is already absent", self._entity_uuid)
             return
-        self._serialized_data = _snapshot_entity(entity)
+        self._snapshot = _EntitySnapshot(entity)
         if self._prefab_suppression is not None:
             self._prefab_suppression.suppress()
         try:
@@ -1087,13 +1074,7 @@ class DeleteEntityCommand(SceneStructureEdit):
         self._entity = None
 
     def undo(self) -> None:
-        self._entity = _deserialize_entity_snapshot(
-            self._scene,
-            self._serialized_data,
-            self._parent_uuid,
-            self.text,
-            with_children=True,
-        )
+        self._entity = self._snapshot.restore(self._scene, self._parent_uuid, self.text)
         self._entity_uuid = _entity_uuid(self._entity)
         if self._prefab_suppression is not None:
             try:
