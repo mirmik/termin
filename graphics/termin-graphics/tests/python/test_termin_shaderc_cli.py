@@ -6,6 +6,8 @@ import pytest
 
 from shaderc_test_helpers import (
     _FAKE_SLANGC_HEADER,
+    _compile_reflected,
+    _parameter,
     _resolve_slangc,
     _run_shaderc,
     _shader_tool,
@@ -605,49 +607,13 @@ def test_termin_shaderc_rejects_split_slang_texture_resources_for_vulkan(tmp_pat
         encoding="utf-8",
     )
     output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('albedo_texture', 'linear_sampler')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'binding': {'kind': 'shaderResource', 'index': 0},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D'},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'linear_sampler',\n"
-        "            'binding': {'kind': 'samplerState', 'index': 0},\n"
-        "            'type': {'kind': 'samplerState'},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="vulkan",
+        parameters=(
+            _parameter("albedo_texture", 0, {"kind": "resource", "baseShape": "texture2D"}, binding="shaderResource"),
+            _parameter("linear_sampler", 0, {"kind": "samplerState"}, binding="samplerState"),
+        ),
+        code=_spirv_fixture("albedo_texture", "linear_sampler"),
     )
 
     assert result.returncode == 1
@@ -665,7 +631,7 @@ def test_termin_shaderc_normalizes_slang_sampler2d_register_resource_layout(tmp_
         encoding="utf-8",
     )
     output = tmp_path / "out.spv"
-    fake_slangc = _write_fake_slangc(tmp_path / "fake_slangc.py", spirv_resources=("albedo_texture",))
+    fake_slangc = _write_fake_slangc(tmp_path / "fake_slangc.py", code=_spirv_fixture("albedo_texture"))
 
     result = _run_shaderc(
         [

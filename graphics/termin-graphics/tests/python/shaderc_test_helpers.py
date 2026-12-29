@@ -41,15 +41,18 @@ def _termin_shaderc() -> Path:
     return compiler
 
 
-def _spirv_fixture(*names: str) -> bytes:
+def _spirv_fixture(*names: str, bindings: tuple[int, ...] = (), with_source: bool = False) -> bytes:
     """Instruction stream for structural checks, with one active descriptor per name."""
     words = [0x07230203, 0x00010500, 0, len(names) + 1, 0]
+    if with_source:
+        words += [(3 << 16) | 3, 11, 1]  # OpSource
     for resource_id, name in enumerate(names, 1):
+        binding = bindings[resource_id - 1] if bindings else resource_id - 1
         raw = name.encode("utf-8") + b"\0"
         raw += b"\0" * (-len(raw) % 4)
         label = struct.unpack(f"<{len(raw) // 4}I", raw)
         words += [((len(label) + 2) << 16) | 5, resource_id, *label]  # OpName
-        words += [(4 << 16) | 71, resource_id, 33, resource_id - 1]  # Binding
+        words += [(4 << 16) | 71, resource_id, 33, binding]  # Binding
         words += [(4 << 16) | 71, resource_id, 34, 0]  # DescriptorSet
     return struct.pack(f"<{len(words)}I", *words)
 
@@ -62,8 +65,9 @@ _FAKE_SLANGC_HEADER = (
 
 
 def _write_fake_slangc(
-    path: Path, *, exit_code: int = 0, spirv_resources: tuple[str, ...] = ()
+    path: Path, *, exit_code: int = 0, code: bytes | None = None, parameters: tuple[dict, ...] = ()
 ) -> Path:
+    reflection = json.dumps({"parameters": parameters})
     path.write_text(
         _FAKE_SLANGC_HEADER
         + "args_path = os.environ.get('FAKE_SLANGC_ARGS')\n"
@@ -75,14 +79,50 @@ def _write_fake_slangc(
         "    raise SystemExit(exit_code)\n"
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n"
+        f"reflection.write_text({reflection!r}, encoding='utf-8')\n"
         "target = sys.argv[sys.argv.index('-target') + 1]\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture(*spirv_resources)!r} if target == 'spirv' else ('FAKE-' + target).encode('ascii'))\n",
+        f"code = {code!r}\n"
+        "if code is None:\n"
+        f"    code = {_spirv_fixture()!r} if target == 'spirv' else ('FAKE-' + target).encode()\n"
+        "out.write_bytes(code)\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
     return path
+
+
+_TEXTURE_2D = {"kind": "resource", "baseShape": "texture2D", "combined": True}
+_STRUCTURED_BUFFER = {"kind": "resource", "baseShape": "structuredBuffer"}
+
+
+def _constant_buffer(size: int) -> dict:
+    return {"kind": "constantBuffer", "elementVarLayout": {"binding": {"kind": "uniform", "size": size}}}
+
+
+def _parameter(
+    name: str, index: int, resource_type: dict, scope: str | None = None,
+    *, attribute: str = "TerminScope", binding: str = "descriptorTableSlot",
+) -> dict:
+    """One parameter in Slang's reflection JSON, before Termin assigns binding slots."""
+    parameter = {"name": name, "binding": {"kind": binding, "index": index}, "type": resource_type}
+    if scope is not None:
+        parameter["userAttribs"] = [{"name": attribute, "arguments": [scope]}]
+    return parameter
+
+
+def _compile_reflected(
+    shader: Path, output: Path, *, stage: str, target: str, parameters: tuple[dict, ...],
+    code: bytes, default_scope: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    compiler = _write_fake_slangc(shader.parent / "fake_slangc.py", code=code, parameters=parameters)
+    args = [
+        "compile", "--language", "slang", "--target", target, "--stage", stage, "--entry", "main",
+        "--input", str(shader), "--output", str(output), "--slangc", str(compiler),
+    ]
+    if default_scope is not None:
+        args += ["--default-scope", default_scope]
+    return _run_shaderc(args)
 
 
 def _write_fake_fxc(path: Path, *, exit_code: int = 0) -> Path:

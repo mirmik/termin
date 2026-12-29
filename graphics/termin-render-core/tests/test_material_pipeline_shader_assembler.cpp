@@ -14,6 +14,16 @@ GUARD_TEST_MAIN();
 
 namespace {
 
+    using Diagnostic = termin::MaterialPipelineDiagnosticCode;
+    using MeshInput = termin::MaterialMeshVertexInput;
+    using Profile = termin::MeshVertexTransformProfile;
+    using Transform = termin::VertexTransformKind;
+
+    struct ShaderRegistry {
+        ShaderRegistry() { tc_shader_init(); }
+        ~ShaderRegistry() { tc_shader_shutdown(); }
+    };
+
     int stale_shader_log_count = 0;
 
     void capture_stale_shader_log(tc_log_level level, const char* message) {
@@ -136,16 +146,21 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         return nullptr;
     }
 
-    termin::MaterialPipelineMaterialContract material_contract() {
+    termin::TcShader fragment_shader(const char* source, const char* name) {
         termin::TcShaderCreateInfo create_info{};
         create_info.sources.vertex = "";
-        create_info.sources.fragment = kFragmentSource;
-        create_info.sources.name = "assembler-material-fragment";
+        create_info.sources.fragment = source;
+        create_info.sources.name = name;
         create_info.sources.fragment_entry = "fs_main";
         create_info.language = TC_SHADER_LANGUAGE_SLANG;
         create_info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
         termin::TcShader shader = termin::TcShader::from_sources(create_info);
         REQUIRE(shader.is_valid());
+        return shader;
+    }
+
+    termin::MaterialPipelineMaterialContract material_contract() {
+        auto shader = fragment_shader(kFragmentSource, "assembler-material-fragment");
         auto edit = shader.edit();
         REQUIRE(edit.get() != nullptr);
         tc_shader_set_feature(edit.get(), TC_SHADER_FEATURE_LIGHTING_UBO);
@@ -174,21 +189,6 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
             shader, termin::material_pipeline_standard_material_fragment_interface());
     }
 
-    termin::MaterialPipelineMaterialContract material_contract_from_fragment(const char* fragment_source,
-                                                                             const char* name) {
-        termin::TcShaderCreateInfo create_info{};
-        create_info.sources.vertex = "";
-        create_info.sources.fragment = fragment_source;
-        create_info.sources.name = name;
-        create_info.sources.fragment_entry = "fs_main";
-        create_info.language = TC_SHADER_LANGUAGE_SLANG;
-        create_info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
-        termin::TcShader shader = termin::TcShader::from_sources(create_info);
-        REQUIRE(shader.is_valid());
-        return termin::material_pipeline_material_contract_from_shader(
-            shader, termin::material_pipeline_standard_material_fragment_interface());
-    }
-
     termin::MaterialPipelinePassContract material_pass_contract();
 
     void register_test_surface_contract(const char* source_identity) {
@@ -202,6 +202,14 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         };
         REQUIRE(tc_surface_contract_registry_register("termin-render-core-tests", &descriptor));
     }
+
+    struct SurfaceRegistry : ShaderRegistry {
+        SurfaceRegistry() {
+            tc_surface_contract_registry_clear();
+            register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+        }
+        ~SurfaceRegistry() { tc_surface_contract_registry_clear(); }
+    };
 
     termin::MaterialPipelineMaterialContract
     surface_material_contract(const char* uuid = "assembler-test-surface-producer",
@@ -252,7 +260,8 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
     }
 
     termin::MaterialPipelinePassContract
-    surface_consumer_pass(const char* debug_name, const char* source, const char* entry, const char* source_identity) {
+    surface_consumer_pass(const char* debug_name, const char* source = kTestSurfaceConsumerA,
+                          const char* entry = "consume_test_surface_a", const char* source_identity = "consumer:a:v1") {
         termin::MaterialPipelinePassContract pass = material_pass_contract();
         pass.debug_name = debug_name;
         pass.fragment_composition = termin::MaterialFragmentComposition::SurfaceConsumer;
@@ -283,33 +292,15 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         contract.required_material_fragment_input = termin::material_pipeline_standard_material_fragment_interface();
         contract.vertex_output_adapter = termin::material_pipeline_standard_material_vertex_output_adapter();
         contract.static_vertex_transform = termin::material_pipeline_make_static_mesh_vertex_transform_provider(
-            "static", termin::MeshVertexTransformProfile::Material, "draw_data.u_model");
+            "static", Profile::Material, "draw_data.u_model");
         contract.skinned_vertex_transform = termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
-            "skinned", termin::MeshVertexTransformProfile::Material, "draw_data.u_model");
+            "skinned", Profile::Material, "draw_data.u_model");
         contract.static_vertex_transform->resources.push_back(
             termin::material_pipeline_draw_resource_decl("draw_data", TC_SHADER_STAGE_VERTEX, 64u));
         contract.skinned_vertex_transform->resources.push_back(
             termin::material_pipeline_draw_resource_decl("draw_data", TC_SHADER_STAGE_VERTEX, 64u));
         contract.foliage_vertex_transform =
             termin::material_pipeline_make_foliage_material_vertex_transform_provider("foliage");
-        return contract;
-    }
-
-    termin::VertexOutputAdapter modular_shadow_adapter();
-
-    termin::MaterialPipelinePassContract compact_auxiliary_pass_contract() {
-        termin::MaterialPipelinePassContract contract;
-        contract.debug_name = "assembler_compact_auxiliary_pass";
-        contract.required_material_fragment_input = termin::MaterialFragmentInterface{};
-        contract.vertex_output_adapter = modular_shadow_adapter();
-        contract.static_vertex_transform = termin::material_pipeline_make_static_mesh_vertex_transform_provider(
-            "static_compact", termin::MeshVertexTransformProfile::Position, "compact_draw.u_model");
-        contract.skinned_vertex_transform = termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
-            "skinned_compact", termin::MeshVertexTransformProfile::Position, "compact_draw.u_model");
-        contract.static_vertex_transform->resources.push_back(
-            termin::material_pipeline_draw_resource_decl("compact_draw", TC_SHADER_STAGE_VERTEX, 64u));
-        contract.skinned_vertex_transform->resources.push_back(
-            termin::material_pipeline_draw_resource_decl("compact_draw", TC_SHADER_STAGE_VERTEX, 64u));
         return contract;
     }
 
@@ -328,8 +319,7 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
     termin::VertexOutputAdapter auxiliary_output_adapter(const char* module,
                                                          const char* function,
                                                          const char* draw_resource,
-                                                         termin::MaterialFragmentInterface consumed_world,
-                                                         uint32_t draw_size = 64u) {
+                                                         termin::MaterialFragmentInterface consumed_world) {
         termin::VertexOutputAdapter adapter;
         adapter.debug_name = std::string(module) + "_test";
         adapter.source_module = {module, std::string("builtin_shaders/") + module + ".slang"};
@@ -338,16 +328,16 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         adapter.consumed_world_semantics = std::move(consumed_world);
         adapter.produced_output_semantics.semantics.push_back(
             {"clip_position", termin::MaterialPipelineValueType::Float4});
-        adapter.resources = termin::material_pipeline_pass_vertex_resources(draw_resource, draw_size);
+        adapter.resources = termin::material_pipeline_pass_vertex_resources(draw_resource, 64u);
         return adapter;
     }
 
     termin::VertexTransformProvider modular_shadow_provider(bool skinned) {
         return skinned
                    ? termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
-                         "skinned_shadow_provider", termin::MeshVertexTransformProfile::Position, "shadow_draw.u_model")
+                         "skinned_shadow_provider", Profile::Position, "shadow_draw.u_model")
                    : termin::material_pipeline_make_static_mesh_vertex_transform_provider(
-                         "static_shadow_provider", termin::MeshVertexTransformProfile::Position, "shadow_draw.u_model");
+                         "static_shadow_provider", Profile::Position, "shadow_draw.u_model");
     }
 
     termin::VertexOutputAdapter modular_shadow_adapter() {
@@ -378,66 +368,81 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         pass.skinned_vertex_transform->resources.push_back(
             termin::material_pipeline_draw_resource_decl("shadow_draw", TC_SHADER_STAGE_VERTEX, 64u));
         pass.foliage_vertex_transform = termin::material_pipeline_make_foliage_vertex_transform_provider(
-            "foliage_shadow_provider", termin::MeshVertexTransformProfile::Position);
-        pass.foliage_vertex_transform->kind = termin::VertexTransformKind::FoliageShadow;
-        std::erase_if(pass.foliage_vertex_transform->resources,
-                      [](const termin::MaterialPipelineResourceDecl& resource) {
-                          return resource.requirement.name == "per_frame";
-                      });
+            "foliage_shadow_provider", Profile::Position);
+        pass.foliage_vertex_transform->kind = Transform::FoliageShadow;
         pass.foliage_vertex_transform->source_module = {"termin_shadow_foliage_transform",
                                                         "builtin_shaders/termin_shadow_foliage_transform.slang"};
-        pass.foliage_vertex_transform->entry_input_declaration = R"(
-struct VertexInput {
-    float3 position : POSITION;
-    uint instance_id : SV_InstanceID;
-};)";
         pass.foliage_vertex_transform->adapter_input_expression =
             "termin_shadow_foliage_world_position(input.position, input.instance_id)";
         pass.foliage_vertex_transform->produced_world_semantics = world_position_interface();
         return pass;
     }
 
+    termin::TcShader assemble(const termin::MaterialPipelineShaderAssemblyRequest& request) {
+        auto result = termin::material_pipeline_assemble_shader(request);
+        if (!result.ok()) {
+            std::string message = request.shader_uuid + " failed to assemble";
+            for (const auto& issue : result.diagnostics)
+                message += "\n" + issue.message;
+            FAIL(message);
+        }
+        return std::move(result.shader);
+    }
+
+    void expect_diagnostic(const termin::MaterialPipelineShaderAssemblyRequest& request, Diagnostic expected) {
+        const auto result = termin::material_pipeline_assemble_shader(request);
+        const auto matches = [expected](const auto& item) { return item.code == expected; };
+        if (result.ok() || !std::any_of(result.diagnostics.begin(), result.diagnostics.end(), matches)) {
+            std::string message =
+                request.shader_uuid + " expected " + termin::material_pipeline_diagnostic_code_name(expected);
+            for (const auto& issue : result.diagnostics)
+                message += "\n" + issue.message;
+            FAIL(message);
+        }
+    }
+
+    tc_shader_contract_view shader_contract(const termin::TcShaderRead& read) {
+        tc_shader_contract_view view{};
+        REQUIRE(read && tc_shader_get_contract_view(read.get(), &view));
+        return view;
+    }
+
 } // namespace
 
 TEST_CASE("material contract projects reflected resources to fragment stage") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::MaterialPipelineMaterialContract material = material_contract();
 
     REQUIRE(material.resources.size() == 1);
     CHECK(material.resources[0].requirement.name == TC_SHADER_RESOURCE_MATERIAL);
     CHECK_EQ(material.resources[0].requirement.stage_mask, static_cast<uint32_t>(TC_SHADER_STAGE_FRAGMENT));
-
-    tc_shader_shutdown();
 }
 
 TEST_CASE("a material contract keeps its source and resources together until assembly") {
-    tc_shader_init();
-    {
-        termin::MaterialPipelineShaderAssemblyRequest request{};
-        request.material = material_contract();
-        request.pass = material_pass_contract();
-        request.vertex_transform = *request.pass.static_vertex_transform;
-        request.shader_name = "frozen-material-contract";
-        request.shader_uuid = "frozen-material-contract";
-        const auto version = request.material.shader.version();
-        termin::TcShaderSources changed;
-        changed.fragment = std::string(kFragmentSource) + "\n// new program\n";
-        changed.fragment_entry = "fs_main";
-        REQUIRE(request.material.shader.set_sources(changed));
-        CHECK(request.material.shader.version() != version);
-        const auto result = termin::material_pipeline_assemble_shader(request);
-        REQUIRE(result.ok());
-        CHECK(result.shader.fragment_source() == kFragmentSource);
-        auto retained = result.shader.read();
-        REQUIRE(retained && retained->has_contract);
-        CHECK(retained->contract.resource_count > 0);
-    }
-    tc_shader_shutdown();
+    const ShaderRegistry registry;
+    termin::MaterialPipelineShaderAssemblyRequest request{};
+    request.material = material_contract();
+    request.pass = material_pass_contract();
+    request.vertex_transform = *request.pass.static_vertex_transform;
+    request.shader_name = "frozen-material-contract";
+    request.shader_uuid = "frozen-material-contract";
+    const auto version = request.material.shader.version();
+    termin::TcShaderSources changed;
+    changed.fragment = std::string(kFragmentSource) + "\n// new program\n";
+    changed.fragment_entry = "fs_main";
+    REQUIRE(request.material.shader.set_sources(changed));
+    CHECK(request.material.shader.version() != version);
+    const auto result = termin::material_pipeline_assemble_shader(request);
+    REQUIRE(result.ok());
+    CHECK(result.shader.fragment_source() == kFragmentSource);
+    auto retained = result.shader.read();
+    REQUIRE(retained && retained->has_contract);
+    CHECK(retained->contract.resource_count > 0);
 }
 
 TEST_CASE("assembled material shader preserves authored color semantics") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::MaterialPipelineMaterialContract material = material_contract();
     REQUIRE_EQ(material.resources.size(), 1u);
@@ -479,125 +484,102 @@ TEST_CASE("assembled material shader preserves authored color semantics") {
     REQUIRE_EQ(resource->field_count, 1u);
     REQUIRE(resource->fields != nullptr);
     CHECK_EQ(std::string(resource->fields[0].type), std::string("SrgbColor"));
-
-    tc_shader_shutdown();
 }
 
-TEST_CASE("picking batch shader selects compact position and original uint ID view") {
-    tc_shader_init();
-    termin::TcShaderCreateInfo create_info;
-    create_info.sources.vertex = "void main() {}";
-    create_info.sources.fragment = "void main() {}";
-    create_info.sources.name = "batched-picking-input";
-    create_info.uuid = "batched-picking-input-selection";
-    create_info.language = TC_SHADER_LANGUAGE_GLSL;
-    tc_shader_contract_vertex_input inputs[3]{};
-    std::snprintf(inputs[0].semantic, sizeof(inputs[0].semantic), "position");
-    inputs[0].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    inputs[0].required = 1;
-    std::snprintf(inputs[1].semantic, sizeof(inputs[1].semantic), "pick_id");
-    inputs[1].type = TC_SHADER_CONTRACT_VALUE_UINT;
-    inputs[1].required = 1;
-    std::snprintf(inputs[2].semantic, sizeof(inputs[2].semantic), "color");
-    inputs[2].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    inputs[2].required = 1;
+TEST_CASE("mesh selection uses compact picking IDs and preserves extra authored attributes") {
+    const ShaderRegistry registry;
+    const tc_shader_contract_vertex_input position{"position", TC_SHADER_CONTRACT_VALUE_FLOAT3, 1};
+    const tc_shader_contract_vertex_input pick{"pick_id", TC_SHADER_CONTRACT_VALUE_UINT, 1};
+    const tc_shader_contract_vertex_input color{"color", TC_SHADER_CONTRACT_VALUE_FLOAT3, 1};
+    const tc_shader_contract_vertex_input inputs[] = {position, pick, color};
     tc_shader_contract_desc contract{};
     contract.schema_version = TC_SHADER_CONTRACT_SCHEMA_VERSION;
     contract.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
     contract.vertex_inputs = inputs;
     contract.vertex_input_count = 2;
-    create_info.declared_contract = &contract;
-    auto shader = termin::TcShader::from_sources(create_info);
+
+    termin::TcShaderCreateInfo info;
+    info.sources.vertex = "void main() {}";
+    info.sources.fragment = "void main() {}";
+    info.sources.name = "authored-attributes";
+    info.language = TC_SHADER_LANGUAGE_GLSL;
+    info.declared_contract = &contract;
+    auto shader = termin::TcShader::from_sources(info);
     REQUIRE(shader.is_valid());
-    const auto shader_read = shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader_read.get(), termin::MaterialMeshVertexInput::Position) ==
-          termin::MaterialMeshVertexInput::PositionPickId);
-    contract.vertex_input_count = 3;
-    auto edit = shader.edit();
-    REQUIRE(tc_shader_set_contract(edit.get(), &contract));
-    REQUIRE(edit.commit());
-    const auto changed = shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(changed.get(), termin::MaterialMeshVertexInput::Position) ==
-          termin::MaterialMeshVertexInput::FullMaterial);
-    tc_shader_shutdown();
+    const auto selected = [&] {
+        const auto read = shader.read();
+        REQUIRE(read.get() != nullptr);
+        return termin::material_mesh_vertex_input_for_shader(read.get(), MeshInput::Position);
+    };
+    CHECK(selected() == MeshInput::PositionPickId);
+
+    const tc_shader_contract_vertex_input colored[] = {position, color};
+    for (bool include_pick : {false, true}) {
+        contract.vertex_inputs = include_pick ? inputs : colored;
+        contract.vertex_input_count = include_pick ? 3 : 2;
+        auto edit = shader.edit();
+        REQUIRE(tc_shader_set_contract(edit.get(), &contract));
+        REQUIRE(edit.commit());
+        CHECK(selected() == MeshInput::FullMaterial);
+    }
 }
 
 TEST_CASE("surface producer composes with distinct pass consumers") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
-
-    termin::MaterialPipelineMaterialContract material = surface_material_contract();
-    REQUIRE(material.required_fragment_input.semantics.size() == 2u);
-    REQUIRE(material.resources.size() == 1u);
+    const SurfaceRegistry registry;
+    const auto material = surface_material_contract();
+    REQUIRE_EQ(material.required_fragment_input.semantics.size(), 2u);
+    REQUIRE_EQ(material.resources.size(), 1u);
     CHECK(material.resources[0].requirement.name == TC_SHADER_RESOURCE_MATERIAL);
 
-    termin::MaterialPipelinePassContract pass_a =
-        surface_consumer_pass("surface_consumer_a", kTestSurfaceConsumerA, "consume_test_surface_a", "consumer:a:v1");
-    termin::MaterialPipelinePassContract pass_b =
-        surface_consumer_pass("surface_consumer_b", kTestSurfaceConsumerB, "consume_test_surface_b", "consumer:b:v1");
+    const auto pass_a = surface_consumer_pass("surface_consumer_a");
+    const auto pass_b = surface_consumer_pass(
+        "surface_consumer_b", kTestSurfaceConsumerB, "consume_test_surface_b", "consumer:b:v1");
+    const auto compose = [&](const auto& pass) {
+        termin::MaterialPipelineShaderAssemblyRequest request{};
+        request.material = material;
+        request.pass = pass;
+        request.vertex_transform = *pass.static_vertex_transform;
+        request.shader_uuid = request.shader_name = pass.debug_name;
+        auto shader = assemble(request);
+        REQUIRE(shader.is_executable());
+        CHECK_FALSE(shader.has_surface_producer());
+        const auto read = shader.read();
+        const auto view = shader_contract(read);
+        REQUIRE(read->fragment_entry != nullptr);
+        CHECK_EQ(std::string(read->fragment_entry), pass.surface_consumer->fragment_entry);
+        const std::string source = shader.fragment_source();
+        CHECK(source.find(kTestSurfaceInterface) != std::string::npos);
+        CHECK(source.find(kTestSurfaceEvaluator) != std::string::npos);
+        CHECK(source.find(pass.surface_consumer->consumer_source) != std::string::npos);
+        REQUIRE(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) != nullptr);
+        REQUIRE(contract_resource(view, (pass.debug_name + "_output").c_str()) != nullptr);
+        return shader;
+    };
+    const auto a = compose(pass_a);
+    const auto b = compose(pass_b);
+    CHECK(std::string(a.source_hash()) != b.source_hash());
 
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = material;
-    request.pass = pass_a;
-    request.vertex_transform = *pass_a.static_vertex_transform;
-    request.shader_name = "surface-consumer-a";
-    request.shader_uuid = "surface-consumer-a";
+    const auto fingerprint = [&](const auto& pass) {
+        return termin::material_pipeline_shader_intent_fingerprint(
+            material.shader, TC_SHADER_VARIANT_NONE, *pass.static_vertex_transform, pass);
+    };
+    CHECK(fingerprint(pass_a) != fingerprint(pass_b));
 
-    termin::MaterialPipelineShaderAssemblyResult result_a = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(result_a.ok());
-    REQUIRE(result_a.shader.is_executable());
-    CHECK_FALSE(result_a.shader.has_surface_producer());
-    CHECK(std::string(result_a.shader.fragment_source()).find("struct TerminTestSurface") != std::string::npos);
-    CHECK(std::string(result_a.shader.fragment_source()).find("evaluate_test_surface") != std::string::npos);
-    CHECK(std::string(result_a.shader.fragment_source()).find("consume_test_surface_a") != std::string::npos);
-
-    tc_shader_contract_view view_a{};
-    const auto result_a_shader_read = result_a.shader.read();
-    REQUIRE(tc_shader_get_contract_view(result_a_shader_read.get(), &view_a));
-    REQUIRE(contract_resource(view_a, TC_SHADER_RESOURCE_MATERIAL) != nullptr);
-    REQUIRE(contract_resource(view_a, "surface_consumer_a_output") != nullptr);
-
-    request.pass = pass_b;
-    request.vertex_transform = *pass_b.static_vertex_transform;
-    request.shader_name = "surface-consumer-b";
-    request.shader_uuid = "surface-consumer-b";
-    termin::MaterialPipelineShaderAssemblyResult result_b = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(result_b.ok());
-    CHECK(std::string(result_b.shader.fragment_source()).find("consume_test_surface_b") != std::string::npos);
-    CHECK(std::string(result_a.shader.source_hash()) != std::string(result_b.shader.source_hash()));
-
-    const std::string fingerprint_a = termin::material_pipeline_shader_intent_fingerprint(
-        material.shader, TC_SHADER_VARIANT_NONE, *pass_a.static_vertex_transform, pass_a);
-    const std::string fingerprint_b = termin::material_pipeline_shader_intent_fingerprint(
-        material.shader, TC_SHADER_VARIANT_NONE, *pass_b.static_vertex_transform, pass_b);
-    CHECK(fingerprint_a != fingerprint_b);
-
-    termin::MaterialShaderOverrideRequest variant_request{};
-    variant_request.original_shader = material.shader;
-    variant_request.vertex_transform_kind = termin::VertexTransformKind::StaticMesh;
-    variant_request.pass_contract = pass_a;
-    variant_request.debug_context = "surface-consumer-variant-test";
-    termin::TcShader variant_a = termin::assemble_material_shader_override(variant_request);
-    REQUIRE(variant_a.is_valid());
-    REQUIRE(variant_a.is_executable());
-    termin::TcShader cached_a = termin::assemble_material_shader_override(variant_request);
-    REQUIRE(cached_a.is_valid());
-    CHECK(tc_shader_handle_eq(variant_a.handle, cached_a.handle));
-
-    variant_request.pass_contract = pass_b;
-    termin::TcShader variant_b = termin::assemble_material_shader_override(variant_request);
-    REQUIRE(variant_b.is_valid());
-    CHECK_FALSE(tc_shader_handle_eq(variant_a.handle, variant_b.handle));
-
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
+    termin::MaterialShaderOverrideRequest variant{};
+    variant.original_shader = material.shader;
+    variant.pass_contract = pass_a;
+    const auto first = termin::assemble_material_shader_override(variant);
+    REQUIRE(first.is_executable());
+    const auto cached = termin::assemble_material_shader_override(variant);
+    CHECK(tc_shader_handle_eq(first.handle, cached.handle));
+    variant.pass_contract = pass_b;
+    const auto other = termin::assemble_material_shader_override(variant);
+    REQUIRE(other.is_executable());
+    CHECK_FALSE(tc_shader_handle_eq(first.handle, other.handle));
 }
 
 TEST_CASE("world deformation follows skinning only for the surface consumer") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+    const SurfaceRegistry registry;
     const char* source = R"(
 TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
     v.position.x += v.position.z;
@@ -606,7 +588,7 @@ TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
     termin::MaterialPipelineShaderAssemblyRequest request{};
     request.material = surface_material_contract(
         "world-deformer", source, "termin_deform_world", TC_SHADER_STAGE_VERTEX | TC_SHADER_STAGE_FRAGMENT);
-    request.pass = surface_consumer_pass("surface_a", kTestSurfaceConsumerA, "consume_test_surface_a", "a:v1");
+    request.pass = surface_consumer_pass("surface_a");
     request.pass.fragment_composition = termin::MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
     for (bool skinned : {false, true}) {
         request.vertex_transform =
@@ -630,9 +612,7 @@ TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
     auto compact = request;
     compact.shader_uuid = "deformed-compact";
     compact.vertex_transform.produced_world_semantics = world_position_interface();
-    const auto rejected = termin::material_pipeline_assemble_shader(compact);
-    REQUIRE_FALSE(rejected.ok());
-    CHECK(rejected.diagnostics.front().code == termin::MaterialPipelineDiagnosticCode::MissingVertexOutputSemantic);
+    expect_diagnostic(compact, Diagnostic::MissingVertexOutputSemantic);
 
     auto ordinary = request;
     ordinary.shader_uuid = "surface-standalone";
@@ -644,9 +624,8 @@ TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
     auto invalid = request;
     invalid.shader_uuid = "deformed-invalid";
     invalid.material = surface_material_contract("world-deformer-invalid", "void other() {}", "termin_deform_world");
-    const auto missing = termin::material_pipeline_assemble_shader(invalid);
-    REQUIRE_FALSE(missing.ok());
-    CHECK(missing.diagnostics.front().code == termin::MaterialPipelineDiagnosticCode::MissingVertexTransformTemplate);
+    expect_diagnostic(invalid, Diagnostic::MissingVertexTransformTemplate);
+
     request.shader_uuid = "deformed-shadow";
     request.pass = modular_shadow_pass_contract();
     request.pass.fragment_composition = termin::MaterialFragmentComposition::PassOwned;
@@ -659,135 +638,76 @@ TerminWorldVertex termin_deform_world(TerminWorldVertex v) {
     const auto read = shadow.shader.read();
     REQUIRE(tc_shader_get_contract_view(read.get(), &view));
     CHECK(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) == nullptr);
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
 }
 
-TEST_CASE("hybrid color composition keeps final-color and surface materials compatible") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+TEST_CASE("hybrid color composition selects the same fragment and fingerprint as the explicit pass") {
+    const SurfaceRegistry registry;
+    using Composition = termin::MaterialFragmentComposition;
+    auto pass = surface_consumer_pass("hybrid_color");
+    pass.fragment_composition = Composition::SurfaceConsumerOrFinalColor;
 
-    termin::MaterialPipelinePassContract pass =
-        surface_consumer_pass("hybrid_color", kTestSurfaceConsumerA, "consume_test_surface_a", "consumer:a:v1");
-    pass.fragment_composition = termin::MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
+    const auto check_route = [&](const auto& material, Composition expected, const char* entry) {
+        termin::MaterialPipelineShaderAssemblyRequest request{};
+        request.pass = pass;
+        request.material = material;
+        request.vertex_transform = *pass.static_vertex_transform;
+        request.shader_uuid = request.shader_name = std::string("hybrid-") + entry;
+        const auto read = assemble(request).read();
+        REQUIRE(read && read->fragment_entry);
+        CHECK_EQ(std::string(read->fragment_entry), entry);
 
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.pass = pass;
-    request.vertex_transform = *pass.static_vertex_transform;
-
-    termin::MaterialPipelineMaterialContract final_material = material_contract();
-    request.material = final_material;
-    request.shader_name = "hybrid-final-color";
-    request.shader_uuid = "hybrid-final-color";
-    termin::MaterialPipelineShaderAssemblyResult final_color = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(final_color.ok());
-    CHECK(std::string(final_color.shader.fragment_source()).find("fs_main") != std::string::npos);
-
-    termin::MaterialPipelineMaterialContract surface_material = surface_material_contract("hybrid-surface-producer");
-    request.material = surface_material;
-    request.shader_name = "hybrid-surface";
-    request.shader_uuid = "hybrid-surface";
-    termin::MaterialPipelineShaderAssemblyResult surface = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(surface.ok());
-    CHECK(std::string(surface.shader.fragment_source()).find("consume_test_surface_a") != std::string::npos);
-
-    termin::MaterialPipelinePassContract explicit_pass = pass;
-    explicit_pass.fragment_composition = termin::MaterialFragmentComposition::FinalColor;
-    CHECK(termin::material_pipeline_shader_intent_fingerprint(
-              final_material.shader, TC_SHADER_VARIANT_NONE, *pass.static_vertex_transform, pass) ==
-          termin::material_pipeline_shader_intent_fingerprint(
-              final_material.shader, TC_SHADER_VARIANT_NONE, *explicit_pass.static_vertex_transform, explicit_pass));
-
-    explicit_pass.fragment_composition = termin::MaterialFragmentComposition::SurfaceConsumer;
-    CHECK(termin::material_pipeline_shader_intent_fingerprint(
-              surface_material.shader, TC_SHADER_VARIANT_NONE, *pass.static_vertex_transform, pass) ==
-          termin::material_pipeline_shader_intent_fingerprint(
-              surface_material.shader, TC_SHADER_VARIANT_NONE, *explicit_pass.static_vertex_transform, explicit_pass));
-
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
+        const auto fingerprint = [&] {
+            return termin::material_pipeline_shader_intent_fingerprint(
+                material.shader, TC_SHADER_VARIANT_NONE, request.vertex_transform, request.pass);
+        };
+        const auto hybrid = fingerprint();
+        request.pass.fragment_composition = expected;
+        CHECK_EQ(fingerprint(), hybrid);
+    };
+    check_route(material_contract(), Composition::FinalColor, "fs_main");
+    check_route(surface_material_contract(), Composition::SurfaceConsumer, "consume_test_surface_a");
 }
 
 TEST_CASE("surface composition rejects incompatible fragment roles and contracts") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
-
-    termin::MaterialPipelineMaterialContract surface = surface_material_contract();
-    termin::MaterialPipelineMaterialContract final_color = material_contract();
-    termin::MaterialPipelinePassContract surface_pass =
-        surface_consumer_pass("surface_consumer", kTestSurfaceConsumerA, "consume_test_surface_a", "consumer:a:v1");
-
+    const SurfaceRegistry registry;
+    const auto pass = surface_consumer_pass("surface_consumer");
     termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = final_color;
-    request.pass = surface_pass;
-    request.vertex_transform = *surface_pass.static_vertex_transform;
-    request.shader_name = "final-color-as-surface";
+    request.material = material_contract();
+    request.pass = pass;
+    request.vertex_transform = *pass.static_vertex_transform;
     request.shader_uuid = "final-color-as-surface";
-    termin::MaterialPipelineShaderAssemblyResult final_as_surface = termin::material_pipeline_assemble_shader(request);
-    REQUIRE_FALSE(final_as_surface.ok());
-    REQUIRE_FALSE(final_as_surface.diagnostics.empty());
-    CHECK(final_as_surface.diagnostics[0].code == termin::MaterialPipelineDiagnosticCode::FragmentCompositionMismatch);
+    expect_diagnostic(request, Diagnostic::FragmentCompositionMismatch);
 
-    request.material = surface;
+    request.material = surface_material_contract();
     request.pass = material_pass_contract();
     request.vertex_transform = *request.pass.static_vertex_transform;
-    request.shader_name = "surface-as-final-color";
     request.shader_uuid = "surface-as-final-color";
-    termin::MaterialPipelineShaderAssemblyResult surface_as_final = termin::material_pipeline_assemble_shader(request);
-    REQUIRE_FALSE(surface_as_final.ok());
-    REQUIRE_FALSE(surface_as_final.diagnostics.empty());
-    CHECK(surface_as_final.diagnostics[0].code == termin::MaterialPipelineDiagnosticCode::FragmentCompositionMismatch);
+    expect_diagnostic(request, Diagnostic::FragmentCompositionMismatch);
 
-    request.pass = surface_pass;
+    request.pass = pass;
+    request.vertex_transform = *pass.static_vertex_transform;
     request.pass.surface_consumer->accepted_surface.version = 2u;
-    request.vertex_transform = *request.pass.static_vertex_transform;
-    request.shader_name = "surface-contract-mismatch";
     request.shader_uuid = "surface-contract-mismatch";
-    termin::MaterialPipelineShaderAssemblyResult mismatch = termin::material_pipeline_assemble_shader(request);
-    REQUIRE_FALSE(mismatch.ok());
-    REQUIRE_FALSE(mismatch.diagnostics.empty());
-    CHECK(mismatch.diagnostics[0].code == termin::MaterialPipelineDiagnosticCode::SurfaceContractMismatch);
+    expect_diagnostic(request, Diagnostic::SurfaceContractMismatch);
 
-    request.pass = surface_pass;
+    request.pass = pass;
     request.pass.surface_consumer->fragment_entry = "missing_consumer_entry";
-    request.shader_name = "surface-missing-consumer";
     request.shader_uuid = "surface-missing-consumer";
-    termin::MaterialPipelineShaderAssemblyResult missing_entry = termin::material_pipeline_assemble_shader(request);
-    REQUIRE_FALSE(missing_entry.ok());
-    CHECK(std::any_of(missing_entry.diagnostics.begin(),
-                      missing_entry.diagnostics.end(),
-                      [](const termin::MaterialPipelineDiagnostic& item) {
-                          return item.code == termin::MaterialPipelineDiagnosticCode::MissingFragmentEntry;
-                      }));
+    expect_diagnostic(request, Diagnostic::MissingFragmentEntry);
 
-    request.pass = surface_pass;
+    request.pass = pass;
     request.vertex_transform = termin::material_pipeline_make_static_mesh_vertex_transform_provider(
-        "surface_position_only", termin::MeshVertexTransformProfile::Position, "draw_data.u_model");
+        "surface_position_only", Profile::Position, "draw_data.u_model");
     request.pass.vertex_output_adapter = modular_shadow_adapter();
-    request.shader_name = "surface-missing-semantic";
     request.shader_uuid = "surface-missing-semantic";
-    termin::MaterialPipelineShaderAssemblyResult missing_semantic = termin::material_pipeline_assemble_shader(request);
-    REQUIRE_FALSE(missing_semantic.ok());
-    CHECK(std::any_of(missing_semantic.diagnostics.begin(),
-                      missing_semantic.diagnostics.end(),
-                      [](const termin::MaterialPipelineDiagnostic& item) {
-                          return item.code == termin::MaterialPipelineDiagnosticCode::MissingVertexOutputSemantic;
-                      }));
-
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
+    expect_diagnostic(request, Diagnostic::MissingVertexOutputSemantic);
 }
 
 TEST_CASE("surface composition preserves static skinned and foliage resources") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+    const SurfaceRegistry registry;
 
-    termin::MaterialPipelineMaterialContract material = surface_material_contract();
-    termin::MaterialPipelinePassContract pass = surface_consumer_pass(
-        "surface_transform_variants", kTestSurfaceConsumerA, "consume_test_surface_a", "consumer:a:v1");
+    const auto material = surface_material_contract();
+    const auto pass = surface_consumer_pass("surface_transform_variants");
 
     struct TransformCase {
         const char* name;
@@ -807,28 +727,19 @@ TEST_CASE("surface composition preserves static skinned and foliage resources") 
         request.vertex_transform = *transform_case.transform;
         request.shader_name = std::string("surface-transform-") + transform_case.name;
         request.shader_uuid = std::string("surface-transform-") + transform_case.name;
-        termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-        REQUIRE(result.ok());
-        tc_shader_contract_view view{};
-        const auto result_shader_read = result.shader.read();
-        REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
+        const auto read = assemble(request).read();
+        const auto view = shader_contract(read);
         REQUIRE(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) != nullptr);
         REQUIRE(contract_resource(view, transform_case.expected_resource) != nullptr);
         CHECK(contract_has_vertex_input(view, "position"));
     }
-
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
 }
 
 TEST_CASE("surface fingerprint tracks producer consumer and interface identities") {
-    tc_shader_init();
-    tc_surface_contract_registry_clear();
-    register_test_surface_contract("test.surface.synthetic@1:interface:v1");
+    const SurfaceRegistry registry;
 
     termin::MaterialPipelineMaterialContract material = surface_material_contract();
-    termin::MaterialPipelinePassContract pass =
-        surface_consumer_pass("surface_identity", kTestSurfaceConsumerA, "consume_test_surface_a", "consumer:a:v1");
+    auto pass = surface_consumer_pass("surface_identity");
     const termin::VertexTransformContract& transform = *pass.static_vertex_transform;
     const std::string original =
         termin::material_pipeline_shader_intent_fingerprint(material.shader, TC_SHADER_VARIANT_NONE, transform, pass);
@@ -866,13 +777,10 @@ TEST_CASE("surface fingerprint tracks producer consumer and interface identities
     const std::string changed_all =
         termin::material_pipeline_shader_intent_fingerprint(material.shader, TC_SHADER_VARIANT_NONE, transform, pass);
     CHECK(changed_interface != changed_all);
-
-    tc_surface_contract_registry_clear();
-    tc_shader_shutdown();
 }
 
 TEST_CASE("pass-owned fragment is explicit and ignores material resources") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::MaterialPipelinePassContract pass = material_pass_contract();
     pass.debug_name = "pass_owned";
@@ -894,373 +802,154 @@ TEST_CASE("pass-owned fragment is explicit and ignores material resources") {
     const auto result_shader_read = result.shader.read();
     REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
     CHECK(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) == nullptr);
-
-    tc_shader_shutdown();
 }
 
-TEST_CASE("material pipeline assembler attaches skinned shader contract") {
-    tc_shader_init();
-
+TEST_CASE("assembled mesh contracts select full skinned and instanced foliage inputs before reflection") {
+    const ShaderRegistry registry;
     termin::MaterialPipelineShaderAssemblyRequest request{};
     request.material = material_contract();
     request.pass = material_pass_contract();
-    request.vertex_transform = *request.pass.skinned_vertex_transform;
-    request.shader_name = "assembler-skinned-contract";
-    request.shader_uuid = "assembler-skinned-contract";
     request.vertex_source_override = kVertexSource;
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    const auto result_shader_read = result.shader.read();
-    REQUIRE(tc_shader_has_feature(result_shader_read.get(), TC_SHADER_FEATURE_LIGHTING_UBO));
-    tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
-    CHECK_EQ(view.source_kind, TC_SHADER_CONTRACT_SOURCE_ASSEMBLED);
-    CHECK(contract_has_vertex_input(view, "position"));
-    CHECK(contract_has_vertex_input(view, "joints"));
-    CHECK(contract_has_vertex_input(view, "weights"));
-
-    const tc_shader_resource_requirement* bone = contract_resource(view, TC_SHADER_RESOURCE_BONE_BLOCK);
-    REQUIRE(bone != nullptr);
-    CHECK_EQ(bone->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
-    CHECK(!tc_shader_has_resource_layout(result_shader_read.get()));
-    CHECK(tc_shader_find_resource_binding(result_shader_read.get(), TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
-
-    tc_shader_shutdown();
+    const auto check = [&](const auto& transform, const char* resource, MeshInput expected) {
+        request.vertex_transform = transform;
+        request.shader_uuid = request.shader_name = transform.debug_name;
+        const auto read = assemble(request).read();
+        const auto view = shader_contract(read);
+        CHECK_EQ(view.source_kind, TC_SHADER_CONTRACT_SOURCE_ASSEMBLED);
+        CHECK(tc_shader_has_feature(read.get(), TC_SHADER_FEATURE_LIGHTING_UBO));
+        CHECK_FALSE(tc_shader_has_resource_layout(read.get()));
+        CHECK(tc_shader_find_resource_binding(read.get(), resource) == nullptr);
+        CHECK(termin::material_mesh_vertex_input_for_shader(read.get(), MeshInput::Position) == expected);
+        for (const char* attribute : {"position", "normal", "uv"})
+            CHECK(contract_has_vertex_input(view, attribute));
+        const auto* binding = contract_resource(view, resource);
+        REQUIRE(binding != nullptr);
+        CHECK_EQ(binding->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
+        if (expected == MeshInput::SkinnedFullMaterial) {
+            CHECK(contract_has_vertex_input(view, "joints"));
+            CHECK(contract_has_vertex_input(view, "weights"));
+        } else {
+            CHECK_EQ(binding->kind, TC_SHADER_RESOURCE_STORAGE_BUFFER);
+            CHECK_EQ(binding->element_stride, 48u);
+        }
+    };
+    check(*request.pass.skinned_vertex_transform, TC_SHADER_RESOURCE_BONE_BLOCK, MeshInput::SkinnedFullMaterial);
+    check(*request.pass.foliage_vertex_transform, "foliage_instances", MeshInput::FullMaterial);
 }
 
-TEST_CASE("material pipeline assembler keeps skinned debug normal material semantics linkable") {
-    tc_shader_init();
-
+TEST_CASE("skinned output adapter preserves the authored normal fragment stage") {
+    const ShaderRegistry registry;
     termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material =
-        material_contract_from_fragment(kStandardNormalFragmentSource, "assembler-standard-normal-fragment");
+    request.material = termin::material_pipeline_material_contract_from_shader(
+        fragment_shader(kStandardNormalFragmentSource, "assembler-standard-normal-fragment"),
+        termin::material_pipeline_standard_material_fragment_interface());
     request.pass = material_pass_contract();
     request.vertex_transform = *request.pass.skinned_vertex_transform;
-    request.shader_name = "assembler-skinned-standard-normal";
     request.shader_uuid = "assembler-skinned-standard-normal";
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    const auto result_shader_read = result.shader.read();
-    REQUIRE(result_shader_read.get() != nullptr);
-    const std::string vertex_source = result.shader.vertex_source();
-    const std::string fragment_source = result.shader.fragment_source();
-    CHECK(vertex_source.find("import termin_material_vertex_output_adapter;") != std::string::npos);
-    CHECK(vertex_source.find("termin_skinned_world_vertex") != std::string::npos);
-    CHECK(fragment_source.find("normal_world : TEXCOORD1") != std::string::npos);
-    CHECK(fragment_source.find("normal_world : NORMAL") == std::string::npos);
-
-    tc_shader_shutdown();
+    const auto shader = assemble(request);
+    CHECK_EQ(shader.fragment_source(), kStandardNormalFragmentSource);
+    CHECK(shader.vertex_source().find("termin_skinned_world_vertex") != std::string::npos);
 }
 
-TEST_CASE("material pipeline assembler attaches foliage instance contract") {
-    tc_shader_init();
-
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = material_contract();
-    request.pass = material_pass_contract();
-    request.vertex_transform = *request.pass.foliage_vertex_transform;
-    request.shader_name = "assembler-foliage-contract";
-    request.shader_uuid = "assembler-foliage-contract";
-    request.vertex_source_override = kVertexSource;
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    tc_shader_contract_view view{};
-    const auto result_shader_read = result.shader.read();
-    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
-    CHECK(contract_has_vertex_input(view, "position"));
-    CHECK(contract_has_vertex_input(view, "normal"));
-    CHECK(contract_has_vertex_input(view, "uv"));
-
-    const tc_shader_resource_requirement* instances = contract_resource(view, "foliage_instances");
-    REQUIRE(instances != nullptr);
-    CHECK_EQ(instances->kind, TC_SHADER_RESOURCE_STORAGE_BUFFER);
-    CHECK_EQ(instances->element_stride, 48u);
-    CHECK(!tc_shader_has_resource_layout(result_shader_read.get()));
-    CHECK(tc_shader_find_resource_binding(result_shader_read.get(), "foliage_instances") == nullptr);
-
-    tc_shader_shutdown();
-}
-
-TEST_CASE("material mesh input selection follows static compact shader contract") {
-    tc_shader_init();
-
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = material_contract();
-    request.material.required_fragment_input = {};
-    request.pass = compact_auxiliary_pass_contract();
-    request.vertex_transform = *request.pass.static_vertex_transform;
-    request.shader_name = "assembler-static-shadow-contract";
-    request.shader_uuid = "assembler-static-shadow-contract";
-    request.vertex_source_override = kVertexSource;
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    const auto result_shader_read = result.shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
-                                                        termin::MaterialMeshVertexInput::FullMaterial) ==
-          termin::MaterialMeshVertexInput::Position);
-
-    tc_shader_shutdown();
-}
-
-TEST_CASE("material mesh input selection preserves authored vertex attributes") {
-    tc_shader_init();
-
-    termin::TcShaderCreateInfo create_info{};
-    create_info.sources.vertex = "void main() {}";
-    create_info.sources.fragment = "void main() {}";
-    create_info.sources.name = "authored-vertex-color";
-    create_info.uuid = "authored-vertex-color-input-selection";
-    create_info.language = TC_SHADER_LANGUAGE_GLSL;
-    tc_shader_contract_vertex_input inputs[2]{};
-    std::snprintf(inputs[0].semantic, sizeof(inputs[0].semantic), "%s", "position");
-    inputs[0].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    inputs[0].required = 1u;
-    std::snprintf(inputs[1].semantic, sizeof(inputs[1].semantic), "%s", "color");
-    inputs[1].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    inputs[1].required = 1u;
-    tc_shader_contract_desc contract{};
-    contract.schema_version = TC_SHADER_CONTRACT_SCHEMA_VERSION;
-    contract.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
-    contract.vertex_inputs = inputs;
-    contract.vertex_input_count = 2u;
-    create_info.declared_contract = &contract;
-
-    termin::TcShader shader = termin::TcShader::from_sources(create_info);
-    REQUIRE(shader.is_valid());
-    const auto shader_read = shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader_read.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
-          termin::MaterialMeshVertexInput::FullMaterial);
-
-    tc_shader_shutdown();
-}
-
-TEST_CASE("material mesh input selection follows skinned compact shader contract") {
-    tc_shader_init();
-
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = material_contract();
-    request.material.required_fragment_input = {};
-    request.pass = compact_auxiliary_pass_contract();
-    request.vertex_transform = *request.pass.skinned_vertex_transform;
-    request.shader_name = "assembler-skinned-shadow-contract";
-    request.shader_uuid = "assembler-skinned-shadow-contract";
-    request.vertex_source_override = kVertexSource;
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    const auto result_shader_read = result.shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
-                                                        termin::MaterialMeshVertexInput::FullMaterial) ==
-          termin::MaterialMeshVertexInput::SkinnedPositionJointsWeights);
-
-    tc_shader_shutdown();
-}
-
-TEST_CASE("material mesh input selection keeps full skinned material attributes") {
-    tc_shader_init();
-
-    termin::MaterialPipelineShaderAssemblyRequest request{};
-    request.material = material_contract();
-    request.pass = material_pass_contract();
-    request.vertex_transform = *request.pass.skinned_vertex_transform;
-    request.shader_name = "assembler-skinned-full-material-contract";
-    request.shader_uuid = "assembler-skinned-full-material-contract";
-    request.vertex_source_override = kVertexSource;
-
-    termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-
-    REQUIRE(result.ok());
-    const auto result_shader_read = result.shader.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
-                                                        termin::MaterialMeshVertexInput::FullMaterial) ==
-          termin::MaterialMeshVertexInput::SkinnedFullMaterial);
-
-    tc_shader_shutdown();
-}
-
-TEST_CASE("material pipeline composes one skinned provider across pass adapters") {
+TEST_CASE("skinned adapter programs expose the vertex layout and resources of their pass") {
+    const ShaderRegistry registry;
     struct AdapterCase {
-        const char* name;
         const char* module;
         const char* function;
         const char* draw_resource;
         const char* model_expression;
-        termin::MeshVertexTransformProfile profile;
-        bool material;
-        bool normal_input;
-        uint32_t draw_size;
+        Profile profile;
+        MeshInput expected;
     };
     const AdapterCase cases[] = {
-        {"material",
-         "termin_material_vertex_output_adapter",
-         "termin_material_vertex_output",
-         "draw_data",
-         "draw_data.u_model",
-         termin::MeshVertexTransformProfile::Material,
-         true,
-         true,
-         64u},
-        {"depth",
-         "termin_depth_vertex_output_adapter",
-         "termin_depth_vertex_output",
-         "depth_draw",
-         "depth_draw.u_model",
-         termin::MeshVertexTransformProfile::Position,
-         false,
-         false,
-         64u},
-        {"id",
-         "termin_id_vertex_output_adapter",
-         "termin_id_vertex_output",
-         "id_model",
-         "id_model.model",
-         termin::MeshVertexTransformProfile::Position,
-         false,
-         false,
-         64u},
-        {"normal",
-         "termin_normal_vertex_output_adapter",
-         "termin_normal_vertex_output",
-         "normal_draw",
-         "normal_draw.u_model",
-         termin::MeshVertexTransformProfile::PositionNormal,
-         false,
-         true,
-         64u},
+        {"termin_material_vertex_output_adapter", "termin_material_vertex_output", "draw_data", "draw_data.u_model",
+         Profile::Material, MeshInput::SkinnedFullMaterial},
+        {"termin_depth_vertex_output_adapter", "termin_depth_vertex_output", "depth_draw", "depth_draw.u_model",
+         Profile::Position, MeshInput::SkinnedPositionJointsWeights},
+        {"termin_id_vertex_output_adapter", "termin_id_vertex_output", "id_model", "id_model.model",
+         Profile::Position, MeshInput::SkinnedPositionJointsWeights},
+        {"termin_normal_vertex_output_adapter", "termin_normal_vertex_output", "normal_draw", "normal_draw.u_model",
+         Profile::PositionNormal, MeshInput::SkinnedPositionNormalJointsWeights},
     };
 
-    tc_shader_init();
-    for (const AdapterCase& adapter_case : cases) {
-        termin::MaterialPipelinePassContract pass;
-        pass.debug_name = std::string("modular_") + adapter_case.name;
-        pass.vertex_output_adapter =
-            adapter_case.material
-                ? termin::material_pipeline_standard_material_vertex_output_adapter()
-                : auxiliary_output_adapter(adapter_case.module,
-                                           adapter_case.function,
-                                           adapter_case.draw_resource,
-                                           adapter_case.normal_input ? world_position_normal_interface()
-                                                                     : world_position_interface(),
-                                           adapter_case.draw_size);
-        pass.skinned_vertex_transform = termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
-            std::string("skinned_") + adapter_case.name, adapter_case.profile, adapter_case.model_expression);
-        if (adapter_case.material) {
-            pass.skinned_vertex_transform->resources.push_back(termin::material_pipeline_draw_resource_decl(
-                adapter_case.draw_resource, TC_SHADER_STAGE_VERTEX, adapter_case.draw_size));
-        }
-
+    for (const auto& item : cases) {
         termin::MaterialPipelineShaderAssemblyRequest request{};
         request.material = material_contract();
-        if (!adapter_case.material) {
+        request.shader_uuid = request.shader_name = item.module;
+        request.vertex_transform = termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
+            item.module, item.profile, item.model_expression);
+        if (item.profile == Profile::Material) {
+            request.pass.vertex_output_adapter = termin::material_pipeline_standard_material_vertex_output_adapter();
+            request.vertex_transform.resources.push_back(
+                termin::material_pipeline_draw_resource_decl(item.draw_resource, TC_SHADER_STAGE_VERTEX, 64u));
+        } else {
             request.material.required_fragment_input = {};
+            request.pass.vertex_output_adapter = auxiliary_output_adapter(
+                item.module, item.function, item.draw_resource,
+                item.profile == Profile::PositionNormal ? world_position_normal_interface() : world_position_interface());
         }
-        request.pass = pass;
-        request.vertex_transform = *pass.skinned_vertex_transform;
-        request.shader_name = std::string("adapter-") + adapter_case.name;
-        request.shader_uuid = std::string("adapter-") + adapter_case.name;
 
-        termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
-        REQUIRE(result.ok());
-        const std::string source = result.shader.vertex_source();
+        const auto shader = assemble(request);
+        const auto source = shader.vertex_source();
         CHECK(source.find("import termin_vertex_transform;") != std::string::npos);
-        CHECK(source.find(std::string("import ") + adapter_case.module + ";") != std::string::npos);
-        CHECK(source.find("termin_skinned_") != std::string::npos);
-        CHECK(source.find("template_uuid") == std::string::npos);
-        if (std::string_view(adapter_case.name) == "id") {
-            CHECK(source.find("id_model.model") != std::string::npos);
-        }
-
-        tc_shader_contract_view view{};
-        const auto result_shader_read = result.shader.read();
-        REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
-        CHECK(contract_has_vertex_input(view, "joints"));
-        CHECK(contract_has_vertex_input(view, "normal") == adapter_case.normal_input);
+        CHECK(source.find(std::string("import ") + item.module + ";") != std::string::npos);
+        CHECK(source.find(std::string(item.function) + "(") != std::string::npos);
+        CHECK(source.find(item.model_expression) != std::string::npos);
+        const auto read = shader.read();
+        const auto view = shader_contract(read);
+        if (termin::material_mesh_vertex_input_for_shader(read.get(), MeshInput::FullMaterial) != item.expected)
+            FAIL(std::string("Wrong skinned vertex layout for ") + item.module);
+        CHECK(contract_has_vertex_input(view, "normal") == (item.profile != Profile::Position));
         REQUIRE(contract_resource(view, TC_SHADER_RESOURCE_BONE_BLOCK) != nullptr);
-        REQUIRE(contract_resource(view, adapter_case.draw_resource) != nullptr);
+        REQUIRE(contract_resource(view, item.draw_resource) != nullptr);
     }
-    tc_shader_shutdown();
 }
 
-TEST_CASE("material pipeline assembler composes shadow providers with one output adapter") {
-    tc_shader_init();
-
+TEST_CASE("shadow providers expose compact inputs and keep their own draw resources") {
+    const ShaderRegistry registry;
     termin::MaterialPipelineShaderAssemblyRequest request{};
     request.material = material_contract();
     request.material.required_fragment_input = {};
     request.pass = modular_shadow_pass_contract();
-    request.vertex_transform = *request.pass.static_vertex_transform;
-    request.shader_name = "assembler-modular-static-shadow";
-    request.shader_uuid = "assembler-modular-static-shadow";
+    const auto check = [&](const auto& provider, const char* function, MeshInput expected) {
+        request.vertex_transform = provider;
+        request.shader_uuid = request.shader_name = provider.debug_name;
+        const auto shader = assemble(request);
+        const auto source = shader.vertex_source();
+        CHECK(source.find("import termin_shadow_vertex_output_adapter;") != std::string::npos);
+        CHECK(source.find(std::string("import ") + provider.source_module.module_name + ";") != std::string::npos);
+        CHECK(source.find(function) != std::string::npos);
 
-    termin::MaterialPipelineShaderAssemblyResult static_result = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(static_result.ok());
-    const std::string static_source = static_result.shader.vertex_source();
-    CHECK(static_source.find("import termin_vertex_transform;") != std::string::npos);
-    CHECK(static_source.find("import termin_shadow_vertex_output_adapter;") != std::string::npos);
-    CHECK(static_source.find("termin_static_world_position") != std::string::npos);
-
-    tc_shader_contract_view static_view{};
-    const auto static_result_shader_read = static_result.shader.read();
-    REQUIRE(tc_shader_get_contract_view(static_result_shader_read.get(), &static_view));
-    REQUIRE(contract_resource(static_view, "per_frame") != nullptr);
-    REQUIRE(contract_resource(static_view, "shadow_draw") != nullptr);
-    CHECK(contract_resource(static_view, TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
-
-    request.vertex_transform = *request.pass.skinned_vertex_transform;
-    request.shader_name = "assembler-modular-skinned-shadow";
-    request.shader_uuid = "assembler-modular-skinned-shadow";
-    termin::MaterialPipelineShaderAssemblyResult skinned_result = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(skinned_result.ok());
-    const std::string skinned_source = skinned_result.shader.vertex_source();
-    CHECK(skinned_source.find("import termin_vertex_transform;") != std::string::npos);
-    CHECK(skinned_source.find("termin_skinned_world_position") != std::string::npos);
-
-    tc_shader_contract_view skinned_view{};
-    const auto skinned_result_shader_read = skinned_result.shader.read();
-    REQUIRE(tc_shader_get_contract_view(skinned_result_shader_read.get(), &skinned_view));
-    const tc_shader_resource_requirement* bone = contract_resource(skinned_view, TC_SHADER_RESOURCE_BONE_BLOCK);
-    REQUIRE(bone != nullptr);
-    CHECK_EQ(bone->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
-
-    request.vertex_transform = *request.pass.foliage_vertex_transform;
-    request.shader_name = "assembler-modular-foliage-shadow";
-    request.shader_uuid = "assembler-modular-foliage-shadow";
-    termin::MaterialPipelineShaderAssemblyResult foliage_result = termin::material_pipeline_assemble_shader(request);
-    REQUIRE(foliage_result.ok());
-    const std::string foliage_source = foliage_result.shader.vertex_source();
-    CHECK(foliage_source.find("import termin_shadow_foliage_transform;") != std::string::npos);
-    CHECK(foliage_source.find("termin_shadow_foliage_world_position(input.position, input.instance_id)") !=
-          std::string::npos);
-    CHECK(foliage_source.find("instance_id : SV_InstanceID") != std::string::npos);
-
-    tc_shader_contract_view foliage_view{};
-    const auto foliage_result_shader_read = foliage_result.shader.read();
-    REQUIRE(tc_shader_get_contract_view(foliage_result_shader_read.get(), &foliage_view));
-    REQUIRE(contract_resource(foliage_view, "per_frame") != nullptr);
-    CHECK(contract_resource(foliage_view, "shadow_draw") == nullptr);
-    REQUIRE(contract_resource(foliage_view, "foliage_draw") != nullptr);
-    const tc_shader_resource_requirement* instances = contract_resource(foliage_view, "foliage_instances");
-    REQUIRE(instances != nullptr);
-    CHECK_EQ(instances->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
-    CHECK_EQ(instances->element_stride, 48u);
-
-    tc_shader_shutdown();
+        const auto read = shader.read();
+        const auto view = shader_contract(read);
+        if (termin::material_mesh_vertex_input_for_shader(read.get(), MeshInput::FullMaterial) != expected)
+            FAIL("Wrong shadow vertex layout for " + provider.debug_name);
+        CHECK(contract_resource(view, "per_frame") != nullptr);
+        const bool foliage = provider.kind == Transform::FoliageShadow;
+        CHECK((contract_resource(view, "shadow_draw") != nullptr) == !foliage);
+        const auto* bone = contract_resource(view, TC_SHADER_RESOURCE_BONE_BLOCK);
+        CHECK((bone != nullptr) == (provider.kind == Transform::SkinnedMesh));
+        if (bone)
+            CHECK_EQ(bone->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
+        if (foliage) {
+            CHECK(source.find("SV_InstanceID") != std::string::npos);
+            CHECK(contract_resource(view, "foliage_draw") != nullptr);
+            const auto* instances = contract_resource(view, "foliage_instances");
+            REQUIRE(instances != nullptr);
+            CHECK_EQ(instances->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
+            CHECK_EQ(instances->element_stride, 48u);
+        }
+    };
+    check(*request.pass.static_vertex_transform, "termin_static_world_position", MeshInput::Position);
+    check(*request.pass.skinned_vertex_transform, "termin_skinned_world_position", MeshInput::SkinnedPositionJointsWeights);
+    check(*request.pass.foliage_vertex_transform, "termin_shadow_foliage_world_position", MeshInput::Position);
 }
 
 TEST_CASE("material shader intent fingerprint includes skinned vertex transform") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::MaterialPipelineMaterialContract material = material_contract();
-    termin::MaterialPipelinePassContract pass_a = compact_auxiliary_pass_contract();
+    const auto pass_a = modular_shadow_pass_contract();
     termin::MaterialPipelinePassContract pass_b = pass_a;
     pass_b.skinned_vertex_transform->adapter_input_expression += " ";
 
@@ -1270,15 +959,13 @@ TEST_CASE("material shader intent fingerprint includes skinned vertex transform"
         material.shader, TC_SHADER_VARIANT_SKINNING, *pass_b.skinned_vertex_transform, pass_b);
 
     CHECK(fingerprint_a != fingerprint_b);
-
-    tc_shader_shutdown();
 }
 
 TEST_CASE("material shader intent fingerprint includes modular source identities") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::MaterialPipelineMaterialContract material = material_contract();
-    termin::MaterialPipelinePassContract pass_a = modular_shadow_pass_contract();
+    const auto pass_a = modular_shadow_pass_contract();
     termin::MaterialPipelinePassContract pass_b = pass_a;
     pass_b.vertex_output_adapter->source_module.source_identity =
         "builtin_shaders/termin_shadow_vertex_output_adapter.changed.slang";
@@ -1296,215 +983,162 @@ TEST_CASE("material shader intent fingerprint includes modular source identities
         material.shader, TC_SHADER_VARIANT_NONE, changed_provider, pass_a);
 
     CHECK(fingerprint_a != provider_fingerprint);
-
-    tc_shader_shutdown();
 }
 
-TEST_CASE("material shader overrides stay canonical across frame-local owners") {
-    tc_shader_init();
+TEST_CASE("derived shader handles survive frame owners and refresh in place on reimport") {
+    const ShaderRegistry registry;
+    const auto check = [](const auto& pass, Transform kind, tc_shader_variant_op operation) {
+        auto material = material_contract();
+        termin::MaterialShaderOverrideRequest request{};
+        request.original_shader = material.shader;
+        request.vertex_transform_kind = kind;
+        request.pass_contract = pass;
+        request.shader_variant_op = operation;
+        request.debug_context = "canonical-override-test";
 
-    termin::MaterialPipelineMaterialContract material = material_contract();
-    termin::MaterialPipelinePassContract pass = compact_auxiliary_pass_contract();
-    termin::MaterialShaderOverrideRequest request{};
-    request.original_shader = material.shader;
-    request.vertex_transform_kind = termin::VertexTransformKind::SkinnedMesh;
-    request.pass_contract = pass;
-    request.shader_variant_op = TC_SHADER_VARIANT_SKINNING;
-    request.debug_context = "canonical-override-test";
+        tc_shader_handle handle{};
+        {
+            const auto first = termin::assemble_material_shader_override(request);
+            REQUIRE(first.is_valid());
+            handle = first.handle;
+            CHECK_FALSE(tc_shader_handle_eq(handle, material.shader.handle));
+            CHECK(first.is_variant());
+            CHECK(first.variant_op() == operation);
+            CHECK(tc_shader_handle_eq(first.original().handle, material.shader.handle));
+            CHECK(tc_shader_owner_count(handle) > 0u);
+            CHECK_FALSE(tc_shader_variant_is_stale(handle));
+            const auto read = first.read();
+            const auto view = shader_contract(read);
+            const auto* params = contract_resource(view, TC_SHADER_RESOURCE_MATERIAL);
+            REQUIRE(params != nullptr);
+            CHECK_EQ(params->stage_mask, uint32_t(TC_SHADER_STAGE_FRAGMENT));
+        }
+        // Only registry ownership remains when the frame ends.
+        REQUIRE(tc_shader_is_valid(handle));
+        const auto second = termin::assemble_material_shader_override(request);
+        CHECK(tc_shader_handle_eq(second.handle, handle));
 
-    tc_shader_handle first_handle = tc_shader_handle_invalid();
-    {
-        termin::TcShader first = termin::assemble_material_shader_override(request);
-        REQUIRE(first.is_valid());
-        first_handle = first.handle;
-        const auto first_read = first.read();
-        REQUIRE(first_read.get() != nullptr);
-        CHECK(tc_shader_owner_count(first_handle) > 0u);
-        CHECK_FALSE(tc_shader_variant_is_stale(first_handle));
-    }
-
-    // The render task was the last temporary owner, but registry ownership
-    // keeps the derived shader and its device-handle identity alive.
-    REQUIRE(tc_shader_is_valid(first_handle));
-    termin::TcShader second = termin::assemble_material_shader_override(request);
-    REQUIRE(second.is_valid());
-    CHECK(tc_shader_handle_eq(second.handle, first_handle));
-
-    // Hot reload/version changes must bypass the fast path and refresh the
-    // canonical variant metadata rather than returning stale shader state.
-    material.shader.bump_version();
-    CHECK(tc_shader_variant_is_stale(first_handle));
-    termin::TcShader refreshed = termin::assemble_material_shader_override(request);
-    REQUIRE(refreshed.is_valid());
-    CHECK(tc_shader_handle_eq(refreshed.handle, first_handle));
-    CHECK_FALSE(tc_shader_variant_is_stale(refreshed.handle));
-
-    tc_shader_shutdown();
+        material.shader.bump_version();
+        CHECK(tc_shader_variant_is_stale(handle));
+        const auto refreshed = termin::assemble_material_shader_override(request);
+        REQUIRE(refreshed.is_valid());
+        CHECK(tc_shader_handle_eq(refreshed.handle, handle));
+        CHECK_FALSE(tc_shader_variant_is_stale(refreshed.handle));
+    };
+    check(material_pass_contract(), Transform::StaticMesh, TC_SHADER_VARIANT_NONE);
+    check(modular_shadow_pass_contract(), Transform::SkinnedMesh, TC_SHADER_VARIANT_SKINNING);
 }
 
 TEST_CASE("an older frame can still assemble its variant after reimport without replacing the new one") {
-    tc_shader_init();
-    {
-        auto material = material_contract();
-        const auto old = material.shader.pinned();
-        const auto kind = termin::VertexTransformKind::StaticMesh;
-        const auto pass = material_pass_contract();
-        termin::MaterialShaderVariantBatch batch(pass);
-        const auto first = batch.resolve(old, kind, "versioned-variant");
-        REQUIRE(first.is_valid());
-        const auto original = first.read();
-        REQUIRE(original->original_version == old.version());
+    const ShaderRegistry registry;
+    auto material = material_contract();
+    const auto old = material.shader.pinned();
+    const auto kind = Transform::StaticMesh;
+    const auto pass = material_pass_contract();
+    termin::MaterialShaderVariantBatch batch(pass);
+    const auto first = batch.resolve(old, kind, "versioned-variant");
+    REQUIRE(first.is_valid());
+    const auto original = first.read();
+    REQUIRE(original->original_version == old.version());
 
-        termin::TcShaderSources changed;
-        changed.fragment = std::string(kFragmentSource) + "\n// reimported\n";
-        changed.fragment_entry = "fs_main";
-        REQUIRE(material.shader.set_sources(changed));
-        const auto current = batch.resolve(material.shader, kind, "versioned-variant");
-        REQUIRE(current.is_valid());
-        CHECK(tc_shader_handle_eq(current.handle, first.handle));
-        CHECK(current.version() != first.version());
-        CHECK(current.fragment_source() == changed.fragment);
-        CHECK(first.fragment_source() == kFragmentSource);
-        const auto cached = batch.resolve(old, kind, "versioned-variant").read();
-        CHECK(cached.get() == original.get());
+    termin::TcShaderSources changed;
+    changed.fragment = std::string(kFragmentSource) + "\n// reimported\n";
+    changed.fragment_entry = "fs_main";
+    REQUIRE(material.shader.set_sources(changed));
+    const auto current = batch.resolve(material.shader, kind, "versioned-variant");
+    REQUIRE(current.is_valid());
+    CHECK(tc_shader_handle_eq(current.handle, first.handle));
+    CHECK(current.version() != first.version());
+    CHECK(current.fragment_source() == changed.fragment);
+    CHECK(first.fragment_source() == kFragmentSource);
+    const auto cached = batch.resolve(old, kind, "versioned-variant").read();
+    CHECK(cached.get() == original.get());
 
-        // A different batch has no old cache entry. It must assemble against
-        // the captured source while preserving the package's public UUID.
-        termin::MaterialShaderVariantBatch late_batch(pass);
-        const auto late = late_batch.resolve(old, kind, "late-versioned-variant");
-        REQUIRE(late.is_valid());
-        const auto version = late.read();
-        REQUIRE(version->original_version == old.version());
-        CHECK(late.fragment_source() == kFragmentSource);
-        CHECK(std::string(late.uuid()) == current.uuid());
-        CHECK_FALSE(tc_shader_handle_eq(late.handle, current.handle));
-        CHECK(tc_shader_handle_eq(tc_shader_find(late.uuid()), current.handle));
-        const auto latest = termin::TcShaderRead::read(current.handle);
-        REQUIRE(latest.get() != nullptr);
-        CHECK(latest->version == current.version());
-        CHECK(latest->original_version == material.shader.version());
-        CHECK(std::string(latest->fragment_source) == changed.fragment);
-    }
-    tc_shader_shutdown();
+    // A different batch has no old cache entry. It must assemble against
+    // the captured source while preserving the package's public UUID.
+    termin::MaterialShaderVariantBatch late_batch(pass);
+    const auto late = late_batch.resolve(old, kind, "late-versioned-variant");
+    REQUIRE(late.is_valid());
+    const auto version = late.read();
+    REQUIRE(version->original_version == old.version());
+    CHECK(late.fragment_source() == kFragmentSource);
+    CHECK(std::string(late.uuid()) == current.uuid());
+    CHECK_FALSE(tc_shader_handle_eq(late.handle, current.handle));
+    CHECK(tc_shader_handle_eq(tc_shader_find(late.uuid()), current.handle));
+    const auto latest = termin::TcShaderRead::read(current.handle);
+    REQUIRE(latest.get() != nullptr);
+    CHECK(latest->version == current.version());
+    CHECK(latest->original_version == material.shader.version());
+    CHECK(std::string(latest->fragment_source) == changed.fragment);
 }
 
 TEST_CASE("material shader batch isolates transforms and refreshes changed sources") {
-    tc_shader_init();
-    {
-        auto material = material_contract();
-        termin::MaterialShaderVariantBatch batch(material_pass_contract());
-        const auto static_kind = termin::VertexTransformKind::StaticMesh;
-        const auto skinned_kind = termin::VertexTransformKind::SkinnedMesh;
-        termin::TcShader first = batch.resolve(material.shader, static_kind, "batch-test");
-        REQUIRE(first.is_valid());
-        termin::TcShader repeated = batch.resolve(material.shader, static_kind, "batch-test");
-        CHECK(tc_shader_handle_eq(first.handle, repeated.handle));
-        termin::TcShader skinned = batch.resolve(material.shader, skinned_kind, "batch-test");
-        REQUIRE(skinned.is_valid());
-        CHECK_FALSE(tc_shader_handle_eq(first.handle, skinned.handle));
-        CHECK(skinned.variant_op() == TC_SHADER_VARIANT_SKINNING);
-        CHECK(tc_shader_handle_eq(skinned.handle, batch.resolve(material.shader, skinned_kind, "batch-test").handle));
+    const ShaderRegistry registry;
+    auto material = material_contract();
+    termin::MaterialShaderVariantBatch batch(material_pass_contract());
+    const auto static_kind = Transform::StaticMesh;
+    const auto skinned_kind = Transform::SkinnedMesh;
+    termin::TcShader first = batch.resolve(material.shader, static_kind, "batch-test");
+    REQUIRE(first.is_valid());
+    termin::TcShader repeated = batch.resolve(material.shader, static_kind, "batch-test");
+    CHECK(tc_shader_handle_eq(first.handle, repeated.handle));
+    termin::TcShader skinned = batch.resolve(material.shader, skinned_kind, "batch-test");
+    REQUIRE(skinned.is_valid());
+    CHECK_FALSE(tc_shader_handle_eq(first.handle, skinned.handle));
+    CHECK(skinned.variant_op() == TC_SHADER_VARIANT_SKINNING);
+    CHECK(tc_shader_handle_eq(skinned.handle, batch.resolve(material.shader, skinned_kind, "batch-test").handle));
 
-        material.shader.bump_version();
-        REQUIRE(tc_shader_variant_is_stale(first.handle));
-        termin::TcShader refreshed = batch.resolve(material.shader, static_kind, "batch-test");
-        REQUIRE(refreshed.is_valid());
-        CHECK(tc_shader_handle_eq(first.handle, refreshed.handle));
-        CHECK_FALSE(tc_shader_variant_is_stale(refreshed.handle));
-        CHECK(tc_shader_variant_is_stale(skinned.handle));
-        REQUIRE(batch.resolve(material.shader, skinned_kind, "batch-test").is_valid());
-        CHECK_FALSE(tc_shader_variant_is_stale(skinned.handle));
-    }
-    tc_shader_shutdown();
+    material.shader.bump_version();
+    REQUIRE(tc_shader_variant_is_stale(first.handle));
+    termin::TcShader refreshed = batch.resolve(material.shader, static_kind, "batch-test");
+    REQUIRE(refreshed.is_valid());
+    CHECK(tc_shader_handle_eq(first.handle, refreshed.handle));
+    CHECK_FALSE(tc_shader_variant_is_stale(refreshed.handle));
+    CHECK(tc_shader_variant_is_stale(skinned.handle));
+    REQUIRE(batch.resolve(material.shader, skinned_kind, "batch-test").is_valid());
+    CHECK_FALSE(tc_shader_variant_is_stale(skinned.handle));
 }
 
 TEST_CASE("material shader batch owns its contract and separates subsequent pass changes") {
-    tc_shader_init();
-    {
-        const termin::MaterialPipelineMaterialContract material = material_contract();
-        termin::MaterialPipelinePassContract pass = material_pass_contract();
-        termin::MaterialShaderVariantBatch first_batch(pass);
-        pass.debug_name = "changed-batch-pass";
-        pass.static_vertex_transform->adapter_input_expression += " ";
-        CHECK(first_batch.contract().debug_name != pass.debug_name);
-        const auto kind = termin::VertexTransformKind::StaticMesh;
-        termin::TcShader first = first_batch.resolve(material.shader, kind, "batch-contract-test");
-        REQUIRE(first.is_valid());
-        termin::MaterialShaderVariantBatch next_batch(pass);
-        termin::TcShader changed = next_batch.resolve(material.shader, kind, "batch-contract-test");
-        REQUIRE(changed.is_valid());
-        CHECK_FALSE(tc_shader_handle_eq(first.handle, changed.handle));
-        CHECK(tc_shader_handle_eq(first.handle, first_batch.resolve(material.shader, kind, "batch-contract-test").handle));
-    }
-    tc_shader_shutdown();
+    const ShaderRegistry registry;
+    const termin::MaterialPipelineMaterialContract material = material_contract();
+    termin::MaterialPipelinePassContract pass = material_pass_contract();
+    termin::MaterialShaderVariantBatch first_batch(pass);
+    pass.debug_name = "changed-batch-pass";
+    pass.static_vertex_transform->adapter_input_expression += " ";
+    CHECK(first_batch.contract().debug_name != pass.debug_name);
+    const auto kind = Transform::StaticMesh;
+    termin::TcShader first = first_batch.resolve(material.shader, kind, "batch-contract-test");
+    REQUIRE(first.is_valid());
+    termin::MaterialShaderVariantBatch next_batch(pass);
+    termin::TcShader changed = next_batch.resolve(material.shader, kind, "batch-contract-test");
+    REQUIRE(changed.is_valid());
+    CHECK_FALSE(tc_shader_handle_eq(first.handle, changed.handle));
+    CHECK(tc_shader_handle_eq(first.handle, first_batch.resolve(material.shader, kind, "batch-contract-test").handle));
 }
 
 TEST_CASE("destroyed variant originals are quiet cache invalidation probes") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
-    const tc_shader_handle original = tc_shader_create("variant-original");
-    const tc_shader_handle variant = tc_shader_create("variant-derived");
-    REQUIRE(tc_shader_is_valid(original));
-    REQUIRE(tc_shader_is_valid(variant));
-    termin::TcShaderEdit edit(variant);
-    tc_shader_set_variant_info(edit.get(), original, TC_SHADER_VARIANT_SKINNING);
+    auto original = fragment_shader(kFragmentSource, "variant-original");
+    auto variant = termin::TcShader::adopt(tc_shader_create("variant-derived"));
+    REQUIRE(variant.is_valid());
+    auto edit = variant.edit();
+    REQUIRE(edit.get() != nullptr);
+    tc_shader_set_variant_info(edit.get(), original.handle, TC_SHADER_VARIANT_SKINNING);
     REQUIRE(edit.commit());
-    REQUIRE(tc_shader_release_handle(original));
+    CHECK_FALSE(tc_shader_variant_is_stale(variant.handle));
+    original = {};
 
     stale_shader_log_count = 0;
     tc_log_set_callback(capture_stale_shader_log);
-    CHECK(tc_shader_variant_is_stale(variant));
+    CHECK(tc_shader_variant_is_stale(variant.handle));
     tc_log_set_callback(nullptr);
     CHECK_EQ(stale_shader_log_count, 0);
-
-    REQUIRE(tc_shader_release_handle(variant));
-    tc_shader_shutdown();
-}
-
-TEST_CASE("static material shader overrides are canonical derived shaders") {
-    tc_shader_init();
-
-    termin::MaterialPipelineMaterialContract material = material_contract();
-    termin::MaterialPipelinePassContract pass = material_pass_contract();
-    termin::MaterialShaderOverrideRequest request{};
-    request.original_shader = material.shader;
-    request.vertex_transform_kind = termin::VertexTransformKind::StaticMesh;
-    request.pass_contract = pass;
-    request.debug_context = "canonical-static-override-test";
-
-    termin::TcShader first = termin::assemble_material_shader_override(request);
-    REQUIRE(first.is_valid());
-    const auto first_read = first.read();
-    REQUIRE(first_read.get() != nullptr);
-    CHECK_FALSE(tc_shader_handle_eq(first.handle, material.shader.handle));
-    CHECK(first.is_variant());
-    CHECK(first.variant_op() == TC_SHADER_VARIANT_NONE);
-    CHECK(tc_shader_handle_eq(first.original().handle, material.shader.handle));
-
-    tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(first_read.get(), &view));
-    const tc_shader_resource_requirement* material_resource = contract_resource(view, TC_SHADER_RESOURCE_MATERIAL);
-    REQUIRE(material_resource != nullptr);
-    CHECK_EQ(material_resource->stage_mask, static_cast<uint32_t>(TC_SHADER_STAGE_FRAGMENT));
-
-    const tc_shader_handle first_handle = first.handle;
-    first = termin::TcShader();
-    termin::TcShader second = termin::assemble_material_shader_override(request);
-    REQUIRE(second.is_valid());
-    CHECK(tc_shader_handle_eq(second.handle, first_handle));
-
-    material.shader.bump_version();
-    CHECK(tc_shader_variant_is_stale(second.handle));
-    termin::TcShader refreshed = termin::assemble_material_shader_override(request);
-    REQUIRE(refreshed.is_valid());
-    CHECK(tc_shader_handle_eq(refreshed.handle, first_handle));
-    CHECK_FALSE(tc_shader_variant_is_stale(refreshed.handle));
-
-    tc_shader_shutdown();
 }
 
 TEST_CASE("static authored vertex interface is not widened by material pipeline planning") {
-    tc_shader_init();
+    const ShaderRegistry registry;
 
     termin::TcShaderCreateInfo create_info{};
     create_info.sources.vertex = kPositionVertexSource;
@@ -1517,10 +1151,7 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
     termin::TcShader shader = termin::TcShader::from_sources(create_info);
     REQUIRE(shader.is_valid());
 
-    tc_shader_contract_vertex_input position{};
-    std::snprintf(position.semantic, sizeof(position.semantic), "%s", "position");
-    position.type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    position.required = 1;
+    const tc_shader_contract_vertex_input position{"position", TC_SHADER_CONTRACT_VALUE_FLOAT3, 1};
     tc_shader_contract_desc contract{};
     contract.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
     contract.vertex_inputs = &position;
@@ -1532,7 +1163,7 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
 
     termin::MaterialShaderOverrideRequest request{};
     request.original_shader = shader;
-    request.vertex_transform_kind = termin::VertexTransformKind::StaticMesh;
+    request.vertex_transform_kind = Transform::StaticMesh;
     request.pass_contract = material_pass_contract();
     request.debug_context = "authored-static-position-test";
 
@@ -1541,8 +1172,8 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
     CHECK(tc_shader_handle_eq(planned.handle, shader.handle));
     CHECK_FALSE(planned.is_variant());
     const auto planned_read = planned.read();
-    CHECK(termin::material_mesh_vertex_input_for_shader(planned_read.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
-          termin::MaterialMeshVertexInput::Position);
+    CHECK(termin::material_mesh_vertex_input_for_shader(planned_read.get(), MeshInput::FullMaterial) ==
+          MeshInput::Position);
 
     tc_shader_contract_view view{};
     REQUIRE(tc_shader_get_contract_view(planned_read.get(), &view));
@@ -1550,6 +1181,4 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
     CHECK_FALSE(contract_has_vertex_input(view, "normal"));
     CHECK_FALSE(contract_has_vertex_input(view, "uv"));
     CHECK_FALSE(contract_has_vertex_input(view, "tangent"));
-
-    tc_shader_shutdown();
 }

@@ -1,5 +1,15 @@
 import ast
+from importlib.metadata import EntryPoint
 from pathlib import Path
+
+import pytest
+
+from termin.default_assets.audio import asset_plugin as audio
+from termin.default_assets.default_preloaders import create_default_preloaders
+from termin.default_assets.mesh import asset_plugin as mesh
+from termin.default_assets.navmesh import asset_plugin as navmesh
+from termin.default_assets.voxels import asset_plugin as voxels
+from termin_assets import AssetTypeRegistry, PluginPreLoader
 
 
 DEFAULT_ASSET_PLUGIN_SETUP_FILES = (
@@ -8,177 +18,86 @@ DEFAULT_ASSET_PLUGIN_SETUP_FILES = (
     "engine/termin-prefab/setup.py",
 )
 
-EXPECTED_PLUGIN_TYPES = {
-    "animation_clip",
-    "audio_clip",
-    "sprite_asset",
-    "sprite_animation_clip",
-    "tile_map_asset",
-    "tile_set_asset",
-    "glb",
-    "material",
-    "mesh",
-    "navmesh",
-    "pipeline",
-    "prefab",
-    "shader",
-    "texture",
-    "ui",
-    "voxel_grid",
-}
-
-EXPECTED_IMPORT_EXTENSIONS = {
-    ".tanim": "animation_clip",
-    ".sprite": "sprite_asset",
-    ".spriteclip": "sprite_animation_clip",
-    ".tilemap": "tile_map_asset",
-    ".tileset": "tile_set_asset",
-    ".glb": "glb",
-    ".gltf": "glb",
-    ".jpeg": "texture",
-    ".jpg": "texture",
-    ".material": "material",
-    ".navmesh": "navmesh",
-    ".obj": "mesh",
-    ".flac": "audio_clip",
-    ".mp3": "audio_clip",
-    ".pipeline": "pipeline",
-    ".png": "texture",
-    ".webp": "texture",
-    ".prefab": "prefab",
-    ".shader": "shader",
-    ".stl": "mesh",
-    ".uiscript": "ui",
-    ".voxels": "voxel_grid",
-    ".wav": "audio_clip",
-    ".ogg": "audio_clip",
+EXPECTED_EXTENSIONS = {
+    "animation_clip": {".tanim"},
+    "audio_clip": {".flac", ".mp3", ".ogg", ".wav"},
+    "glb": {".glb", ".gltf"},
+    "material": {".material"},
+    "mesh": {".obj", ".stl"},
+    "navmesh": {".navmesh"},
+    "pipeline": {".pipeline"},
+    "prefab": {".prefab"},
+    "shader": {".shader"},
+    "sprite_asset": {".sprite"},
+    "sprite_animation_clip": {".spriteclip"},
+    "texture": {".jpeg", ".jpg", ".png", ".webp"},
+    "tile_map_asset": {".tilemap"},
+    "tile_set_asset": {".tileset"},
+    "ui": {".uiscript"},
+    "voxel_grid": {".voxels"},
 }
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+def _checkout_entry_points():
+    # The source overlay replaces modules but leaves the SDK's installed metadata intact.
+    root = Path(__file__).resolve().parents[3]
+    for path in DEFAULT_ASSET_PLUGIN_SETUP_FILES:
+        tree = ast.parse((root / path).read_text(encoding="utf-8"), filename=path)
+        groups = next(
+            ast.literal_eval(k.value) for k in ast.walk(tree)
+            if isinstance(k, ast.keyword) and k.arg == "entry_points"
+        )
+        for group in ("termin.asset_import_plugins", "termin.asset_runtime_plugins"):
+            for spec in groups[group]:
+                name, target = spec.split("=", 1)
+                yield EntryPoint(name=name.strip(), value=target.strip(), group=group)
 
 
-def _setup_entry_points(setup_path: Path) -> dict[str, dict[str, str]]:
-    tree = ast.parse(setup_path.read_text(encoding="utf-8"), filename=str(setup_path))
-    setup_call = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "setup"
-    )
-    entry_points = next(
-        keyword.value
-        for keyword in setup_call.keywords
-        if keyword.arg == "entry_points"
-    )
-    assert isinstance(entry_points, ast.Dict)
-
-    groups: dict[str, dict[str, str]] = {}
-    for key, value in zip(entry_points.keys, entry_points.values, strict=True):
-        assert isinstance(key, ast.Constant)
-        assert isinstance(key.value, str)
-        assert isinstance(value, ast.List)
-        group_entries: dict[str, str] = {}
-        for item in value.elts:
-            assert isinstance(item, ast.Constant)
-            assert isinstance(item.value, str)
-            name, target = item.value.split("=", 1)
-            group_entries[name.strip()] = target.strip()
-        groups[key.value] = group_entries
-    return groups
-
-
-def _default_asset_entry_points() -> dict[str, dict[str, str]]:
-    groups: dict[str, dict[str, str]] = {
-        "termin.asset_import_plugins": {},
-        "termin.asset_runtime_plugins": {},
+def test_default_plugins_match_checkout_factories(plugin_manager):
+    registry = plugin_manager.asset_type_plugins
+    registered = {
+        "termin.asset_import_plugins": registry.get_import,
+        "termin.asset_runtime_plugins": registry.get_runtime,
     }
-    for rel_setup_path in DEFAULT_ASSET_PLUGIN_SETUP_FILES:
-        for group_name, entries in _setup_entry_points(_repo_root() / rel_setup_path).items():
-            if group_name in groups:
-                groups[group_name].update(entries)
-    return groups
+    declared = {group: set() for group in registered}
+    for entry in _checkout_entry_points():
+        assert entry.name not in declared[entry.group], entry
+        declared[entry.group].add(entry.name)
+        plugin = entry.load()()
+        assert plugin.type_id == entry.name, entry
+        assert type(registered[entry.group](entry.name)) is type(plugin), entry
+    for group, types in declared.items():
+        assert EXPECTED_EXTENSIONS.keys() <= types, group
+        assert "glsl" not in types
 
 
-def _module_source_path(module_name: str) -> Path:
-    rel_module_path = Path(*module_name.split(".")).with_suffix(".py")
-    root = _repo_root()
-    if module_name.startswith("termin.default_assets."):
-        return root / "engine/termin-default-assets/python" / rel_module_path
-    if module_name.startswith("termin.glb_adapters."):
-        return root / "editor/termin-glb-adapters/python" / rel_module_path
-    if module_name.startswith("termin.prefab."):
-        return root / "engine/termin-prefab/python" / rel_module_path
-    raise AssertionError(f"Unhandled default asset plugin module: {module_name}")
+def test_default_plugins_route_each_extension_once(plugin_manager):
+    registry = plugin_manager.asset_type_plugins
+    preloaders = create_default_preloaders(plugin_manager)
+    for type_id, extensions in EXPECTED_EXTENSIONS.items():
+        plugin = registry.get_import(type_id)
+        assert extensions <= plugin.extensions, type_id
+        for ext in extensions:
+            assert registry.get_for_extension(ext) == [plugin], ext
+            matches = [p for p in preloaders if ext in p.extensions]
+            assert len(matches) == 1, ext
+            assert isinstance(matches[0], PluginPreLoader)
+            assert matches[0].resource_type == type_id, ext
+    assert registry.get_for_extension(".glsl") == []
+    assert registry.get_import("glsl") is None
+    assert registry.get_runtime("glsl") is None
 
 
-def _literal_string_set(value: ast.AST) -> set[str]:
-    if isinstance(value, ast.Name) and value.id == "SUPPORTED_RGBA8_EXTENSIONS":
-        from termin.image import SUPPORTED_RGBA8_EXTENSIONS
-
-        return set(SUPPORTED_RGBA8_EXTENSIONS)
-    assert isinstance(value, ast.Set)
-    result: set[str] = set()
-    for item in value.elts:
-        assert isinstance(item, ast.Constant)
-        assert isinstance(item.value, str)
-        result.add(item.value)
-    return result
-
-
-def _import_plugin_contract(module_name: str, factory_name: str) -> tuple[str, set[str]]:
-    source_path = _module_source_path(module_name)
-    tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef) or not node.name.endswith("ImportPlugin"):
-            continue
-        if factory_name.endswith("ImportPlugin") and node.name != factory_name:
-            continue
-        type_id: str | None = None
-        extensions: set[str] | None = None
-        for statement in node.body:
-            if not isinstance(statement, ast.Assign):
-                continue
-            targets = [
-                target.id
-                for target in statement.targets
-                if isinstance(target, ast.Name)
-            ]
-            if "type_id" in targets:
-                assert isinstance(statement.value, ast.Constant)
-                assert isinstance(statement.value.value, str)
-                type_id = statement.value.value
-            if "extensions" in targets:
-                extensions = _literal_string_set(statement.value)
-        if type_id is not None and extensions is not None:
-            return type_id, extensions
-    raise AssertionError(f"Import plugin contract not found in {source_path}")
-
-
-def test_default_asset_plugin_entry_points_declare_expected_types() -> None:
-    groups = _default_asset_entry_points()
-
-    assert set(groups["termin.asset_runtime_plugins"]) >= EXPECTED_PLUGIN_TYPES
-    assert set(groups["termin.asset_import_plugins"]) >= EXPECTED_PLUGIN_TYPES
-    assert "glsl" not in groups["termin.asset_import_plugins"]
-    assert "glsl" not in groups["termin.asset_runtime_plugins"]
-
-
-def test_default_import_plugin_sources_declare_expected_extensions() -> None:
-    groups = _default_asset_entry_points()
-
-    actual_extensions: dict[str, str] = {}
-    for type_id, target in groups["termin.asset_import_plugins"].items():
-        module_name, factory_name = target.split(":", 1)
-        declared_type, extensions = _import_plugin_contract(module_name, factory_name)
-        assert declared_type == type_id
-        for extension in extensions:
-            actual_extensions[extension] = type_id
-
-    assert {
-        extension: actual_extensions[extension]
-        for extension in EXPECTED_IMPORT_EXTENSIONS
-    } == EXPECTED_IMPORT_EXTENSIONS
-    assert ".glsl" not in actual_extensions
+@pytest.mark.parametrize(("type_id", "register_import", "register_runtime"), [
+    ("audio_clip", audio.register_audio_clip_import_plugin, audio.register_audio_clip_runtime_plugin),
+    ("mesh", mesh.register_mesh_import_plugin, mesh.register_mesh_runtime_plugin),
+    ("navmesh", navmesh.register_navmesh_import_plugin, navmesh.register_navmesh_runtime_plugin),
+    ("voxel_grid", voxels.register_voxel_grid_import_plugin, voxels.register_voxel_grid_runtime_plugin),
+])
+def test_explicit_plugin_registration(type_id, register_import, register_runtime):
+    registry = AssetTypeRegistry()
+    register_import(registry)
+    register_runtime(registry)
+    assert registry.get_runtime(type_id) is not None
+    for ext in EXPECTED_EXTENSIONS[type_id]:
+        assert registry.get_for_extension(ext.upper()) == [registry.get_import(type_id)], ext

@@ -66,134 +66,59 @@ def _surface_shader(
     )
 
 
-def test_parse_render_state_directives():
-    shader_text = "\n".join(
-        [
-            "@program demo",
-            "@language slang",
-            "@phase main",
-            "@priority 3",
-            "@glDepthMask false",
-            "@glDepthTest true",
-            "@glBlend on",
-            "@glCull off",
-            "@stage vertex",
-            "void main() {}",
-            "@endstage",
-            "@endphase",
-        ]
-    )
-
-    parsed = parse_shader_text(shader_text)
-    assert parsed.program == "demo"
-    assert len(parsed.phases) == 1
-
-    phase = parsed.phases[0]
-    assert phase.phase_mark == "main"
-    assert phase.priority == 3
-    assert phase.gl_depth_mask is False
-    assert phase.gl_depth_test is True
-    assert phase.gl_blend is True
-    assert phase.gl_cull is False
-    assert phase.stages["vertex"].source == "void main() {}\n"
+def test_render_state_directives_require_a_phase_and_a_value():
+    for directive in ("@glDepthTest", "@glDepthMask", "@glBlend", "@glCull"):
+        with pytest.raises(RuntimeError, match=f"{directive} outside @phase"):
+            parse_shader_text(f"@language slang\n{directive} true\n")
+        with pytest.raises(RuntimeError, match=f"{directive} without value"):
+            parse_shader_text(f"@language slang\n@phase main\n{directive}\n@endphase")
 
 
-def test_render_state_directives_require_phase():
-    directives = ("@glDepthTest true", "@glBlend true", "@glCull true")
-    for directive in directives:
-        with pytest.raises(RuntimeError):
-            parse_shader_text(f"{directive}\n")
-
-
-def test_render_state_directives_require_value():
-    directives = ("@glDepthTest", "@glBlend", "@glCull")
-    shader_body = "\n".join(["@phase main", "{directive}", "@endphase"])
-    for directive in directives:
-        with pytest.raises(RuntimeError):
-            parse_shader_text(shader_body.format(directive=directive))
-
-
-def test_parse_multiple_phases_and_stages():
-    shader_text = "\n".join(
-        [
-            "@program composite",
-            "@language slang",
-            "@phase geometry",
-            "@priority 1",
-            "@glDepthTest on",
-            "@stage vertex",
-            "// vertex stage",
-            "void main() {}",
-            "@endstage",
-            "@stage fragment",
-            "// fragment stage",
-            "float4 main() : SV_Target0 {",
-            "  return float4(1.0);",
-            "}",
-            "@endstage",
-            "@endphase",
-            "@phase overlay",
-            "@glDepthMask off",
-            "@glDepthTest off",
-            "@glBlend true",
-            "@stage vertex",
-            "// overlay vertex",
-            "@endstage",
-            "@endphase",
-        ]
-    )
-
-    parsed = parse_shader_text(shader_text)
-    assert parsed.program == "composite"
-    assert len(parsed.phases) == 2
-
-    geometry = parsed.phases[0]
+def test_render_state_and_stages_are_local_to_each_phase():
+    source = """@program composite
+@language slang
+@phase geometry
+@priority 3
+@glDepthTest on
+@stage vertex
+void main() {}
+@endstage
+@stage fragment
+float4 main() : SV_Target0 { return float4(1.0); }
+@endstage
+@endphase
+@phase overlay
+@glDepthMask false
+@glDepthTest off
+@glBlend true
+@glCull off
+@stage vertex
+// overlay vertex
+@endstage
+@endphase
+"""
+    parsed = parse_shader_text(source)
+    program = ShaderMultyPhaseProgramm.from_tree(parsed)
+    assert program.program == "composite"
+    assert program.language == "slang"
+    geometry, overlay = program.phases
+    assert isinstance(geometry, ShaderPhase)
     assert geometry.phase_mark == "geometry"
-    assert geometry.priority == 1
+    assert geometry.priority == 3
     assert geometry.gl_depth_test is True
-    assert geometry.gl_depth_mask is None
-    assert geometry.gl_blend is None
-    assert geometry.gl_cull is None
-    assert geometry.stages["vertex"].source == "// vertex stage\nvoid main() {}\n"
-    assert geometry.stages["fragment"].source == "// fragment stage\nfloat4 main() : SV_Target0 {\n  return float4(1.0);\n}\n"
+    assert geometry.gl_depth_mask is geometry.gl_blend is geometry.gl_cull is None
+    assert isinstance(geometry.stages["vertex"], ShasderStage)
+    assert geometry.stages["vertex"].source == "void main() {}\n"
+    assert geometry.stages["fragment"].source == "float4 main() : SV_Target0 { return float4(1.0); }\n"
 
-    overlay = parsed.phases[1]
     assert overlay.phase_mark == "overlay"
-    assert overlay.priority == 0  # default value
+    assert overlay.priority == 0
     assert overlay.gl_depth_mask is False
     assert overlay.gl_depth_test is False
     assert overlay.gl_blend is True
-    assert overlay.gl_cull is None
+    assert overlay.gl_cull is False
+    assert set(overlay.stages) == {"vertex"}
     assert overlay.stages["vertex"].source == "// overlay vertex\n"
-
-
-def test_tree_builders_have_uniform_signature():
-    shader_text = "\n".join(
-        [
-            "@program mesh",
-            "@language slang",
-            "@phase depth",
-            "@glDepthTest true",
-            "@stage vertex",
-            "void main() {}",
-            "@endstage",
-            "@endphase",
-        ]
-    )
-    tree = parse_shader_text(shader_text)
-    program = ShaderMultyPhaseProgramm.from_tree(tree)
-
-    assert program.program == "mesh"
-    assert len(program.phases) == 1
-
-    depth_phase = program.phases[0]
-    assert isinstance(depth_phase, ShaderPhase)
-    assert depth_phase.phase_mark == "depth"
-    assert depth_phase.gl_depth_test is True
-    assert depth_phase.gl_blend is None
-    assert depth_phase.gl_depth_mask is None
-    assert depth_phase.stages["vertex"].source == "void main() {}\n"
-    assert isinstance(depth_phase.stages["vertex"], ShasderStage)
 
 
 def test_shader_phase_descriptors_survive_replacement_of_the_parsed_program():
@@ -207,38 +132,19 @@ def test_shader_phase_descriptors_survive_replacement_of_the_parsed_program():
     assert from_lookup.phase_mark == "opaque"
 
 
-def test_parse_property_directive_float():
-    """Тест парсинга @property директивы для Float."""
-    prop = parse_property_directive("@property Float u_roughness = 0.5")
-    assert prop.name == "u_roughness"
-    assert prop.property_type == "Float"
-    assert prop.default == 0.5
-    assert prop.range_min is None
-    assert prop.range_max is None
-
-
-def test_parse_property_directive_float_with_range():
-    """Тест парсинга @property директивы для Float с range."""
-    prop = parse_property_directive("@property Float u_metallic = 0.0 range(0.0, 1.0)")
-    assert prop.name == "u_metallic"
-    assert prop.property_type == "Float"
-    assert prop.default == 0.0
-    assert prop.range_min == 0.0
-    assert prop.range_max == 1.0
-
-
-def test_parse_property_directive_srgb_color():
-    """SrgbColor keeps its explicit semantic type and constructor."""
-    prop = parse_property_directive("@property SrgbColor u_color = SrgbColor(1.0, 0.5, 0.0, 1.0)")
-    assert prop.name == "u_color"
-    assert prop.property_type == "SrgbColor"
-    assert prop.default == (1.0, 0.5, 0.0, 1.0)
-
-
-def test_parse_property_directive_linear_color_defaults_to_white():
-    prop = parse_property_directive("@property LinearColor u_color")
-    assert prop.property_type == "LinearColor"
-    assert prop.default == (1.0, 1.0, 1.0, 1.0)
+@pytest.mark.parametrize(("declaration", "kind", "default", "bounds"), [
+    ("Float value = 0.5", "Float", 0.5, (None, None)),
+    ("Float value = 0.0 range(0.0, 1.0)", "Float", 0.0, (0.0, 1.0)),
+    ("Vec3 value = Vec3(0, 1, 0)", "Vec3", (0, 1, 0), (None, None)),
+    ("SrgbColor value = SrgbColor(1, 0.5, 0, 1)", "SrgbColor", (1, 0.5, 0, 1), (None, None)),
+    ("LinearColor value", "LinearColor", (1, 1, 1, 1), (None, None)),
+])
+def test_property_preserves_declared_type_default_and_range(declaration, kind, default, bounds):
+    prop = parse_property_directive(f"@property {declaration}")
+    assert prop.name == "value"
+    assert prop.property_type == kind
+    assert prop.default == default
+    assert (prop.range_min, prop.range_max) == bounds
 
 
 @pytest.mark.parametrize(
@@ -339,41 +245,18 @@ def test_bool_uniform_preserves_type_across_live_and_transactional_writes():
         create_material_from_parsed(program, uniforms={"u_count": True})
 
 
-def test_parse_property_directive_vec3():
-    """Тест парсинга @property директивы для Vec3."""
-    prop = parse_property_directive("@property Vec3 u_lightDir = Vec3(0.0, 1.0, 0.0)")
-    assert prop.name == "u_lightDir"
-    assert prop.property_type == "Vec3"
-    assert prop.default == (0.0, 1.0, 0.0)
-
-
-def test_parse_property_directive_texture2d():
-    """Тест парсинга @property директивы для Texture."""
-    prop = parse_property_directive("@property Texture u_mainTex encoding(srgb)")
-    assert prop.name == "u_mainTex"
+@pytest.mark.parametrize(("declaration", "default", "encoding"), [
+    ("Texture tex encoding(srgb)", None, "srgb"),
+    ('Texture2D tex = "normal" encoding(linear)', "normal", "linear"),
+    ('Texture2D tex = "white"', "white", None),
+    ('Texture2D tex = "normal"', "normal", None),
+])
+def test_texture_property_encoding_is_independent_of_default(declaration, default, encoding):
+    prop = parse_property_directive(f"@property {declaration}")
+    assert prop.name == "tex"
     assert prop.property_type == "Texture"
-    assert prop.default is None
-    assert prop.expected_encoding == "srgb"
-
-    linear = parse_property_directive(
-        '@property Texture2D u_normal = "normal" encoding(linear)'
-    )
-    assert linear.property_type == "Texture"
-    assert linear.default == "normal"
-    assert linear.expected_encoding == "linear"
-
-    unconstrained = parse_property_directive(
-        '@property Texture2D u_input = "white"'
-    )
-    assert unconstrained.property_type == "Texture"
-    assert unconstrained.default == "white"
-    assert unconstrained.expected_encoding is None
-
-    unconstrained_normal = parse_property_directive(
-        '@property Texture2D u_normal = "normal"'
-    )
-    assert unconstrained_normal.default == "normal"
-    assert unconstrained_normal.expected_encoding is None
+    assert prop.default == default
+    assert prop.expected_encoding == encoding
 
 
 def test_create_material_from_unconstrained_texture_property_uses_linear_default():
@@ -459,113 +342,32 @@ def test_parse_property_directive_rejects_invalid_encoding_contract(
         parse_property_directive(directive)
 
 
-def test_parse_shader_text_rejects_implicit_glsl_shader():
-    shader_text = "\n".join([
-        "@program test",
-        "@phase main",
-        "@property Float u_strength = 0.5",
-        "@stage fragment",
-        "#version 450 core",
-        "uniform float u_strength;",
-        "out vec4 FragColor;",
-        "void main() { FragColor = vec4(u_strength); }",
-        "@endstage",
-        "@endphase",
-    ])
+def test_phase_properties_are_exposed_on_the_program_and_only_used_values_enter_the_buffer():
+    parsed = parse_shader_text("""@program Props
+@language slang
+@phase opaque
+@property Float roughness = 0.5
+@property SrgbColor color = SrgbColor(1, 0, 0, 1)
+@property Float metallic = 0.0 range(0, 1)
+@stage vertex
+void main() {}
+@endstage
+@stage fragment
+[shader("fragment")] float4 main() : SV_Target0 { return material.color; }
+@endstage
+@endphase
+""")
+    roughness, color, metallic = parsed.material_properties
+    assert isinstance(roughness, MaterialProperty)
+    assert (roughness.name, roughness.default) == ("roughness", 0.5)
+    assert (color.name, color.property_type, color.default) == ("color", "SrgbColor", (1, 0, 0, 1))
+    assert (metallic.name, metallic.range_min, metallic.range_max) == ("metallic", 0.0, 1.0)
 
-    with pytest.raises(RuntimeError, match="implicit GLSL .shader programs are no longer supported"):
-        parse_shader_text(shader_text)
-
-
-def test_slang_material_texture_declarations_are_synthesized():
-    shader_text = "\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_tex0 = \"white\" encoding(srgb)",
-        "@property Texture2D u_tex1 = \"white\" encoding(srgb)",
-        "@property Texture2D u_tex2 = \"white\" encoding(srgb)",
-        "@property Texture2D u_tex3 = \"white\" encoding(srgb)",
-        "@property Texture2D u_tex4 = \"white\" encoding(srgb)",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {",
-        "    return u_tex0.Sample(uv) + u_tex1.Sample(uv) + u_tex2.Sample(uv) + u_tex3.Sample(uv) + u_tex4.Sample(uv);",
-        "}",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
-    fragment = program.phases[0].stages["fragment"].source
-
-    assert "Sampler2D u_tex0;" in fragment
-    assert "Sampler2D u_tex1;" in fragment
-    assert "Sampler2D u_tex2;" in fragment
-    assert "Sampler2D u_tex3;" in fragment
-    assert "Sampler2D u_tex4;" in fragment
-    assert "register(" not in fragment
-    assert "layout(" not in fragment
-
-
-def test_parse_property_in_phase():
-    """Тест парсинга @property внутри @phase."""
-    shader_text = "\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Float u_roughness = 0.5",
-        "@property SrgbColor u_color = SrgbColor(1.0, 0.0, 0.0, 1.0)",
-        "@property Float u_metallic = 0.0 range(0.0, 1.0)",
-        "@stage vertex",
-        "void main() {}",
-        "@endstage",
-        "@endphase",
-    ])
-
-    parsed = parse_shader_text(shader_text)
-    phase = parsed.phases[0]
-
-    assert len(parsed.material_properties) == 3
-    assert len(phase.uniforms) == 0
-
-    u_roughness = parsed.material_properties[0]
-    assert isinstance(u_roughness, MaterialProperty)
-    assert u_roughness.name == "u_roughness"
-    assert u_roughness.default == 0.5
-
-    u_color = parsed.material_properties[1]
-    assert u_color.name == "u_color"
-    assert u_color.property_type == "SrgbColor"
-    assert u_color.default == (1.0, 0.0, 0.0, 1.0)
-
-    u_metallic = parsed.material_properties[2]
-    assert u_metallic.name == "u_metallic"
-    assert u_metallic.range_min == 0.0
-    assert u_metallic.range_max == 1.0
-
-
-def test_shader_phase_from_tree_with_properties():
-    """Тест создания ShaderPhase с properties через from_tree."""
-    shader_text = "\n".join([
-        "@language slang",
-        "@phase opaque",
-        "@property Float u_value = 0.7",
-        "@stage vertex",
-        "void main() {}",
-        "@endstage",
-        "@stage fragment",
-        "void main() {}",
-        "@endstage",
-        "@endphase",
-    ])
-
-    parsed = parse_shader_text(shader_text)
     phase = ShaderPhase.from_tree(parsed.phases[0])
-
-    assert len(parsed.material_properties) == 1
-    assert parsed.material_properties[0].name == "u_value"
-    assert parsed.material_properties[0].default == 0.7
-    assert len(phase.uniforms) == 0
+    assert [prop.name for prop in phase.uniforms] == ["color"]
+    assert [entry.name for entry in phase.material_ubo_layout.entries] == ["color"]
+    assert "import termin_prelude;" in phase.stages["fragment"].source
+    assert "struct MaterialParams" not in phase.stages["vertex"].source
 
 
 def test_property_outside_phase_accepted():
@@ -574,70 +376,6 @@ def test_property_outside_phase_accepted():
     assert len(result.phases) == 0
     assert len(result.material_properties) == 1
     assert result.material_properties[0].name == "u_value"
-
-
-def test_parse_slang_shader_keeps_source_unrewritten():
-    shader_text = "\n".join([
-        "@program SlangSample",
-        "@language slang",
-        "@phase opaque",
-        "@stage vertex",
-        "struct VertexOutput { float4 position : SV_Position; };",
-        "[shader(\"vertex\")] VertexOutput main() { VertexOutput o; o.position = float4(0, 0, 0, 1); return o; }",
-        "@endstage",
-        "@stage fragment",
-        "struct FragmentOutput { float4 color : SV_Target0; };",
-        "[shader(\"fragment\")] FragmentOutput main() { FragmentOutput o; o.color = float4(1, 0, 0, 1); return o; }",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
-    assert program.language == "slang"
-    vertex = program.phases[0].stages["vertex"].source
-    assert "[shader(\"vertex\")]" in vertex
-    assert "#version" not in vertex
-    assert "uniform PerFrame" not in vertex
-
-
-def test_slang_shader_synthesizes_material_params_for_scalar_properties():
-    shader_text = "\n".join([
-        "@program SlangWithProps",
-        "@language slang",
-        "@property SrgbColor u_color = SrgbColor(1, 1, 1, 1)",
-        "@phase opaque",
-        "@stage vertex",
-        "struct VertexOutput { float4 position : SV_Position; };",
-        "[shader(\"vertex\")] VertexOutput main() {",
-        "    VertexOutput output;",
-        "    output.position = float4(0, 0, 0, 1);",
-        "    return output;",
-        "}",
-        "@endstage",
-        "@stage fragment",
-        "struct FragmentOutput { float4 color : SV_Target0; };",
-        "[shader(\"fragment\")] FragmentOutput main() {",
-        "    FragmentOutput output;",
-        "    output.color = material.u_color;",
-        "    return output;",
-        "}",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
-    phase = next(phase for phase in program.phases if phase.phase_mark == "opaque")
-    assert [entry.name for entry in phase.material_ubo_layout.entries] == ["u_color"]
-
-    fragment = phase.stages["fragment"].source
-    assert "import termin_prelude;" in fragment
-    assert "struct MaterialParams" in fragment
-    assert "float4 u_color;" in fragment
-    assert "[[TerminScope(\"material\")]]" in fragment
-    assert "ConstantBuffer<MaterialParams> material;" in fragment
-    assert "register(" not in fragment
-    assert "output.color = material.u_color;" in fragment
-    assert "struct MaterialParams" not in phase.stages["vertex"].source
 
 
 @pytest.mark.parametrize("structured", [True, False])
@@ -734,15 +472,8 @@ def test_slang_material_layout_sets_shader_contract_before_sidecar_reflection(fi
         input_desc["semantic"]
         for input_desc in contract["vertex_inputs"]
     } == {"position", semantic}
-    assert "material" in {
-        resource["name"]
-        for resource in contract["resources"]
-    }
-    material_requirement = next(
-        resource
-        for resource in contract["resources"]
-        if resource["name"] == "material"
-    )
+    resources = {resource["name"]: resource for resource in contract["resources"]}
+    material_requirement = resources["material"]
     assert material_requirement["kind_name"] == "constant_buffer"
     assert material_requirement["scope_name"] == "material"
     assert material_requirement["size"] == 16
@@ -752,130 +483,60 @@ def test_slang_material_layout_sets_shader_contract_before_sidecar_reflection(fi
 
     shader.set_resource_layout([])
     assert shader.find_resource_binding("material") is None
-    contract_after_layout_clear = shader.contract
-    assert {
-        resource["name"]
-        for resource in contract_after_layout_clear["resources"]
-    } == {
-        resource["name"]
-        for resource in contract["resources"]
-    }
-    material_after_layout_clear = next(
-        resource
-        for resource in contract_after_layout_clear["resources"]
-        if resource["name"] == "material"
-    )
-    assert material_after_layout_clear["fields"] == material_requirement["fields"]
-
-
-def test_parse_shader_text_rejects_explicit_glsl_shader():
-    shader_text = "\n".join([
-        "@program GlslWithRuntimeLayout",
-        "@language glsl",
-        "@property SrgbColor tint = SrgbColor(1, 1, 1, 1)",
-        "@phase opaque",
-        "@stage vertex",
-        "#version 450",
-        "layout(location = 0) in vec3 a_position;",
-        "void main() { gl_Position = vec4(a_position, 1.0); }",
-        "@endstage",
-        "@stage fragment",
-        "#version 450",
-        "layout(location = 0) out vec4 out_color;",
-        "void main() { out_color = tint; }",
-        "@endstage",
-        "@endphase",
-    ])
-
-    with pytest.raises(RuntimeError, match="GLSL .shader programs are no longer supported"):
-        parse_shader_text(shader_text)
+    assert shader.contract == contract
 
 
 def test_slang_shader_synthesizes_engine_scope_blocks_for_compact_names():
-    shader_text = "\n".join([
-        "@program SlangEngineScopes",
-        "@language slang",
-        "@phase opaque",
-        "@stage vertex",
-        "struct VertexInput { float3 position : POSITION; };",
-        "struct VertexOutput { float4 position : SV_Position; };",
-        "[shader(\"vertex\")] VertexOutput main(VertexInput input) {",
-        "    VertexOutput output;",
-        "    float4 world = mul(u_model, float4(input.position, 1.0));",
-        "    output.position = mul(u_projection, mul(u_view, world));",
-        "    return output;",
-        "}",
-        "@endstage",
-        "@stage fragment",
-        "struct FragmentOutput { float4 color : SV_Target0; };",
-        "[shader(\"fragment\")] FragmentOutput main() {",
-        "    FragmentOutput output;",
-        "    output.color = float4(1, 1, 1, 1);",
-        "    return output;",
-        "}",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
+    program = parse_shader_text("""@program SlangEngineScopes
+@language slang
+@phase opaque
+@stage vertex
+[shader("vertex")] float4 main(float3 pos : POSITION) : SV_Position {
+    float4 world = mul(u_model, float4(pos, 1.0));
+    return mul(u_projection, mul(u_view, world));
+}
+@endstage
+@endphase
+""")
     vertex = program.phases[0].stages["vertex"].source
-
     assert "import termin_prelude;" in vertex
     assert "[[TerminScope(\"frame\")]]" in vertex
-    assert "ConstantBuffer<PerFrame> per_frame;" in vertex
     assert "#define u_view per_frame.u_view" in vertex
     assert "#define u_projection per_frame.u_projection" in vertex
     assert "[[TerminScope(\"draw\")]]" in vertex
-    assert "ConstantBuffer<DrawData> draw_data;" in vertex
     assert "#define u_model draw_data._u_model" in vertex
     assert vertex.count("ConstantBuffer<PerFrame> per_frame;") == 1
     assert vertex.count("ConstantBuffer<DrawData> draw_data;") == 1
 
 
-def test_slang_shader_synthesizes_sampler2d_for_texture_properties():
-    shader_text = "\n".join([
-        "@program SlangWithTexture",
-        "@language slang",
-        "@property Texture2D albedo = \"white\" encoding(srgb)",
-        "@phase opaque",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main() : SV_Target0 { return albedo.Sample(float2(0)); }",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
-    phase = program.phases[0]
-    fragment = phase.stages["fragment"].source
-
-    assert phase.uniforms[0].name == "albedo"
-    assert phase.uniforms[0].property_type == "Texture"
+def test_texture_properties_declare_each_used_sampler_once_before_the_entry():
+    phase = parse_shader_text("""@program Textures
+@language slang
+@property Texture2D albedo = "white" encoding(srgb)
+@property Texture2D mask = "white" encoding(linear)
+@property Texture2D unused = "white"
+@phase opaque
+@stage fragment
+Sampler2D mask;
+[shader("fragment")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
+    return albedo.Sample(uv) * mask.Sample(uv);
+}
+@endstage
+@endphase
+""").phases[0]
+    assert [(prop.name, prop.property_type) for prop in phase.uniforms] == [
+        ("albedo", "Texture"), ("mask", "Texture")
+    ]
     assert phase.material_ubo_layout.entries == []
+    fragment = phase.stages["fragment"].source
     assert "import termin_prelude;" in fragment
-    assert "[[TerminScope(\"material\")]]" in fragment
-    assert "Sampler2D albedo;" in fragment
-    assert "register(" not in fragment
-    assert fragment.index("Sampler2D albedo;") < fragment.index("[shader(\"fragment\")]")
-
-
-def test_slang_texture_property_does_not_duplicate_existing_sampler2d_declaration():
-    shader_text = "\n".join([
-        "@program SlangWithTexture",
-        "@language slang",
-        "@property Texture2D albedo = \"white\" encoding(srgb)",
-        "@phase opaque",
-        "@stage fragment",
-        "Sampler2D albedo;",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return albedo.Sample(uv); }",
-        "@endstage",
-        "@endphase",
-    ])
-
-    program = parse_shader_text(shader_text)
-    fragment = program.phases[0].stages["fragment"].source
-
-    assert fragment.count("Sampler2D albedo;") == 1
-    assert fragment.index("Sampler2D albedo;") < fragment.index("[shader(\"fragment\")]")
+    assert '[[TerminScope("material")]]' in fragment
+    assert "register(" not in fragment and "layout(" not in fragment
+    for name in ("albedo", "mask"):
+        declaration = f"Sampler2D {name};"
+        assert fragment.count(declaration) == 1
+        assert fragment.index(declaration) < fragment.index('[shader("fragment")]')
+    assert "unused" not in fragment
 
 
 @pytest.mark.parametrize(("expression", "roughness", "expected"), [

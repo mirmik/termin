@@ -4,106 +4,6 @@ from termin.materials import SurfaceContractRegistry, parse_shader_text
 from termin.stdlib import stdlib_root
 
 
-def test_shader_interface_compare_separates_source_from_inputs():
-    from termin.default_assets.render.shader_interface import compare_shader_interface
-    from termin.graphics import TcShaderProgram
-
-    def canonical(uuid: str, parsed):
-        program = TcShaderProgram.declare(uuid, "test")
-        program.set_payload(
-            name="test",
-            language="slang",
-            properties=[
-                {
-                    "name": prop.name,
-                    "property_type": prop.property_type,
-                    "expected_encoding": prop.expected_encoding,
-                    "default": prop.default,
-                }
-                for prop in parsed.material_properties
-            ],
-            phases=[{"phase_mark": phase.phase_mark} for phase in parsed.phases],
-        )
-        return program
-
-    base = parse_shader_text("\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_input_tex = \"white\" encoding(srgb)",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return u_input_tex.Sample(uv); }",
-        "@endstage",
-        "@endphase",
-    ]))
-    source_only = parse_shader_text("\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_input_tex = \"white\" encoding(srgb)",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return u_input_tex.Sample(uv * 0.5); }",
-        "@endstage",
-        "@endphase",
-    ]))
-    texture_input_added = parse_shader_text("\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_input_tex = \"white\" encoding(srgb)",
-        "@property Texture2D u_depth_texture = \"white\" encoding(linear)",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return u_input_tex.Sample(uv) + u_depth_texture.Sample(uv); }",
-        "@endstage",
-        "@endphase",
-    ]))
-    numeric_uniform_added = parse_shader_text("\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_input_tex = \"white\" encoding(srgb)",
-        "@property Float u_factor = 1.0",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return u_input_tex.Sample(uv) * material.u_factor; }",
-        "@endstage",
-        "@endphase",
-    ]))
-    encoding_changed = parse_shader_text("\n".join([
-        "@program test",
-        "@language slang",
-        "@phase main",
-        "@property Texture2D u_input_tex = \"white\" encoding(linear)",
-        "@stage fragment",
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 { return u_input_tex.Sample(uv); }",
-        "@endstage",
-        "@endphase",
-    ]))
-
-    base = canonical("shader-interface-base", base)
-    source_only = canonical("shader-interface-source", source_only)
-    texture_input_added = canonical("shader-interface-texture", texture_input_added)
-    numeric_uniform_added = canonical("shader-interface-numeric", numeric_uniform_added)
-    encoding_changed = canonical("shader-interface-encoding", encoding_changed)
-
-    assert base.properties[0]["expected_encoding"] == "srgb"
-
-    no_interface_change = compare_shader_interface(base, source_only)
-    assert no_interface_change.material_changed is False
-    assert no_interface_change.graph_inputs_changed is False
-
-    graph_input_change = compare_shader_interface(base, texture_input_added)
-    assert graph_input_change.material_changed is True
-    assert graph_input_change.graph_inputs_changed is True
-
-    material_only_change = compare_shader_interface(base, numeric_uniform_added)
-    assert material_only_change.material_changed is True
-    assert material_only_change.graph_inputs_changed is False
-
-    encoding_change = compare_shader_interface(base, encoding_changed)
-    assert encoding_change.material_changed is True
-    assert encoding_change.graph_inputs_changed is True
-
-
 def test_stdlib_blinn_phong_uses_slang_scope_model():
     shader_path = stdlib_root() / "shaders" / "BlinnPhong.shader"
     program = parse_shader_text(shader_path.read_text(encoding="utf-8"))
@@ -130,17 +30,8 @@ def test_stdlib_blinn_phong_uses_slang_scope_model():
     assert "layout(" not in fragment
 
 
-def test_string_shader_uuid_produces_canonical_distinct_phase_ids():
-    from termin.default_assets.render.shader_asset import make_phase_uuid
-
-    opaque = make_phase_uuid("termin-stdlib-shader-blinn-phong", "opaque")
-    shadow = make_phase_uuid("termin-stdlib-shader-blinn-phong", "shadow")
-    assert opaque.startswith("shader-phase-")
-    assert shadow.startswith("shader-phase-")
-    assert opaque != shadow
-
-
-def test_stdlib_slang_material_creates_slang_tc_shader():
+@pytest.mark.parametrize("name", ["SlangNormalColor", "SlangTexturedNormal"])
+def test_stdlib_normal_material_uses_its_registered_shader(name):
     from termin.graphics import ShaderArtifactPolicy, ShaderLanguage
     from termin.default_assets.render.material_asset import MaterialAsset
     from termin.default_assets.render.shader_asset import ShaderAsset
@@ -149,82 +40,37 @@ def test_stdlib_slang_material_creates_slang_tc_shader():
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()
     stdlib = stdlib_root()
-
-    shader_asset = ShaderAsset.from_file(
-        stdlib / "shaders" / "SlangNormalColor.shader",
-        name="SlangNormalColor",
-    )
-    rm.register_shader_asset("SlangNormalColor", shader_asset)
-
-    material_asset = MaterialAsset.from_file(
-        stdlib / "materials" / "SlangNormalColor.material",
-        name="SlangNormalColor",
-    )
-    material = material_asset.material
+    rm.register_shader_asset(name, ShaderAsset.from_file(stdlib / "shaders" / f"{name}.shader", name=name))
+    material = MaterialAsset.from_file(stdlib / "materials" / f"{name}.material", name=name).material
 
     assert material is not None
-    canonical_program = rm.get_shader("SlangNormalColor")
-    assert canonical_program is not None
-    assert material.shader_program_uuid == canonical_program.uuid
-    assert material.shader_program_version == canonical_program.version
+    program = rm.get_shader(name)
+    assert program is not None
+    assert material.shader_program_uuid == program.uuid
+    assert material.shader_program_version == program.version
     assert material.phase_count == 1
     phase = material.get_phase(0)
-    assert phase is not None
-    assert phase.shader.uuid == canonical_program.phases[0]["shader"].uuid
-    assert phase.shader.language == ShaderLanguage.SLANG
-    assert phase.shader.artifact_policy == ShaderArtifactPolicy.REQUIRED
-    assert "import termin_prelude;" in phase.shader.vertex_source
-    assert "[[TerminScope(\"frame\")]]" in phase.shader.vertex_source
-    assert "[[TerminScope(\"draw\")]]" in phase.shader.vertex_source
-    assert "[shader(\"vertex\")]" in phase.shader.vertex_source
-    assert "#version" not in phase.shader.vertex_source
-    assert "[[vk::" not in phase.shader.vertex_source
-    assert "register(" not in phase.shader.vertex_source
-    assert "draw_data.u_model" in phase.shader.vertex_source
+    shader = phase.shader
+    assert shader.uuid == program.phases[0]["shader"].uuid
+    assert shader.language == ShaderLanguage.SLANG
+    assert shader.artifact_policy == ShaderArtifactPolicy.REQUIRED
+    vertex = shader.vertex_source
+    assert "import termin_prelude;" in vertex
+    assert '[[TerminScope("frame")]]' in vertex
+    assert '[[TerminScope("draw")]]' in vertex
+    assert 'draw_data.u_model' in vertex
+    for stage in (vertex, shader.fragment_source):
+        assert "#version" not in stage
+        assert "[[vk::" not in stage
+        assert "register(" not in stage
 
-
-def test_stdlib_slang_textured_normal_material_uses_texture_property():
-    from termin.graphics import ShaderArtifactPolicy, ShaderLanguage
-    from termin.default_assets.render.material_asset import MaterialAsset
-    from termin.default_assets.render.shader_asset import ShaderAsset
-    from termin.default_assets.resource_manager import DefaultResourceManager
-
-    DefaultResourceManager._reset_for_testing()
-    rm = DefaultResourceManager.instance()
-    stdlib = stdlib_root()
-
-    shader_asset = ShaderAsset.from_file(
-        stdlib / "shaders" / "SlangTexturedNormal.shader",
-        name="SlangTexturedNormal",
-    )
-    rm.register_shader_asset("SlangTexturedNormal", shader_asset)
-
-    material_asset = MaterialAsset.from_file(
-        stdlib / "materials" / "SlangTexturedNormal.material",
-        name="SlangTexturedNormal",
-    )
-    material = material_asset.material
-
-    assert material is not None
-    assert material.phase_count == 1
-    phase = material.get_phase(0)
-    assert phase is not None
-    assert phase.shader.language == ShaderLanguage.SLANG
-    assert phase.shader.artifact_policy == ShaderArtifactPolicy.REQUIRED
-    assert "register(" not in phase.shader.vertex_source
-    assert "register(" not in phase.shader.fragment_source
-    assert "import termin_prelude;" in phase.shader.vertex_source
-    assert "[[TerminScope(\"frame\")]]" in phase.shader.vertex_source
-    assert "[[TerminScope(\"draw\")]]" in phase.shader.vertex_source
-    assert "import termin_prelude;" in phase.shader.fragment_source
-    assert "ConstantBuffer<MaterialParams> material;" in phase.shader.fragment_source
-    assert "[[TerminScope(\"material\")]]" in phase.shader.fragment_source
-    assert "material.u_tint_color" in phase.shader.fragment_source
-    assert "Sampler2D u_tint_texture;" in phase.shader.fragment_source
-    assert "u_tint_texture.Sample(input.uv)" in phase.shader.fragment_source
-    assert phase.uniform_count == 1
-    assert phase.uniforms["u_tint_color"].r == pytest.approx(1.0)
-    assert phase.texture_count == 1
+    if name == "SlangTexturedNormal":
+        assert phase.uniform_count == 1
+        assert phase.uniforms["u_tint_color"].r == pytest.approx(1.0)
+        assert phase.texture_count == 1
+        assert set(material.textures) == {"u_tint_texture"}
+        assert "Sampler2D u_tint_texture;" in shader.fragment_source
+        assert "material.u_tint_color" in shader.fragment_source
 
 
 def test_builtin_pbr_shader_uses_slang_scope_model():

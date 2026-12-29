@@ -2,38 +2,21 @@ from pathlib import Path
 
 import pytest
 
-from termin.base import clear_resource_loader, set_resource_loader
 from termin_assets import AssetContext, PreLoadResult
-from termin.default_assets.ui.asset_plugin import create_import_plugin, create_runtime_plugin
+from termin.default_assets.ui.asset_plugin import UIImportPlugin, create_import_plugin, create_runtime_plugin
 from termin.default_assets.ui.document_asset import UiDocumentSourceAsset
 from termin.gui_native import UiDocumentAsset
 
 
-class FakeResourceManager:
-    def __init__(self) -> None:
-        self.by_name = {}
-        self.by_uuid = {}
-
-    def get_runtime_asset(self, type_id: str, name: str):
-        return self.by_name.get((type_id, name))
-
-    def get_runtime_asset_by_uuid(self, type_id: str, uuid: str):
-        return self.by_uuid.get((type_id, uuid))
-
-    def register_runtime_asset(self, type_id: str, name: str, asset, *, source_path=None, uuid=None) -> None:
-        self.by_name[(type_id, name)] = asset
-        if uuid is not None:
-            self.by_uuid[(type_id, uuid)] = asset
-
-
 @pytest.fixture
-def resource_manager():
-    manager = FakeResourceManager()
-    set_resource_loader(lambda uuid: manager.get_runtime_asset_by_uuid("ui", uuid).ensure_loaded())
-    try:
-        yield manager
-    finally:
-        clear_resource_loader()
+def document(tmp_path, plugin_manager):
+    UiDocumentAsset.clear_registry_for_tests()
+    path = tmp_path / "main.uiscript"
+    context = AssetContext(resource_manager=plugin_manager, name="main", uuid="ui-uuid")
+    result = PreLoadResult("ui", str(path), uuid=context.uuid, spec_data={"uuid": context.uuid})
+    plugin = create_runtime_plugin()
+    plugin.register(context, result)
+    return path, plugin, context, result
 
 
 def _source(text: str = "Hello") -> str:
@@ -46,22 +29,9 @@ root:
 """
 
 
-def test_ui_runtime_plugin_registers_native_document(tmp_path: Path, resource_manager) -> None:
-    UiDocumentAsset.clear_registry_for_tests()
-    path = tmp_path / "main.uiscript"
-    result = PreLoadResult(
-        resource_type="ui",
-        path=str(path),
-        uuid="ui-uuid",
-        spec_data={"uuid": "ui-uuid"},
-    )
-
-    create_runtime_plugin().register(
-        AssetContext(resource_manager=resource_manager, name="main", uuid="ui-uuid"),
-        result,
-    )
-
-    asset = resource_manager.get_runtime_asset("ui", "main")
+def test_ui_runtime_plugin_registers_native_document(document, plugin_manager) -> None:
+    path, _, context, _ = document
+    asset = plugin_manager.get_runtime_asset("ui", context.name)
     assert isinstance(asset, UiDocumentSourceAsset)
     assert asset.uuid == "ui-uuid"
     assert asset.source_path == path
@@ -75,23 +45,9 @@ def test_ui_runtime_plugin_registers_native_document(tmp_path: Path, resource_ma
     assert asset.resource.revision == 1
 
 
-def test_ui_reload_is_transactional(tmp_path: Path, resource_manager) -> None:
-    UiDocumentAsset.clear_registry_for_tests()
-    path = tmp_path / "main.uiscript"
+def test_ui_reload_is_transactional(document) -> None:
+    path, plugin, context, result = document
     path.write_text(_source("before"), encoding="utf-8")
-    result = PreLoadResult(
-        resource_type="ui",
-        path=str(path),
-        uuid="ui-uuid",
-        spec_data={"uuid": "ui-uuid"},
-    )
-    context = AssetContext(
-        resource_manager=resource_manager,
-        name="main",
-        uuid="ui-uuid",
-    )
-    plugin = create_runtime_plugin()
-    plugin.register(context, result)
     before = UiDocumentAsset.from_uuid("ui-uuid")
     assert plugin.reload(context, result)
     assert not before.is_loaded
@@ -113,7 +69,9 @@ def test_ui_reload_is_transactional(tmp_path: Path, resource_manager) -> None:
 
 
 def test_ui_import_plugin_creates_native_v2_source(tmp_path: Path) -> None:
-    result = create_import_plugin().create_asset(str(tmp_path), "HUD")
+    plugin = create_import_plugin()
+    assert type(plugin) is UIImportPlugin
+    result = plugin.create_asset(str(tmp_path), "HUD")
 
     path = Path(result.path)
     assert path == tmp_path / "Assets" / "UI" / "HUD.uiscript"
@@ -122,28 +80,10 @@ def test_ui_import_plugin_creates_native_v2_source(tmp_path: Path) -> None:
     assert path.with_name(path.name + ".meta").exists()
 
 
-def test_ui_entry_point_factories() -> None:
-    assert create_import_plugin().type_id == "ui"
-    assert create_runtime_plugin().type_id == "ui"
-
-
-def test_ui_plugin_factories_use_canonical_classes() -> None:
-    from termin.default_assets.ui.asset_plugin import UIImportPlugin
-
-    assert type(create_import_plugin()) is UIImportPlugin
-
-
 def test_ui_package_exports_only_native_document_adapters() -> None:
     import termin.default_assets.ui as ui_assets
 
-    assert ui_assets.__all__ == [
-        "UiDocumentSourceAsset",
-        "UIImportPlugin",
-        "UIRuntimePlugin",
-        "create_import_plugin",
-        "create_runtime_plugin",
-        "register_ui_import_plugin",
-        "register_ui_runtime_plugin",
-    ]
+    assert {"UiDocumentSourceAsset", "UIImportPlugin", "UIRuntimePlugin", "create_import_plugin",
+            "create_runtime_plugin", "register_ui_import_plugin", "register_ui_runtime_plugin"} == set(ui_assets.__all__)
     assert "UIAsset" not in vars(ui_assets)
     assert "UIHandle" not in vars(ui_assets)

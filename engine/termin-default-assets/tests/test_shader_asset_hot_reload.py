@@ -10,74 +10,46 @@ def _shader_source(
     *,
     include_shadow_phase: bool = False,
 ) -> str:
-    shadow_phase = """
-@phase shadow
-@priority 10
+    def phase(mark, priority, expression):
+        return f"""@phase {mark}
+@priority {priority}
 @stage vertex
-[shader("vertex")]
-float4 main(float3 position : POSITION) : SV_Position
-{
-    return float4(position, 1.0);
-}
+[shader("vertex")] float4 main(float3 position : POSITION) : SV_Position {{ return float4(position, 1); }}
 @endstage
 @stage fragment
-[shader("fragment")]
-float4 main() : SV_Target0
-{
-    return float4(1.0);
-}
+[shader("fragment")] float4 main() : SV_Target0 {{ return {expression}; }}
 @endstage
 @endphase
-""" if include_shadow_phase else ""
-    return f"""@program HotReload
-@language slang
-{property_source}
-
-@phase opaque
-@priority 0
-
-@stage vertex
-struct VertexInput
-{{
-    float3 position : POSITION;
-}};
-
-struct VertexOutput
-{{
-    float4 position : SV_Position;
-}};
-
-[shader("vertex")]
-VertexOutput main(VertexInput input)
-{{
-    VertexOutput output;
-    output.position = float4(input.position, 1.0);
-    return output;
-}}
-@endstage
-
-@stage fragment
-struct FragmentInput
-{{
-    float4 screen_pos : SV_Position;
-}};
-
-struct FragmentOutput
-{{
-    float4 color : SV_Target0;
-}};
-
-[shader("fragment")]
-FragmentOutput main(FragmentInput input)
-{{
-    FragmentOutput output;
-    output.color = {color_expr};
-    return output;
-}}
-@endstage
-@endphase
-{shadow_phase}
 """
+
+    source = f"@program HotReload\n@language slang\n{property_source}\n" + phase("opaque", 0, color_expr)
+    if include_shadow_phase:
+        source += phase("shadow", 10, "float4(1.0)")
+    return source
+
+
+def test_shader_interface_compare_separates_source_from_inputs():
+    from termin.default_assets.render.shader_asset import ShaderAsset
+    from termin.default_assets.render.shader_interface import compare_shader_interface, ShaderInterfaceChange
+    from termin.materials import parse_shader_text
+
+    texture = '@property Texture2D image = "white" encoding(srgb)'
+    sample = "image.Sample(float2(0))"
+    asset = ShaderAsset.from_program(parse_shader_text(_shader_source(sample, texture)))
+    base = asset.program.pinned()
+    assert base.properties[0]["expected_encoding"] == "srgb"
+
+    def change(expression, properties):
+        assert asset.publish_import_ir(parse_shader_text(_shader_source(expression, properties)))
+        return compare_shader_interface(base, asset.program)
+
+    assert change("image.Sample(float2(0.5))", texture) == ShaderInterfaceChange(False, False)
+    assert change(sample + " * material.factor", texture + "\n@property Float factor = 1.0") == (
+        ShaderInterfaceChange(True, False)
+    )
+    depth = '@property Texture2D depth = "white" encoding(linear)'
+    assert change(sample + " + depth.Sample(float2(0))", texture + "\n" + depth) == ShaderInterfaceChange(True, True)
+    assert change(sample, texture.replace("srgb", "linear")) == ShaderInterfaceChange(True, True)
 
 
 def test_shared_phase_settings_survive_material_and_shader_reload(tmp_path: Path) -> None:
@@ -212,11 +184,16 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     old_hash = tc_shader.source_hash
     assert "float4(1.0, 0.0, 0.0, 1.0)" in tc_shader.fragment_source
 
-    shader_path.write_text(_shader_source("float4(0.0, 1.0, 0.0, 1.0)"), encoding="utf-8")
-    reload_result = plugin.preload(str(shader_path))
-    assert reload_result is not None
-    rm.reload_file(reload_result)
+    def reload_source(source):
+        shader_path.write_text(source, encoding="utf-8")
+        spec = plugin.preload(str(shader_path))
+        assert spec is not None
+        rm.reload_file(spec)
+        current = rm.get_shader("HotReload")
+        assert current is not None
+        return current
 
+    same_program = reload_source(_shader_source("float4(0.0, 1.0, 0.0, 1.0)"))
     reloaded = termin.graphics.TcShader.from_uuid(phase_uuid)
     assert reloaded.is_valid
     assert reloaded.uuid == phase_uuid
@@ -231,25 +208,14 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert before_phase.is_pinned
     assert "float4(1.0, 0.0, 0.0, 1.0)" in before_phase.fragment_source
     assert program.find_phase("opaque")["shader"].source_hash == reloaded.source_hash
-    same_program = rm.get_shader("HotReload")
-    assert same_program is not None
     assert same_program.uuid == program.uuid
     assert same_program.version > old_program_version
     assert rm.get_shader_asset("HotReload").program.uuid == program.uuid
     assert material.shader_program_version == same_program.version
 
-    shader_path.write_text(
-        _shader_source(
-            "float4(0.0, 0.0, material.u_factor, 1.0)",
-            "@property Float u_factor = 0.25",
-        ),
-        encoding="utf-8",
-    )
-    interface_result = plugin.preload(str(shader_path))
-    assert interface_result is not None
-    rm.reload_file(interface_result)
-    after_interface_change = rm.get_shader("HotReload")
-    assert after_interface_change is not None
+    blue = "float4(0.0, 0.0, material.u_factor, 1.0)"
+    factor = "@property Float u_factor = 0.25"
+    after_interface_change = reload_source(_shader_source(blue, factor))
     assert material.shader_program_version == after_interface_change.version
     assert material.default_phase().uniforms["u_factor"] == 0.25
     assert before_reload.properties == []
@@ -257,20 +223,10 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert before_phase.material_ubo_entry_count == 0
     assert after_interface_change.find_phase("opaque")["shader"].material_ubo_entry_count == 1
 
-    shader_path.write_text(
-        _shader_source(
-            "float4(0.0, 0.0, material.u_factor, 1.0)",
-            "@property Float u_factor = 0.25",
-            include_shadow_phase=True,
-        ),
-        encoding="utf-8",
-    )
-    phase_add_result = plugin.preload(str(shader_path))
-    assert phase_add_result is not None
-    rm.reload_file(phase_add_result)
-    with_shadow = rm.get_shader("HotReload")
-    assert with_shadow is not None
+    with_shadow = reload_source(_shader_source(blue, factor, include_shadow_phase=True))
     shadow_uuid = make_phase_uuid("hot-reload-shader", "shadow")
+    assert phase_uuid != shadow_uuid
+    assert phase_uuid.startswith("shader-phase-") and shadow_uuid.startswith("shader-phase-")
     assert with_shadow.find_phase("shadow")["shader"].uuid == shadow_uuid
     shadow_shader = termin.graphics.TcShader.from_uuid(shadow_uuid)
     assert shadow_shader.is_valid
@@ -278,18 +234,7 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     with_shadow_version = with_shadow.version
     retained_shadow = next(p for p in previous.phases if p.phase_mark == "shadow")
 
-    shader_path.write_text(
-        _shader_source(
-            "float4(0.0, 0.0, material.u_factor, 1.0)",
-            "@property Float u_factor = 0.25",
-        ),
-        encoding="utf-8",
-    )
-    phase_remove_result = plugin.preload(str(shader_path))
-    assert phase_remove_result is not None
-    rm.reload_file(phase_remove_result)
-    without_shadow = rm.get_shader("HotReload")
-    assert without_shadow is not None
+    without_shadow = reload_source(_shader_source(blue, factor))
     assert without_shadow.find_phase("shadow") is None
     assert shadow_shader.is_valid
     assert material.version == previous.version + 1
@@ -299,13 +244,7 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
 
     published_version = without_shadow.version
     published_hash = termin.graphics.TcShader.from_uuid(phase_uuid).source_hash
-    shader_path.write_text("@program Broken\n@language slang\n", encoding="utf-8")
-    failed_result = plugin.preload(str(shader_path))
-    assert failed_result is not None
-    rm.reload_file(failed_result)
-
-    after_failure = rm.get_shader("HotReload")
-    assert after_failure is not None
+    after_failure = reload_source("@program Broken\n@language slang\n")
     assert after_failure.version == published_version
     assert termin.graphics.TcShader.from_uuid(phase_uuid).source_hash == published_hash
 

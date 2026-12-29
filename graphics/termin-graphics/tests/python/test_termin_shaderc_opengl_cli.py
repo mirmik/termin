@@ -2,11 +2,16 @@ import json
 from pathlib import Path
 
 from shaderc_test_helpers import (
-    _FAKE_SLANGC_HEADER,
+    _STRUCTURED_BUFFER,
+    _TEXTURE_2D,
+    _compile_reflected,
+    _constant_buffer,
+    _parameter,
     _expected_scoped_binding,
     _run_shaderc,
     _write_fake_slangc,
 )
+
 
 def test_termin_shaderc_invokes_fake_slangc_for_opengl(tmp_path: Path) -> None:
     shader = tmp_path / "test.slang"
@@ -52,56 +57,17 @@ def test_termin_shaderc_patches_opengl_slang_constant_buffer_bindings(tmp_path: 
         encoding="utf-8",
     )
     output = tmp_path / "out.vert.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    'layout(binding = 0)\\n'\n"
-        "    'layout(std140) uniform block_PerFrame_0 { mat4 view_projection; };\\n'\n"
-        "    'layout(binding = 1)\\n'\n"
-        "    'layout(std140) uniform block_DrawData_0 { mat4 model; };\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'per_frame',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['frame']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}}},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'draw_data',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}}},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="vertex", target="opengl",
+        parameters=(
+            _parameter("per_frame", 0, _constant_buffer(64), "frame"),
+            _parameter("draw_data", 1, _constant_buffer(64), "draw"),
+        ),
+        code=(
+            b"layout(binding = 0)\nlayout(std140) uniform block_PerFrame_0 { mat4 view_projection; };\n"
+            b"layout(binding = 1)\nlayout(std140) uniform block_DrawData_0 { mat4 model; };\n"
+        ),
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "vertex",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     per_frame_binding = _expected_scoped_binding(
@@ -129,47 +95,11 @@ def test_termin_shaderc_patches_opengl_slang_transient_texture_bindings(tmp_path
         encoding="utf-8",
     )
     output = tmp_path / "out.frag.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    'layout(binding = 0) uniform sampler2D u_font_atlas_0;\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'u_font_atlas',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['transient']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="opengl",
+        parameters=(_parameter("u_font_atlas", 0, _TEXTURE_2D, "transient"),),
+        code=b"layout(binding = 0) uniform sampler2D u_font_atlas_0;\n",
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "fragment",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     assert "layout(binding = 0) uniform sampler2D u_font_atlas_0" in glsl
@@ -177,6 +107,7 @@ def test_termin_shaderc_patches_opengl_slang_transient_texture_bindings(tmp_path
     assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
         ("u_font_atlas", "transient", 0),
     ]
+
 
 def test_termin_shaderc_patches_opengl_slang_material_texture_bindings(tmp_path: Path) -> None:
     shader = tmp_path / "test.slang"
@@ -190,55 +121,17 @@ def test_termin_shaderc_patches_opengl_slang_material_texture_bindings(tmp_path:
         encoding="utf-8",
     )
     output = tmp_path / "out.frag.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    'layout(binding = 0)\\n'\n"
-        "    'layout(std140) uniform block_MaterialParams_0 { vec4 color; };\\n'\n"
-        "    'layout(binding = 1) uniform sampler2D albedo_texture_0;\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'material',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="opengl",
+        parameters=(
+            _parameter("material", 0, _constant_buffer(16), "material"),
+            _parameter("albedo_texture", 1, _TEXTURE_2D, "material"),
+        ),
+        code=(
+            b"layout(binding = 0)\nlayout(std140) uniform block_MaterialParams_0 { vec4 color; };\n"
+            b"layout(binding = 1) uniform sampler2D albedo_texture_0;\n"
+        ),
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "fragment",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     material_binding = _expected_scoped_binding(
@@ -271,52 +164,13 @@ def test_termin_shaderc_packs_opengl_pbr_material_texture_units(tmp_path: Path) 
         encoding="utf-8",
     )
     output = tmp_path / "out.frag.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "names = [\n"
-        + "".join(f"    '{name}',\n" for name in texture_names)
-        + "]\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(''.join(\n"
-        "    f'layout(binding = {index}) uniform sampler2D {name}_0;\\n'\n"
-        "    for index, name in enumerate(names)\n"
-        "), encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': name,\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': index},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        }\n"
-        "        for index, name in enumerate(names)\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="opengl",
+        parameters=tuple(_parameter(name, i, _TEXTURE_2D, "material") for i, name in enumerate(texture_names)),
+        code="".join(
+            f"layout(binding = {i}) uniform sampler2D {name}_0;\n" for i, name in enumerate(texture_names)
+        ).encode(),
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "fragment",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     layout = json.loads((tmp_path / "out.frag.glsl.layout.json").read_text(encoding="utf-8"))
@@ -336,45 +190,11 @@ def test_termin_shaderc_filters_inactive_opengl_slang_reflection_resources(tmp_p
         encoding="utf-8",
     )
     output = tmp_path / "out.frag.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text('void main() {}\\n', encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'per_frame',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['frame']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}}},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="opengl",
+        parameters=(_parameter("per_frame", 0, _constant_buffer(64), "frame"),),
+        code=b"void main() {}\n",
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "fragment",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     layout = json.loads((tmp_path / "out.frag.glsl.layout.json").read_text(encoding="utf-8"))
     assert layout["resources"] == []
@@ -388,48 +208,11 @@ def test_termin_shaderc_patches_imported_opengl_slang_constant_buffer_by_instanc
         encoding="utf-8",
     )
     output = tmp_path / "out.frag.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    'layout(binding = 6)\\n'\n"
-        "    'layout(std140) uniform block_LightingBlock_0 { vec4 data; } lighting_0;\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'lighting',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['pass']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 6},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="fragment", target="opengl",
+        parameters=(_parameter("lighting", 6, _constant_buffer(16), "pass"),),
+        code=b"layout(binding = 6)\nlayout(std140) uniform block_LightingBlock_0 { vec4 data; } lighting_0;\n",
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "fragment",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     lighting_binding = _expected_scoped_binding(
@@ -451,40 +234,15 @@ def test_termin_shaderc_legalizes_opengl_slang_instance_index_builtin(tmp_path: 
         encoding="utf-8",
     )
     output = tmp_path / "out.vert.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    '#version 460\\n'\n"
-        "    '#extension GL_ARB_shader_draw_parameters : require\\n'\n"
-        "    'void main() { uint instance_id = uint(gl_InstanceIndex - gl_BaseInstance); }\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="vertex", target="opengl",
+        parameters=(),
+        code=(
+            b"#version 460\n"
+            b"#extension GL_ARB_shader_draw_parameters : require\n"
+            b"void main() { uint instance_id = uint(gl_InstanceIndex - gl_BaseInstance); }\n"
+        ),
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "vertex",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     assert glsl.startswith("#version 450\n")
@@ -502,35 +260,10 @@ def test_termin_shaderc_rejects_unsafe_opengl_slang_version_lowering(
         encoding="utf-8",
     )
     output = tmp_path / "out.vert.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.write_text('#version 460\\nvoid main() {}\\n', encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({'parameters': []}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="vertex", target="opengl",
+        parameters=(), code=b"#version 460\nvoid main() {}\n",
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "vertex",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 1
     assert "refusing unsafe version lowering" in result.stderr
 
@@ -546,49 +279,14 @@ def test_termin_shaderc_patches_opengl_slang_storage_buffer_bindings(tmp_path: P
         encoding="utf-8",
     )
     output = tmp_path / "out.vert.glsl"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_text(\n"
-        "    'layout(std430, binding = 2) readonly buffer StructuredBuffer_InstanceData_t_0 {\\n'\n"
-        "    '    vec4 _data[];\\n'\n"
-        "    '} foliage_instances_0;\\n',\n"
-        "    encoding='utf-8')\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'foliage_instances',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 2},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'structuredBuffer'},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
+    result = _compile_reflected(
+        shader, output, stage="vertex", target="opengl",
+        parameters=(_parameter("foliage_instances", 2, _STRUCTURED_BUFFER, "draw"),),
+        code=(
+            b"layout(std430, binding = 2) readonly buffer StructuredBuffer_InstanceData_t_0 {\n"
+            b"    vec4 _data[];\n} foliage_instances_0;\n"
+        ),
     )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc([
-        "compile",
-        "--language",
-        "slang",
-        "--target",
-        "opengl",
-        "--stage",
-        "vertex",
-        "--entry",
-        "main",
-        "--input",
-        str(shader),
-        "--output",
-        str(output),
-        "--slangc",
-        str(fake_slangc),
-    ])
-
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
     foliage_binding = _expected_scoped_binding(

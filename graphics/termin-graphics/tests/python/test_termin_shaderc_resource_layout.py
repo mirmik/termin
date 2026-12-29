@@ -1,139 +1,76 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from shaderc_test_helpers import (
-    _FAKE_SLANGC_HEADER,
+    _STRUCTURED_BUFFER,
+    _TEXTURE_2D,
+    _compile_reflected,
+    _constant_buffer,
     _expected_scoped_binding,
     _expected_scoped_bindings,
+    _parameter,
     _run_shaderc,
-    _spirv_fixture,
     _spirv_decoration_value,
+    _spirv_fixture,
     _spirv_opcodes,
 )
 
 
-def test_termin_shaderc_writes_slang_resource_layout_sidecar(tmp_path: Path) -> None:
+def _compile_layout(
+    tmp_path: Path, *parameters: dict, stage: str = "fragment", default_scope: str | None = None,
+    code: bytes | None = None, declarations: str = "",
+):
+    # Keep reflection independent of the source scanner. Only redeclare resources
+    # when the test exercises the interaction between the two inputs.
     shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct MaterialParams { float u_strength; };\n"
-        "ConstantBuffer<MaterialParams> custom_params;\n"
-        "[shader(\"fragment\")] float4 main() : SV_Target0 { return float4(custom_params.u_strength); }\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "OP_NAME = 5\n"
-        "OP_SOURCE = 3\n"
-        "OP_DECORATE = 71\n"
-        "DECORATION_BINDING = 33\n"
-        "DECORATION_DESCRIPTOR_SET = 34\n"
-        "def string_words(value):\n"
-        "    raw = value.encode('utf-8') + b'\\0'\n"
-        "    raw += b'\\0' * ((4 - len(raw) % 4) % 4)\n"
-        "    return [struct.unpack('<I', raw[i:i + 4])[0] for i in range(0, len(raw), 4)]\n"
-        "def inst(op, operands):\n"
-        "    return [((len(operands) + 1) << 16) | op] + operands\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "resource_id = 17\n"
-        "words = [0x07230203, 0x00010500, 0, 32, 0]\n"
-        "words += inst(OP_SOURCE, [11, 1])\n"
-        "words += inst(OP_NAME, [resource_id] + string_words('custom_params'))\n"
-        "words += inst(OP_DECORATE, [resource_id, DECORATION_BINDING, 1])\n"
-        "words += inst(OP_DECORATE, [resource_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "out.write_bytes(struct.pack('<' + 'I' * len(words), *words))\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [{\n"
-        "        'name': 'custom_params',\n"
-        "        'binding': {'kind': 'constantBuffer', 'index': 1},\n"
-        "        'type': {\n"
-        "            'kind': 'constantBuffer',\n"
-        "            'elementVarLayout': {\n"
-        "                'binding': {'kind': 'uniform', 'size': 16},\n"
-        "                'type': {\n"
-        "                    'kind': 'struct',\n"
-        "                    'fields': [{\n"
-        "                        'name': 'u_strength',\n"
-        "                        'type': {'kind': 'scalar', 'scalarType': 'float32'},\n"
-        "                        'binding': {'kind': 'uniform', 'offset': 0, 'size': 4},\n"
-        "                    }],\n"
-        "                },\n"
-        "            },\n"
-        "        },\n"
-        "    }]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
+    shader.write_text(f'{declarations}\n[shader("{stage}")] void main() {{}}\n', encoding="utf-8")
+    if code is None:
+        code = _spirv_fixture(
+            *(p["name"] for p in parameters),
+            bindings=tuple(p["binding"]["index"] for p in parameters),
+        )
+    return _compile_reflected(
+        shader, tmp_path / "out.spv", stage=stage, target="vulkan",
+        parameters=parameters, code=code, default_scope=default_scope,
     )
 
+
+def _layout(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
+
+
+def test_termin_shaderc_writes_slang_resource_layout_sidecar(tmp_path: Path) -> None:
+    params = _constant_buffer(16)
+    params["elementVarLayout"]["type"] = {
+        "kind": "struct",
+        "fields": [{
+            "name": "u_strength",
+            "type": {"kind": "scalar", "scalarType": "float32"},
+            "binding": {"kind": "uniform", "offset": 0, "size": 4},
+        }],
+    }
+    result = _compile_layout(
+        tmp_path, _parameter("custom_params", 1, params, binding="constantBuffer"),
+        code=_spirv_fixture("custom_params", bindings=(1,), with_source=True),
+    )
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "out.spv.reflection.json").exists()
-    assert 3 not in _spirv_opcodes(output)
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
+    assert 3 not in _spirv_opcodes(tmp_path / "out.spv")
+    layout = _layout(tmp_path)
     assert layout["version"] == 1
     assert layout["language"] == "slang"
     assert layout["target"] == "vulkan"
     assert layout["stage"] == "fragment"
-    assert layout["resources"] == [
-        {
-            "name": "custom_params",
-            "kind": "constant_buffer",
-            "scope": "unscoped",
-            "set": 0,
-            "binding": 1,
-            "stage_mask": 2,
-            "size": 16,
-            "fields": [
-                {
-                    "name": "u_strength",
-                    "type": "Float",
-                    "offset": 0,
-                    "size": 4,
-                }
-            ],
-        }
-    ]
+    assert layout["resources"] == [{
+        "name": "custom_params", "kind": "constant_buffer", "scope": "unscoped",
+        "set": 0, "binding": 1, "stage_mask": 2, "size": 16,
+        "fields": [{"name": "u_strength", "type": "Float", "offset": 0, "size": 4}],
+    }]
 
 
 def test_termin_shaderc_rejects_truncated_spirv_before_writing_a_layout(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        '[shader("fragment")] float4 main() : SV_Target0 { return float4(1); }\n',
-        encoding="utf-8",
-    )
-    compiler = tmp_path / "short_output.py"
-    compiler.write_text(
-        _FAKE_SLANGC_HEADER
-        + "pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes("
-        "pathlib.Path(__file__).with_suffix('.bin').read_bytes())\n"
-        "pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1]).write_text("
-        "'{\"parameters\": []}', encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    compiler.chmod(0o755)
     header = bytes.fromhex("03022307 00050100 00000000 20000000 00000000")
     for marker, data in (
         ("header", b""),
@@ -143,16 +80,13 @@ def test_termin_shaderc_rejects_truncated_spirv_before_writing_a_layout(tmp_path
         ("word", header + b"\x00"),
         ("instruction", header + bytes.fromhex("03000300 0b000000")),
     ):
-        compiler.with_suffix(".bin").write_bytes(data)
-        output = tmp_path / f"{marker}-{len(data)}.spv"
-        result = _run_shaderc([
-            "compile", "--language", "slang", "--target", "vulkan", "--stage", "fragment",
-            "--input", str(shader), "--output", str(output), "--slangc", str(compiler),
-        ])
+        case = tmp_path / f"{marker}-{len(data)}"
+        case.mkdir()
+        result = _compile_layout(case, code=data)
         assert result.returncode == 1, (len(data), result.stderr)
         assert "SPIR-V" in result.stderr and marker in result.stderr, result.stderr
-        assert not output.with_suffix(".spv.layout.json").exists()
-        assert not output.with_suffix(".spv.reflection.json").exists()
+        assert not (case / "out.spv.layout.json").exists()
+        assert not (case / "out.spv.reflection.json").exists()
 
 
 def test_termin_shaderc_rejects_glsl_bone_block_without_explicit_scope(tmp_path: Path) -> None:
@@ -193,1311 +127,177 @@ def test_termin_shaderc_rejects_glsl_bone_block_without_explicit_scope(tmp_path:
     ) in result.stderr
 
 
-def test_termin_shaderc_rejects_shader_abi_scope_mismatch(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct DrawData { float4x4 model; };\n"
-        "[[TerminScope(\"material\")]] ConstantBuffer<DrawData> draw_data;\n"
-        "[shader(\"vertex\")] float4 main(float3 position : POSITION) : SV_Position {\n"
-        "    return mul(draw_data.model, float4(position, 1.0));\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('draw_data')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'draw_data',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}},\n"
-        "            },\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "vertex",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode != 0
-    assert "shader ABI resource 'draw_data' has scope 'material', expected 'draw'" in result.stderr
+_SHADOW_MAPS = {"kind": "array", "elementType": _TEXTURE_2D}
 
 
-def test_termin_shaderc_rejects_shader_abi_resources_without_explicit_scope(tmp_path: Path) -> None:
-    cases = [
-        (
-            "per_frame",
-            "vertex",
-            "ConstantBuffer<PerFrame> per_frame;\n",
-            "        {\n"
-            "            'name': 'per_frame',\n"
-            "            'binding': {'kind': 'constantBuffer', 'index': 0},\n"
-            "            'type': {\n"
-            "                'kind': 'constantBuffer',\n"
-            "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}},\n"
-            "            },\n"
-            "        },\n",
-            "frame",
-        ),
-        (
-            "shadow_maps",
-            "fragment",
-            "Sampler2DShadow shadow_maps[16];\n",
-            "        {\n"
-            "            'name': 'shadow_maps',\n"
-            "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-            "            'type': {\n"
-            "                'kind': 'array',\n"
-            "                'elementType': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-            "            },\n"
-            "        },\n",
-            "pass",
-        ),
-    ]
-
-    for resource_name, stage, declaration, parameter, expected_scope in cases:
-        case_dir = tmp_path / resource_name
-        case_dir.mkdir()
-        shader = case_dir / "test.slang"
-        shader.write_text(
-            declaration
-            + f"[shader(\"{stage}\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {{\n"
-            + "    return float4(1.0);\n"
-            + "}\n",
-            encoding="utf-8",
-        )
-        output = case_dir / "out.spv"
-        fake_slangc = case_dir / "fake_slangc.py"
-        fake_slangc.write_text(
-            _FAKE_SLANGC_HEADER
-            + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-            "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-            "out.parent.mkdir(parents=True, exist_ok=True)\n"
-            f"out.write_bytes({_spirv_fixture(resource_name)!r})\n"
-            "reflection.write_text(json.dumps({\n"
-            "    'parameters': [\n"
-            + parameter
-            + "    ]\n"
-            "}), encoding='utf-8')\n",
-            encoding="utf-8",
-        )
-        fake_slangc.chmod(0o755)
-
-        result = _run_shaderc(
-            [
-                "compile",
-                "--language",
-                "slang",
-                "--target",
-                "vulkan",
-                "--stage",
-                stage,
-                "--entry",
-                "main",
-                "--input",
-                str(shader),
-                "--output",
-                str(output),
-                "--slangc",
-                str(fake_slangc),
-            ]
-        )
-
-        assert result.returncode != 0
-        assert (
-            f"shader ABI resource '{resource_name}' has no explicit scope, "
-            f"expected '{expected_scope}'"
-        ) in result.stderr
+@pytest.mark.parametrize(
+    ("stage", "resource", "diagnostic"),
+    [
+        ("vertex", _parameter("draw_data", 0, _constant_buffer(64), "material"),
+         "shader ABI resource 'draw_data' has scope 'material', expected 'draw'"),
+        ("vertex", _parameter("per_frame", 0, _constant_buffer(64), binding="constantBuffer"),
+         "shader ABI resource 'per_frame' has no explicit scope, expected 'frame'"),
+        ("fragment", _parameter("shadow_maps", 0, _SHADOW_MAPS),
+         "shader ABI resource 'shadow_maps' has no explicit scope, expected 'pass'"),
+        ("fragment", _parameter("material", 1, _constant_buffer(16), "materail"),
+         "invalid TerminScope value 'materail'"),
+    ],
+    ids=["wrong-draw-scope", "missing-frame-scope", "missing-shadow-scope", "invalid-attribute"],
+)
+def test_termin_shaderc_rejects_bad_slang_scopes(tmp_path: Path, stage, resource, diagnostic):
+    result = _compile_layout(tmp_path, resource, stage=stage)
+    assert result.returncode == 1, result.stderr
+    assert diagnostic in result.stderr
+    for suffix in ("", ".layout.json", ".reflection.json"):
+        assert not (tmp_path / f"out.spv{suffix}").exists()
 
 
 def test_termin_shaderc_drops_dead_slang_reflection_resources(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct PerFrame { float4x4 view; };\n"
-        "struct PushData { float4 color; };\n"
-        "ConstantBuffer<PerFrame> u_per_frame;\n"
-        "[[TerminScope(\"draw\")]]\n"
-        "ConstantBuffer<PushData> u_push;\n"
-        "[shader(\"fragment\")] float4 main() : SV_Target0 { return u_push.color; }\n",
-        encoding="utf-8",
+    result = _compile_layout(
+        tmp_path,
+        _parameter("u_per_frame", 2, _constant_buffer(64), binding="constantBuffer"),
+        _parameter("u_push", 13, _constant_buffer(16), "draw", binding="constantBuffer"),
+        declarations='ConstantBuffer<float4x4> u_per_frame;\n[[TerminScope("draw")]] ConstantBuffer<float4> u_push;',
+        code=_spirv_fixture("u_push", bindings=(13,)),
     )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "OP_NAME = 5\n"
-        "OP_DECORATE = 71\n"
-        "DECORATION_BINDING = 33\n"
-        "DECORATION_DESCRIPTOR_SET = 34\n"
-        "def string_words(value):\n"
-        "    raw = value.encode('utf-8') + b'\\0'\n"
-        "    raw += b'\\0' * ((4 - len(raw) % 4) % 4)\n"
-        "    return [struct.unpack('<I', raw[i:i + 4])[0] for i in range(0, len(raw), 4)]\n"
-        "def inst(op, operands):\n"
-        "    return [((len(operands) + 1) << 16) | op] + operands\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "push_id = 17\n"
-        "words = [0x07230203, 0x00010500, 0, 32, 0]\n"
-        "words += inst(OP_NAME, [push_id] + string_words('u_push'))\n"
-        "words += inst(OP_DECORATE, [push_id, DECORATION_BINDING, 13])\n"
-        "words += inst(OP_DECORATE, [push_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "out.write_bytes(struct.pack('<' + 'I' * len(words), *words))\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {'name': 'u_per_frame', 'binding': {'kind': 'constantBuffer', 'index': 2},\n"
-        "         'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}}}},\n"
-        "        {'name': 'u_push', 'binding': {'kind': 'constantBuffer', 'index': 13},\n"
-        "         'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "         'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}}},\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
     assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert [resource["name"] for resource in layout["resources"]] == ["u_push"]
-    assert layout["resources"][0]["scope"] == "draw"
-    u_push_binding = _expected_scoped_binding("u_push", "constant_buffer", "draw")
-    assert layout["resources"][0]["binding"] == u_push_binding
-    assert _spirv_decoration_value(output, 17, 33) == u_push_binding
-    assert _spirv_decoration_value(output, 17, 34) == 0
+    resources = _layout(tmp_path)["resources"]
+    binding = _expected_scoped_binding("u_push", "constant_buffer", "draw")
+    assert [(r["name"], r["scope"], r["binding"]) for r in resources] == [("u_push", "draw", binding)]
+    assert _spirv_decoration_value(tmp_path / "out.spv", 1, 33) == binding
+    assert _spirv_decoration_value(tmp_path / "out.spv", 1, 34) == 0
+
+
+@pytest.mark.parametrize("default_scope", [None, "material"])
+def test_unscoped_material_resources_follow_default_scope(tmp_path: Path, default_scope):
+    result = _compile_layout(
+        tmp_path,
+        _parameter("custom_params", 0, _constant_buffer(16)),
+        _parameter("albedo_texture", 1, _TEXTURE_2D),
+        default_scope=default_scope,
+    )
+    assert result.returncode == 0, result.stderr
+    if default_scope is None:
+        assert "resource 'albedo_texture' has no scope" in result.stderr
+        bindings = {"custom_params": 0, "albedo_texture": 1}
+    else:
+        assert "has no scope" not in result.stderr
+        bindings = _expected_scoped_bindings([
+            ("custom_params", "constant_buffer", "material"), ("albedo_texture", "texture", "material"),
+        ])
+    assert _layout(tmp_path)["resources"] == [
+        {"name": name, "kind": kind, "scope": default_scope or "unscoped", "set": 0,
+         "binding": bindings[name], "stage_mask": 2, "size": size}
+        for name, kind, size in (("custom_params", "constant_buffer", 16), ("albedo_texture", "texture", 0))
+    ]
+
+
+@pytest.mark.parametrize("default_scope", [None, "transient"])
+def test_framebuffer_input_scope_is_not_inferred_from_names(tmp_path: Path, default_scope):
+    names = ("u_input_tex", "u_depth_texture", "u_fov", "u_normal_texture")
+    result = _compile_layout(
+        tmp_path, *(_parameter(name, index, _TEXTURE_2D) for index, name in enumerate(names, 1)),
+        default_scope=default_scope,
+    )
+    assert result.returncode == 0, result.stderr
+    bindings = (
+        _expected_scoped_bindings([(name, "texture", "transient") for name in names])
+        if default_scope else {name: index for index, name in enumerate(names, 1)}
+    )
+    resources = _layout(tmp_path)["resources"]
+    assert [(r["name"], r["scope"], r["binding"]) for r in resources] == [
+        (name, default_scope or "unscoped", bindings[name]) for name in names
+    ]
 
 
 def test_termin_shaderc_reads_slang_scope_user_attributes(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "import termin_prelude;\n"
-        "[[TerminScope(\"transient\")]] Sampler2D albedo_texture;\n"
-        "[[Scope(\"material\")]] ConstantBuffer<float4> custom_params;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return albedo_texture.Sample(uv) + custom_params;\n"
-        "}\n",
-        encoding="utf-8",
+    result = _compile_layout(
+        tmp_path,
+        _parameter("albedo_texture", 3, _TEXTURE_2D, "transient"),
+        _parameter("custom_params", 4, _constant_buffer(16), "material", attribute="Scope"),
     )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "OP_NAME = 5\n"
-        "OP_DECORATE = 71\n"
-        "DECORATION_BINDING = 33\n"
-        "DECORATION_DESCRIPTOR_SET = 34\n"
-        "def string_words(value):\n"
-        "    raw = value.encode('utf-8') + b'\\0'\n"
-        "    raw += b'\\0' * ((4 - len(raw) % 4) % 4)\n"
-        "    return [struct.unpack('<I', raw[i:i + 4])[0] for i in range(0, len(raw), 4)]\n"
-        "def inst(op, operands):\n"
-        "    return [((len(operands) + 1) << 16) | op] + operands\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "albedo_id = 17\n"
-        "custom_id = 18\n"
-        "words = [0x07230203, 0x00010500, 0, 32, 0]\n"
-        "words += inst(OP_NAME, [albedo_id] + string_words('albedo_texture'))\n"
-        "words += inst(OP_DECORATE, [albedo_id, DECORATION_BINDING, 3])\n"
-        "words += inst(OP_DECORATE, [albedo_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "words += inst(OP_NAME, [custom_id] + string_words('custom_params'))\n"
-        "words += inst(OP_DECORATE, [custom_id, DECORATION_BINDING, 4])\n"
-        "words += inst(OP_DECORATE, [custom_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "out.write_bytes(struct.pack('<' + 'I' * len(words), *words))\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'userAttribs': [\n"
-        "                {'name': 'TerminScope', 'arguments': ['transient']},\n"
-        "            ],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 3},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'custom_params',\n"
-        "            'userAttribs': [\n"
-        "                {'name': 'Scope', 'arguments': ['material']},\n"
-        "            ],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 4},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}},\n"
-        "            },\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
     assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("albedo_texture", "texture", "transient"),
-            ("custom_params", "constant_buffer", "material"),
-        ]
-    )
-    assert layout["resources"] == [
-        {
-            "name": "albedo_texture",
-            "kind": "texture",
-            "scope": "transient",
-            "set": 0,
-            "binding": expected_bindings["albedo_texture"],
-            "stage_mask": 2,
-            "size": 0,
-        },
-        {
-            "name": "custom_params",
-            "kind": "constant_buffer",
-            "scope": "material",
-            "set": 0,
-            "binding": expected_bindings["custom_params"],
-            "stage_mask": 2,
-            "size": 16,
-        },
+    bindings = _expected_scoped_bindings([
+        ("albedo_texture", "texture", "transient"), ("custom_params", "constant_buffer", "material"),
+    ])
+    assert _layout(tmp_path)["resources"] == [
+        {"name": "albedo_texture", "kind": "texture", "scope": "transient", "set": 0,
+         "binding": bindings["albedo_texture"], "stage_mask": 2, "size": 0},
+        {"name": "custom_params", "kind": "constant_buffer", "scope": "material", "set": 0,
+         "binding": bindings["custom_params"], "stage_mask": 2, "size": 16},
     ]
 
 
-def test_termin_shaderc_marks_missing_scope_as_unscoped(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct MaterialParams { float4 color; };\n"
-        "ConstantBuffer<MaterialParams> custom_params;\n"
-        "Sampler2D albedo_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return custom_params.color * albedo_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
+@pytest.mark.parametrize(
+    ("texture", "scope", "buffer_index"),
+    [("u_input_tex", "transient", 1), ("albedo_texture", "material", 0)],
+)
+def test_material_and_texture_use_independent_scoped_bindings(tmp_path: Path, texture, scope, buffer_index):
+    result = _compile_layout(
+        tmp_path,
+        _parameter("material", buffer_index, _constant_buffer(16), "material"),
+        _parameter(texture, 1, _TEXTURE_2D, scope),
     )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'custom_params',\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
     assert result.returncode == 0, result.stderr
-    assert "resource 'albedo_texture' has no scope" in result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("custom_params", "unscoped", 0),
-        ("albedo_texture", "unscoped", 1),
+    bindings = _expected_scoped_bindings([
+        ("material", "constant_buffer", "material"), (texture, "texture", scope),
+    ])
+    resources = _layout(tmp_path)["resources"]
+    assert [(r["name"], r["scope"], r["binding"]) for r in resources] == [
+        ("material", "material", bindings["material"]), (texture, scope, bindings[texture]),
     ]
 
 
-def test_termin_shaderc_default_scope_material_resolves_unscoped_resources(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct MaterialParams { float4 color; };\n"
-        "ConstantBuffer<MaterialParams> custom_params;\n"
-        "Sampler2D albedo_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return custom_params.color * albedo_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'custom_params',\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-            "--default-scope",
-            "material",
-        ]
-    )
-
+@pytest.mark.parametrize(
+    ("name", "index", "resource_type", "scope"),
+    [
+        ("albedo_texture", 0, _TEXTURE_2D, None),
+        ("u_normal_texture", 9, _TEXTURE_2D, "material"),
+        ("shadow_maps", 3, _SHADOW_MAPS, "pass"),
+    ],
+    ids=["unscoped", "material-normal", "pass-shadow-array"],
+)
+def test_texture_reflection_preserves_explicit_scope(tmp_path: Path, name, index, resource_type, scope):
+    result = _compile_layout(tmp_path, _parameter(name, index, resource_type, scope))
     assert result.returncode == 0, result.stderr
-    assert "has no scope" not in result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("custom_params", "constant_buffer", "material"),
-            ("albedo_texture", "texture", "material"),
-        ]
-    )
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("custom_params", "material", expected_bindings["custom_params"]),
-        ("albedo_texture", "material", expected_bindings["albedo_texture"]),
-    ]
-
-
-def test_termin_shaderc_rejects_invalid_slang_scope_user_attribute(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "import termin_prelude;\n"
-        "[[TerminScope(\"materail\")]] ConstantBuffer<float4> material;\n"
-        "[shader(\"fragment\")] float4 main() : SV_Target0 { return material; }\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('material')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [{\n"
-        "        'name': 'material',\n"
-        "        'userAttribs': [\n"
-        "            {'name': 'TerminScope', 'arguments': ['materail']},\n"
-        "        ],\n"
-        "        'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "        'type': {\n"
-        "            'kind': 'constantBuffer',\n"
-        "            'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}},\n"
-        "        },\n"
-        "    }]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 1
-    assert "invalid TerminScope value 'materail'" in result.stderr
-    assert not output.exists()
-    assert not (tmp_path / "out.spv.layout.json").exists()
-    assert not (tmp_path / "out.spv.reflection.json").exists()
-
-
-def test_termin_shaderc_normalizes_slang_engine_constant_buffer_reflection_placement(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct PerFrame { float4x4 u_view; };\n"
-        "struct SlangDrawData { float4x4 u_model; };\n"
-        "[[TerminScope(\"frame\")]]\n"
-        "ConstantBuffer<PerFrame> per_frame;\n"
-        "[[TerminScope(\"draw\")]]\n"
-        "ConstantBuffer<SlangDrawData> draw_data;\n"
-        "[shader(\"vertex\")] float4 main(float3 position : POSITION) : SV_Position {\n"
-        "    return mul(per_frame.u_view, mul(draw_data.u_model, float4(position, 1.0)));\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('per_frame', 'draw_data')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'per_frame',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['frame']}],\n"
-        "            'binding': {'kind': 'constantBuffer', 'index': 1},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}},\n"
-        "            },\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'draw_data',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'constantBuffer', 'index': 2},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}},\n"
-        "            },\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "vertex",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("per_frame", "constant_buffer", "frame"),
-            ("draw_data", "constant_buffer", "draw"),
-        ]
-    )
-    assert layout["resources"] == [
-        {
-            "name": "per_frame",
-            "kind": "constant_buffer",
-            "scope": "frame",
-            "set": 0,
-            "binding": expected_bindings["per_frame"],
-            "stage_mask": 1,
-            "size": 64,
-        },
-        {
-            "name": "draw_data",
-            "kind": "constant_buffer",
-            "scope": "draw",
-            "set": 0,
-            "binding": expected_bindings["draw_data"],
-            "stage_mask": 1,
-            "size": 64,
-        },
-    ]
-
-
-def test_termin_shaderc_writes_slang_texture_resources_from_reflection(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "Sampler2D albedo_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return albedo_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('albedo_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert layout["resources"] == [
-        {
-            "name": "albedo_texture",
-            "kind": "texture",
-            "scope": "unscoped",
-            "set": 0,
-            "binding": 0,
-            "stage_mask": 2,
-            "size": 0,
-        },
-    ]
-
-
-def test_termin_shaderc_default_scope_transient_resolves_framebuffer_inputs(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "Sampler2D u_input_tex;\n"
-        "Sampler2D u_depth_texture;\n"
-        "Sampler2D u_fov;\n"
-        "Sampler2D u_normal_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return u_input_tex.Sample(uv) + u_depth_texture.Sample(uv) + u_fov.Sample(uv) + u_normal_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture', 'u_fov', 'u_normal_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {'name': 'u_input_tex', 'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "        {'name': 'u_depth_texture', 'binding': {'kind': 'descriptorTableSlot', 'index': 2},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "        {'name': 'u_fov', 'binding': {'kind': 'descriptorTableSlot', 'index': 3},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "        {'name': 'u_normal_texture', 'binding': {'kind': 'descriptorTableSlot', 'index': 4},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-            "--default-scope",
-            "transient",
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("u_input_tex", "texture", "transient"),
-            ("u_depth_texture", "texture", "transient"),
-            ("u_fov", "texture", "transient"),
-            ("u_normal_texture", "texture", "transient"),
-        ]
-    )
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("u_input_tex", "transient", expected_bindings["u_input_tex"]),
-        ("u_depth_texture", "transient", expected_bindings["u_depth_texture"]),
-        ("u_fov", "transient", expected_bindings["u_fov"]),
-        ("u_normal_texture", "transient", expected_bindings["u_normal_texture"]),
-    ]
-
-
-def test_termin_shaderc_does_not_infer_framebuffer_inputs_from_names(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "Sampler2D u_input_tex;\n"
-        "Sampler2D u_depth_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return u_input_tex.Sample(uv) + u_depth_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {'name': 'u_input_tex', 'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "        {'name': 'u_depth_texture', 'binding': {'kind': 'descriptorTableSlot', 'index': 2},\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("u_input_tex", "unscoped", 1),
-        ("u_depth_texture", "unscoped", 2),
-    ]
-
-
-def test_termin_shaderc_separates_slang_transient_textures_from_material_ubo(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct MaterialParams { float strength; };\n"
-        "[[TerminScope(\"material\")]] ConstantBuffer<MaterialParams> material;\n"
-        "[[TerminScope(\"transient\")]] Sampler2D u_input_tex;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return u_input_tex.Sample(uv) * material.strength;\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('material', 'u_input_tex')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'material',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'constantBuffer', 'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}}},\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'u_input_tex',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['transient']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("material", "constant_buffer", "material"),
-            ("u_input_tex", "texture", "transient"),
-        ]
-    )
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("material", "material", expected_bindings["material"]),
-        ("u_input_tex", "transient", expected_bindings["u_input_tex"]),
-    ]
-
-
-def test_termin_shaderc_keeps_standalone_normal_texture_material_scoped(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "[[TerminScope(\"material\")]]\n"
-        "Sampler2D u_normal_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return u_normal_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('u_normal_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {'name': 'u_normal_texture', 'binding': {'kind': 'descriptorTableSlot', 'index': 9},\n"
-        "         'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "         'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True}},\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        (
-            "u_normal_texture",
-            "material",
-            _expected_scoped_binding("u_normal_texture", "texture", "material"),
-        ),
-    ]
+    binding = _expected_scoped_binding(name, "texture", scope) if scope else index
+    assert _layout(tmp_path)["resources"] == [{
+        "name": name, "kind": "texture", "scope": scope or "unscoped",
+        "set": 0, "binding": binding, "stage_mask": 2, "size": 0,
+    }]
 
 
 def test_termin_shaderc_preserves_slang_draw_storage_buffer_reflection_placement(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "import termin_prelude;\n"
-        "struct FoliageInstance { float3 position; float yaw; float3 normal; float seed; };\n"
-        "[[TerminScope(\"draw\")]] StructuredBuffer<FoliageInstance> foliage_instances;\n"
-        "[shader(\"vertex\")] float4 main(uint instance_id : SV_InstanceID) : SV_Position {\n"
-        "    return float4(foliage_instances[instance_id].position, 1.0);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "OP_NAME = 5\n"
-        "OP_DECORATE = 71\n"
-        "DECORATION_BINDING = 33\n"
-        "DECORATION_DESCRIPTOR_SET = 34\n"
-        "def string_words(value):\n"
-        "    raw = value.encode('utf-8') + b'\\0'\n"
-        "    raw += b'\\0' * ((4 - len(raw) % 4) % 4)\n"
-        "    return [struct.unpack('<I', raw[i:i + 4])[0] for i in range(0, len(raw), 4)]\n"
-        "def inst(op, operands):\n"
-        "    return [((len(operands) + 1) << 16) | op] + operands\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "resource_id = 17\n"
-        "words = [0x07230203, 0x00010500, 0, 32, 0]\n"
-        "words += inst(OP_NAME, [resource_id] + string_words('foliage_instances'))\n"
-        "words += inst(OP_DECORATE, [resource_id, DECORATION_BINDING, 0])\n"
-        "words += inst(OP_DECORATE, [resource_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "out.write_bytes(struct.pack('<' + 'I' * len(words), *words))\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'foliage_instances',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'structuredBuffer'},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "vertex",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
+    result = _compile_layout(tmp_path, _parameter("foliage_instances", 0, _STRUCTURED_BUFFER, "draw"), stage="vertex")
     assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert layout["resources"] == [
-        {
-            "name": "foliage_instances",
-            "kind": "storage_buffer",
-            "scope": "draw",
-            "set": 0,
-            "binding": _expected_scoped_binding("foliage_instances", "storage_buffer", "draw"),
-            "stage_mask": 1,
-            "size": 0,
-        }
-    ]
+    assert _layout(tmp_path)["resources"] == [{
+        "name": "foliage_instances", "kind": "storage_buffer", "scope": "draw", "set": 0,
+        "binding": _expected_scoped_binding("foliage_instances", "storage_buffer", "draw"),
+        "stage_mask": 1, "size": 0,
+    }]
 
 
-def test_termin_shaderc_normalizes_slang_draw_scope_reflection_placement(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "import termin_prelude;\n"
-        "struct DrawData { float4x4 model; };\n"
-        "struct BoneBlock { float4x4 bones[128]; int count; };\n"
-        "[[TerminScope(\"draw\")]] ConstantBuffer<DrawData> draw_data;\n"
-        "[[TerminScope(\"draw\")]] ConstantBuffer<BoneBlock> bone_block;\n"
-        "[shader(\"vertex\")] float4 main(float3 position : POSITION) : SV_Position {\n"
-        "    return mul(draw_data.model, float4(position, 1.0));\n"
-        "}\n",
-        encoding="utf-8",
+@pytest.mark.parametrize(
+    ("binding_kind", "buffers"),
+    [
+        ("constantBuffer", (("per_frame", "frame", 1, 64), ("draw_data", "draw", 2, 64))),
+        ("descriptorTableSlot", (("draw_data", "draw", 3, 64), ("bone_block", "draw", 4, 8208))),
+    ],
+    ids=["frame-and-draw", "draw-and-bones"],
+)
+def test_vertex_constant_buffers_use_scoped_slots(tmp_path: Path, binding_kind, buffers):
+    result = _compile_layout(
+        tmp_path,
+        *(_parameter(name, slot, _constant_buffer(size), scope, binding=binding_kind)
+          for name, scope, slot, size in buffers),
+        stage="vertex",
     )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "OP_NAME = 5\n"
-        "OP_DECORATE = 71\n"
-        "DECORATION_BINDING = 33\n"
-        "DECORATION_DESCRIPTOR_SET = 34\n"
-        "def string_words(value):\n"
-        "    raw = value.encode('utf-8') + b'\\0'\n"
-        "    raw += b'\\0' * ((4 - len(raw) % 4) % 4)\n"
-        "    return [struct.unpack('<I', raw[i:i + 4])[0] for i in range(0, len(raw), 4)]\n"
-        "def inst(op, operands):\n"
-        "    return [((len(operands) + 1) << 16) | op] + operands\n"
-        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "words = [0x07230203, 0x00010500, 0, 64, 0]\n"
-        "for resource_id, name, binding in [(17, 'draw_data', 3), (18, 'bone_block', 4)]:\n"
-        "    words += inst(OP_NAME, [resource_id] + string_words(name))\n"
-        "    words += inst(OP_DECORATE, [resource_id, DECORATION_BINDING, binding])\n"
-        "    words += inst(OP_DECORATE, [resource_id, DECORATION_DESCRIPTOR_SET, 0])\n"
-        "out.write_bytes(struct.pack('<' + 'I' * len(words), *words))\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'draw_data',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 3},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 64}},\n"
-        "            },\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'bone_block',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['draw']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 4},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 8208}},\n"
-        "            },\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "vertex",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
     assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    expected_bindings = _expected_scoped_bindings(
-        [
-            ("draw_data", "constant_buffer", "draw"),
-            ("bone_block", "constant_buffer", "draw"),
-        ]
-    )
-    assert layout["resources"] == [
-        {
-            "name": "draw_data",
-            "kind": "constant_buffer",
-            "scope": "draw",
-            "set": 0,
-            "binding": expected_bindings["draw_data"],
-            "stage_mask": 1,
-            "size": 64,
-        },
-        {
-            "name": "bone_block",
-            "kind": "constant_buffer",
-            "scope": "draw",
-            "set": 0,
-            "binding": expected_bindings["bone_block"],
-            "stage_mask": 1,
-            "size": 8208,
-        },
-    ]
-
-
-def test_termin_shaderc_normalizes_slang_material_texture_reflection_placement(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "struct MaterialParams { float4 color; };\n"
-        "[[TerminScope(\"material\")]] ConstantBuffer<MaterialParams> material;\n"
-        "[[TerminScope(\"material\")]] Sampler2D albedo_texture;\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return material.color * albedo_texture.Sample(uv);\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('material', 'albedo_texture')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'material',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 0},\n"
-        "            'type': {\n"
-        "                'kind': 'constantBuffer',\n"
-        "                'elementVarLayout': {'binding': {'kind': 'uniform', 'size': 16}},\n"
-        "            },\n"
-        "        },\n"
-        "        {\n"
-        "            'name': 'albedo_texture',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['material']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
-        "            'type': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert layout["resources"][0]["name"] == "material"
-    assert layout["resources"][0]["binding"] == _expected_scoped_binding(
-        "material",
-        "constant_buffer",
-        "material",
-    )
-    assert layout["resources"][1]["name"] == "albedo_texture"
-    assert layout["resources"][1]["binding"] == _expected_scoped_binding(
-        "albedo_texture",
-        "texture",
-        "material",
-    )
-
-
-def test_termin_shaderc_normalizes_slang_pass_shadow_texture_reflection_placement(tmp_path: Path) -> None:
-    shader = tmp_path / "test.slang"
-    shader.write_text(
-        "[[TerminScope(\"pass\")]] Sampler2DShadow shadow_maps[16];\n"
-        "[shader(\"fragment\")] float4 main(float2 uv : TEXCOORD0) : SV_Target0 {\n"
-        "    return float4(shadow_maps[0].SampleCmp(uv, 0.5));\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "out.spv"
-    fake_slangc = tmp_path / "fake_slangc.py"
-    fake_slangc.write_text(
-        _FAKE_SLANGC_HEADER
-        + "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
-        "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
-        "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        f"out.write_bytes({_spirv_fixture('shadow_maps')!r})\n"
-        "reflection.write_text(json.dumps({\n"
-        "    'parameters': [\n"
-        "        {\n"
-        "            'name': 'shadow_maps',\n"
-        "            'userAttribs': [{'name': 'TerminScope', 'arguments': ['pass']}],\n"
-        "            'binding': {'kind': 'descriptorTableSlot', 'index': 3},\n"
-        "            'type': {\n"
-        "                'kind': 'array',\n"
-        "                'elementType': {'kind': 'resource', 'baseShape': 'texture2D', 'combined': True},\n"
-        "            },\n"
-        "        },\n"
-        "    ]\n"
-        "}), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    fake_slangc.chmod(0o755)
-
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "vulkan",
-            "--stage",
-            "fragment",
-            "--entry",
-            "main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(fake_slangc),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr
-    layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
-    assert layout["resources"] == [
-        {
-            "name": "shadow_maps",
-            "kind": "texture",
-            "scope": "pass",
-            "set": 0,
-            "binding": _expected_scoped_binding("shadow_maps", "texture", "pass"),
-            "stage_mask": 2,
-            "size": 0,
-        },
+    bindings = _expected_scoped_bindings([
+        (name, "constant_buffer", scope) for name, scope, _, _ in buffers
+    ])
+    assert _layout(tmp_path)["resources"] == [
+        {"name": name, "kind": "constant_buffer", "scope": scope, "set": 0,
+         "binding": bindings[name], "stage_mask": 1, "size": size}
+        for name, scope, _, size in buffers
     ]

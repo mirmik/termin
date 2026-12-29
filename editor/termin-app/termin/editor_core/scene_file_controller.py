@@ -284,7 +284,7 @@ class SceneFileController:
     ) -> None:
         scene_name = self._get_editor_scene_name()
         scene_path = self._scene_manager.get_scene_path(_authoring_key(scene_name)) if scene_name else None
-        if scene_path is not None:
+        if scene_path:
             self._request_save(scene_path, on_complete)
         else:
             self.save_scene_as(on_complete)
