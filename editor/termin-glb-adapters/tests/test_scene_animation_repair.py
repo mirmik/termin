@@ -1,348 +1,139 @@
 from types import SimpleNamespace
 
-from termin.default_assets.animation.asset import AnimationClipAsset
+import pytest
+
+import termin_assets
+from termin.base import log
+from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.glb_adapters.asset import GLBAsset
-from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
-from termin.default_assets.skeleton.asset import SkeletonAsset
-from termin_assets import AssetRegistry, AssetRuntimeManager, set_resource_manager_factory
+from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs as repair
 
 
-class _ResourceManager(AssetRuntimeManager):
-    def __init__(self) -> None:
-        super().__init__()
-        self._skeleton_assets = AssetRegistry(
-            asset_class=SkeletonAsset,
-            asset_store=self._asset_store,
-            data_from_asset=lambda asset: asset.cached_data,
-        )
-        self._animation_assets = AssetRegistry(
-            asset_class=AnimationClipAsset,
-            asset_store=self._asset_store,
-            data_from_asset=lambda asset: asset.cached_data,
-        )
-        self.register_runtime_asset_registry("skeleton", self._skeleton_assets)
-        self.register_runtime_asset_registry("animation_clip", self._animation_assets)
-
-    def get_skeleton_asset_by_uuid(self, uuid: str) -> SkeletonAsset | None:
-        return self._skeleton_assets.get_asset_by_uuid(uuid)
-
-
-def _register_glb(
-    rm: _ResourceManager,
-    *,
-    name: str,
-    glb_uuid: str,
-    skeleton_uuid: str,
-    animations: dict[str, str],
-) -> GLBAsset:
-    glb_asset = GLBAsset(name=name, source_path=f"/tmp/{name}.glb", uuid=glb_uuid)
-    glb_asset.set_resource_manager(rm)
-    glb_asset.parse_spec(
-        {
-            "uuid": glb_uuid,
-            "resources": {
-                "skeletons": {"skeleton": skeleton_uuid},
-                "animations": animations,
-            },
-        }
-    )
-    return glb_asset
-
-
-def _node(name: str, children: list[int]) -> SimpleNamespace:
-    return SimpleNamespace(name=name, children=children)
-
-
-def _install_scene_data(glb_asset: GLBAsset) -> None:
-    glb_asset.set_runtime_data(
-        SimpleNamespace(
-            nodes=[
-                _node("Root", [1, 2]),
-                _node("Hip", [3]),
-                _node("Mesh", []),
-                _node("Hand", []),
-            ],
-            root_nodes=[0],
-            skins=[SimpleNamespace(joint_node_indices=[1, 3])],
-        ),
-        loaded=True,
-    )
-
-
-def _character_scene(*, node_targets: object = None) -> dict:
-    player_data = {"clips": []}
-    if node_targets is not None:
-        player_data["node_targets"] = node_targets
-    return {
-        "entities": [
-            {
-                "uuid": "model",
-                "name": "Character",
-                "children": [
-                    {
-                        "uuid": "root",
-                        "name": "Root",
-                        "children": [
-                            {
-                                "uuid": "hip",
-                                "name": "Hip",
-                                "children": [
-                                    {"uuid": "hand", "name": "Hand", "children": []}
-                                ],
-                            },
-                            {"uuid": "mesh", "name": "Mesh", "children": []},
-                        ],
-                    }
-                ],
-                "components": [
-                    {
-                        "type": "SkeletonController",
-                        "data": {
-                            "skeleton": {"uuid": "skeleton-uuid"},
-                            "bone_entities": [{"uuid": "hip"}, {"uuid": "hand"}],
-                        },
-                    },
-                    {"type": "AnimationPlayer", "data": player_data},
-                ],
-            }
-        ]
-    }
-
-
-def test_repair_glb_animation_player_clip_refs_uses_sibling_skeleton_owner() -> None:
-    rm = _ResourceManager()
-    _register_glb(
-        rm,
-        name="Arthur",
-        glb_uuid="arthur-glb-uuid",
-        skeleton_uuid="arthur-skeleton-uuid",
-        animations={
-            "Idle": "arthur-idle-uuid",
-            "Walk": "arthur-walk-uuid",
+def _register_glb(rm, name, animations):
+    asset = GLBAsset(name=name, uuid=f"{name}-glb")
+    asset.set_resource_manager(rm)
+    asset.parse_spec({
+        "uuid": asset.uuid,
+        "resources": {
+            "skeletons": {"skeleton": f"{name}-skeleton"},
+            "animations": animations,
         },
-    )
-    _register_glb(
-        rm,
-        name="CorpGuard",
-        glb_uuid="corpguard-glb-uuid",
-        skeleton_uuid="corpguard-skeleton-uuid",
-        animations={
-            "Idle": "corpguard-idle-uuid",
-            "Walk": "corpguard-walk-uuid",
-        },
-    )
+    })
+    return asset
 
-    scene_data = {
-        "entities": [
-            {
-                "name": "CorpGuard",
-                "components": [
-                    {
-                        "type": "SkeletonController",
-                        "data": {
-                            "skeleton": {
-                                "uuid": "corpguard-skeleton-uuid",
-                                "name": "CorpGuard_skeleton",
-                            },
-                        },
-                    },
-                    {
-                        "type": "AnimationPlayer",
-                        "data": {
-                            "node_targets": [{"uuid": "already-complete"}],
-                            "clips": [
-                                {
-                                    "uuid": "arthur-idle-uuid",
-                                    "name": "Idle",
-                                    "type": "uuid",
-                                },
-                                {
-                                    "uuid": "arthur-walk-uuid",
-                                    "name": "Walk",
-                                    "type": "uuid",
-                                },
-                                {
-                                    "uuid": "arthur-only-uuid",
-                                    "name": "ArthurOnly",
-                                    "type": "uuid",
-                                },
-                            ],
-                        },
-                    },
-                ],
-            }
+
+def test_repair_uses_sibling_skeleton_owner_for_shared_clip_names():
+    rm = DefaultResourceManager()
+    _register_glb(rm, "Arthur", {"Idle": "arthur-idle", "Walk": "arthur-walk", "ArthurOnly": "arthur-only"})
+    _register_glb(rm, "Guard", {"Idle": "guard-idle", "Walk": "guard-walk"})
+    player = {
+        "node_targets": [{"uuid": "already-complete"}],
+        "clips": [
+            {"uuid": "arthur-idle", "name": "Idle", "type": "uuid"},
+            {"uuid": "arthur-walk", "name": "Walk", "type": "uuid"},
+            {"uuid": "arthur-only", "name": "ArthurOnly", "type": "uuid"},
         ],
     }
+    scene = {"entities": [{
+        "name": "Renamed",
+        "components": [
+            {"type": "SkeletonController", "data": {"skeleton": {"uuid": "Guard-skeleton"}}},
+            {"type": "AnimationPlayer", "data": player},
+        ],
+    }]}
 
-    repaired = repair_glb_animation_player_clip_refs(scene_data, rm)
-
-    clips = scene_data["entities"][0]["components"][1]["data"]["clips"]
-    assert repaired == 2
-    assert clips[0]["uuid"] == "corpguard-idle-uuid"
-    assert clips[1]["uuid"] == "corpguard-walk-uuid"
-    assert clips[2]["uuid"] == "arthur-only-uuid"
-
-
-def test_repair_glb_animation_player_clip_refs_without_manager_returns_zero() -> None:
-    set_resource_manager_factory(None)
-
-    try:
-        assert repair_glb_animation_player_clip_refs({"entities": []}) == 0
-    finally:
-        set_resource_manager_factory(None)
+    assert repair(scene, rm) == 2
+    assert [clip["uuid"] for clip in player["clips"]] == ["guard-idle", "guard-walk", "arthur-only"]
+    assert repair(scene, rm) == 0
 
 
-def test_repair_reconstructs_missing_node_targets_in_glb_node_order() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    scene_data = _character_scene()
+def test_repair_reports_missing_resource_manager(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(termin_assets, "get_resource_manager", lambda: None)
+    monkeypatch.setattr(log, "warn", warnings.append)
 
-    repaired = repair_glb_animation_player_clip_refs(scene_data, rm)
-
-    player_data = scene_data["entities"][0]["components"][1]["data"]
-    assert repaired == 1
-    assert player_data["node_targets"] == [
-        {"uuid": "root"},
-        {"uuid": "hip"},
-        {"uuid": "mesh"},
-        {"uuid": "hand"},
-    ]
+    assert repair({"entities": []}) == 0
+    assert any("ResourceManager unavailable" in message for message in warnings)
 
 
-def test_repair_reconstructs_empty_node_targets() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    scene_data = _character_scene(node_targets=[])
+@pytest.fixture
+def character():
+    rm = DefaultResourceManager()
+    asset = _register_glb(rm, "Character", {})
+    asset.set_runtime_data(SimpleNamespace(
+        nodes=[
+            SimpleNamespace(name="Armature", children=[1, 2]),
+            SimpleNamespace(name="Hip", children=[3]),
+            SimpleNamespace(name="Mesh", children=[]),
+            SimpleNamespace(name="Hand", children=[]),
+        ],
+        root_nodes=[0],
+        skins=[SimpleNamespace(joint_node_indices=[1, 3])],
+    ), loaded=True)
 
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 1
-
-
-def test_repair_preserves_hole_for_structural_node_omitted_by_old_importer() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    glb_asset.set_runtime_data(
-        SimpleNamespace(
-            nodes=[
-                _node("Armature", [1, 2]),
-                _node("Hip", [3]),
-                _node("Mesh", []),
-                _node("Hand", []),
-            ],
-            root_nodes=[0],
-            skins=[SimpleNamespace(joint_node_indices=[1, 3])],
-        ),
-        loaded=True,
-    )
-    scene_data = _character_scene(node_targets=[])
-    wrapper = scene_data["entities"][0]
-    promoted_children = wrapper["children"][0]["children"]
-    wrapper["children"] = promoted_children
-
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 1
-    player_data = wrapper["components"][1]["data"]
-    assert player_data["node_targets"] == [
-        {},
-        {"uuid": "hip"},
-        {"uuid": "mesh"},
-        {"uuid": "hand"},
-    ]
+    skeleton = {
+        "skeleton": {"uuid": "Character-skeleton"},
+        "bone_entities": [{"uuid": "hip"}, {"uuid": "hand"}],
+    }
+    player = {"clips": []}
+    root = {
+        "name": "Armature", "uuid": "root",
+        "children": [
+            {"name": "Hip", "uuid": "hip", "children": [{"name": "Hand", "uuid": "hand"}]},
+            {"name": "Mesh", "uuid": "mesh"},
+        ],
+    }
+    wrapper = {
+        "name": "Character", "uuid": "model", "children": [root],
+        "components": [
+            {"type": "SkeletonController", "data": skeleton},
+            {"type": "AnimationPlayer", "data": player},
+        ],
+    }
+    return rm, wrapper, player, skeleton
 
 
-def test_repair_preserves_hole_for_leaf_omitted_by_old_importer() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    scene_data = _character_scene(node_targets=[])
-    root = scene_data["entities"][0]["children"][0]
-    root["children"] = [child for child in root["children"] if child["name"] != "Mesh"]
+@pytest.mark.parametrize("initial, omitted, expected", [
+    (None, None, ["root", "hip", "mesh", "hand"]),
+    ([], None, ["root", "hip", "mesh", "hand"]),
+    ([], "armature", [None, "hip", "mesh", "hand"]),
+    ([], "mesh", ["root", "hip", None, "hand"]),
+], ids=["missing-table", "empty-table", "promoted-children", "omitted-leaf"])
+def test_repair_keeps_glb_node_indices_including_holes(character, initial, omitted, expected):
+    rm, wrapper, player, _ = character
+    if initial is not None:
+        player["node_targets"] = initial
+    root, = wrapper["children"]
+    if omitted == "armature":
+        wrapper["children"] = root["children"]
+    elif omitted == "mesh":
+        root["children"].pop()
 
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 1
-    player_data = scene_data["entities"][0]["components"][1]["data"]
-    assert player_data["node_targets"] == [
-        {"uuid": "root"},
-        {"uuid": "hip"},
-        {},
-        {"uuid": "hand"},
-    ]
+    assert repair({"entities": [wrapper]}, rm) == 1
+    assert player["node_targets"] == [{"uuid": uuid} if uuid else {} for uuid in expected]
 
 
-def test_repair_keeps_complete_node_targets_unchanged() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    original = [{"uuid": "preserved"}]
-    scene_data = _character_scene(node_targets=original.copy())
+def test_repair_keeps_existing_node_targets_unchanged(character):
+    rm, wrapper, player, _ = character
+    player["node_targets"] = [{"uuid": "preserved"}]
 
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 0
-    player_data = scene_data["entities"][0]["components"][1]["data"]
-    assert player_data["node_targets"] == original
+    assert repair({"entities": [wrapper]}, rm) == 0
+    assert player["node_targets"] == [{"uuid": "preserved"}]
 
 
-def test_repair_rejects_ambiguous_serialized_children_without_partial_update() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    scene_data = _character_scene(node_targets=[])
-    root = scene_data["entities"][0]["children"][0]
-    root["children"].append({"uuid": "mesh-duplicate", "name": "Mesh", "children": []})
+@pytest.mark.parametrize("error", ["duplicate-child", "missing-bone"])
+def test_repair_rejects_ambiguous_hierarchy_without_partial_update(character, monkeypatch, error):
+    rm, wrapper, player, skeleton = character
+    player["node_targets"] = []
+    if error == "duplicate-child":
+        wrapper["children"][0]["children"].append({"uuid": "mesh-duplicate", "name": "Mesh"})
+        message = "at most one unused child named 'Mesh'"
+    else:
+        skeleton["bone_entities"].pop()
+        message = "bone_entities count does not match skin joint count"
+    errors = []
+    monkeypatch.setattr(log, "error", errors.append)
 
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 0
-    player_data = scene_data["entities"][0]["components"][1]["data"]
-    assert player_data["node_targets"] == []
-
-
-def test_repair_rejects_incomplete_bone_anchors_without_partial_update() -> None:
-    rm = _ResourceManager()
-    glb_asset = _register_glb(
-        rm,
-        name="Character",
-        glb_uuid="glb-uuid",
-        skeleton_uuid="skeleton-uuid",
-        animations={},
-    )
-    _install_scene_data(glb_asset)
-    scene_data = _character_scene(node_targets=[])
-    skeleton_data = scene_data["entities"][0]["components"][0]["data"]
-    skeleton_data["bone_entities"] = [{"uuid": "hip"}]
-
-    assert repair_glb_animation_player_clip_refs(scene_data, rm) == 0
-    player_data = scene_data["entities"][0]["components"][1]["data"]
-    assert player_data["node_targets"] == []
+    assert repair({"entities": [wrapper]}, rm) == 0
+    assert player["node_targets"] == []
+    assert any(message in error for error in errors)

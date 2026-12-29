@@ -1,42 +1,17 @@
+from types import SimpleNamespace
+
 import numpy as np
 
+import termin_assets
+from termin.glb_adapters.asset import GLBAsset
 from termin.glb_adapters.instantiator import instantiate_glb
 from termin.glb.loader import GLBNodeData, GLBSceneData
 
 
-class _FakeMaterial:
-    is_valid = True
-
-
-class _FakeResourceManager:
-    def get_material(self, name):
-        assert name == "CookTorrancePBR"
-        return _FakeMaterial()
-
-    def list_runtime_asset_names(self, asset_type):
-        return []
-
-
-class _FakeGLBAsset:
-    name = "Arthur"
-
-    def __init__(self, scene_data):
-        self.scene_data = scene_data
-
-    def get_mesh_assets(self):
-        return {}
-
-    def get_skeleton_assets(self):
-        return {}
-
-    def get_animation_assets(self):
-        return {}
-
-
 def test_instantiate_glb_preserves_single_imported_root_node(monkeypatch):
-    import termin_assets
-
-    monkeypatch.setattr(termin_assets, "get_resource_manager", lambda: _FakeResourceManager())
+    materials = {"CookTorrancePBR": SimpleNamespace(is_valid=True)}
+    manager = SimpleNamespace(get_material=materials.get)
+    monkeypatch.setattr(termin_assets, "get_resource_manager", lambda: manager)
 
     scene_data = GLBSceneData()
     scene_data.nodes.append(
@@ -51,7 +26,7 @@ def test_instantiate_glb_preserves_single_imported_root_node(monkeypatch):
     )
     scene_data.root_nodes = [0]
 
-    result = instantiate_glb(_FakeGLBAsset(scene_data), name="Model")
+    result = instantiate_glb(GLBAsset(scene_data, name="Arthur"), name="Model")
 
     assert result.entity.name == "Model"
     children = result.entity.transform.children

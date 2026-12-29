@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import struct
 import sys
 from time import monotonic
 
@@ -22,7 +21,7 @@ from termin.render_passes import TONEMAP_NONE
 from termin_assets import PluginPreLoader
 
 from composition import graph
-from glb_mesh_fixtures import write_glb
+from glb_mesh_fixtures import GlbBuffer
 from render import offscreen, srgb8
 
 
@@ -33,33 +32,21 @@ WIDTH, HEIGHT = 500, 200
 
 
 def make_model(path):
-    data = bytearray()
-    accessors, views = [], []
-
-    def store(rows):
-        values = np.asarray(rows, dtype="<f4")
-        views.append({"buffer": 0, "byteOffset": len(data), "byteLength": values.nbytes})
-        data.extend(values.tobytes())
-        accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": len(rows),
-                          "type": f"VEC{values.shape[1]}"})
-        return len(accessors) - 1
-
     # Single sheets must cast shadows even from the side normally culled by ShadowPass.
-    data.extend(struct.pack("<3Hxx", 0, 1, 2))
-    views.append({"buffer": 0, "byteOffset": 0, "byteLength": 6})
-    accessors.append({"bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR"})
-    normals = store([(0, 0, 1)] * 3)
-    coords = store([(0, 0), (1, 0), (.5, 1)])
-    color = store(COLORS)
+    buf = GlbBuffer()
+    indices = buf.add([0, 1, 2], 5123)
+    normals = buf.add([(0, 0, 1)] * 3)
+    coords = buf.add([(0, 0), (1, 0), (.5, 1)])
+    color = buf.add(COLORS)
 
     def triangle(center, *, uv=False, rgb=False, textured=False):
-        attrib = {"POSITION": store([(center - .4, .1, 0), (center + .4, .1, 0), (center, .9, 0)]),
+        attrib = {"POSITION": buf.add([(center - .4, .1, 0), (center + .4, .1, 0), (center, .9, 0)]),
                   "NORMAL": normals}
         if uv:
             attrib["TEXCOORD_0"] = coords
         if rgb:
             attrib["COLOR_0"] = color
-        return {"attributes": attrib, "indices": 0, "material": int(textured), "mode": 4}
+        return {"attributes": attrib, "indices": indices, "material": int(textured), "mode": 4}
 
     # Alternate the small and full mesh interfaces. The right pair shares
     # a vertex layout but the last primitive has no COLOR_0.
@@ -71,17 +58,16 @@ def make_model(path):
     ]
     material = {"baseColorFactor": [*BASE, 1.], "metallicFactor": 0., "roughnessFactor": 1.}
     doc = {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(primitives)))}],
+        "scene": 0, "scenes": [{"nodes": list(range(len(primitives)))}],
         "nodes": [{"mesh": i, "name": f"Node{i}"} for i in range(len(primitives))],
         "meshes": [{"name": f"Patch{i}", "primitives": group} for i, group in enumerate(primitives)],
         "materials": [{"name": "Plain", "doubleSided": True, "pbrMetallicRoughness": material},
                       {"name": "Mapped", "doubleSided": True,
                        "pbrMetallicRoughness": {**material, "baseColorTexture": {"index": 0}}}],
         "textures": [{"source": 0}], "images": [{"uri": "green.png"}],
-        "bufferViews": views, "accessors": accessors,
     }
     write_png_rgba8_file(path.with_name("green.png"), np.array([[[0, 255, 0, 255]]], dtype=np.uint8))
-    write_glb(path, doc, data)
+    buf.write(path, doc)
 
 
 class Setup:

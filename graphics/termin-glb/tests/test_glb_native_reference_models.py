@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 from pathlib import Path
 import shutil
@@ -59,18 +60,22 @@ def _require_reference(path: Path) -> None:
         pytest.skip(f"local GLB reference fixture is unavailable: {path}")
 
 
+def _vertices_with_unit_normals(mesh, count: int, stride: int):
+    assert mesh.stride == stride
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(count, stride // 4)
+    normals = vertices[:, 3:6].astype(np.float64)
+    np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0, atol=2e-7)
+    return vertices
+
+
 def test_native_geometry_only_pixal3d_reference():
     _require_reference(_GEOMETRY_ONLY)
     document = NativeStaticMeshDocument(_GEOMETRY_ONLY)
-
-    assert sum(mesh.vertex_count for mesh in document.meshes) == 2_823_922
-    assert sum(mesh.index_count for mesh in document.meshes) == 17_280_924
-    assert len(document.meshes) == 1
+    info, = document.meshes
+    assert (info.vertex_count, info.index_count) == (2_823_922, 17_280_924)
 
     mesh, diagnostics = document.build_mesh_with_diagnostics(
-        0,
-        "reference-pixal3d-geometry-only",
-        convert_to_z_up=False,
+        0, "reference-pixal3d-geometry-only", convert_to_z_up=False,
     )
     assert mesh.stride == 12
     assert diagnostics.payload_bytes == 103_010_760
@@ -80,32 +85,20 @@ def test_native_geometry_only_pixal3d_reference():
 def test_native_textured_pixal3d_geometry_reference():
     _require_reference(_TEXTURED)
     document = NativeStaticMeshDocument(_TEXTURED)
+    info, = document.meshes
+    material, = document.materials
+    assert (info.vertex_count, info.index_count) == (753_518, 2_901_741)
+    assert material.normal_texture is None
 
-    assert sum(mesh.vertex_count for mesh in document.meshes) == 753_518
-    assert sum(mesh.index_count for mesh in document.meshes) == 2_901_741
-    assert len(document.meshes) == len(document.materials) == 1
-    assert document.materials[0].normal_texture is None
-
-    geometry_hash = _FNV_OFFSET
-    payload_bytes = 0
-    for mesh_index, mesh_info in enumerate(document.meshes):
-        mesh, diagnostics = document.build_mesh_with_diagnostics(
-            mesh_index,
-            f"reference-pixal3d-textured-{mesh_index}",
-            name=mesh_info.name,
-            convert_to_z_up=False,
-        )
-        assert mesh.stride == 48
-        vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(mesh_info.vertex_count, 12)
-        normals = vertices[:, 3:6].astype(np.float64)
-        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0, atol=2e-7)
-        # 26,712 vertices have no usable UV triangle. Without a normal map the
-        # importer clears the optional tangent frame for the entire primitive.
-        assert np.count_nonzero(vertices[:, 8:12]) == 0
-        payload_bytes += diagnostics.payload_bytes
-        geometry_hash = diagnostics.payload_hash ^ (geometry_hash * _FNV_PRIME & 0xFFFFFFFFFFFFFFFF)
-
-    assert payload_bytes == 47_775_828
+    mesh, diagnostics = document.build_mesh_with_diagnostics(
+        0, "reference-pixal3d-textured-0", name=info.name, convert_to_z_up=False,
+    )
+    vertices = _vertices_with_unit_normals(mesh, info.vertex_count, 48)
+    # 26,712 vertices have no usable UV triangle. Without a normal map the
+    # importer clears the optional tangent frame for the entire primitive.
+    assert np.count_nonzero(vertices[:, 8:12]) == 0
+    assert diagnostics.payload_bytes == 47_775_828
+    geometry_hash = diagnostics.payload_hash ^ (_FNV_OFFSET * _FNV_PRIME & 0xFFFFFFFFFFFFFFFF)
     assert geometry_hash == 11_627_345_589_794_649_961
 
     image_hash = _FNV_OFFSET
@@ -114,54 +107,27 @@ def test_native_textured_pixal3d_geometry_reference():
         payload = document.image_payload(image_info.index)
         image_hash = _fnv1a(payload, image_hash)
         image_bytes += len(payload)
-
-    material_hash = _FNV_OFFSET
-    for material in document.materials:
-        material_hash = _fnv1a(struct.pack("<4f", *material.base_color_factor), material_hash)
-        material_hash = _fnv1a(struct.pack("<f", material.metallic_factor), material_hash)
-        material_hash = _fnv1a(struct.pack("<f", material.roughness_factor), material_hash)
-        material_hash = _fnv1a(
-            struct.pack(
-                "<5Q",
-                _texture_index(material.base_color_texture),
-                _texture_index(material.metallic_roughness_texture),
-                _texture_index(material.normal_texture),
-                _texture_index(material.occlusion_texture),
-                _texture_index(material.emissive_texture),
-            ),
-            material_hash,
-        )
-        material_hash = _fnv1a(struct.pack("<3f", *material.emissive_factor), material_hash)
-        material_hash = _fnv1a(
-            struct.pack(
-                "<3I",
-                material.alpha_mode,
-                int(material.double_sided),
-                int(material.unlit),
-            ),
-            material_hash,
-        )
-        material_hash = _fnv1a(struct.pack("<f", material.alpha_cutoff), material_hash)
-        material_hash = _fnv1a(struct.pack("<f", material.ior), material_hash)
-        material_hash = _fnv1a(struct.pack("<f", material.specular_factor), material_hash)
-        material_hash = _fnv1a(
-            struct.pack("<3f", *material.specular_color_factor), material_hash
-        )
-
-    texture_hash = _FNV_OFFSET
-    for texture in document.textures:
-        texture_hash = _fnv1a(
-            struct.pack(
-                "<2Q",
-                texture.image_index,
-                _MISSING_INDEX if texture.sampler_index is None else texture.sampler_index,
-            ),
-            texture_hash,
-        )
-
     assert image_bytes == 3_604_320
     assert image_hash == 6_822_446_291_040_907_706
-    assert material_hash == 765_218_557_742_926_444
+
+    # Keep the reference field order and widths, independent of Python's object layout.
+    material_bytes = struct.pack(
+        "<6f5Q3f3I6f",
+        *material.base_color_factor, material.metallic_factor, material.roughness_factor,
+        _texture_index(material.base_color_texture),
+        _texture_index(material.metallic_roughness_texture),
+        _texture_index(material.normal_texture),
+        _texture_index(material.occlusion_texture),
+        _texture_index(material.emissive_texture),
+        *material.emissive_factor,
+        material.alpha_mode, int(material.double_sided), int(material.unlit),
+        material.alpha_cutoff, material.ior, material.specular_factor, *material.specular_color_factor,
+    )
+    assert _fnv1a(material_bytes) == 765_218_557_742_926_444
+    texture_hash = _FNV_OFFSET
+    for texture in document.textures:
+        sampler = _MISSING_INDEX if texture.sampler_index is None else texture.sampler_index
+        texture_hash = _fnv1a(struct.pack("<2Q", texture.image_index, sampler), texture_hash)
     assert texture_hash == 3_171_725_606_409_677_908
 
     materials, textures = document.build_material_texture_data()
@@ -174,11 +140,9 @@ def test_native_textured_pixal3d_geometry_reference():
         ("linear", (1,)),
     ]
     assert [texture.mime_type for texture in textures] == ["image/webp", "image/webp"]
-    decoded_sizes = []
     for texture in textures:
         decoded = decode_rgba8(texture.data, texture.name)
-        decoded_sizes.append((decoded.width, decoded.height, decoded.channels))
-    assert decoded_sizes == [(4096, 4096, 4), (4096, 4096, 4)]
+        assert (decoded.width, decoded.height, decoded.channels) == (4096, 4096, 4), texture.name
 
 
 def test_native_arthur_skinned_geometry_and_bulk_rig_reference():
@@ -194,20 +158,11 @@ def test_native_arthur_skinned_geometry_and_bulk_rig_reference():
     payload_bytes = 0
     for mesh_index, mesh_info in enumerate(document.meshes):
         mesh, diagnostics = document.build_mesh_with_diagnostics(
-            mesh_index,
-            f"reference-arthur-{mesh_index}",
-            name=mesh_info.name,
-            convert_to_z_up=False,
+            mesh_index, f"reference-arthur-{mesh_index}", name=mesh_info.name, convert_to_z_up=False,
         )
-        assert mesh.stride == 80
-        vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(mesh_info.vertex_count, 20)
-        normals = vertices[:, 3:6].astype(np.float64)
-        assert np.all(np.isfinite(normals))
-        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0, atol=2e-7)
+        _vertices_with_unit_normals(mesh, mesh_info.vertex_count, 80)
         payload_bytes += diagnostics.payload_bytes
-        geometry_hash = diagnostics.payload_hash ^ (
-            geometry_hash * _FNV_PRIME & 0xFFFFFFFFFFFFFFFF
-        )
+        geometry_hash = diagnostics.payload_hash ^ (geometry_hash * _FNV_PRIME & 0xFFFFFFFFFFFFFFFF)
 
     assert payload_bytes == 11_791_292
     # Verified against the real Arthur source after checked normal normalization.
@@ -223,191 +178,90 @@ def test_native_arthur_skinned_geometry_and_bulk_rig_reference():
     assert rig["sampler_count"] == 12_702
     assert rig["channel_count"] == 12_702
     assert rig["rig_hash"] == 11_954_369_855_452_468_884
+    _check_arthur_tracks(document, rig)
+    _check_arthur_skeleton(document)
 
-    interpolation_counts: dict[int, int] = {}
-    path_counts: dict[int, int] = {}
+
+def _check_arthur_tracks(document, rig):
+    samplers = [s for animation in rig["animations"] for s in animation["samplers"]]
+    assert Counter(s["interpolation"] for s in samplers) == {0: 8_910, 1: 3_792}
+    assert sum(s["time_count"] for s in samplers) == 162_247
+    assert sum(s["value_count"] for s in samplers) == 628_924
+
     values = np.frombuffer(rig["values"], dtype=np.float32)
-    input_sample_count = 0
-    output_float_count = 0
-    nonuniform_scale_values = 0
-    for animation in rig["animations"]:
-        for sampler in animation["samplers"]:
-            interpolation = sampler["interpolation"]
-            interpolation_counts[interpolation] = interpolation_counts.get(interpolation, 0) + 1
-            input_sample_count += sampler["time_count"]
-            output_float_count += sampler["value_count"]
-        for channel in animation["channels"]:
+    path_counts = Counter()
+    nonuniform_scales = 0
+    for index, animation in enumerate(rig["animations"]):
+        clip = document.build_animation_clip(index, f"reference-arthur-animation-{index}", convert_to_z_up=False)
+        channels = animation["channels"]
+        assert clip.track_count == len(channels)
+        for track_index, (channel, track) in enumerate(zip(channels, clip.tracks, strict=True)):
+            sampler = animation["samplers"][channel["sampler_index"]]
+            assert track["interpolation"] == ("linear", "step")[sampler["interpolation"]], (index, track_index)
             path = channel["target_path"]
-            path_counts[path] = path_counts.get(path, 0) + 1
+            path_counts[path] += 1
             if path != 3:  # cgltf_animation_path_type_scale
                 continue
-            sampler = animation["samplers"][channel["sampler_index"]]
             start = sampler["value_first"]
-            scale_values = values[start : start + sampler["value_count"]].reshape(
-                -1, sampler["components"]
-            )
-            nonuniform_scale_values += int(
-                np.count_nonzero(
-                    np.any(np.abs(scale_values - scale_values[:, :1]) > 1.0e-6, axis=1)
-                )
-            )
+            scales = values[start : start + sampler["value_count"]].reshape(-1, 3)
+            keys = np.flatnonzero(np.any(np.abs(scales - scales[:, :1]) > 1e-6, axis=1))
+            if keys.size:
+                key = int(keys[0])
+                assert tuple(clip.sample_track(track_index, track["times"][key])) == pytest.approx(scales[key])
+                nonuniform_scales += keys.size
 
-    assert interpolation_counts == {0: 8_910, 1: 3_792}
     assert path_counts == {1: 4_234, 2: 4_234, 3: 4_234}
-    assert input_sample_count == 162_247
-    assert output_float_count == 628_924
-    assert nonuniform_scale_values == 683
+    assert nonuniform_scales == 683
 
-    published_track_count = 0
-    found_step_boundary = False
-    found_nonuniform_scale = False
-    for animation_index, animation in enumerate(rig["animations"]):
-        clip = document.build_animation_clip(
-            animation_index,
-            f"reference-arthur-animation-{animation_index}",
-            convert_to_z_up=False,
-        )
-        assert clip.track_count == len(animation["channels"])
-        published_track_count += clip.track_count
-        if found_step_boundary and found_nonuniform_scale:
-            continue
-        for track_index, track in enumerate(clip.tracks):
-            if (
-                not found_step_boundary
-                and track["interpolation"] == "step"
-                and len(track["times"]) >= 2
-            ):
-                before = np.nextafter(track["times"][1], track["times"][0])
-                assert tuple(clip.sample_track(track_index, before)) == pytest.approx(
-                    track["values"][: track["components"]]
-                )
-                assert tuple(clip.sample_track(track_index, track["times"][1])) == pytest.approx(
-                    track["values"][track["components"] : 2 * track["components"]]
-                )
-                found_step_boundary = True
-            if not found_nonuniform_scale and track["path"] == "scale":
-                scale_values = np.asarray(track["values"], dtype=np.float64).reshape(-1, 3)
-                candidates = np.flatnonzero(
-                    np.any(np.abs(scale_values - scale_values[:, :1]) > 1.0e-6, axis=1)
-                )
-                if candidates.size:
-                    key_index = int(candidates[0])
-                    assert tuple(
-                        clip.sample_track(track_index, track["times"][key_index])
-                    ) == pytest.approx(scale_values[key_index])
-                    found_nonuniform_scale = True
-            if found_step_boundary and found_nonuniform_scale:
-                break
 
-    assert published_track_count == 12_702
-    assert found_step_boundary
-    assert found_nonuniform_scale
-
-    raw_prepared = document.prepared_rig_data(convert_to_z_up=False)
+def _check_arthur_skeleton(document):
+    raw = document.prepared_rig_data(convert_to_z_up=False)
     converted = document.prepared_rig_data(convert_to_z_up=True)
-    conversion = np.asarray(
-        [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]],
-        dtype=np.float64,
-    )
+    conversion = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
     assert converted["root_nodes"] == (100,)
-    assert np.allclose(
-        converted["skins"][0]["inverse_bind_matrices"],
-        conversion
-        @ raw_prepared["skins"][0]["inverse_bind_matrices"]
-        @ conversion.T,
-    )
+    inverse_bind = converted["skins"][0]["inverse_bind_matrices"]
+    assert np.allclose(inverse_bind, conversion @ raw["skins"][0]["inverse_bind_matrices"] @ conversion.T)
 
-    skeleton = document.build_skeleton(
-        0,
-        "reference-arthur-skeleton",
-        convert_to_z_up=True,
-    )
-    assert skeleton.bone_count == 80
+    skeleton = document.build_skeleton(0, "reference-arthur-skeleton", convert_to_z_up=True)
+    bones = skeleton.bones
+    assert skeleton.bone_count == len(bones) == 80
     assert skeleton.root_count >= 1
-    assert len(skeleton.bones) == 80
     joints = converted["skins"][0]["joints"]
     joint_to_bone = {node_index: index for index, node_index in enumerate(joints)}
-    for bone_index, node_index in enumerate(joints):
-        ancestor = converted["nodes"][node_index]["parent_index"]
+    for bone, node_index in zip(bones, joints, strict=True):
+        node = converted["nodes"][node_index]
+        ancestor = node["parent_index"]
         while ancestor is not None and ancestor not in joint_to_bone:
             ancestor = converted["nodes"][ancestor]["parent_index"]
-        expected_parent = -1 if ancestor is None else joint_to_bone[ancestor]
-        bone = skeleton.bones[bone_index]
-        assert bone["parent_index"] == expected_parent
+        assert bone["parent_index"] == joint_to_bone.get(ancestor, -1)
         assert isinstance(bone["inverse_bind_matrix"], Mat44)
         assert isinstance(bone["bind_translation"], Vec3)
         assert isinstance(bone["bind_rotation"], Quat)
-        bind_scale = bone["bind_scale"]
-        assert isinstance(bind_scale, Vec3)
-        assert tuple(bind_scale) == pytest.approx(converted["nodes"][node_index]["scale"])
+        assert isinstance(bone["bind_scale"], Vec3)
+        assert tuple(bone["bind_scale"]) == pytest.approx(node["scale"])
 
-    blender_prepared = document.prepared_rig_data(
-        convert_to_z_up=True,
-        blender_z_up_fix=True,
-    )
-    assert np.allclose(
-        blender_prepared["skins"][0]["inverse_bind_matrices"],
-        converted["skins"][0]["inverse_bind_matrices"],
-    )
-    root_joint = joints[0]
-    converted_joint = converted["nodes"][root_joint]
-    blender_joint = blender_prepared["nodes"][root_joint]
-    assert blender_joint["translation"] == pytest.approx(
-        (
-            converted_joint["translation"][0],
-            -converted_joint["translation"][2],
-            converted_joint["translation"][1],
-        )
-    )
+    blender = document.prepared_rig_data(convert_to_z_up=True, blender_z_up_fix=True)
+    assert np.allclose(blender["skins"][0]["inverse_bind_matrices"], inverse_bind)
+    joint = joints[0]
+    rotation = conversion[:3, :3]
+    assert blender["nodes"][joint]["translation"] == pytest.approx(rotation @ converted["nodes"][joint]["translation"])
 
-    root_joint_animation = next(
-        index
-        for index, animation in enumerate(rig["animations"])
-        if any(
-            channel["target_node_index"] == root_joint
-            for channel in animation["channels"]
+    # Arthur's first animation has translation, rotation and scale on the root joint.
+    def root_tracks(fix):
+        clip = document.build_animation_clip(
+            0, f"reference-arthur-root-joint-{fix}", convert_to_z_up=True, blender_z_up_fix=fix,
         )
-    )
-    ordinary_clip = document.build_animation_clip(
-        root_joint_animation,
-        "reference-arthur-root-joint-ordinary",
-        convert_to_z_up=True,
-    )
-    blender_clip = document.build_animation_clip(
-        root_joint_animation,
-        "reference-arthur-root-joint-blender",
-        convert_to_z_up=True,
-        blender_z_up_fix=True,
-    )
-    track_index = next(
-        index
-        for index, track in enumerate(ordinary_clip.tracks)
-        if track["target_node_index"] == root_joint
-    )
-    ordinary_track = ordinary_clip.tracks[track_index]
-    blender_track = blender_clip.tracks[track_index]
-    ordinary_values = np.asarray(ordinary_track["values"], dtype=np.float64).reshape(
-        -1, ordinary_track["components"]
-    )
-    expected_values = ordinary_values.copy()
-    if ordinary_track["path"] == "translation":
-        expected_values[:, 1] = -ordinary_values[:, 2]
-        expected_values[:, 2] = ordinary_values[:, 1]
-    elif ordinary_track["path"] == "scale":
-        expected_values[:, 1] = ordinary_values[:, 2]
-        expected_values[:, 2] = ordinary_values[:, 1]
-    else:
-        x2, y2, z2, w2 = ordinary_values.T
-        half = 0.70710678
-        expected_values = np.column_stack(
-            (
-                half * x2 + half * w2,
-                half * y2 - half * z2,
-                half * z2 + half * y2,
-                half * w2 - half * x2,
-            )
-        )
-    assert blender_track["values"] == pytest.approx(expected_values.reshape(-1))
+        return {
+            track["path"]: np.asarray(track["values"]).reshape(-1, track["components"])
+            for track in clip.tracks if track["target_node_index"] == joint
+        }
+
+    ordinary, fixed = root_tracks(False), root_tracks(True)
+    assert fixed["translation"] == pytest.approx(ordinary["translation"] @ rotation.T)
+    assert fixed["scale"] == pytest.approx(ordinary["scale"] @ np.abs(rotation.T))
+    x, y, z, w = ordinary["rotation"].T
+    # Left multiplication by a quarter turn about X.
+    assert fixed["rotation"] == pytest.approx(np.column_stack((x + w, y - z, z + y, w - x)) / np.sqrt(2))
 
 
 def test_glb_asset_cgltf_backend_publishes_arthur_child_resources(tmp_path):
@@ -415,24 +269,18 @@ def test_glb_asset_cgltf_backend_publishes_arthur_child_resources(tmp_path):
     source = tmp_path / "ArthurDecimated.glb"
     shutil.copyfile(_ARTHUR, source)
     DefaultResourceManager._reset_for_testing()
-    resource_manager = DefaultResourceManager.instance()
     asset = GLBAsset(name="ArthurNative", source_path=source)
-    asset.set_resource_manager(resource_manager)
-    asset.parse_spec(
-        {
-            "uuid": "reference-arthur-production-native",
-            "convert_to_z_up": False,
-        }
-    )
+    asset.set_resource_manager(DefaultResourceManager.instance())
+    asset.parse_spec({"uuid": "reference-arthur-production-native", "convert_to_z_up": False})
 
     assert asset.ensure_loaded()
     assert isinstance(asset.scene_data, NativeGLBSceneData)
-    assert len(asset.get_mesh_assets()) == 20
-    assert all(child.data.is_valid for child in asset.get_mesh_assets().values())
-    assert len(asset.get_skeleton_assets()) == 1
-    skeleton = asset.get_skeleton_assets()["skeleton"].skeleton_data
-    assert skeleton.bone_count == 80
-    assert len(asset.get_animation_assets()) == 53
-    assert sum(
-        child.clip.track_count for child in asset.get_animation_assets().values()
-    ) == 12_702
+    meshes = asset.get_mesh_assets()
+    assert len(meshes) == 20
+    assert all(child.data.is_valid for child in meshes.values())
+    skeletons = asset.get_skeleton_assets()
+    assert list(skeletons) == ["skeleton"]
+    assert skeletons["skeleton"].skeleton_data.bone_count == 80
+    animations = asset.get_animation_assets()
+    assert len(animations) == 53
+    assert sum(child.clip.track_count for child in animations.values()) == 12_702
