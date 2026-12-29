@@ -5,26 +5,22 @@
 #include <termin/tc_scene.hpp>
 #include <termin/ui/ui_component.hpp>
 
+#include "scoped_shader_artifacts.hpp"
+
 #include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/device_factory.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/pipeline_cache.hpp>
 #include <tgfx2/render_context.hpp>
-#include <tgfx2/tc_shader_bridge.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include <termin/ui/tc_scene_ui_document_capability.h>
@@ -35,51 +31,6 @@ namespace {
     constexpr std::uint32_t kHeight = 32;
     constexpr std::uint32_t kResizedWidth = 40;
     constexpr std::uint32_t kResizedHeight = 28;
-
-    bool existing_file(const std::filesystem::path& path) {
-        std::error_code error;
-        return std::filesystem::is_regular_file(path, error);
-    }
-
-    void configure_shader_artifacts(const char* argv0, const std::filesystem::path& root) {
-        std::vector<std::filesystem::path> candidates;
-        if (const char* configured = std::getenv("TERMIN_SHADERC")) {
-            if (configured[0] != '\0') {
-                candidates.emplace_back(configured);
-            }
-        }
-        if (argv0 && argv0[0] != '\0') {
-            std::error_code error;
-            const std::filesystem::path executable_directory = std::filesystem::absolute(argv0, error).parent_path();
-            if (!error) {
-                candidates.push_back(executable_directory / "termin_shaderc");
-            }
-        }
-        if (const char* sdk = std::getenv("TERMIN_SDK")) {
-            if (sdk[0] != '\0') {
-                candidates.push_back(std::filesystem::path(sdk) / "bin" / "termin_shaderc");
-            }
-        }
-        candidates.push_back(std::filesystem::current_path() / "sdk" / "bin" / "termin_shaderc");
-        for (const auto& candidate : candidates) {
-            if (existing_file(candidate)) {
-                termin::tgfx2_set_shader_compiler_path(candidate.string().c_str());
-                break;
-            }
-        }
-        termin::tgfx2_set_shader_artifact_root(root.string().c_str());
-        termin::tgfx2_set_shader_cache_root((root / ".cache").string().c_str());
-        termin::tgfx2_set_shader_dev_compile_enabled(true);
-    }
-
-    struct ScopedTempDirectory {
-        std::filesystem::path path;
-
-        ~ScopedTempDirectory() {
-            std::error_code error;
-            std::filesystem::remove_all(path, error);
-        }
-    };
 
     class RedCornerWidget final : public termin::gui_native::NativeWidget {
     public:
@@ -361,10 +312,7 @@ namespace {
 int main(int argc, char** argv) {
     tgfx::set_builtin_shader_root(
         TERMIN_RENDER_PASSES_REPOSITORY_ROOT "/graphics/termin-graphics/resources/builtin_shaders");
-    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-    const ScopedTempDirectory artifacts{std::filesystem::temp_directory_path() /
-                                        ("termin-ui-widget-pass-smoke-" + std::to_string(unique))};
-    configure_shader_artifacts(argc > 0 ? argv[0] : nullptr, artifacts.path);
+    const ScopedShaderArtifacts artifacts(argc > 0 ? argv[0] : nullptr, "ui-widget-pass");
 
     std::unique_ptr<tgfx::IRenderDevice> device;
     try {

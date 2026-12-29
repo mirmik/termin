@@ -9,6 +9,8 @@
 #include <termin/render/scene_render_services.hpp>
 #include <termin/tc_scene.hpp>
 
+#include "scoped_shader_artifacts.hpp"
+
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/resources/tc_shader_registry.h>
@@ -24,62 +26,15 @@ extern "C" {
 #include <tc_picking.h>
 }
 
-#include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <memory>
-#include <string>
-#include <system_error>
-#include <vector>
 
 namespace {
 
     constexpr uint32_t kWidth = 64;
     constexpr uint32_t kHeight = 64;
-
-    bool existing_file(const std::filesystem::path& path) {
-        std::error_code ec;
-        return std::filesystem::is_regular_file(path, ec);
-    }
-
-    void configure_shader_artifacts(const char* argv0, const std::filesystem::path& root) {
-        std::vector<std::filesystem::path> candidates;
-        if (const char* configured = std::getenv("TERMIN_SHADERC")) {
-            if (configured[0] != '\0')
-                candidates.emplace_back(configured);
-        }
-        if (argv0 && argv0[0] != '\0') {
-            std::error_code ec;
-            const std::filesystem::path exe_dir = std::filesystem::absolute(argv0, ec).parent_path();
-            if (!ec)
-                candidates.push_back(exe_dir / "termin_shaderc");
-        }
-        if (const char* sdk = std::getenv("TERMIN_SDK")) {
-            if (sdk[0] != '\0') {
-                candidates.push_back(std::filesystem::path(sdk) / "bin" / "termin_shaderc");
-            }
-        }
-        candidates.push_back(std::filesystem::current_path() / "sdk" / "bin" / "termin_shaderc");
-        for (const std::filesystem::path& candidate : candidates) {
-            if (existing_file(candidate)) {
-                termin::tgfx2_set_shader_compiler_path(candidate.string().c_str());
-                break;
-            }
-        }
-        termin::tgfx2_set_shader_artifact_root(root.string().c_str());
-        termin::tgfx2_set_shader_cache_root((root / ".cache").string().c_str());
-        termin::tgfx2_set_shader_dev_compile_enabled(true);
-    }
-
-    struct ScopedTempDirectory {
-        std::filesystem::path path;
-        ~ScopedTempDirectory() {
-            std::filesystem::remove_all(path);
-        }
-    };
 
     termin::TcMesh create_quad_mesh() {
         const float vertices[] = {
@@ -397,11 +352,7 @@ namespace {
     }
 
     int run_smoke(const char* argv0) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        const ScopedTempDirectory artifact_root{
-            std::filesystem::temp_directory_path() /
-            ("termin-foliage-auxiliary-pass-pixel-smoke-" + std::to_string(unique))};
-        configure_shader_artifacts(argv0, artifact_root.path);
+        const ScopedShaderArtifacts artifacts(argv0, "foliage-auxiliary-pass");
 
         uint32_t pick_id = 0;
         termin::TcSceneRef scene = create_scene(pick_id);

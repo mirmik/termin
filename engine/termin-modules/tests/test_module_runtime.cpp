@@ -25,9 +25,7 @@ namespace {
 
     class FakeCppBackend final : public IModuleBackend {
     public:
-        std::vector<std::string> load_calls;
-        std::vector<std::string> unload_calls;
-        std::vector<std::string> operation_order;
+        std::vector<std::string> order;
         std::string fail_load_module;
         std::string fail_load_after_handle_module;
         std::string fail_unload_module;
@@ -39,8 +37,7 @@ namespace {
         }
 
         bool load(ModuleRecord& record, const ModuleEnvironment&) override {
-            load_calls.push_back(record.spec.id);
-            operation_order.push_back("load:" + record.spec.id);
+            order.push_back("load:" + record.spec.id);
             if (record.spec.id == fail_load_module) {
                 record.error_message = "load failed: " + record.spec.id;
                 return false;
@@ -60,8 +57,7 @@ namespace {
         }
 
         bool unload(ModuleRecord& record, const ModuleEnvironment&) override {
-            unload_calls.push_back(record.spec.id);
-            operation_order.push_back("unload:" + record.spec.id);
+            order.push_back("unload:" + record.spec.id);
             if (record.spec.id == fail_unload_module) {
                 record.error_message = "unload failed: " + record.spec.id;
                 return false;
@@ -86,7 +82,6 @@ namespace {
     class FakeStagedCppBackend final : public IModuleBackend {
     public:
         std::vector<std::string> order;
-        bool fail_begin = false;
         bool fail_finish = false;
 
         ModuleKind kind() const override {
@@ -111,10 +106,6 @@ namespace {
 
         bool begin_unload(ModuleRecord& record, const ModuleEnvironment&) override {
             order.push_back("begin:" + record.spec.id);
-            if (fail_begin) {
-                record.error_message = "injected begin failure";
-                return false;
-            }
             return true;
         }
 
@@ -197,6 +188,12 @@ namespace {
         out << text;
     }
 
+    void write_cpp_module(const TempDir& project, const std::string& name, const std::string& dependency = {}) {
+        const auto dependencies = dependency.empty() ? "" : "dependencies: [" + dependency + "]\n";
+        write_text_file(project.path / (name + ".module"),
+                        "name: " + name + "\n" + dependencies + "build:\n  output: build/lib" + name + ".so\n");
+    }
+
     std::filesystem::path write_shadow_test_descriptor(const std::filesystem::path& project_root,
                                                        const std::string& module_id) {
 #ifdef _WIN32
@@ -242,22 +239,24 @@ namespace {
         return result;
     }
 
-    std::shared_ptr<FakeCppBackend> make_runtime(ModuleRuntime& runtime, std::vector<ModuleEvent>* events = nullptr) {
+    std::shared_ptr<FakeCppBackend> make_runtime(ModuleRuntime& runtime,
+                                                 std::vector<std::string>* discovered = nullptr) {
         runtime.set_environment(ModuleEnvironment{});
         auto backend = std::make_shared<FakeCppBackend>();
         runtime.register_backend(backend);
-        if (events != nullptr) {
-            runtime.set_event_callback([events](const ModuleEvent& event) { events->push_back(event); });
+        if (discovered != nullptr) {
+            runtime.set_event_callback([discovered](const ModuleEvent& event) {
+                if (event.kind == ModuleEventKind::Discovered) {
+                    discovered->push_back(event.module_id);
+                }
+            });
         }
         return backend;
     }
 
-    void test_rebuild_distinguishes_no_clean_step_from_clean_failure() {
+    TEST_CASE("module runtime rebuild distinguishes clean outcomes") {
         TempDir tmp;
-        write_text_file(tmp.path / "native.module",
-                        "name: native\n"
-                        "build:\n"
-                        "  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -277,7 +276,7 @@ namespace {
         expect(backend->build_calls == 2, "build should run after successful clean");
     }
 
-    void test_cpp_rebuild_ignores_generated_native_outputs() {
+    TEST_CASE("cpp rebuild ignores generated native outputs") {
         TempDir tmp;
         TempDir sdk;
         const auto version = sdk.path / "include" / "tcbase" / "tc_version.h";
@@ -302,10 +301,10 @@ namespace {
         write_text_file(generated_extension, "generated Python extension");
 
         const auto baseline = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
-        std::filesystem::last_write_time(descriptor, baseline);
-        std::filesystem::last_write_time(source, baseline);
-        std::filesystem::last_write_time(header, baseline);
-        std::filesystem::last_write_time(declared_input, baseline);
+        const std::filesystem::path inputs[] = {descriptor, source, header, declared_input};
+        for (const auto& input : inputs) {
+            std::filesystem::last_write_time(input, baseline);
+        }
         std::filesystem::last_write_time(artifact, baseline + std::chrono::hours(1));
         std::filesystem::last_write_time(generated_extension, baseline + std::chrono::minutes(90));
 
@@ -324,23 +323,15 @@ namespace {
         std::filesystem::last_write_time(version, baseline);
         expect(!runtime.needs_rebuild("native"), "a module already built against the SDK must stay fresh");
 
-        std::filesystem::last_write_time(source, baseline + std::chrono::hours(2));
-        expect(runtime.needs_rebuild("native"), "newer C++ source must make the module stale");
-        std::filesystem::last_write_time(source, baseline);
-
-        std::filesystem::last_write_time(header, baseline + std::chrono::hours(2));
-        expect(runtime.needs_rebuild("native"), "newer C++ header must make the module stale");
-        std::filesystem::last_write_time(header, baseline);
-
-        std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(2));
-        expect(runtime.needs_rebuild("native"), "newer module descriptor must make the module stale");
-        std::filesystem::last_write_time(descriptor, baseline);
-
-        std::filesystem::last_write_time(declared_input, baseline + std::chrono::hours(2));
-        expect(runtime.needs_rebuild("native"), "newer declared build input must make the module stale");
+        for (const auto& input : inputs) {
+            std::filesystem::last_write_time(input, baseline + std::chrono::hours(2));
+            expect(runtime.needs_rebuild("native"), "newer build input must trigger rebuild: " + input.string());
+            std::filesystem::last_write_time(input, baseline);
+            expect(!runtime.needs_rebuild("native"), "restored input should be fresh: " + input.string());
+        }
     }
 
-    void test_descriptor_parsing_and_discovery() {
+    TEST_CASE("module runtime parses descriptors and discovers modules") {
         TempDir tmp;
 
         write_text_file(tmp.path / "alpha.module",
@@ -365,10 +356,10 @@ namespace {
                         "packages: [Scripts]\n"
                         "requirements: [pytest]\n");
 
+        std::vector<std::string> discovered;
         ModuleRuntime runtime;
-        std::vector<ModuleEvent> events;
-        make_runtime(runtime, &events);
-        runtime.discover(tmp.path);
+        make_runtime(runtime, &discovered);
+        REQUIRE(runtime.discover(tmp.path));
 
         expect(runtime.last_error().empty(), "discover should not set last_error");
 
@@ -401,16 +392,10 @@ namespace {
         expect(beta_config->packages.size() == 1 && beta_config->packages[0] == "Scripts", "beta packages");
         expect(beta_config->requirements.size() == 1 && beta_config->requirements[0] == "pytest", "beta requirements");
 
-        size_t discovered_count = 0;
-        for (const ModuleEvent& event : events) {
-            if (event.kind == ModuleEventKind::Discovered) {
-                discovered_count++;
-            }
-        }
-        expect(discovered_count == 2, "two discovered events expected");
+        CHECK(discovered.size() == 2);
     }
 
-    void test_discovery_events_observe_committed_descriptor_batch() {
+    TEST_CASE("module runtime publishes discovery events after committing the descriptor batch") {
         TempDir tmp;
         write_text_file(tmp.path / "a_dependent.module",
                         "name: dependent\n"
@@ -452,13 +437,12 @@ namespace {
                "snapshot query from the dependent discovery listener must see its dependency");
     }
 
-    void test_selected_closure_is_deterministic_and_mixed() {
+    TEST_CASE("module runtime resolves deterministic selected mixed closure") {
         TempDir tmp;
         write_text_file(tmp.path / "z_python.pymodule",
                         "name: gameplay\ntype: python\ndependencies: [render, physics]\npackages: []\n");
-        write_text_file(tmp.path / "physics.module", "name: physics\nbuild:\n  output: build/libphysics.so\n");
-        write_text_file(tmp.path / "render.module",
-                        "name: render\ndependencies: [physics]\nbuild:\n  output: build/librender.so\n");
+        write_cpp_module(tmp, "physics");
+        write_cpp_module(tmp, "render", "physics");
         write_text_file(tmp.path / "unused.pymodule", "name: unused\npackages: []\n");
 
         ModuleRuntime runtime;
@@ -475,7 +459,7 @@ namespace {
                "missing selected root diagnostic should name the root");
     }
 
-    void test_descriptor_rejects_explicit_components() {
+    TEST_CASE("module runtime rejects explicit component descriptor lists") {
         TempDir tmp;
 
         write_text_file(tmp.path / "legacy.pymodule",
@@ -493,28 +477,17 @@ namespace {
         expect(runtime.find("legacy") == nullptr, "legacy module should not be discovered");
     }
 
-    void test_load_order_and_unload_guard() {
+    TEST_CASE("module runtime respects load order and unload guards") {
         TempDir tmp;
-
-        write_text_file(tmp.path / "core.module",
-                        "name: core\n"
-                        "build:\n"
-                        "  output: build/libcore.so\n");
-
-        write_text_file(tmp.path / "game.module",
-                        "name: game\n"
-                        "dependencies: [core]\n"
-                        "build:\n"
-                        "  output: build/libgame.so\n");
+        write_cpp_module(tmp, "core");
+        write_cpp_module(tmp, "game", "core");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
         runtime.discover(tmp.path);
 
         expect(runtime.load_all(), "load_all should succeed");
-        expect(backend->load_calls.size() == 2, "two load calls expected");
-        expect(backend->load_calls[0] == "core", "dependency should load first");
-        expect(backend->load_calls[1] == "game", "dependent should load second");
+        CHECK((backend->order == std::vector<std::string>{"load:core", "load:game"}));
 
         const ModuleRecord* core = runtime.find("core");
         const ModuleRecord* game = runtime.find("game");
@@ -528,29 +501,17 @@ namespace {
 
         expect(runtime.unload_module("game"), "dependent unload should succeed");
         expect(runtime.unload_module("core"), "dependency unload should succeed after dependent");
-        expect(backend->unload_calls.size() == 2, "two unload calls expected");
+        CHECK((backend->order == std::vector<std::string>{
+            "load:core", "load:game", "unload:game", "unload:core"}));
     }
 
-    void write_dependency_chain(TempDir& tmp) {
-        write_text_file(tmp.path / "core.module",
-                        "name: core\n"
-                        "build:\n"
-                        "  output: build/libcore.so\n");
-
-        write_text_file(tmp.path / "game.module",
-                        "name: game\n"
-                        "dependencies: [core]\n"
-                        "build:\n"
-                        "  output: build/libgame.so\n");
-
-        write_text_file(tmp.path / "ui.module",
-                        "name: ui\n"
-                        "dependencies: [game]\n"
-                        "build:\n"
-                        "  output: build/libui.so\n");
+    void write_dependency_chain(const TempDir& tmp) {
+        write_cpp_module(tmp, "core");
+        write_cpp_module(tmp, "game", "core");
+        write_cpp_module(tmp, "ui", "game");
     }
 
-    void test_cascade_reload_unloads_dependents_before_dependency() {
+    TEST_CASE("module runtime cascade reload unloads dependents before dependencies") {
         TempDir tmp;
         write_dependency_chain(tmp);
 
@@ -559,27 +520,18 @@ namespace {
         runtime.discover(tmp.path);
 
         expect(runtime.load_all(), "load_all should succeed for dependency chain");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
+        backend->order.clear();
 
         expect(runtime.reload_module_with_dependents("core"), runtime.last_error());
 
-        expect(backend->unload_calls.size() == 3, "cascade should unload three modules");
-        expect(backend->unload_calls[0] == "ui", "deepest dependent should unload first");
-        expect(backend->unload_calls[1] == "game", "direct dependent should unload before dependency");
-        expect(backend->unload_calls[2] == "core", "dependency should unload last");
-
-        expect(backend->load_calls.size() == 3, "cascade should reload three modules");
-        expect(backend->load_calls[0] == "core", "dependency should load first");
-        expect(backend->load_calls[1] == "game", "direct dependent should load after dependency");
-        expect(backend->load_calls[2] == "ui", "deepest dependent should load last");
-
+        CHECK((backend->order == std::vector<std::string>{
+            "unload:ui", "unload:game", "unload:core", "load:core", "load:game", "load:ui"}));
         expect(runtime.find("core")->state == ModuleState::Loaded, "core loaded after cascade");
         expect(runtime.find("game")->state == ModuleState::Loaded, "game loaded after cascade");
         expect(runtime.find("ui")->state == ModuleState::Loaded, "ui loaded after cascade");
     }
 
-    void test_cascade_reload_leaves_unloaded_dependents_unloaded() {
+    TEST_CASE("module runtime cascade reload does not load inactive dependents") {
         TempDir tmp;
         write_dependency_chain(tmp);
 
@@ -589,21 +541,16 @@ namespace {
 
         expect(runtime.load_module("core"), "core load should succeed");
         expect(runtime.load_module("game"), "game load should succeed");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
+        backend->order.clear();
 
         expect(runtime.reload_module_with_dependents("core"), runtime.last_error());
 
-        expect(backend->unload_calls.size() == 2, "cascade should unload only loaded modules");
-        expect(backend->unload_calls[0] == "game", "loaded dependent should unload first");
-        expect(backend->unload_calls[1] == "core", "target should unload second");
-        expect(backend->load_calls.size() == 2, "cascade should reload only target and loaded dependents");
-        expect(backend->load_calls[0] == "core", "target should load first");
-        expect(backend->load_calls[1] == "game", "loaded dependent should load second");
+        CHECK((backend->order == std::vector<std::string>{
+            "unload:game", "unload:core", "load:core", "load:game"}));
         expect(runtime.find("ui")->state == ModuleState::Discovered, "unloaded dependent should remain discovered");
     }
 
-    void test_cascade_reload_stops_on_dependent_load_failure() {
+    TEST_CASE("module runtime cascade reload stops on dependent load failure") {
         TempDir tmp;
         write_dependency_chain(tmp);
 
@@ -612,44 +559,37 @@ namespace {
         runtime.discover(tmp.path);
 
         expect(runtime.load_all(), "load_all should succeed before failure injection");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
+        backend->order.clear();
         backend->fail_load_module = "game";
 
         expect(!runtime.reload_module_with_dependents("core"), "cascade should fail when dependent reload fails");
         expect(runtime.last_error() == "load failed: game", "dependent load failure should be reported");
 
-        expect(backend->unload_calls.size() == 3, "all affected modules should have been unloaded before reload");
-        expect(backend->unload_calls[0] == "ui", "ui unload before failed reload");
-        expect(backend->unload_calls[1] == "game", "game unload before failed reload");
-        expect(backend->unload_calls[2] == "core", "core unload before failed reload");
-        expect(backend->load_calls.size() == 2, "reload should stop at failed dependent");
-        expect(backend->load_calls[0] == "core", "core should reload before dependent failure");
-        expect(backend->load_calls[1] == "game", "game load should fail");
-
+        CHECK((backend->order == std::vector<std::string>{
+            "unload:ui", "unload:game", "unload:core", "load:core", "load:game"}));
         expect(runtime.find("core")->state == ModuleState::Loaded, "core remains loaded after dependent failure");
         expect(runtime.find("game")->state == ModuleState::Failed, "failed dependent should be marked failed");
         expect(runtime.find("ui")->state == ModuleState::Unloaded, "later dependent remains unloaded");
     }
 
-    void test_single_reload_crosses_completed_unload_before_replacement_load() {
+    TEST_CASE("module runtime single reload completes unload before replacement load") {
         TempDir tmp;
-        write_text_file(tmp.path / "sample.module", "name: sample\nbuild:\n  output: build/libsample.so\n");
+        write_cpp_module(tmp, "sample");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "single reload gate discovery");
         expect(runtime.load_module("sample"), "single reload gate initial load");
         const std::shared_ptr<IModuleHandle> old_handle = runtime.find("sample")->handle;
-        backend->operation_order.clear();
+        backend->order.clear();
 
         expect(runtime.reload_module("sample"), runtime.last_error());
-        expect(backend->operation_order == std::vector<std::string>{"unload:sample", "load:sample"},
+        expect(backend->order == std::vector<std::string>{"unload:sample", "load:sample"},
                "single reload must finish old backend unload before replacement load");
         expect(runtime.find("sample")->handle != old_handle, "replacement must publish a new handle");
     }
 
-    void test_cascade_unload_failure_prevents_every_replacement_load() {
+    TEST_CASE("module runtime cascade unload failure blocks every replacement load") {
         TempDir tmp;
         write_dependency_chain(tmp);
 
@@ -657,15 +597,11 @@ namespace {
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "cascade unload failure discovery");
         expect(runtime.load_all(), "cascade unload failure initial load");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
-        backend->operation_order.clear();
+        backend->order.clear();
         backend->fail_unload_module = "game";
 
         expect(!runtime.reload_module_with_dependents("core"), "cascade unload must fail");
-        expect(backend->load_calls.empty(), "no replacement may load after any unload failure");
-        expect(backend->unload_calls == std::vector<std::string>{"ui", "game"},
-               "cascade must stop its unload tail at the failing dependent");
+        CHECK((backend->order == std::vector<std::string>{"unload:ui", "unload:game"}));
         expect(runtime.find("ui")->state == ModuleState::Unloaded, "already cleaned dependent stays unloaded");
         expect(runtime.find("game")->state == ModuleState::CleanupFailed,
                "failing dependent exposes retryable cleanup state");
@@ -673,19 +609,19 @@ namespace {
                "not-yet-processed dependency keeps its old active generation");
     }
 
-    void test_failed_replacement_handle_is_cleaned_before_reporting_failure() {
+    TEST_CASE("module runtime cleans partial replacement handles before reporting failure") {
         TempDir tmp;
-        write_text_file(tmp.path / "sample.module", "name: sample\nbuild:\n  output: build/libsample.so\n");
+        write_cpp_module(tmp, "sample");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "failed replacement cleanup discovery");
         expect(runtime.load_module("sample"), "failed replacement cleanup initial load");
-        backend->operation_order.clear();
+        backend->order.clear();
         backend->fail_load_after_handle_module = "sample";
 
         expect(!runtime.reload_module("sample"), "replacement load failure must propagate");
-        expect(backend->operation_order == std::vector<std::string>{"unload:sample", "load:sample", "unload:sample"},
+        expect(backend->order == std::vector<std::string>{"unload:sample", "load:sample", "unload:sample"},
                "a partially published replacement handle must be cleaned immediately");
         const ModuleRecord* failed = runtime.find("sample");
         expect(failed->state == ModuleState::Failed, "cleaned replacement failure is non-active");
@@ -699,7 +635,7 @@ namespace {
                "later clean load publishes the compatible replacement");
     }
 
-    void test_reload_rejects_invalid_descriptor_before_unload() {
+    TEST_CASE("module runtime rejects invalid descriptor snapshots before unload") {
         TempDir tmp;
         write_dependency_chain(tmp);
 
@@ -707,85 +643,75 @@ namespace {
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "discovery should succeed");
         expect(runtime.load_all(), "load_all should succeed before descriptor corruption");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
+        backend->order.clear();
 
         write_text_file(tmp.path / "game.module", "name: game\ndependencies: [\n");
 
         expect(!runtime.reload_module_with_dependents("core"), "invalid descriptor must reject cascade reload");
         expect(runtime.last_error().find((tmp.path / "game.module").string()) != std::string::npos,
                "descriptor error should identify the invalid file");
-        expect(backend->unload_calls.empty(), "descriptor validation must finish before any unload");
-        expect(backend->load_calls.empty(), "descriptor validation failure must not load modules");
+        CHECK(backend->order.empty());
         expect(runtime.find("core")->state == ModuleState::Loaded, "core must remain loaded");
         expect(runtime.find("game")->state == ModuleState::Loaded, "game must remain loaded");
         expect(runtime.find("game")->spec.dependencies.size() == 1,
                "failed snapshot must preserve the last valid descriptor graph");
     }
 
-    void test_cascade_reload_uses_atomic_updated_dependency_graph() {
+    TEST_CASE("module runtime cascade reload uses updated dependency snapshot") {
         TempDir tmp;
-        write_text_file(tmp.path / "core.module", "name: core\nbuild:\n  output: build/libcore.so\n");
-        write_text_file(tmp.path / "game.module", "name: game\nbuild:\n  output: build/libgame.so\n");
+        write_cpp_module(tmp, "core");
+        write_cpp_module(tmp, "game");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "discovery should succeed");
         expect(runtime.load_all(), "independent modules should load");
-        backend->load_calls.clear();
-        backend->unload_calls.clear();
-
-        write_text_file(tmp.path / "game.module",
-                        "name: game\ndependencies: [core]\nbuild:\n  output: build/libgame.so\n");
+        backend->order.clear();
+        write_cpp_module(tmp, "game", "core");
 
         expect(runtime.reload_module_with_dependents("core"), runtime.last_error());
-        expect(backend->unload_calls.size() == 2, "new dependent edge must expand the reload closure");
-        expect(backend->unload_calls[0] == "game", "new dependent must unload before its dependency");
-        expect(backend->unload_calls[1] == "core", "target must unload after its new dependent");
-        expect(backend->load_calls.size() == 2, "both modules must reload using the new graph");
-        expect(backend->load_calls[0] == "core" && backend->load_calls[1] == "game",
-               "new dependency order must be used for loading");
+        CHECK((backend->order == std::vector<std::string>{
+            "unload:game", "unload:core", "load:core", "load:game"}));
     }
 
-    void test_reload_rejects_duplicate_ids_and_simultaneous_cycle_atomically() {
+    TEST_CASE("module runtime rejects duplicate ids and simultaneous cycles atomically") {
         TempDir tmp;
-        write_text_file(tmp.path / "a.module", "name: a\nbuild:\n  output: build/liba.so\n");
-        write_text_file(tmp.path / "b.module", "name: b\nbuild:\n  output: build/libb.so\n");
+        write_cpp_module(tmp, "a");
+        write_cpp_module(tmp, "b");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
         expect(runtime.discover(tmp.path), "discovery should succeed");
         expect(runtime.load_all(), "modules should load before edits");
-        backend->unload_calls.clear();
+        backend->order.clear();
 
         write_text_file(tmp.path / "b.module", "name: a\nbuild:\n  output: build/libb.so\n");
         expect(!runtime.reload_module("a"), "duplicate module ids must reject reload");
         expect(runtime.last_error().find("Duplicate module id 'a'") != std::string::npos,
                "duplicate id diagnostic expected");
-        expect(backend->unload_calls.empty(), "duplicate validation must happen before unload");
+        expect(backend->order.empty(), "duplicate validation must happen before unload");
         expect(runtime.find("b") != nullptr, "failed duplicate snapshot must preserve old identity");
-
-        write_text_file(tmp.path / "a.module", "name: a\ndependencies: [b]\nbuild:\n  output: build/liba.so\n");
-        write_text_file(tmp.path / "b.module", "name: b\ndependencies: [a]\nbuild:\n  output: build/libb.so\n");
+        write_cpp_module(tmp, "a", "b");
+        write_cpp_module(tmp, "b", "a");
         expect(!runtime.reload_module_with_dependents("a"), "simultaneous cyclic edits must reject reload");
         expect(runtime.last_error().find("Dependency cycle detected") != std::string::npos,
                "cycle diagnostic expected");
-        expect(backend->unload_calls.empty(), "cycle validation must happen before unload");
+        expect(backend->order.empty(), "cycle validation must happen before unload");
         expect(runtime.find("a")->spec.dependencies.empty() && runtime.find("b")->spec.dependencies.empty(),
                "failed cyclic snapshot must preserve the entire old graph");
     }
 
-    void test_python_unload_prepare_failure_preserves_loaded_handle() {
+    TEST_CASE("module runtime keeps Python module loaded when unload preparation fails") {
         TempDir tmp;
         write_text_file(tmp.path / "sample.pymodule", "name: sample\nroot: Scripts\npackages: [sample]\n");
         write_text_file(tmp.path / "consumer.pymodule",
                         "name: consumer\nroot: Scripts\npackages: [consumer]\ndependencies: [sample]\n");
 
+        std::vector<ModuleEvent> events;
+        int successful_prepare_calls = 0;
         ModuleRuntime runtime;
-        runtime.set_environment(ModuleEnvironment{});
         auto backend = std::make_shared<FakePythonBackend>();
         runtime.register_backend(backend);
-        std::vector<ModuleEvent> events;
         runtime.set_event_callback([&events](const ModuleEvent& event) { events.push_back(event); });
         PythonModuleCallbacks callbacks;
         callbacks.before_module_remove = [](const ModuleRecord&, std::string& error) {
@@ -804,10 +730,10 @@ namespace {
         expect(backend->unload_calls == 0, "backend must not remove sys.modules after prepare failure");
         expect(runtime.find("sample")->state == ModuleState::Loaded, "module must remain loaded");
         expect(runtime.find("sample")->handle == loaded_handle, "retryable backend handle must be retained");
+        REQUIRE(!events.empty());
         expect(events.back().kind == ModuleEventKind::Failed,
                "preparation failure must not publish a cleanup transition");
 
-        int successful_prepare_calls = 0;
         PythonModuleCallbacks retry_callbacks;
         retry_callbacks.before_module_remove = [&successful_prepare_calls](const ModuleRecord&, std::string&) {
             ++successful_prepare_calls;
@@ -844,9 +770,9 @@ namespace {
         expect(unloading_events == 2, "initial cleanup and retry must each publish Unloading");
     }
 
-    void test_cpp_unload_prepare_failure_stays_loaded() {
+    TEST_CASE("module runtime keeps C++ module loaded when unload preparation fails") {
         TempDir tmp;
-        write_text_file(tmp.path / "native.module", "name: native\nbuild:\n  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         ModuleRuntime runtime;
         runtime.set_environment(ModuleEnvironment{});
@@ -878,7 +804,7 @@ namespace {
         expect(runtime.unload_module("native"), "C++ preparation can be retried from Loaded");
     }
 
-    void test_python_environment_lifecycle_wraps_module_handles() {
+    TEST_CASE("module runtime owns Python environment around module handles") {
         TempDir tmp;
         write_text_file(tmp.path / "sample.pymodule", "name: sample\nroot: Scripts\npackages: [sample]\n");
 
@@ -898,7 +824,7 @@ namespace {
         expect(backend->teardown_calls == 1, "shutdown must teardown session environment once");
     }
 
-    void test_python_environment_prepare_failure_aborts_discovery() {
+    TEST_CASE("module runtime rolls back failed Python environment prepare") {
         TempDir tmp;
         write_text_file(tmp.path / "sample.pymodule", "name: sample\nroot: Scripts\npackages: [sample]\n");
 
@@ -916,9 +842,9 @@ namespace {
                "environment diagnostics must remain visible on discovered records");
     }
 
-    void test_live_mutation_accepts_non_creator_thread() {
+    TEST_CASE("module runtime accepts live mutation from a non-creator thread") {
         TempDir tmp;
-        write_text_file(tmp.path / "guarded.module", "name: guarded\nbuild:\n  output: build/libguarded.so\n");
+        write_cpp_module(tmp, "guarded");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -930,25 +856,15 @@ namespace {
 
         expect(worker_result, "load must not depend on the calling thread identity");
         expect(runtime.last_error().empty(), "cross-thread load must not publish a thread-affinity error");
-        expect(backend->load_calls.size() == 1, "cross-thread load must reach the backend exactly once");
+        CHECK(backend->order == std::vector<std::string>{"load:guarded"});
         expect(runtime.find("guarded")->state == ModuleState::Loaded,
                "cross-thread load must complete the normal state transition");
     }
 
-    void test_cycle_detection() {
+    TEST_CASE("module runtime rejects dependency cycles") {
         TempDir tmp;
-
-        write_text_file(tmp.path / "a.module",
-                        "name: a\n"
-                        "dependencies: [b]\n"
-                        "build:\n"
-                        "  output: build/liba.so\n");
-
-        write_text_file(tmp.path / "b.module",
-                        "name: b\n"
-                        "dependencies: [a]\n"
-                        "build:\n"
-                        "  output: build/libb.so\n");
+        write_cpp_module(tmp, "a", "b");
+        write_cpp_module(tmp, "b", "a");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -956,17 +872,12 @@ namespace {
 
         expect(!runtime.load_all(), "cycle must fail");
         expect(runtime.last_error().find("Dependency cycle detected") != std::string::npos, "cycle error expected");
-        expect(backend->load_calls.empty(), "no module should load on cycle");
+        expect(backend->order.empty(), "no module should load on cycle");
     }
 
-    void test_missing_dependency() {
+    TEST_CASE("module runtime reports missing dependencies") {
         TempDir tmp;
-
-        write_text_file(tmp.path / "broken.module",
-                        "name: broken\n"
-                        "dependencies: [missing]\n"
-                        "build:\n"
-                        "  output: build/libbroken.so\n");
+        write_cpp_module(tmp, "broken", "missing");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -975,10 +886,10 @@ namespace {
         expect(!runtime.load_all(), "missing dependency must fail");
         expect(runtime.last_error().find("Missing dependency 'missing'") != std::string::npos,
                "missing dependency error expected");
-        expect(backend->load_calls.empty(), "backend must not be called");
+        expect(backend->order.empty(), "backend must not be called");
     }
 
-    void test_cpp_backend_clean_process_validation_reports_unresolved_symbol() {
+    TEST_CASE("cpp backend validates native artifact in clean process") {
 #ifdef _WIN32
         return;
 #else
@@ -1019,75 +930,34 @@ namespace {
 #endif
     }
 
-    void test_discovery_ignores_dist_directory() {
+    TEST_CASE("module discovery skips build output and configured roots") {
         TempDir tmp;
+        const std::string game = "name: game\nroot: .\npackages: [Scripts]\n";
+        write_text_file(tmp.path / "game.pymodule", game);
+        write_text_file(tmp.path / "dist" / "Game" / "game.pymodule", game);
+        write_text_file(tmp.path / "tests" / "test_game.pymodule", "name: test_game\nroot: .\npackages: [tests]\n");
 
-        write_text_file(tmp.path / "chess.pymodule",
-                        "name: chess\n"
-                        "root: .\n"
-                        "packages: [Scripts]\n");
-
-        write_text_file(tmp.path / "dist" / "Chess" / "chess.pymodule",
-                        "name: chess\n"
-                        "root: .\n"
-                        "packages: [Scripts]\n");
-
+        std::vector<std::string> discovered;
         ModuleRuntime runtime;
-        std::vector<ModuleEvent> events;
-        make_runtime(runtime, &events);
-        runtime.discover(tmp.path);
+        make_runtime(runtime, &discovered);
+        REQUIRE(runtime.discover(tmp.path));
+        CHECK(runtime.last_error().empty());
+        CHECK(runtime.find("game") != nullptr);
+        CHECK(runtime.find("test_game") != nullptr);
+        CHECK(discovered.size() == 2);
 
-        expect(runtime.last_error().empty(), "dist module descriptor should be ignored");
-        expect(runtime.find("chess") != nullptr, "root chess module should be discovered");
-
-        size_t discovered_count = 0;
-        for (const ModuleEvent& event : events) {
-            if (event.kind == ModuleEventKind::Discovered) {
-                discovered_count++;
-            }
-        }
-        expect(discovered_count == 1, "only root module should be discovered");
-    }
-
-    void test_discovery_ignores_configured_roots() {
-        TempDir tmp;
-
-        write_text_file(tmp.path / "game.pymodule",
-                        "name: game\n"
-                        "root: .\n"
-                        "packages: [Scripts]\n");
-
-        write_text_file(tmp.path / "tests" / "test_game.pymodule",
-                        "name: test_game\n"
-                        "root: .\n"
-                        "packages: [tests]\n");
-
-        ModuleRuntime runtime;
-        std::vector<ModuleEvent> events;
-        make_runtime(runtime, &events);
+        discovered.clear();
         runtime.set_discovery_ignored_roots({tmp.path / "tests"});
-        runtime.discover(tmp.path);
-
-        expect(runtime.last_error().empty(), "ignored module descriptor should be skipped");
-        expect(runtime.find("game") != nullptr, "root game module should be discovered");
-        expect(runtime.find("test_game") == nullptr, "ignored test module should not be discovered");
-
-        size_t discovered_count = 0;
-        for (const ModuleEvent& event : events) {
-            if (event.kind == ModuleEventKind::Discovered) {
-                discovered_count++;
-            }
-        }
-        expect(discovered_count == 1, "only non-ignored module should be discovered");
+        REQUIRE(runtime.discover(tmp.path));
+        CHECK(runtime.last_error().empty());
+        CHECK(runtime.find("game") != nullptr);
+        CHECK(runtime.find("test_game") == nullptr);
+        CHECK(discovered == std::vector<std::string>{"game"});
     }
 
-    void test_staged_cpp_unload_runs_cleanup_before_close() {
+    TEST_CASE("module runtime stages C++ unload cleanup before native close") {
         TempDir tmp;
-
-        write_text_file(tmp.path / "native.module",
-                        "name: native\n"
-                        "build:\n"
-                        "  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         ModuleRuntime runtime;
         runtime.set_environment(ModuleEnvironment{});
@@ -1106,24 +976,17 @@ namespace {
         expect(runtime.load_module("native"), "native load should succeed");
         expect(runtime.unload_module("native"), "native unload should succeed");
 
-        expect(backend->order.size() == 4, "staged unload order event count");
-        expect(backend->order[0] == "load:native", "staged load order");
-        expect(backend->order[1] == "begin:native", "begin_unload before cleanup");
-        expect(backend->order[2] == "cleanup:native", "cleanup before finish_unload");
-        expect(backend->order[3] == "finish:native", "finish_unload after cleanup");
+        CHECK((backend->order == std::vector<std::string>{
+            "load:native", "begin:native", "cleanup:native", "finish:native"}));
 
         const ModuleRecord* record = runtime.find("native");
         expect(record != nullptr && record->state == ModuleState::Unloaded, "native unloaded after staged cleanup");
         expect(record != nullptr && !record->handle, "native handle reset after staged finish");
     }
 
-    void test_staged_cpp_unload_keeps_handle_when_cleanup_fails() {
+    TEST_CASE("module runtime keeps native handle loaded when C++ cleanup fails") {
         TempDir tmp;
-
-        write_text_file(tmp.path / "native.module",
-                        "name: native\n"
-                        "build:\n"
-                        "  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         ModuleRuntime runtime;
         runtime.set_environment(ModuleEnvironment{});
@@ -1142,10 +1005,7 @@ namespace {
         expect(runtime.load_module("native"), "native load before failed cleanup should succeed");
         expect(!runtime.unload_module("native"), "native unload should fail when cleanup fails");
 
-        expect(backend->order.size() == 3, "failed cleanup order event count");
-        expect(backend->order[0] == "load:native", "failed cleanup load order");
-        expect(backend->order[1] == "begin:native", "failed cleanup begin order");
-        expect(backend->order[2] == "cleanup:native", "failed cleanup before skipped finish");
+        CHECK((backend->order == std::vector<std::string>{"load:native", "begin:native", "cleanup:native"}));
 
         const ModuleRecord* record = runtime.find("native");
         expect(record != nullptr && record->state == ModuleState::CleanupFailed,
@@ -1166,14 +1026,13 @@ namespace {
         };
         runtime.set_cpp_callbacks(std::move(retry_callbacks));
         expect(runtime.unload_module("native"), "retained staged handle should be releasable on retry");
-        expect(backend->order.size() == 5, "retry must only repeat the incomplete phases");
-        expect(backend->order[3] == "cleanup:native", "retry resumes contribution cleanup");
-        expect(backend->order[4] == "finish:native", "retry closes only after cleanup succeeds");
+        CHECK((backend->order == std::vector<std::string>{
+            "load:native", "begin:native", "cleanup:native", "cleanup:native", "finish:native"}));
     }
 
-    void test_staged_cpp_finish_retry_does_not_repeat_completed_phases() {
+    TEST_CASE("module runtime retries only the incomplete native finish phase") {
         TempDir tmp;
-        write_text_file(tmp.path / "native.module", "name: native\nbuild:\n  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         ModuleRuntime runtime;
         runtime.set_environment(ModuleEnvironment{});
@@ -1196,16 +1055,15 @@ namespace {
 
         backend->fail_finish = false;
         expect(runtime.unload_module("native"), "finish retry must complete unload");
-        expect(backend->order.size() == 5, "finish retry must add exactly one backend call");
-        expect(backend->order[4] == "finish:native", "finish retry must not repeat begin or cleanup");
+        CHECK((backend->order == std::vector<std::string>{
+            "load:native", "begin:native", "cleanup:native", "finish:native", "finish:native"}));
     }
 
-    void test_discovery_rejects_active_handles_without_losing_records() {
+    TEST_CASE("module runtime rejects discovery over active backend handles") {
         TempDir first;
         TempDir second;
-        write_text_file(first.path / "active.module", "name: active\nbuild:\n  output: build/libactive.so\n");
-        write_text_file(second.path / "replacement.module",
-                        "name: replacement\nbuild:\n  output: build/libreplacement.so\n");
+        write_cpp_module(first, "active");
+        write_cpp_module(second, "replacement");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -1216,18 +1074,17 @@ namespace {
         expect(runtime.find("active") != nullptr, "active record must survive rejected rediscovery");
         expect(runtime.find("active")->handle != nullptr, "active handle must survive rejected rediscovery");
         expect(runtime.find("replacement") == nullptr, "rejected rediscovery must not publish replacement records");
-        expect(backend->unload_calls.empty(), "rediscovery must not implicitly unload modules");
+        CHECK(backend->order == std::vector<std::string>{"load:active"});
 
         expect(runtime.shutdown(), "explicit shutdown should unload the active module");
         expect(runtime.discover(second.path), "discovery should succeed after shutdown");
         expect(runtime.find("replacement") != nullptr, "replacement should be visible after safe discovery");
     }
 
-    void test_shutdown_unloads_reverse_dependencies_and_retries_failed_handles() {
+    TEST_CASE("module runtime shutdown retries failed handles in reverse dependency order") {
         TempDir tmp;
-        write_text_file(tmp.path / "core.module", "name: core\nbuild:\n  output: build/libcore.so\n");
-        write_text_file(tmp.path / "game.module",
-                        "name: game\ndependencies: [core]\nbuild:\n  output: build/libgame.so\n");
+        write_cpp_module(tmp, "core");
+        write_cpp_module(tmp, "game", "core");
 
         ModuleRuntime runtime;
         auto backend = make_runtime(runtime);
@@ -1236,26 +1093,23 @@ namespace {
 
         backend->fail_unload_module = "game";
         expect(!runtime.shutdown(), "shutdown must report retained failed handle");
-        expect(backend->unload_calls.size() == 1, "dependency guard must keep core backend untouched");
-        expect(backend->unload_calls[0] == "game", "shutdown must unload dependent first");
+        CHECK((backend->order == std::vector<std::string>{"load:core", "load:game", "unload:game"}));
         expect(runtime.find("game")->state == ModuleState::CleanupFailed,
                "failed shutdown record should enter retryable cleanup state");
         expect(runtime.find("game")->handle != nullptr, "failed shutdown must retain backend handle");
         expect(runtime.find("core")->handle != nullptr, "dependency stays active while dependent handle remains");
 
         backend->fail_unload_module.clear();
-        backend->unload_calls.clear();
+        backend->order.clear();
         expect(runtime.shutdown(), "second shutdown should retry retained handles");
-        expect(backend->unload_calls.size() == 2, "retry should unload both retained handles");
-        expect(backend->unload_calls[0] == "game", "retry keeps reverse dependency order");
-        expect(backend->unload_calls[1] == "core", "retry unloads dependency last");
+        CHECK((backend->order == std::vector<std::string>{"unload:game", "unload:core"}));
         expect(runtime.find("game")->handle == nullptr, "retry clears dependent handle");
         expect(runtime.find("core")->handle == nullptr, "retry clears dependency handle");
     }
 
-    void test_destructor_runs_non_throwing_shutdown() {
+    TEST_CASE("module runtime destructor performs non-throwing shutdown") {
         TempDir tmp;
-        write_text_file(tmp.path / "native.module", "name: native\nbuild:\n  output: build/libnative.so\n");
+        write_cpp_module(tmp, "native");
 
         auto backend = std::make_shared<FakeCppBackend>();
         {
@@ -1266,11 +1120,10 @@ namespace {
             expect(runtime.load_module("native"), "destructor test module should load");
         }
 
-        expect(backend->unload_calls.size() == 1, "destructor must attempt runtime shutdown");
-        expect(backend->unload_calls[0] == "native", "destructor should unload the active module");
+        CHECK((backend->order == std::vector<std::string>{"load:native", "unload:native"}));
     }
 
-    void test_cpp_backend_cleans_shadow_artifacts_after_repeated_unload() {
+    TEST_CASE("cpp backend cleans shadow artifacts after repeated unload") {
         TempDir tmp;
         const std::filesystem::path artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
         const std::filesystem::path shadow_root = tmp.path / "shadow-cache";
@@ -1314,7 +1167,7 @@ namespace {
         }
     }
 
-    void test_cpp_reload_removes_old_shadow_before_publishing_replacement() {
+    TEST_CASE("cpp reload removes the old shadow before publishing its replacement") {
         TempDir tmp;
         write_shadow_test_descriptor(tmp.path, "shadow_test");
         const std::filesystem::path shadow_root = tmp.path / "shadow-cache";
@@ -1345,7 +1198,7 @@ namespace {
         expect(count_regular_files(shadow_root) == 0, "shadow reload final unload must leave no native shadow files");
     }
 
-    void test_cpp_reload_tracks_missing_artifact_and_failed_replacement() {
+    TEST_CASE("cpp reload detects missing artifacts and retries failed replacements") {
         TempDir tmp;
         const auto artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
         const auto backup = artifact.parent_path() / "saved-artifact";
@@ -1370,7 +1223,7 @@ namespace {
         expect(!runtime.needs_reload("shadow_test"), "intentional unload must not request reload");
     }
 
-    void test_cpp_backend_cleans_shadow_after_post_copy_load_failure() {
+    TEST_CASE("cpp backend cleans shadow artifacts after post-copy load failure") {
         TempDir tmp;
         write_shadow_test_descriptor(tmp.path, "shadow_test");
         const std::filesystem::path shadow_root = tmp.path / "shadow-cache";
@@ -1392,7 +1245,7 @@ namespace {
         expect(count_regular_files(shadow_root) == 0, "failed post-copy load must remove shadow file");
     }
 
-    void test_cpp_backend_shadow_sessions_do_not_collide_between_runtimes() {
+    TEST_CASE("cpp backend shadow sessions are collision-free across concurrent runtimes") {
         TempDir first;
         TempDir second;
         write_shadow_test_descriptor(first.path, "shadow_test");
@@ -1430,7 +1283,7 @@ namespace {
         expect(count_regular_files(shadow_root) == 0, "concurrent shutdown must remove every shadow file");
     }
 
-    void test_cpp_backend_prunes_only_aged_abandoned_shadow_sessions() {
+    TEST_CASE("cpp backend prunes only aged abandoned shadow sessions") {
         TempDir tmp;
         write_shadow_test_descriptor(tmp.path, "shadow_test");
         const std::filesystem::path shadow_root = tmp.path / "shadow-cache";
@@ -1455,51 +1308,32 @@ namespace {
         expect(runtime.shutdown(), "abandoned cleanup runtime should shut down");
     }
 
-    void test_native_abi_rejects_missing_descriptor_before_init_scope() {
+    TEST_CASE("native ABI rejects missing and incompatible descriptors before registration") {
         TempDir tmp;
         write_native_abi_descriptor(tmp.path, "abi_missing", TERMIN_MODULES_TEST_ABI_MISSING);
-
-        ModuleEnvironment environment;
-        environment.sdk_prefix = TERMIN_MODULES_TEST_BUILD_ROOT;
-        ModuleRuntime runtime;
-        runtime.set_environment(environment);
-        runtime.register_backend(std::make_shared<CppModuleBackend>());
-        int init_scope_calls = 0;
-        CppModuleCallbacks callbacks;
-        callbacks.before_native_init = [&](const ModuleRecord&) {
-            ++init_scope_calls;
-        };
-        runtime.set_cpp_callbacks(std::move(callbacks));
-        expect(runtime.discover(tmp.path), "missing ABI descriptor discovery should succeed");
-        expect(!runtime.load_module("abi_missing"), "missing ABI descriptor must reject load");
-        expect(init_scope_calls == 0, "missing ABI descriptor must fail before registration scope");
-        expect(runtime.last_error().find("missing native module descriptor") != std::string::npos,
-               "missing ABI descriptor diagnostic should be actionable: " + runtime.last_error());
-    }
-
-    void test_native_abi_rejects_version_mismatch_before_init_scope() {
-        TempDir tmp;
         write_native_abi_descriptor(tmp.path, "abi_mismatch", TERMIN_MODULES_TEST_ABI_MISMATCH);
 
+        int init_scope_calls = 0;
         ModuleEnvironment environment;
         environment.sdk_prefix = TERMIN_MODULES_TEST_BUILD_ROOT;
         ModuleRuntime runtime;
         runtime.set_environment(environment);
         runtime.register_backend(std::make_shared<CppModuleBackend>());
-        int init_scope_calls = 0;
         CppModuleCallbacks callbacks;
-        callbacks.before_native_init = [&](const ModuleRecord&) {
-            ++init_scope_calls;
-        };
+        callbacks.before_native_init = [&](const ModuleRecord&) { ++init_scope_calls; };
         runtime.set_cpp_callbacks(std::move(callbacks));
-        expect(runtime.discover(tmp.path), "ABI mismatch discovery should succeed");
-        expect(!runtime.load_module("abi_mismatch"), "ABI mismatch must reject load");
-        expect(init_scope_calls == 0, "ABI mismatch must fail before registration scope");
+        REQUIRE(runtime.discover(tmp.path));
+        CHECK(!runtime.load_module("abi_missing"));
+        CHECK(init_scope_calls == 0);
+        expect(runtime.last_error().find("missing native module descriptor") != std::string::npos,
+               "missing ABI descriptor diagnostic should be actionable: " + runtime.last_error());
+        CHECK(!runtime.load_module("abi_mismatch"));
+        CHECK(init_scope_calls == 0);
         expect(runtime.last_error().find("native module ABI mismatch") != std::string::npos,
                "ABI mismatch diagnostic should include module and host versions: " + runtime.last_error());
     }
 
-    void test_native_abi_propagates_structured_init_failure_once() {
+    TEST_CASE("native ABI propagates structured init failure exactly once") {
         TempDir tmp;
         write_native_abi_descriptor(tmp.path, "abi_init_failure", TERMIN_MODULES_TEST_ABI_INIT_FAILURE);
 
@@ -1525,7 +1359,7 @@ namespace {
         expect(runtime.find("abi_init_failure")->handle == nullptr, "failed init must not publish native handle");
     }
 
-    void test_native_init_failure_retains_library_until_owner_cleanup_completes() {
+    TEST_CASE("native init failure retains its library until owner cleanup completes") {
         TempDir tmp;
         write_native_abi_descriptor(tmp.path, "abi_init_failure", TERMIN_MODULES_TEST_ABI_INIT_FAILURE);
 
@@ -1574,7 +1408,7 @@ namespace {
                "successful cleanup retry must remove the retained native shadow");
     }
 
-    void test_native_abi_shutdown_failure_is_retryable_and_metadata_is_exposed() {
+    TEST_CASE("native ABI exposes metadata and retries fallible shutdown") {
         TempDir tmp;
         write_native_abi_descriptor(tmp.path, "abi_shutdown_retry", TERMIN_MODULES_TEST_ABI_SHUTDOWN_RETRY);
 
@@ -1604,66 +1438,6 @@ namespace {
     }
 
 } // namespace
-
-TEST_CASE("module runtime parses descriptors and discovers modules") {
-    test_descriptor_parsing_and_discovery();
-}
-
-TEST_CASE("module runtime publishes discovery events after committing the descriptor batch") {
-    test_discovery_events_observe_committed_descriptor_batch();
-}
-
-TEST_CASE("module runtime resolves deterministic selected mixed closure") {
-    test_selected_closure_is_deterministic_and_mixed();
-}
-
-TEST_CASE("module runtime rejects explicit component descriptor lists") {
-    test_descriptor_rejects_explicit_components();
-}
-
-TEST_CASE("module runtime respects load order and unload guards") {
-    test_load_order_and_unload_guard();
-}
-
-TEST_CASE("module runtime cascade reload unloads dependents before dependencies") {
-    test_cascade_reload_unloads_dependents_before_dependency();
-}
-
-TEST_CASE("module runtime cascade reload does not load inactive dependents") {
-    test_cascade_reload_leaves_unloaded_dependents_unloaded();
-}
-
-TEST_CASE("module runtime cascade reload stops on dependent load failure") {
-    test_cascade_reload_stops_on_dependent_load_failure();
-}
-
-TEST_CASE("module runtime single reload completes unload before replacement load") {
-    test_single_reload_crosses_completed_unload_before_replacement_load();
-}
-
-TEST_CASE("module runtime cascade unload failure blocks every replacement load") {
-    test_cascade_unload_failure_prevents_every_replacement_load();
-}
-
-TEST_CASE("module runtime cleans partial replacement handles before reporting failure") {
-    test_failed_replacement_handle_is_cleaned_before_reporting_failure();
-}
-
-TEST_CASE("module runtime rejects invalid descriptor snapshots before unload") {
-    test_reload_rejects_invalid_descriptor_before_unload();
-}
-
-TEST_CASE("module runtime cascade reload uses updated dependency snapshot") {
-    test_cascade_reload_uses_atomic_updated_dependency_graph();
-}
-
-TEST_CASE("module runtime rebuild distinguishes clean outcomes") {
-    test_rebuild_distinguishes_no_clean_step_from_clean_failure();
-}
-
-TEST_CASE("cpp rebuild ignores generated native outputs") {
-    test_cpp_rebuild_ignores_generated_native_outputs();
-}
 
 TEST_CASE("cpp descriptors reject invalid additional outputs") {
     TempDir tmp;
@@ -1853,114 +1627,6 @@ endif()
     CHECK(runtime.load_module("shadow_test"));
 }
 
-TEST_CASE("module runtime rejects duplicate ids and simultaneous cycles atomically") {
-    test_reload_rejects_duplicate_ids_and_simultaneous_cycle_atomically();
-}
-
-TEST_CASE("module runtime keeps Python module loaded when unload preparation fails") {
-    test_python_unload_prepare_failure_preserves_loaded_handle();
-}
-
-TEST_CASE("module runtime keeps C++ module loaded when unload preparation fails") {
-    test_cpp_unload_prepare_failure_stays_loaded();
-}
-
-TEST_CASE("module runtime owns Python environment around module handles") {
-    test_python_environment_lifecycle_wraps_module_handles();
-}
-
-TEST_CASE("module runtime rolls back failed Python environment prepare") {
-    test_python_environment_prepare_failure_aborts_discovery();
-}
-
-TEST_CASE("module runtime accepts live mutation from a non-creator thread") {
-    test_live_mutation_accepts_non_creator_thread();
-}
-
-TEST_CASE("module runtime rejects dependency cycles") {
-    test_cycle_detection();
-}
-
-TEST_CASE("module runtime reports missing dependencies") {
-    test_missing_dependency();
-}
-
-TEST_CASE("cpp backend validates native artifact in clean process") {
-    test_cpp_backend_clean_process_validation_reports_unresolved_symbol();
-}
-
-TEST_CASE("module runtime ignores dist build output") {
-    test_discovery_ignores_dist_directory();
-}
-
-TEST_CASE("module runtime ignores configured discovery roots") {
-    test_discovery_ignores_configured_roots();
-}
-
-TEST_CASE("module runtime stages C++ unload cleanup before native close") {
-    test_staged_cpp_unload_runs_cleanup_before_close();
-}
-
-TEST_CASE("module runtime keeps native handle loaded when C++ cleanup fails") {
-    test_staged_cpp_unload_keeps_handle_when_cleanup_fails();
-}
-
-TEST_CASE("module runtime retries only the incomplete native finish phase") {
-    test_staged_cpp_finish_retry_does_not_repeat_completed_phases();
-}
-
-TEST_CASE("module runtime rejects discovery over active backend handles") {
-    test_discovery_rejects_active_handles_without_losing_records();
-}
-
-TEST_CASE("module runtime shutdown retries failed handles in reverse dependency order") {
-    test_shutdown_unloads_reverse_dependencies_and_retries_failed_handles();
-}
-
-TEST_CASE("module runtime destructor performs non-throwing shutdown") {
-    test_destructor_runs_non_throwing_shutdown();
-}
-
-TEST_CASE("cpp backend cleans shadow artifacts after repeated unload") {
-    test_cpp_backend_cleans_shadow_artifacts_after_repeated_unload();
-}
-
-TEST_CASE("cpp reload removes the old shadow before publishing its replacement") {
-    test_cpp_reload_removes_old_shadow_before_publishing_replacement();
-}
-
-TEST_CASE("cpp backend cleans shadow artifacts after post-copy load failure") {
-    test_cpp_backend_cleans_shadow_after_post_copy_load_failure();
-}
-
-TEST_CASE("cpp reload detects missing artifacts and retries failed replacements") {
-    test_cpp_reload_tracks_missing_artifact_and_failed_replacement();
-}
-
-TEST_CASE("cpp backend shadow sessions are collision-free across concurrent runtimes") {
-    test_cpp_backend_shadow_sessions_do_not_collide_between_runtimes();
-}
-
-TEST_CASE("cpp backend prunes only aged abandoned shadow sessions") {
-    test_cpp_backend_prunes_only_aged_abandoned_shadow_sessions();
-}
-
-TEST_CASE("native ABI rejects missing descriptor before registration") {
-    test_native_abi_rejects_missing_descriptor_before_init_scope();
-}
-
-TEST_CASE("native ABI rejects version mismatch before registration") {
-    test_native_abi_rejects_version_mismatch_before_init_scope();
-}
-
-TEST_CASE("native ABI propagates structured init failure exactly once") {
-    test_native_abi_propagates_structured_init_failure_once();
-}
-
-TEST_CASE("native init failure retains its library until owner cleanup completes") {
-    test_native_init_failure_retains_library_until_owner_cleanup_completes();
-}
-
 TEST_CASE("failed native init retains the module when its shutdown is busy") {
     TempDir tmp;
     write_native_abi_descriptor(tmp.path, "abi_busy_rollback", TERMIN_MODULES_TEST_ABI_BUSY_ROLLBACK);
@@ -1972,10 +1638,6 @@ TEST_CASE("failed native init retains the module when its shutdown is busy") {
     CHECK(runtime.last_error().find("backend still owns a live world") != std::string::npos);
     CHECK(runtime.unload_module("abi_busy_rollback"));
     CHECK(runtime.find("abi_busy_rollback")->handle == nullptr);
-}
-
-TEST_CASE("native ABI exposes metadata and retries fallible shutdown") {
-    test_native_abi_shutdown_failure_is_retryable_and_metadata_is_exposed();
 }
 
 TEST_CASE("module text diagnostics are sanitized to utf8") {

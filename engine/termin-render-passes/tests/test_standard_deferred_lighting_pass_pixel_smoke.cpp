@@ -4,6 +4,7 @@
 #include <termin/render/execute_context.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
+#include <termin/render/skybox_pass.hpp>
 #include <termin/render/view_lighting.hpp>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/tc_scene.hpp>
@@ -35,6 +36,7 @@ extern "C" {
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -664,6 +666,34 @@ namespace {
             require(std::abs(axis[0] - diagonal[0]) < 0.001f && near(axis[2], diagonal[2]),
                     "Gradient reflection changed with azimuth");
         }
+
+        // Draw the same sky directly. Translating the camera must not tilt the horizon.
+        tc_scene_set_skybox_horizon_srgb_color(scene.handle(), {0, 1, 0, 1});
+        auto& camera = context.view.primary.emplace();
+        camera.position.z = 50;
+        camera.view(3, 2) = -camera.position.z;
+        camera.projection = termin::Mat44::perspective(std::numbers::pi / 2, double(WIDTH) / HEIGHT, 0.1, 100);
+        termin::SkyBoxPass sky("empty", "color_hdr");
+        render_context.begin_frame();
+        sky.execute(context);
+        render_context.end_frame();
+        device->wait_idle();
+        require(device->read_texture_rgba_float(hdr, pixels.data()), "Failed to read the skybox");
+        sky.destroy();
+
+        // With a 90 degree vertical FOV, these pixel centers look along (1, HEIGHT, ±dz).
+        constexpr auto row = HEIGHT / 4;
+        constexpr float dz = HEIGHT - 2 * row - 1;
+        const float h = dz / std::sqrt(1.0f + HEIGHT * HEIGHT + dz * dz);
+        const auto above = pixel_at(pixels, WIDTH / 2, row);
+        const auto below = pixel_at(pixels, WIDTH / 2, HEIGHT - 1 - row);
+        print_pixel("skybox above horizon", above);
+        print_pixel("skybox below horizon", below);
+        require(near(above[0], h * h) && near(above[1], 1 - h * h) && near(above[2], 0),
+                "Expected quadratic red above the green horizon");
+        require(near(below[0], 0) && near(below[1], 1 - h) && near(below[2], h),
+                "Expected linear blue below the green horizon");
+
         context.view.primary = create_camera();
         context.frame_graph_resources.erase(pass.environment_res);
         pass.environment_res.clear();
@@ -970,6 +1000,7 @@ int main(int argc, char** argv) {
     tc_shader_init();
     termin::register_builtin_render_pass_types();
     termin::EnvironmentLightingPass::register_type();
+    termin::SkyBoxPass::register_type();
     tc_scene_ext_registry_init();
     tc_scene_render_state_extension_init();
     tc_scene_pool_init();

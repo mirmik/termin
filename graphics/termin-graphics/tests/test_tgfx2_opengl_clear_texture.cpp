@@ -1,12 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <limits>
-#include <stdexcept>
 
-#define SDL_MAIN_HANDLED
-#include <SDL.h>
+#include "tgfx2_opengl_test.hpp"
 #include "tgfx2/i_command_list.hpp"
 #include "tgfx2/opengl/opengl_render_device.hpp"
 
@@ -14,22 +11,7 @@ namespace {
     constexpr int width = 7;
     constexpr int height = 5;
 
-    void require(bool ok, const char* message) {
-        if (!ok)
-            throw std::runtime_error(message);
-    }
-
-    struct Context {
-        SDL_Window* window = nullptr;
-        SDL_GLContext context = nullptr;
-        ~Context() {
-            if (context)
-                SDL_GL_DeleteContext(context);
-            if (window)
-                SDL_DestroyWindow(window);
-            SDL_Quit();
-        }
-    };
+    using tgfx::tests::require;
 
     struct State {
         GLint draw = 0;
@@ -148,30 +130,5 @@ namespace {
 } // namespace
 
 int main() {
-    Context context;
-    SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        std::fprintf(stderr, "Window creation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    context.window = SDL_CreateWindow("OpenGL clear texture", 0, 0, width, height,
-                                      SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    if (context.window)
-        context.context = SDL_GL_CreateContext(context.window);
-    if (!context.context) {
-        std::fprintf(stderr, "Window creation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-    try {
-        run(tgfx::GlFeatureTier::Modern);
-        run(tgfx::GlFeatureTier::Constrained33);
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "OpenGL clear texture: %s\n", error.what());
-        return 1;
-    }
-    std::puts("OpenGL clear texture rectangle and state regressions passed");
-    return 0;
+    return tgfx::tests::run_opengl_test("OpenGL clear texture", width, height, run);
 }

@@ -5,29 +5,13 @@
 #include <span>
 #include <stdexcept>
 
-#define SDL_MAIN_HANDLED
-#include <SDL.h>
+#include "tgfx2_opengl_test.hpp"
 #include "tgfx2/opengl/opengl_render_device.hpp"
 
 namespace {
     constexpr int extent = 8;
 
-    void require(bool condition, const char* message) {
-        if (!condition)
-            throw std::runtime_error(message);
-    }
-
-    struct Context {
-        SDL_Window* window = nullptr;
-        SDL_GLContext context = nullptr;
-        ~Context() {
-            if (context)
-                SDL_GL_DeleteContext(context);
-            if (window)
-                SDL_DestroyWindow(window);
-            SDL_Quit();
-        }
-    };
+    using tgfx::tests::require;
 
     struct Bindings {
         GLint vao = 0;
@@ -186,30 +170,5 @@ void main() { color = vec4(0.0, 1.0, 0.0, 1.0); }
 } // namespace
 
 int main() {
-    Context context;
-    SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        std::fprintf(stderr, "Window creation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    context.window = SDL_CreateWindow("OpenGL buffer state", 0, 0, extent, extent,
-                                      SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    if (context.window)
-        context.context = SDL_GL_CreateContext(context.window);
-    if (!context.context) {
-        std::fprintf(stderr, "Window creation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-    try {
-        run(tgfx::GlFeatureTier::Modern);
-        run(tgfx::GlFeatureTier::Constrained33);
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "OpenGL buffer state: %s\n", error.what());
-        return 1;
-    }
-    std::puts("OpenGL buffer state and indexed draw regressions passed");
-    return 0;
+    return tgfx::tests::run_opengl_test("OpenGL buffer state", extent, extent, run);
 }

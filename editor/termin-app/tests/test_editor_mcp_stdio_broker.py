@@ -6,10 +6,13 @@ import runpy
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+from termin.editor_core.mcp_contract import editor_mcp_tool_schemas
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -39,30 +42,12 @@ class _EditorEndpoint:
         self.token = token
         self.tool_result = tool_result
         self.requests: list[dict[str, object]] = []
-        self._server = self._create_server()
-        # shutdown() waits for the next poll, which defaults to half a second per endpoint.
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
-        )
-        self._started = False
 
     @property
-    def url(self) -> str:
-        host, port = self._server.server_address
-        return f"http://{host}:{port}/mcp"
+    def methods(self):
+        return [request["method"] for request in self.requests]
 
-    def start(self) -> None:
-        self._started = True
-        self._thread.start()
-
-    def stop(self) -> None:
-        if self._started:
-            self._server.shutdown()
-        self._server.server_close()
-        if self._started:
-            self._thread.join(timeout=2.0)
-
-    def _create_server(self) -> ThreadingHTTPServer:
+    def create_server(self) -> ThreadingHTTPServer:
         endpoint = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -97,7 +82,7 @@ class _EditorEndpoint:
 
         try:
             return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        except OSError as exc:
+        except PermissionError as exc:
             pytest.skip(f"local loopback listener is unavailable: {exc}")
 
 
@@ -138,55 +123,71 @@ class _BrokerProcess:
         self._reader.start()
 
     def request(self, payload: dict[str, object]) -> dict[str, object]:
-        assert self.process.stdin is not None
-        self.process.stdin.write(json.dumps(payload) + "\n")
-        self.process.stdin.flush()
-        line = self._responses.get(timeout=5.0)
-        return json.loads(line)
+        self.notify(payload)
+        return json.loads(self._responses.get(timeout=5.0))
 
     def notify(self, payload: dict[str, object]) -> None:
         assert self.process.stdin is not None
         self.process.stdin.write(json.dumps(payload) + "\n")
         self.process.stdin.flush()
 
-    def close(self) -> tuple[str, str]:
-        assert self.process.stdin is not None
+    def execute(self, marker: str, request_id: str | int = 2):
+        return self.request({
+            "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+            "params": {"name": "execute_python_script", "arguments": {"script": f"print({marker!r})"}},
+        })
+
+    def close(self) -> str:
         self.process.stdin.close()
-        return_code = self.process.wait(timeout=5.0)
-        assert return_code == 0
-        assert self.process.stdout is not None
-        assert self.process.stderr is not None
-        stdout_tail = self.process.stdout.read()
-        stderr = self.process.stderr.read()
-        return stdout_tail, stderr
+        assert self.process.wait(timeout=5.0) == 0
+        self._reader.join(timeout=2.0)
+        assert not self._reader.is_alive()
+        assert self._responses.empty(), "Unexpected output on the broker's stdout"
+        return self.process.stderr.read()
 
     def _read_stdout(self) -> None:
-        assert self.process.stdout is not None
         for line in self.process.stdout:
             self._responses.put(line)
 
 
-def _write_session(
-    path: Path,
-    endpoint: _EditorEndpoint,
-    *,
-    instance_id: str = "test-instance",
-    project_path: Path | None = None,
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "instance_id": instance_id,
-                "pid": 123,
-                "project_path": str(project_path) if project_path is not None else None,
-                "started_at": 1.0,
-                "url": endpoint.url,
-                "token": endpoint.token,
-            }
-        ),
-        encoding="utf-8",
-    )
+@contextmanager
+def _editor(path: Path, project: Path | None = None, *, token=None, tool_result=None):
+    """Leave the descriptor on disk after shutdown, as in an unclean editor exit."""
+    endpoint = _EditorEndpoint(token or f"{path.stem}-token", tool_result=tool_result)
+    with endpoint.create_server() as server:
+        host, port = server.server_address
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "instance_id": f"{path.stem}-instance", "pid": 123,
+            "project_path": str(project) if project is not None else None,
+            "started_at": 1.0, "url": f"http://{host}:{port}/mcp", "token": endpoint.token,
+        }), encoding="utf-8")
+        # shutdown() waits for the next poll, by default half a second per endpoint.
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        try:
+            yield endpoint
+        finally:
+            server.shutdown()
+            thread.join(timeout=2.0)
+
+
+@contextmanager
+def _broker(*args, initialize=True, expected_error=None, **kwargs):
+    broker = _BrokerProcess(*args, **kwargs)
+    with broker.process:
+        try:
+            if initialize:
+                _initialize(broker)
+            yield broker
+            stderr = broker.close()
+            if expected_error is None:
+                assert stderr == ""
+            else:
+                assert expected_error in stderr
+        finally:
+            if broker.process.poll() is None:
+                broker.process.kill()
 
 
 def _initialize(broker: _BrokerProcess) -> None:
@@ -207,390 +208,126 @@ def _initialize(broker: _BrokerProcess) -> None:
     broker.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
 
-def _call_execute(broker: _BrokerProcess, request_id: str, marker: str) -> dict[str, object]:
-    return broker.request(
-        {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "tools/call",
-            "params": {
-                "name": "execute_python_script",
-                "arguments": {"script": f"print({marker!r})"},
-            },
-        }
-    )
-
-
 def test_two_brokers_keep_explicit_editor_sessions_isolated(tmp_path: Path):
-    first_endpoint = _EditorEndpoint("first-token")
-    second_endpoint = _EditorEndpoint("second-token")
-    first_endpoint.start()
-    second_endpoint.start()
-    first_session = tmp_path / "first" / "session.json"
-    second_session = tmp_path / "second" / "session.json"
-    first_session.parent.mkdir()
-    second_session.parent.mkdir()
-    _write_session(first_session, first_endpoint)
-    _write_session(second_session, second_endpoint)
-    first_broker = _BrokerProcess(first_session)
-    second_broker = _BrokerProcess(second_session)
-    try:
-        _initialize(first_broker)
-        _initialize(second_broker)
-
-        assert _call_execute(first_broker, "first-call", "first")["result"]["isError"] is False
-        assert _call_execute(second_broker, "second-call", "second")["result"]["isError"] is False
-        assert first_endpoint.requests[0]["params"]["arguments"]["script"] == "print('first')"
-        assert second_endpoint.requests[0]["params"]["arguments"]["script"] == "print('second')"
-
-        assert first_broker.close() == ("", "")
-        assert second_broker.close() == ("", "")
-    finally:
-        first_endpoint.stop()
-        second_endpoint.stop()
-        if first_broker.process.poll() is None:
-            first_broker.process.terminate()
-        if second_broker.process.poll() is None:
-            second_broker.process.terminate()
+    first_session = tmp_path / "first.json"
+    second_session = tmp_path / "second.json"
+    with _editor(first_session) as first, _editor(second_session) as second:
+        with _broker(first_session) as first_broker, _broker(second_session) as second_broker:
+            # Listing tools is local to the broker even with a running editor.
+            listed = first_broker.request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            assert listed["result"]["tools"] == editor_mcp_tool_schemas()
+            assert first_broker.execute("first", "first-call")["result"]["isError"] is False
+            assert second_broker.execute("second", "second-call")["result"]["isError"] is False
+            assert first.methods == second.methods == ["tools/call"]
+            assert first.requests[0]["params"]["arguments"]["script"] == "print('first')"
+            assert second.requests[0]["params"]["arguments"]["script"] == "print('second')"
 
 
-@pytest.mark.parametrize("strict_project", [False, True])
-def test_registry_broker_selects_user_editor_by_project(tmp_path: Path, strict_project: bool):
-    first_endpoint = _EditorEndpoint("first-token")
-    second_endpoint = _EditorEndpoint("second-token")
-    first_endpoint.start()
-    second_endpoint.start()
-    registry = tmp_path / "registry"
-    first_project = tmp_path / "first-project"
-    second_project = tmp_path / "second-project"
-    first_project.mkdir()
-    second_project.mkdir()
-    _write_session(
-        registry / "first.json",
-        first_endpoint,
-        instance_id="first-instance",
-        project_path=first_project,
-    )
-    _write_session(
-        registry / "second.json",
-        second_endpoint,
-        instance_id="second-instance",
-        project_path=second_project,
-    )
-    broker = _BrokerProcess(registry_dir=registry, project=first_project, strict_project=strict_project)
-    try:
-        _initialize(broker)
-
-        called = _call_execute(broker, "project-call", "selected-project")
-
-        assert called["result"]["isError"] is False
-        discovery_requests = [] if strict_project else ["ping"]
-        assert [request["method"] for request in first_endpoint.requests] == [*discovery_requests, "tools/call"]
-        assert first_endpoint.requests[-1]["params"]["arguments"]["script"] == "print('selected-project')"
-        assert [request["method"] for request in second_endpoint.requests] == discovery_requests
-        assert broker.close() == ("", "")
-    finally:
-        first_endpoint.stop()
-        second_endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
-
-
-def test_registry_broker_selects_editor_for_project_nested_under_workspace(
-    tmp_path: Path,
-):
-    nested_endpoint = _EditorEndpoint("nested-token")
-    unrelated_endpoint = _EditorEndpoint("unrelated-token")
-    nested_endpoint.start()
-    unrelated_endpoint.start()
+@pytest.mark.parametrize(
+    ("relative_project", "strict_project"), [(".", False), (".", True), ("test-projects/showcase", False)],
+    ids=["exact", "strict", "nested-under-workspace"],
+)
+def test_registry_broker_selects_user_editor_by_project(tmp_path: Path, relative_project, strict_project):
     registry = tmp_path / "registry"
     workspace = tmp_path / "workspace"
-    nested_project = workspace / "test-projects" / "showcase"
-    unrelated_project = tmp_path / "unrelated-project"
-    nested_project.mkdir(parents=True)
-    unrelated_project.mkdir()
-    _write_session(
-        registry / "nested.json",
-        nested_endpoint,
-        instance_id="nested-instance",
-        project_path=nested_project,
-    )
-    _write_session(
-        registry / "unrelated.json",
-        unrelated_endpoint,
-        instance_id="unrelated-instance",
-        project_path=unrelated_project,
-    )
-    broker = _BrokerProcess(registry_dir=registry, project=workspace)
-    try:
-        _initialize(broker)
-
-        called = _call_execute(broker, "nested-call", "nested")
-
-        assert called["result"]["isError"] is False
-        assert [request["method"] for request in nested_endpoint.requests] == [
-            "ping",
-            "tools/call",
-        ]
-        assert nested_endpoint.requests[1]["params"]["arguments"]["script"] == ("print('nested')")
-        assert [request["method"] for request in unrelated_endpoint.requests] == ["ping"]
-        assert broker.close() == ("", "")
-    finally:
-        nested_endpoint.stop()
-        unrelated_endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+    project = workspace / relative_project
+    project.mkdir(parents=True)
+    with (
+        _editor(registry / "first.json", project) as first,
+        _editor(registry / "second.json", tmp_path / "unrelated") as second,
+        _broker(registry_dir=registry, project=workspace, strict_project=strict_project) as broker,
+    ):
+        assert broker.execute("selected-project")["result"]["isError"] is False
+        discovery = [] if strict_project else ["ping"]
+        assert first.methods == [*discovery, "tools/call"]
+        assert first.requests[-1]["params"]["arguments"]["script"] == "print('selected-project')"
+        assert second.methods == discovery
 
 
 @pytest.mark.parametrize("explicit_session", [False, True])
 def test_strict_project_rejects_another_editor_before_forwarding(tmp_path: Path, explicit_session: bool):
-    endpoint = _EditorEndpoint("other-token")
-    endpoint.start()
     registry = tmp_path / "registry"
-    requested_project = tmp_path / "project"
-    other_project = requested_project / "other-project"
+    project = tmp_path / "project"
+    other_project = project / "other-project"
     other_project.mkdir(parents=True)
     session_file = registry / "other.json"
-    _write_session(session_file, endpoint, project_path=other_project)
-    broker = _BrokerProcess(
-        session_file if explicit_session else None,
-        registry_dir=registry,
-        project=requested_project,
-        strict_project=True,
-    )
-    try:
-        _initialize(broker)
-
-        rejected = _call_execute(broker, "strict-call", "wrong project")
-
+    with _editor(session_file, other_project) as endpoint, _broker(
+        session_file if explicit_session else None, registry_dir=registry,
+        project=project, strict_project=True, expected_error="No editor matches project",
+    ) as broker:
+        rejected = broker.execute("wrong project")
         assert rejected["error"]["code"] == -32050
         assert "No editor matches project" in rejected["error"]["data"]["detail"]
         assert endpoint.requests == []
-        _, stderr = broker.close()
-        assert "No editor matches project" in stderr
-    finally:
-        endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
 
 
-def test_registry_broker_falls_back_to_only_reachable_editor_without_project_match(
-    tmp_path: Path,
-):
-    endpoint = _EditorEndpoint("live-token")
-    endpoint.start()
+@pytest.mark.parametrize("live_matches", [True, False], ids=["matching", "only-reachable-fallback"])
+def test_registry_broker_ignores_stale_descriptor(tmp_path: Path, live_matches: bool):
     registry = tmp_path / "registry"
-    requested_project = tmp_path / "requested-project"
-    live_project = tmp_path / "live-project"
-    requested_project.mkdir()
-    live_project.mkdir()
+    project = tmp_path / "project"
+    live_project = project if live_matches else tmp_path / "other"
     stale = registry / "stale.json"
-    stale.parent.mkdir(parents=True)
-    stale.write_text(
-        json.dumps(
-            {
-                "instance_id": "stale-instance",
-                "pid": 999999,
-                "project_path": str(requested_project),
-                "started_at": 0.0,
-                "url": "http://127.0.0.1:1/mcp",
-                "token": "stale-token",
-            }
-        ),
-        encoding="utf-8",
-    )
-    _write_session(
-        registry / "live.json",
-        endpoint,
-        instance_id="live-instance",
-        project_path=live_project,
-    )
-    broker = _BrokerProcess(registry_dir=registry, project=requested_project)
-    try:
-        _initialize(broker)
-
-        called = _call_execute(broker, "fallback-call", "fallback")
-
-        assert called["result"]["isError"] is False
-        assert [request["method"] for request in endpoint.requests] == [
-            "ping",
-            "tools/call",
-        ]
-        assert stale.exists()
-        assert broker.close() == ("", "")
-    finally:
-        endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+    with _editor(registry / "live.json", live_project) as endpoint:
+        with _editor(stale, project):
+            pass
+        with _broker(registry_dir=registry, project=project) as broker:
+            assert broker.execute("live")["result"]["isError"] is False
+            assert endpoint.methods == ["ping", "tools/call"]
+            assert stale.exists()
 
 
 @pytest.mark.parametrize("strict_project", [False, True])
-def test_registry_broker_reports_ambiguity_for_two_live_editors_of_one_project(
-    tmp_path: Path, strict_project: bool,
-):
-    first_endpoint = _EditorEndpoint("first-token")
-    second_endpoint = _EditorEndpoint("second-token")
-    first_endpoint.start()
-    second_endpoint.start()
+def test_registry_broker_reports_ambiguity_for_two_live_editors_of_one_project(tmp_path: Path, strict_project):
     registry = tmp_path / "registry"
     project = tmp_path / "project"
-    project.mkdir()
-    _write_session(
-        registry / "first.json",
-        first_endpoint,
-        instance_id="first-instance",
-        project_path=project,
-    )
-    _write_session(
-        registry / "second.json",
-        second_endpoint,
-        instance_id="second-instance",
-        project_path=project,
-    )
-    broker = _BrokerProcess(registry_dir=registry, project=project, strict_project=strict_project)
-    try:
-        _initialize(broker)
-
-        unavailable = _call_execute(broker, "ambiguous-call", "ambiguous")
-
-        assert unavailable["error"]["code"] == -32050
-        assert "Multiple editor instances" in unavailable["error"]["data"]["detail"]
-        assert "first-instance" in unavailable["error"]["data"]["detail"]
-        assert "second-instance" in unavailable["error"]["data"]["detail"]
-        assert [request["method"] for request in first_endpoint.requests] == ["ping"]
-        assert [request["method"] for request in second_endpoint.requests] == ["ping"]
-        _, stderr = broker.close()
-        assert "Multiple editor instances" in stderr
-    finally:
-        first_endpoint.stop()
-        second_endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+    with (
+        _editor(registry / "first.json", project) as first,
+        _editor(registry / "second.json", project) as second,
+        _broker(
+            registry_dir=registry, project=project, strict_project=strict_project,
+            expected_error="Multiple editor instances",
+        ) as broker,
+    ):
+        error = broker.execute("ambiguous")["error"]
+        assert error["code"] == -32050
+        detail = error["data"]["detail"]
+        assert "Multiple editor instances" in detail
+        assert "first-instance" in detail
+        assert "second-instance" in detail
+        assert first.methods == second.methods == ["ping"]
 
 
 def test_registry_broker_can_select_one_instance_explicitly(tmp_path: Path):
-    first_endpoint = _EditorEndpoint("first-token")
-    second_endpoint = _EditorEndpoint("second-token")
-    first_endpoint.start()
-    second_endpoint.start()
     registry = tmp_path / "registry"
     project = tmp_path / "project"
-    project.mkdir()
-    _write_session(
-        registry / "first.json",
-        first_endpoint,
-        instance_id="first-instance",
-        project_path=project,
-    )
-    _write_session(
-        registry / "second.json",
-        second_endpoint,
-        instance_id="second-instance",
-        project_path=project,
-    )
-    broker = _BrokerProcess(
-        registry_dir=registry,
-        project=project,
-        instance_id="second-instance",
-    )
-    try:
-        _initialize(broker)
-
-        called = _call_execute(broker, "instance-call", "second")
-
-        assert called["result"]["isError"] is False
-        assert first_endpoint.requests == []
-        assert second_endpoint.requests[0]["params"]["arguments"]["script"] == "print('second')"
-        assert broker.close() == ("", "")
-    finally:
-        first_endpoint.stop()
-        second_endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+    with (
+        _editor(registry / "first.json", project) as first,
+        _editor(registry / "second.json", project) as second,
+        _broker(registry_dir=registry, project=project, instance_id="second-instance") as broker,
+    ):
+        assert broker.execute("second")["result"]["isError"] is False
+        assert first.requests == []
+        assert second.requests[0]["params"]["arguments"]["script"] == "print('second')"
 
 
 def test_sessions_command_lists_reachability_without_tokens(tmp_path: Path):
-    endpoint = _EditorEndpoint("secret-token")
-    endpoint.start()
     registry = tmp_path / "registry"
     project = tmp_path / "project"
-    _write_session(
-        registry / "editor.json",
-        endpoint,
-        instance_id="listed-instance",
-        project_path=project,
-    )
-    try:
+    session = registry / "listed.json"
+    with _editor(session, project, token="secret-token"):
         completed = subprocess.run(
             [sys.executable, str(HELPER), "--registry", str(registry), "sessions"],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+            check=True, capture_output=True, text=True, encoding="utf-8", timeout=10.0,
         )
-
-        sessions = json.loads(completed.stdout)
-        assert sessions == [
-            {
-                "instanceId": "listed-instance",
-                "pid": 123,
-                "projectPath": str(project),
-                "startedAt": 1.0,
-                "sessionFile": str(registry / "editor.json"),
-                "reachable": True,
-            }
-        ]
+        assert json.loads(completed.stdout) == [{
+            "instanceId": "listed-instance", "pid": 123, "projectPath": str(project),
+            "startedAt": 1.0, "sessionFile": str(session), "reachable": True,
+        }]
         assert "secret-token" not in completed.stdout
-    finally:
-        endpoint.stop()
-
-
-def test_registry_broker_ignores_stale_descriptor_when_one_match_is_live(tmp_path: Path):
-    endpoint = _EditorEndpoint("live-token")
-    endpoint.start()
-    registry = tmp_path / "registry"
-    project = tmp_path / "project"
-    project.mkdir()
-    stale = registry / "stale.json"
-    stale.parent.mkdir(parents=True)
-    stale.write_text(
-        json.dumps(
-            {
-                "instance_id": "stale-instance",
-                "pid": 999999,
-                "project_path": str(project),
-                "started_at": 0.0,
-                "url": "http://127.0.0.1:1/mcp",
-                "token": "stale-token",
-            }
-        ),
-        encoding="utf-8",
-    )
-    _write_session(
-        registry / "live.json",
-        endpoint,
-        instance_id="live-instance",
-        project_path=project,
-    )
-    broker = _BrokerProcess(registry_dir=registry, project=project)
-    try:
-        _initialize(broker)
-
-        called = _call_execute(broker, "live-call", "live")
-
-        assert called["result"]["isError"] is False
-        assert [request["method"] for request in endpoint.requests] == ["ping", "tools/call"]
-        assert stale.exists()
-        assert broker.close() == ("", "")
-    finally:
-        endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
 
 
 def test_stdio_broker_enforces_lifecycle_and_negotiates_version(tmp_path: Path):
-    broker = _BrokerProcess(tmp_path / "missing-session.json")
-    try:
+    with _broker(tmp_path / "missing-session.json", initialize=False) as broker:
         before_initialize = broker.request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
         assert before_initialize["error"] == {
             "code": -32002,
@@ -616,153 +353,39 @@ def test_stdio_broker_enforces_lifecycle_and_negotiates_version(tmp_path: Path):
 
         broker.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
         listed = broker.request({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}})
-        assert [tool["name"] for tool in listed["result"]["tools"]] == [
-            "execute_python_script",
-            "capture_editor_screenshot",
-            "inspect_framegraph",
-            "capture_framegraph_resource",
-            "capture_framegraph_pass_symbol",
-            "get_editor_state",
-            "set_game_mode",
-            "set_pause",
-            "list_viewports",
-            "viewport_input",
-            "select_display",
-        ]
-
-        stdout_tail, stderr = broker.close()
-        assert stdout_tail == ""
-        assert stderr == ""
-    finally:
-        if broker.process.poll() is None:
-            broker.process.terminate()
-
-
-def test_stdio_broker_proxies_tools_without_polluting_stdout(tmp_path: Path):
-    endpoint = _EditorEndpoint("first-token")
-    endpoint.start()
-    session_file = tmp_path / "editor-session.json"
-    _write_session(session_file, endpoint)
-    broker = _BrokerProcess(session_file)
-    try:
-        _initialize(broker)
-        listed = broker.request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert listed["result"]["tools"][0]["name"] == "execute_python_script"
-
-        called = broker.request(
-            {
-                "jsonrpc": "2.0",
-                "id": "call",
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_python_script",
-                    "arguments": {"script": "print('hello')"},
-                },
-            }
-        )
-        assert called["result"]["content"] == [{"type": "text", "text": "editor result\n"}]
-        assert [request["method"] for request in endpoint.requests] == ["tools/call"]
-        stdout_tail, stderr = broker.close()
-        assert stdout_tail == ""
-        assert stderr == ""
-    finally:
-        endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+        assert listed["result"]["tools"] == editor_mcp_tool_schemas()
 
 
 def test_stdio_broker_reports_unavailable_and_reconnects(tmp_path: Path):
     session_file = tmp_path / "editor-session.json"
-    broker = _BrokerProcess(session_file)
-    endpoint = _EditorEndpoint("initial-token")
-    replacement_endpoint = _EditorEndpoint("replacement-token")
-    try:
-        _initialize(broker)
-        listed = broker.request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert listed["result"]["tools"][0]["name"] == "execute_python_script"
+    with _broker(session_file, expected_error="Session file not found") as broker:
+        unavailable = broker.execute("before editor", 3)["error"]
+        assert unavailable["code"] == -32050
+        assert unavailable["message"] == "Termin Editor is unavailable"
+        assert unavailable["data"]["sessionFile"] == str(session_file)
 
-        unavailable = broker.request(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_python_script",
-                    "arguments": {"script": "print('before editor')"},
-                },
-            }
-        )
-        assert unavailable["error"]["code"] == -32050
-        assert unavailable["error"]["message"] == "Termin Editor is unavailable"
-        assert unavailable["error"]["data"]["sessionFile"] == str(session_file)
+        with _editor(session_file, token="initial-token") as endpoint:
+            result = broker.execute("after editor", 4)["result"]
+            assert result["content"] == [{"type": "text", "text": "editor result\n"}]
+            assert endpoint.methods == ["tools/call"]
 
-        endpoint.start()
-        _write_session(session_file, endpoint)
-        called = broker.request(
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_python_script",
-                    "arguments": {"script": "print('after editor')"},
-                },
-            }
-        )
-        assert called["result"]["content"] == [{"type": "text", "text": "editor result\n"}]
-        assert [request["method"] for request in endpoint.requests] == ["tools/call"]
+        stopped = broker.execute("during restart", 5)["error"]
+        assert stopped["code"] == -32050
+        assert stopped["message"] == "Termin Editor is unavailable"
 
-        endpoint.stop()
-        unavailable_after_stop = broker.request(
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_python_script",
-                    "arguments": {"script": "print('during restart')"},
-                },
-            }
-        )
-        assert unavailable_after_stop["error"]["code"] == -32050
-        assert unavailable_after_stop["error"]["message"] == "Termin Editor is unavailable"
-
-        replacement_endpoint.start()
-        _write_session(session_file, replacement_endpoint)
-        called_after_restart = broker.request(
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_python_script",
-                    "arguments": {"script": "print('after restart')"},
-                },
-            }
-        )
-        assert called_after_restart["result"]["content"] == [{"type": "text", "text": "editor result\n"}]
-        assert [request["method"] for request in replacement_endpoint.requests] == ["tools/call"]
-
-        stdout_tail, stderr = broker.close()
-        assert stdout_tail == ""
-        assert "Session file not found" in stderr
-    finally:
-        endpoint.stop()
-        replacement_endpoint.stop()
-        if broker.process.poll() is None:
-            broker.process.terminate()
+        with _editor(session_file, token="replacement-token") as replacement:
+            result = broker.execute("after restart", 6)["result"]
+            assert result["content"] == [{"type": "text", "text": "editor result\n"}]
+            assert replacement.methods == ["tools/call"]
 
 
 def test_cli_reports_structured_tool_error_without_text_output(tmp_path: Path) -> None:
-    endpoint = _EditorEndpoint("test-token", tool_result={
+    session_file = tmp_path / "session.json"
+    with _editor(session_file, tool_result={
         "content": [{"type": "text", "text": ""}],
         "structuredContent": {"ok": False, "output": "", "error": "Timed out waiting for main thread"},
         "isError": True,
-    })
-    endpoint.start()
-    session_file = tmp_path / "session.json"
-    _write_session(session_file, endpoint)
-    try:
+    }):
         completed = subprocess.run(
             [sys.executable, str(HELPER), "--session", str(session_file), "exec", "pass"],
             capture_output=True, text=True, encoding="utf-8", timeout=10.0,
@@ -770,8 +393,6 @@ def test_cli_reports_structured_tool_error_without_text_output(tmp_path: Path) -
         assert completed.returncode == 1
         assert completed.stdout == ""
         assert completed.stderr == "Timed out waiting for main thread\n"
-    finally:
-        endpoint.stop()
 
 
 @pytest.mark.parametrize(

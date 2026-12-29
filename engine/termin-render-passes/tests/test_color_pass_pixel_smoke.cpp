@@ -12,6 +12,7 @@
 
 #include <components/mesh_component.hpp>
 
+#include "scoped_shader_artifacts.hpp"
 #include "thin_wall_probes.hpp"
 
 #include <tgfx/resources/tc_material_registry.h>
@@ -38,16 +39,12 @@ extern "C" {
 }
 
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
-#include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <memory>
 #include <string>
-#include <system_error>
 #include <vector>
 
 namespace {
@@ -201,68 +198,6 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     void print_pixel(const char* label, const float pixel[4]) {
         std::printf("%s: (%.3f %.3f %.3f %.3f)\n", label, pixel[0], pixel[1], pixel[2], pixel[3]);
     }
-
-    bool existing_file(const std::filesystem::path& path) {
-        std::error_code ec;
-        return std::filesystem::is_regular_file(path, ec);
-    }
-
-    std::vector<std::filesystem::path> shaderc_candidates(const char* argv0) {
-        std::vector<std::filesystem::path> candidates;
-
-        if (const char* configured = std::getenv("TERMIN_SHADERC")) {
-            if (configured[0] != '\0') {
-                candidates.emplace_back(configured);
-            }
-        }
-
-        if (argv0 && argv0[0] != '\0') {
-            std::error_code ec;
-            const std::filesystem::path exe_dir = std::filesystem::absolute(argv0, ec).parent_path();
-            if (!ec && !exe_dir.empty()) {
-                candidates.push_back(exe_dir / "termin_shaderc");
-#ifdef _WIN32
-                candidates.push_back(exe_dir / "termin_shaderc.exe");
-#endif
-            }
-        }
-
-        if (const char* sdk = std::getenv("TERMIN_SDK")) {
-            if (sdk[0] != '\0') {
-                candidates.push_back(std::filesystem::path(sdk) / "bin" / "termin_shaderc");
-#ifdef _WIN32
-                candidates.push_back(std::filesystem::path(sdk) / "bin" / "termin_shaderc.exe");
-#endif
-            }
-        }
-
-        candidates.push_back(std::filesystem::current_path() / "sdk" / "bin" / "termin_shaderc");
-#ifdef _WIN32
-        candidates.push_back(std::filesystem::current_path() / "sdk" / "bin" / "termin_shaderc.exe");
-#endif
-        return candidates;
-    }
-
-    void configure_shader_artifacts(const char* argv0, const std::filesystem::path& root) {
-        for (const std::filesystem::path& candidate : shaderc_candidates(argv0)) {
-            if (existing_file(candidate)) {
-                termin::tgfx2_set_shader_compiler_path(candidate.string().c_str());
-                break;
-            }
-        }
-
-        termin::tgfx2_set_shader_artifact_root(root.string().c_str());
-        termin::tgfx2_set_shader_cache_root((root / ".cache").string().c_str());
-        termin::tgfx2_set_shader_dev_compile_enabled(true);
-    }
-
-    struct ScopedTempDirectory {
-        std::filesystem::path path;
-
-        ~ScopedTempDirectory() {
-            std::filesystem::remove_all(path);
-        }
-    };
 
     termin::TcShader create_color_shader() {
         termin::TcShaderCreateInfo create_info{};
@@ -830,12 +765,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     }
 
     int run_smoke(const char* argv0) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        const ScopedTempDirectory artifact_root{
-            std::filesystem::temp_directory_path() /
-            ("termin-render-passes-color-pass-pixel-smoke-" + std::to_string(unique))};
-        std::filesystem::remove_all(artifact_root.path);
-        configure_shader_artifacts(argv0, artifact_root.path);
+        const ScopedShaderArtifacts artifacts(argv0, "color-pass");
 
         termin::TcShader shader = create_color_shader();
         if (!shader.is_valid()) {

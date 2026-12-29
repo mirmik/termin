@@ -241,246 +241,164 @@ namespace {
         }
     };
 
+    struct RasterFixture {
+        std::unique_ptr<tgfx::GraphicsHost> host;
+        ExecutionRecordingDevice* device;
+        termin::RenderEngine engine;
+        termin::RenderPipeline pipeline{"raster-execution-test"};
+        termin::RenderItemSnapshot snapshot;
+        termin::RenderTargetContext target;
+        termin::RenderExecution execution;
+
+        RasterFixture() {
+            REQUIRE(pipeline.is_valid());
+            auto recording = std::make_unique<ExecutionRecordingDevice>();
+            device = recording.get();
+            host = tgfx::GraphicsHost::adopt_isolated_device(std::move(recording));
+            engine.set_graphics_host(*host);
+            publish_empty_snapshot(snapshot);
+            execution.pipeline = &pipeline;
+            add_target(target, "TargetA");
+            execution.default_render_target = target.name;
+        }
+
+        ~RasterFixture() {
+            pipeline.destroy();
+        }
+
+        void add_target(termin::RenderTargetContext& context, const char* name) {
+            context.name = name;
+            context.render_rect = {0, 0, 16, 16};
+            execution.targets.emplace(context.name,
+                                      termin::RenderExecutionTarget{.context = &context, .render_items = &snapshot});
+        }
+
+        tgfx::TextureHandle bind_output(termin::RenderTargetContext& context,
+                                        tgfx::PixelFormat format = tgfx::PixelFormat::RGBA16F) {
+            tgfx::TextureDesc desc;
+            desc.width = desc.height = 16;
+            desc.format = format;
+            desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
+            context.output_color.texture = device->create_texture(desc);
+            return context.output_color.texture;
+        }
+
+        void add(termin::CxxFramePass* pass) {
+            pipeline.add_pass(pass->tc_pass_ptr());
+        }
+
+        void add_color_pass() {
+            add(new ClearRasterProbe("final_color"));
+            termin::ResourceSpec spec;
+            spec.resource = "final_color";
+            spec.format = "rgba16f";
+            spec.size = {16, 16};
+            pipeline.add_spec(spec);
+        }
+
+        void add_msaa_passes() {
+            add(new MsaaTargetInitializer());
+            add(new RasterFusionProbe("msaa_target_0", "msaa_target_1", TC_RASTER_CLEAR));
+            add(new RasterFusionProbe("msaa_target_1", "msaa_target_2", TC_RASTER_LOAD));
+        }
+
+        void run(std::vector<std::string> required_resources = {}) {
+            g_raster_probe_execute_count = 0;
+            g_raster_probe_record_count = 0;
+            g_resolve_probe_execute_count = 0;
+            execution.required_resources = std::move(required_resources);
+            engine.execute_pipeline(execution);
+        }
+
+        const tgfx::RenderPassDesc& single_scope() const {
+            REQUIRE(device->state.scopes.size() == 1);
+            const auto& pass = device->state.scopes.front().pass;
+            REQUIRE(pass.colors.size() == 1);
+            return pass;
+        }
+    };
+
 } // namespace
 
-TEST_CASE("adjacent compatible raster passes record inside one physical scope") {
-    termin::RenderPipeline pipeline("raster-fusion-execution-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new RasterTargetInitializer())->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("raster_target_0", "raster_target_1", TC_RASTER_CLEAR))->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("raster_target_1", "raster_target_2", TC_RASTER_LOAD))->tc_pass_ptr());
+TEST_CASE("adjacent compatible raster passes fuse with a barrier only when requested") {
+    for (bool barrier : {false, true}) {
+        RasterFixture fixture;
+        fixture.add(new RasterTargetInitializer());
+        fixture.add(new RasterFusionProbe("raster_target_0", "raster_target_1", TC_RASTER_CLEAR, barrier));
+        fixture.add(new RasterFusionProbe("raster_target_1", "raster_target_2", TC_RASTER_LOAD));
+        fixture.run({"raster_target_2"});
 
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "RasterFusionTarget";
-    target.render_rect = {0, 0, 16, 16};
-    termin::RenderExecution execution;
-    execution.required_resources = {"raster_target_2"};
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    g_raster_probe_execute_count = 0;
-    g_raster_probe_record_count = 0;
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    auto* recording_device = device.get();
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-    CHECK(g_raster_probe_execute_count == 0);
-    CHECK(g_raster_probe_record_count == 2);
-    REQUIRE(recording_device->state.scopes.size() == 1);
-    REQUIRE(recording_device->state.scopes.front().pass.colors.size() == 1);
-    CHECK(recording_device->state.scopes.front().pass.colors.front().load == tgfx::LoadOp::Clear);
-
-    pipeline.destroy();
+        CHECK(g_raster_probe_execute_count == 0);
+        CHECK(g_raster_probe_record_count == 2);
+        CHECK(fixture.single_scope().colors.front().load == tgfx::LoadOp::Clear);
+        CHECK(fixture.device->state.framebuffer_local_barriers == (barrier ? 1u : 0u));
+    }
 }
 
 TEST_CASE("compatible color export is bound directly to the physical target") {
-    termin::RenderPipeline pipeline("direct-color-export-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new ClearRasterProbe("final_color"))->tc_pass_ptr());
-    termin::ResourceSpec export_spec;
-    export_spec.resource = "final_color";
-    export_spec.format = "rgba16f";
-    export_spec.size = {16, 16};
-    pipeline.add_spec(export_spec);
-    pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear);
+    RasterFixture fixture;
+    fixture.add_color_pass();
+    fixture.pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear);
+    const auto output = fixture.bind_output(fixture.target);
+    fixture.run();
 
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    tgfx::TextureDesc output_desc;
-    output_desc.width = 16;
-    output_desc.height = 16;
-    output_desc.format = tgfx::PixelFormat::RGBA16F;
-    output_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
-    const tgfx::TextureHandle output = device->create_texture(output_desc);
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "DirectColorTarget";
-    target.render_rect = {0, 0, 16, 16};
-    target.output_color.texture = output;
-    termin::RenderExecution execution;
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    REQUIRE(recording_device->state.scopes.size() == 1u);
-    REQUIRE(recording_device->state.scopes[0].pass.colors.size() == 1u);
-    CHECK(recording_device->state.scopes[0].pass.colors[0].texture == output);
-    CHECK(recording_device->state.scopes[0].pass.has_depth);
-    CHECK(recording_device->state.scopes[0].pass.depth.texture);
-    CHECK(recording_device->state.scopes[0].pass.depth.texture != output);
-    REQUIRE(recording_device->state.created_textures.size() == 2u);
-    CHECK(recording_device->state.created_textures[0].first == output);
-    CHECK(recording_device->state.created_textures[1].second.format == tgfx::PixelFormat::D32F);
-    CHECK(recording_device->state.texture_copies.empty());
-    pipeline.destroy();
+    const auto& pass = fixture.single_scope();
+    CHECK(pass.colors.front().texture == output);
+    CHECK(pass.has_depth);
+    CHECK(pass.depth.texture);
+    CHECK(pass.depth.texture != output);
+    const auto& state = fixture.device->state;
+    REQUIRE(state.created_textures.size() == 2);
+    CHECK(state.created_textures[0].first == output);
+    CHECK(state.created_textures[1].second.format == tgfx::PixelFormat::D32F);
+    CHECK(state.texture_copies.empty());
 }
 
 TEST_CASE("incompatible float color export records one copy epilogue") {
-    termin::RenderPipeline pipeline("color-export-epilogue-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new ClearRasterProbe("final_color"))->tc_pass_ptr());
-    termin::ResourceSpec export_spec;
-    export_spec.resource = "final_color";
-    export_spec.format = "rgba16f";
-    export_spec.size = {16, 16};
-    pipeline.add_spec(export_spec);
-    pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear);
+    RasterFixture fixture;
+    fixture.add_color_pass();
+    fixture.pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear);
+    const auto output = fixture.bind_output(fixture.target, tgfx::PixelFormat::RGBA32F);
+    fixture.run();
 
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    tgfx::TextureDesc output_desc;
-    output_desc.width = 16;
-    output_desc.height = 16;
-    output_desc.format = tgfx::PixelFormat::RGBA32F;
-    output_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
-    const tgfx::TextureHandle output = device->create_texture(output_desc);
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "FloatColorTarget";
-    target.render_rect = {0, 0, 16, 16};
-    target.output_color.texture = output;
-    termin::RenderExecution execution;
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    REQUIRE(recording_device->state.scopes.size() == 1u);
-    REQUIRE(recording_device->state.scopes[0].pass.colors.size() == 1u);
-    CHECK(recording_device->state.scopes[0].pass.colors[0].texture != output);
-    REQUIRE(recording_device->state.texture_copies.size() == 1u);
-    CHECK(recording_device->state.texture_copies[0].second == output);
-    pipeline.destroy();
+    const auto internal = fixture.single_scope().colors.front().texture;
+    CHECK(internal != output);
+    const auto& copies = fixture.device->state.texture_copies;
+    REQUIRE(copies.size() == 1);
+    CHECK(copies.front().first == internal);
+    CHECK(copies.front().second == output);
 }
 
 TEST_CASE("one color export resource fans out through epilogues instead of direct rebinding") {
-    termin::RenderPipeline pipeline("color-export-fanout-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new ClearRasterProbe("final_color"))->tc_pass_ptr());
-    termin::ResourceSpec export_spec;
-    export_spec.resource = "final_color";
-    export_spec.format = "rgba16f";
-    export_spec.size = {16, 16};
-    pipeline.add_spec(export_spec);
-    pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear, "TargetA");
-    pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear, "TargetB");
+    RasterFixture fixture;
+    termin::RenderTargetContext second;
+    fixture.add_target(second, "TargetB");
+    fixture.add_color_pass();
+    fixture.pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear, fixture.target.name);
+    fixture.pipeline.set_color_export("final_color", termin::ColorContent::DisplayLinear, second.name);
+    const auto output_a = fixture.bind_output(fixture.target);
+    const auto output_b = fixture.bind_output(second);
+    fixture.run();
 
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    tgfx::TextureDesc output_desc;
-    output_desc.width = 16;
-    output_desc.height = 16;
-    output_desc.format = tgfx::PixelFormat::RGBA16F;
-    output_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
-    const tgfx::TextureHandle output_a = device->create_texture(output_desc);
-    const tgfx::TextureHandle output_b = device->create_texture(output_desc);
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target_a;
-    target_a.name = "TargetA";
-    target_a.render_rect = {0, 0, 16, 16};
-    target_a.output_color.texture = output_a;
-    termin::RenderTargetContext target_b;
-    target_b.name = "TargetB";
-    target_b.render_rect = {0, 0, 16, 16};
-    target_b.output_color.texture = output_b;
-    termin::RenderExecution execution;
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target_a.name;
-    execution.targets.emplace(target_a.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target_a,
-                                  .render_items = &snapshot,
-                              });
-    execution.targets.emplace(target_b.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target_b,
-                                  .render_items = &snapshot,
-                              });
-
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    REQUIRE(recording_device->state.scopes.size() == 1u);
-    REQUIRE(recording_device->state.scopes[0].pass.colors.size() == 1u);
-    const tgfx::TextureHandle internal_output = recording_device->state.scopes[0].pass.colors[0].texture;
-    CHECK(internal_output != output_a);
-    CHECK(internal_output != output_b);
-    REQUIRE(recording_device->state.texture_copies.size() == 2u);
-    CHECK(recording_device->state.texture_copies[0].first == internal_output);
-    CHECK(recording_device->state.texture_copies[0].second == output_a);
-    CHECK(recording_device->state.texture_copies[1].first == internal_output);
-    CHECK(recording_device->state.texture_copies[1].second == output_b);
-    pipeline.destroy();
+    const auto internal = fixture.single_scope().colors.front().texture;
+    CHECK(internal != output_a);
+    CHECK(internal != output_b);
+    const auto& copies = fixture.device->state.texture_copies;
+    REQUIRE(copies.size() == 2);
+    CHECK(copies[0].first == internal);
+    CHECK(copies[0].second == output_a);
+    CHECK(copies[1].first == internal);
+    CHECK(copies[1].second == output_b);
 }
 
 TEST_CASE("compatible raster clear metadata becomes the physical scope load operation") {
-    termin::RenderPipeline pipeline("raster-deferred-clear-execution-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new ClearRasterProbe("clear_target"))->tc_pass_ptr());
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "RasterDeferredClearTarget";
-    target.render_rect = {0, 0, 16, 16};
-    termin::RenderExecution execution;
-    execution.required_resources = {"clear_target"};
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    g_raster_probe_execute_count = 0;
-    g_raster_probe_record_count = 0;
-    engine.execute_pipeline(execution);
+    RasterFixture fixture;
+    fixture.add(new ClearRasterProbe("clear_target"));
+    fixture.run({"clear_target"});
 
     CHECK(g_raster_probe_execute_count == 0);
     CHECK(g_raster_probe_record_count == 1);
-    REQUIRE(recording_device->state.scopes.size() == 1);
-    const tgfx::RenderPassDesc& scope = recording_device->state.scopes.front().pass;
-    REQUIRE(scope.colors.size() == 1);
+    const auto& scope = fixture.single_scope();
     CHECK(scope.colors.front().load == tgfx::LoadOp::Clear);
     CHECK(scope.colors.front().clear_color.r == guard::Approx(0.25f));
     CHECK(scope.colors.front().clear_color.g == guard::Approx(0.5f));
@@ -488,176 +406,49 @@ TEST_CASE("compatible raster clear metadata becomes the physical scope load oper
     CHECK(scope.has_depth);
     CHECK(scope.depth.load == tgfx::LoadOp::Clear);
     CHECK(scope.depth.clear_depth == guard::Approx(0.5f));
-
-    pipeline.destroy();
 }
 
 TEST_CASE("resource read before raster write keeps the standalone clear") {
-    termin::RenderPipeline pipeline("raster-read-before-clear-execution-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new ClearedResourceReadProbe("clear_target", "clear_target_after_read"))->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe(
-                           "clear_target_after_read", "clear_target_after_raster", TC_RASTER_LOAD))
-                          ->tc_pass_ptr());
+    RasterFixture fixture;
+    fixture.add(new ClearedResourceReadProbe("clear_target", "clear_target_after_read"));
+    fixture.add(new RasterFusionProbe("clear_target_after_read", "clear_target_after_raster", TC_RASTER_LOAD));
+    fixture.run({"clear_target_after_raster"});
 
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "RasterReadBeforeClearTarget";
-    target.render_rect = {0, 0, 16, 16};
-    termin::RenderExecution execution;
-    execution.required_resources = {"clear_target_after_raster"};
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    REQUIRE(recording_device->state.scopes.size() == 2);
-    const tgfx::RenderPassDesc& clear_scope = recording_device->state.scopes[0].pass;
+    const auto& scopes = fixture.device->state.scopes;
+    REQUIRE(scopes.size() == 2);
+    const auto& clear_scope = scopes[0].pass;
     REQUIRE(clear_scope.colors.size() == 1);
     CHECK(clear_scope.colors.front().load == tgfx::LoadOp::Clear);
     CHECK(clear_scope.has_depth);
     CHECK(clear_scope.depth.load == tgfx::LoadOp::Clear);
-    const tgfx::RenderPassDesc& raster_scope = recording_device->state.scopes[1].pass;
+    const auto& raster_scope = scopes[1].pass;
     REQUIRE(raster_scope.colors.size() == 1);
     CHECK(raster_scope.colors.front().load == tgfx::LoadOp::Load);
-
-    pipeline.destroy();
-}
-
-TEST_CASE("fused logical raster boundary records the requested attachment barrier") {
-    termin::RenderPipeline pipeline("raster-fusion-barrier-execution-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new RasterTargetInitializer())->tc_pass_ptr());
-    pipeline.add_pass(
-        (new RasterFusionProbe("raster_target_0", "raster_target_1", TC_RASTER_CLEAR, true))->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("raster_target_1", "raster_target_2", TC_RASTER_LOAD))->tc_pass_ptr());
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "RasterFusionBarrierTarget";
-    target.render_rect = {0, 0, 16, 16};
-    termin::RenderExecution execution;
-    execution.required_resources = {"raster_target_2"};
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    CHECK(recording_device->state.framebuffer_local_barriers == 1);
-
-    pipeline.destroy();
 }
 
 TEST_CASE("compatible resolve is absorbed into the fused raster scope") {
-    termin::RenderPipeline pipeline("raster-resolve-fusion-execution-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new MsaaTargetInitializer())->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("msaa_target_0", "msaa_target_1", TC_RASTER_CLEAR))->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("msaa_target_1", "msaa_target_2", TC_RASTER_LOAD))->tc_pass_ptr());
-    pipeline.add_pass((new ResolveFusionProbe())->tc_pass_ptr());
+    RasterFixture fixture;
+    fixture.add_msaa_passes();
+    fixture.add(new ResolveFusionProbe());
+    fixture.run({"resolved_target"});
 
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "RasterResolveFusionTarget";
-    target.render_rect = {0, 0, 16, 16};
-    termin::RenderExecution execution;
-    execution.required_resources = {"resolved_target"};
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    g_raster_probe_execute_count = 0;
-    g_raster_probe_record_count = 0;
-    g_resolve_probe_execute_count = 0;
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    auto* recording_device = device.get();
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
     CHECK(g_raster_probe_execute_count == 0);
     CHECK(g_raster_probe_record_count == 2);
     CHECK(g_resolve_probe_execute_count == 0);
-    REQUIRE(recording_device->state.scopes.size() == 1);
-    const auto& scope = recording_device->state.scopes.front().pass;
-    REQUIRE(scope.colors.size() == 1);
-    CHECK(static_cast<bool>(scope.colors.front().resolve_texture));
-    CHECK(recording_device->texture_desc(scope.colors.front().texture).sample_count == 4);
-    CHECK(recording_device->texture_desc(scope.colors.front().resolve_texture).sample_count == 1);
-
-    pipeline.destroy();
+    const auto& color = fixture.single_scope().colors.front();
+    CHECK(static_cast<bool>(color.resolve_texture));
+    CHECK(fixture.device->texture_desc(color.texture).sample_count == 4);
+    CHECK(fixture.device->texture_desc(color.resolve_texture).sample_count == 1);
 }
 
 TEST_CASE("first-access resolve suppresses an external target preclear") {
-    termin::RenderPipeline pipeline("external-resolve-clear-elision-test");
-    REQUIRE(pipeline.is_valid());
-    pipeline.add_pass((new MsaaTargetInitializer())->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("msaa_target_0", "msaa_target_1", TC_RASTER_CLEAR))->tc_pass_ptr());
-    pipeline.add_pass((new RasterFusionProbe("msaa_target_1", "msaa_target_2", TC_RASTER_LOAD))->tc_pass_ptr());
-    pipeline.add_pass((new ResolveFusionProbe("RT_COLOR", false))->tc_pass_ptr());
+    RasterFixture fixture;
+    fixture.add_msaa_passes();
+    fixture.add(new ResolveFusionProbe("RT_COLOR", false));
+    const auto output = fixture.bind_output(fixture.target);
+    fixture.target.clear_color_enabled = true;
+    fixture.target.clear_linear_color = {0.8f, 0.2f, 0.1f, 1.0f};
+    fixture.run();
 
-    auto device = std::make_unique<ExecutionRecordingDevice>();
-    ExecutionRecordingDevice* recording_device = device.get();
-    tgfx::TextureDesc output_desc;
-    output_desc.width = 16;
-    output_desc.height = 16;
-    output_desc.format = tgfx::PixelFormat::RGBA16F;
-    output_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
-    const tgfx::TextureHandle output = device->create_texture(output_desc);
-    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
-
-    termin::RenderItemSnapshot snapshot;
-    publish_empty_snapshot(snapshot);
-    termin::RenderTargetContext target;
-    target.name = "ExternalResolveClearElisionTarget";
-    target.render_rect = {0, 0, 16, 16};
-    target.output_color.texture = output;
-    target.clear_color_enabled = true;
-    target.clear_linear_color = {0.8f, 0.2f, 0.1f, 1.0f};
-    termin::RenderExecution execution;
-    execution.pipeline = &pipeline;
-    execution.default_render_target = target.name;
-    execution.targets.emplace(target.name,
-                              termin::RenderExecutionTarget{
-                                  .context = &target,
-                                  .render_items = &snapshot,
-                              });
-
-    termin::RenderEngine engine;
-    engine.set_graphics_host(*host);
-    engine.execute_pipeline(execution);
-
-    REQUIRE(recording_device->state.scopes.size() == 1);
-    const tgfx::RenderPassDesc& scope = recording_device->state.scopes.front().pass;
-    REQUIRE(scope.colors.size() == 1);
-    CHECK(scope.colors.front().resolve_texture == output);
-
-    pipeline.destroy();
+    CHECK(fixture.single_scope().colors.front().resolve_texture == output);
 }
