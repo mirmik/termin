@@ -82,7 +82,12 @@ class TerminalInterruptController:
         if not self._installed:
             return
         if self._signal_writer is not None:
-            signal.set_wakeup_fd(self._previous_wakeup_fd)
+            # set_wakeup_fd returns the displaced descriptor. Its owner may
+            # have changed independently of the Python SIGINT handler.
+            current_fd = signal.set_wakeup_fd(self._previous_wakeup_fd)
+            if current_fd != self._signal_writer.fileno():
+                signal.set_wakeup_fd(current_fd)
+                _logger.warning("Signal wakeup fd changed while the editor was running; keeping the replacement")
             # Shutdown the stream instead of writing a sentinel into a possibly
             # full nonblocking signal socket. The reader wakes on EOF.
             self._signal_writer.shutdown(socket.SHUT_WR)

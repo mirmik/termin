@@ -1,77 +1,67 @@
-from __future__ import annotations
-
+from contextlib import closing
+from queue import Queue
 import signal
 import socket
 import threading
 
+import pytest
+
 from termin.editor_core.terminal_interrupt import TerminalInterruptController
 
 
-def test_terminal_interrupt_becomes_consumable_shutdown_request() -> None:
-    previous = signal.getsignal(signal.SIGINT)
-    controller = TerminalInterruptController()
-    controller.install()
-    try:
-        assert not controller.consume()
-        signal.raise_signal(signal.SIGINT)
-        assert controller.consume()
-        assert not controller.consume()
-    finally:
-        controller.close()
-
-    assert signal.getsignal(signal.SIGINT) is previous
+@pytest.fixture
+def previous_handler():
+    handler = signal.getsignal(signal.SIGINT)
+    wakeup_fd = signal.set_wakeup_fd(-1)
+    yield handler
+    signal.signal(signal.SIGINT, handler)
+    signal.set_wakeup_fd(wakeup_fd)
 
 
-def test_terminal_interrupt_does_not_overwrite_replacement_handler() -> None:
-    previous = signal.getsignal(signal.SIGINT)
-    controller = TerminalInterruptController()
-    controller.install()
-
-    def replacement(signum, frame) -> None:
-        del signum, frame
-
-    try:
-        signal.signal(signal.SIGINT, replacement)
-        controller.close()
-        assert signal.getsignal(signal.SIGINT) is replacement
-    finally:
-        signal.signal(signal.SIGINT, previous)
-
-
-def test_terminal_signal_socket_wakes_without_waiting_for_python_handler() -> None:
-    wake = threading.Event()
-    controller = TerminalInterruptController(wake.set)
-    controller.install()
-    try:
-        # Simulate the low-level signal handler's byte. The relay must wake a
-        # blocked owner even before Python gets to invoke _handle_sigint.
-        controller._signal_writer.send(bytes([signal.SIGINT]))
-        assert wake.wait(timeout=2.0)
-        assert not controller.consume()
-        wake.clear()
-        signal.raise_signal(signal.SIGINT)
-        assert wake.wait(timeout=2.0)
-        assert controller.consume()
-    finally:
-        relay = controller._signal_thread
-        controller.close()
-    assert not relay.is_alive()
-    controller.close()
-
-
-def test_terminal_signal_bridge_restores_previous_wakeup_fd() -> None:
-    reader, writer = socket.socketpair()
-    writer.setblocking(False)
-    previous_fd = signal.set_wakeup_fd(writer.fileno())
-    controller = TerminalInterruptController(lambda: None)
-    try:
+def test_sigint_is_consumed_once_and_handler_restored(previous_handler):
+    with closing(TerminalInterruptController()) as controller:
         controller.install()
-        controller.close()
-        restored = signal.set_wakeup_fd(-1)
-        assert restored == writer.fileno()
-    finally:
-        controller.close()
-        signal.set_wakeup_fd(previous_fd)
-        reader.close()
-        writer.close()
+        assert not controller.consume()
+        signal.raise_signal(signal.SIGINT)
+        assert controller.consume()
+        assert not controller.consume()
+    assert signal.getsignal(signal.SIGINT) is previous_handler
 
+
+def test_relay_wakes_even_when_another_handler_owns_sigint(previous_handler):
+    def replacement(signum, frame):
+        pass
+
+    wakes = Queue()
+    with closing(TerminalInterruptController(lambda: wakes.put(threading.current_thread()))) as controller:
+        controller.install()
+        signal.raise_signal(signal.SIGINT)
+        relay = wakes.get(timeout=2)
+        assert relay is not threading.current_thread()
+        assert controller.consume()
+
+        # Only the low-level wakeup fd can notify the relay now.
+        signal.signal(signal.SIGINT, replacement)
+        signal.raise_signal(signal.SIGINT)
+        assert wakes.get(timeout=2) is relay
+        assert not controller.consume()
+    controller.close()
+    assert not relay.is_alive()
+    assert signal.getsignal(signal.SIGINT) is replacement
+
+
+@pytest.mark.parametrize("replace_fd", [False, True], ids=["restore-previous", "keep-replacement"])
+def test_wakeup_fd_ownership_is_independent_of_sigint_handler(previous_handler, replace_fd):
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.setblocking(False)
+        previous_fd = signal.set_wakeup_fd(-1 if replace_fd else writer.fileno())
+        try:
+            with closing(TerminalInterruptController(lambda: None)) as controller:
+                controller.install()
+                if replace_fd:
+                    signal.set_wakeup_fd(writer.fileno())
+        finally:
+            restored_fd = signal.set_wakeup_fd(previous_fd)
+        assert restored_fd == writer.fileno()
+        assert signal.getsignal(signal.SIGINT) is previous_handler
