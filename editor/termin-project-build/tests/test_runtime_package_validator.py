@@ -13,6 +13,15 @@ from termin.project_build.runtime_package_validator import validate_runtime_pack
 
 SCENE_IDENTITY = "Scenes/Main.scene"
 SCENE_PATH = "scenes/Scenes/Main.scene.json"
+SHADER = {"type": "shader", "uuid": "shader-uuid", "path": "shaders/shader-uuid.shader.json"}
+SHADER_PROGRAM = {
+    "type": "shader_program",
+    "uuid": "program-uuid",
+    "path": "shaders/program-uuid.shader-program.json",
+}
+MATERIAL = {"type": "material", "uuid": "material-uuid", "path": "materials/material-uuid.tmat.json"}
+TEXTURE = {"type": "texture", "uuid": "texture-uuid", "path": "textures/texture-uuid.texture.json"}
+PIPELINE = {"type": "pipeline", "uuid": "pipeline-uuid", "path": "pipelines/pipeline-uuid.pipeline-template"}
 
 
 def _write_json(path: Path, data: dict | list) -> None:
@@ -37,23 +46,15 @@ def _scene_manifest(
     }
 
 
-def _write_valid_package(tmp_path: Path) -> Path:
+def _write_package(
+    tmp_path: Path, *, resources: list[dict[str, str]] | None = None
+) -> Path:
     package_dir = tmp_path / "package"
     _write_json(package_dir / SCENE_PATH, {"uuid": "scene"})
-    _write_json(package_dir / "meshes" / "mesh-uuid.tmesh.json", {"uuid": "mesh-uuid"})
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "mesh",
-                    "uuid": "mesh-uuid",
-                    "path": "meshes/mesh-uuid.tmesh.json",
-                }
-            ],
-        },
-    )
+    if resources is None:
+        _write_json(package_dir / "meshes/mesh-uuid.tmesh.json", {"uuid": "mesh-uuid"})
+        resources = [{"type": "mesh", "uuid": "mesh-uuid", "path": "meshes/mesh-uuid.tmesh.json"}]
+    _write_json(package_dir / "manifest.json", {**_scene_manifest(), "resources": resources})
     return package_dir
 
 
@@ -72,7 +73,7 @@ def test_validate_runtime_package_rejects_invalid_world_controller(
     value: object,
     message: str,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     manifest_path = package_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["world_controller"] = value
@@ -90,7 +91,7 @@ def test_validate_runtime_package_rejects_invalid_world_controller(
 def test_validate_runtime_package_requires_explicit_world_controller_and_v4(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     manifest_path = package_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest.pop("world_controller")
@@ -116,8 +117,8 @@ def _write_shader_resource(package_dir: Path, shader_uuid: str = "shader-uuid") 
             "fragment_source_path": f"shaders/vulkan/{shader_uuid}.frag.slang",
             "artifacts": {
                 "vulkan": {
-                    "vertex": f"shaders/vulkan/{shader_uuid}.vert.spv",
                     "fragment": f"shaders/vulkan/{shader_uuid}.frag.spv",
+                    "vertex": f"shaders/vulkan/{shader_uuid}.vert.spv",
                 },
                 "opengl": {
                     "vertex": f"shaders/opengl/{shader_uuid}.vert.glsl",
@@ -126,38 +127,38 @@ def _write_shader_resource(package_dir: Path, shader_uuid: str = "shader-uuid") 
             },
         },
     )
-    (package_dir / "shaders" / "vulkan").mkdir(parents=True, exist_ok=True)
-    (package_dir / "shaders" / "vulkan" / f"{shader_uuid}.vert.slang").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
-    (package_dir / "shaders" / "vulkan" / f"{shader_uuid}.frag.slang").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
-    (package_dir / "shaders" / "vulkan" / f"{shader_uuid}.vert.spv").write_bytes(b"VERT")
-    (package_dir / "shaders" / "vulkan" / f"{shader_uuid}.frag.spv").write_bytes(b"FRAG")
-    (package_dir / "shaders" / "opengl").mkdir(parents=True, exist_ok=True)
-    (package_dir / "shaders" / "opengl" / f"{shader_uuid}.vert.glsl").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
-    (package_dir / "shaders" / "opengl" / f"{shader_uuid}.frag.glsl").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
+    vulkan = package_dir / "shaders/vulkan"
+    opengl = package_dir / "shaders/opengl"
+    vulkan.mkdir(parents=True, exist_ok=True)
+    opengl.mkdir(parents=True, exist_ok=True)
+    for stage in ("vert", "frag"):
+        (vulkan / f"{shader_uuid}.{stage}.slang").write_text("void main() {}", encoding="utf-8")
+        (vulkan / f"{shader_uuid}.{stage}.spv").write_bytes(stage.upper().encode())
+        (opengl / f"{shader_uuid}.{stage}.glsl").write_text("void main() {}", encoding="utf-8")
 
 
-def _write_shader_program_resource(package_dir: Path, schema_version: int = 1) -> None:
+@pytest.fixture
+def shader_package(tmp_path: Path) -> Path:
+    package_dir = _write_package(tmp_path, resources=[SHADER])
+    _write_shader_resource(package_dir)
+    return package_dir
+
+
+def _write_shader_program_resource(
+    package_dir: Path,
+    *,
+    schema_version: int = 1,
+    properties: list[dict[str, object]] | None = None,
+) -> None:
     _write_json(
-        package_dir / "shaders" / "program-uuid.shader-program.json",
+        package_dir / SHADER_PROGRAM["path"],
         {
             "schema_version": schema_version,
             "uuid": "program-uuid",
             "name": "Program",
             "language": "slang",
             "features": 0,
-            "properties": [],
+            "properties": properties or [],
             "phases": [
                 {
                     "phase_mark": "opaque",
@@ -378,7 +379,7 @@ def test_pipeline_template_decoder_strictly_rejects_invalid_v5_payloads(
 
 
 def test_validate_runtime_package_accepts_valid_package(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
 
     assert validate_runtime_package(package_dir) == []
 
@@ -387,7 +388,7 @@ def test_validate_runtime_mesh_checks_version_uuid_layout_and_exact_size(tmp_pat
     from termin.project_build.runtime_package.mesh_binary import write_mesh
     from termin.project_build.runtime_package.meshes import fallback_mesh_spec
 
-    root = _write_valid_package(tmp_path)
+    root = _write_package(tmp_path)
     path = "meshes/mesh-uuid.tmesh"
     manifest = json.loads((root / "manifest.json").read_bytes())
     manifest["resources"][0]["path"] = path
@@ -450,7 +451,7 @@ def _add_ui_document(
 def test_validate_runtime_package_accepts_native_ui_factory_contract(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _add_ui_document(package_dir)
     ui_path = package_dir / "ui/native-hud.ui-document.json"
     payload = json.loads(ui_path.read_text(encoding="utf-8"))
@@ -486,7 +487,7 @@ def test_validate_runtime_package_accepts_native_ui_factory_contract(
 def test_validate_runtime_package_rejects_missing_native_ui_factory(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _add_ui_document(package_dir, type_name="termin.gui.MissingWidget")
 
     diagnostics = validate_runtime_package(package_dir)
@@ -505,7 +506,7 @@ def test_validate_runtime_package_rejects_python_ui_factory(
 ) -> None:
     import termin.gui_native
 
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _add_ui_document(package_dir, type_name="project.PythonWidget")
     native_info = termin.gui_native.widget_type_info
 
@@ -530,25 +531,16 @@ def test_validate_runtime_package_rejects_python_ui_factory(
     )
 
 
-def test_validate_runtime_package_rejects_missing_component_factory(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_json(
-        package_dir / SCENE_PATH,
-        {
-            "uuid": "scene",
-            "entities": [
-                {
-                    "uuid": "entity",
-                    "components": [
-                        {"type": "MissingPackagedComponent", "data": {}},
-                    ],
-                    "children": [],
-                }
-            ],
-        },
-    )
+def _write_component_package(tmp_path: Path, component_type: str) -> Path:
+    package_dir = _write_package(tmp_path)
+    component = {"type": component_type, "data": {}}
+    entity = {"uuid": "entity", "components": [component], "children": []}
+    _write_json(package_dir / SCENE_PATH, {"uuid": "scene", "entities": [entity]})
+    return package_dir
+
+
+def test_validate_runtime_package_rejects_missing_component_factory(tmp_path: Path) -> None:
+    package_dir = _write_component_package(tmp_path, "MissingPackagedComponent")
 
     diagnostics = validate_runtime_package(package_dir)
 
@@ -573,25 +565,9 @@ def test_validate_runtime_package_applies_python_factory_owner_policy(
     class PackagedPythonProbe(PythonComponent):
         pass
 
+    package_dir = _write_component_package(tmp_path, "PackagedPythonProbe")
     registry = ComponentRegistry.instance()
     publish_python_component(PackagedPythonProbe, owner=owner)
-    package_dir = _write_valid_package(tmp_path)
-    _write_json(
-        package_dir / SCENE_PATH,
-        {
-            "uuid": "scene",
-            "entities": [
-                {
-                    "uuid": "entity",
-                    "components": [
-                        {"type": "PackagedPythonProbe", "data": {}},
-                    ],
-                    "children": [],
-                }
-            ],
-        },
-    )
-
     try:
         native_only = validate_runtime_package(package_dir)
         assert any(
@@ -628,71 +604,32 @@ def test_validate_runtime_package_applies_python_factory_owner_policy(
 
 
 def test_validate_runtime_package_accepts_builtin_shader_contract(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_builtin_shader_contract(package_dir)
 
     assert validate_runtime_package(package_dir) == []
 
 
-def test_validate_runtime_package_reports_missing_builtin_shader_artifact(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "missing_path",
+    [
+        "shaders/vulkan/termin-engine-test.frag.spv",
+        "builtin_shaders/engine-shader-catalog.json",
+        "builtin_shaders/termin-engine-test.frag.slang",
+    ],
+)
+def test_validate_runtime_package_reports_missing_builtin_shader_file(
+    tmp_path: Path, missing_path: str
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_builtin_shader_contract(package_dir)
-    (
-        package_dir
-        / "shaders"
-        / "vulkan"
-        / "termin-engine-test.frag.spv"
-    ).unlink()
+    (package_dir / missing_path).unlink()
 
     diagnostics = validate_runtime_package(package_dir)
 
     assert any(
         diagnostic.level == "error"
-        and diagnostic.path == "shaders/vulkan/termin-engine-test.frag.spv"
-        and "does not exist" in diagnostic.message
-        for diagnostic in diagnostics
-    )
-
-
-def test_validate_runtime_package_reports_missing_builtin_shader_catalog(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_builtin_shader_contract(package_dir)
-    (
-        package_dir
-        / "builtin_shaders"
-        / "engine-shader-catalog.json"
-    ).unlink()
-
-    diagnostics = validate_runtime_package(package_dir)
-
-    assert any(
-        diagnostic.level == "error"
-        and diagnostic.path == "builtin_shaders/engine-shader-catalog.json"
-        and "does not exist" in diagnostic.message
-        for diagnostic in diagnostics
-    )
-
-
-def test_validate_runtime_package_reports_missing_builtin_shader_runtime_source(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_builtin_shader_contract(package_dir)
-    (
-        package_dir
-        / "builtin_shaders"
-        / "termin-engine-test.frag.slang"
-    ).unlink()
-
-    diagnostics = validate_runtime_package(package_dir)
-
-    assert any(
-        diagnostic.level == "error"
-        and diagnostic.path == "builtin_shaders/termin-engine-test.frag.slang"
+        and diagnostic.path == missing_path
         and "does not exist" in diagnostic.message
         for diagnostic in diagnostics
     )
@@ -707,7 +644,7 @@ def test_validate_runtime_package_accepts_bundled_android_smoke_assets() -> None
 
 
 def test_validate_runtime_package_reports_missing_resource_file(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     (package_dir / "meshes" / "mesh-uuid.tmesh.json").unlink()
 
     diagnostics = validate_runtime_package(package_dir)
@@ -722,7 +659,7 @@ def test_validate_runtime_package_reports_missing_resource_file(tmp_path: Path) 
 
 
 def test_validate_runtime_package_rejects_path_escape(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_json(
         package_dir / "manifest.json",
         {
@@ -745,18 +682,13 @@ def test_validate_runtime_package_rejects_path_escape(tmp_path: Path) -> None:
 def test_validate_runtime_package_rejects_missing_entry_and_duplicate_scene_identity(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_json(package_dir / "scenes/Scenes/Menu.scene.json", {"uuid": "menu"})
     _write_json(
         package_dir / "manifest.json",
         {
-            "version": 4,
+            **_scene_manifest(),
             "entry_scene": "Scenes/Missing.scene",
-            "world_controller": None,
-            "entity_classification": {
-                "layer_names": [""] * 64,
-                "flag_names": [""] * 64,
-            },
             "scenes": [
                 {"identity": SCENE_IDENTITY, "path": SCENE_PATH},
                 {
@@ -787,7 +719,7 @@ def test_validate_runtime_package_rejects_non_portable_scene_identity(
     tmp_path: Path,
     identity: str,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_json(
         package_dir / "manifest.json",
         {
@@ -806,7 +738,7 @@ def test_validate_runtime_package_rejects_non_portable_scene_identity(
 
 
 def test_validate_runtime_package_rejects_duplicate_resource_uuid(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_json(
         package_dir / "materials" / "mesh-uuid.tmat.json",
         {
@@ -836,11 +768,7 @@ def test_validate_runtime_package_rejects_duplicate_resource_uuid(tmp_path: Path
                     "uuid": "mesh-uuid",
                     "path": "materials/mesh-uuid.tmat.json",
                 },
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                },
+                SHADER,
             ],
         },
     )
@@ -856,146 +784,62 @@ def test_validate_runtime_package_rejects_duplicate_resource_uuid(tmp_path: Path
     ]
 
 
-def test_validate_runtime_package_accepts_shader_artifacts(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
-
-    assert validate_runtime_package(package_dir) == []
+def test_validate_runtime_package_accepts_shader_artifacts(shader_package: Path) -> None:
+    assert validate_runtime_package(shader_package) == []
 
 
-def test_validate_runtime_package_accepts_fragment_only_shader_artifacts(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
-    shader_path = package_dir / "shaders" / "shader-uuid.shader.json"
-    shader_spec = json.loads(shader_path.read_text(encoding="utf-8"))
-    del shader_spec["vertex_source_path"]
-    for artifacts in shader_spec["artifacts"].values():
+def test_validate_runtime_package_accepts_fragment_only_shader_artifacts(shader_package: Path) -> None:
+    shader_path = shader_package / SHADER["path"]
+    spec = json.loads(shader_path.read_bytes())
+    del spec["vertex_source_path"]
+    for artifacts in spec["artifacts"].values():
         del artifacts["vertex"]
-    _write_json(shader_path, shader_spec)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
+    _write_json(shader_path, spec)
 
-    assert validate_runtime_package(package_dir) == []
+    assert validate_runtime_package(shader_package) == []
 
 
-def test_validate_runtime_package_rejects_artifact_without_stage_source(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
-    shader_path = package_dir / "shaders" / "shader-uuid.shader.json"
-    shader_spec = json.loads(shader_path.read_text(encoding="utf-8"))
-    del shader_spec["vertex_source_path"]
-    _write_json(shader_path, shader_spec)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
+def test_validate_runtime_package_rejects_artifact_without_stage_source(shader_package: Path) -> None:
+    shader_path = shader_package / SHADER["path"]
+    spec = json.loads(shader_path.read_bytes())
+    del spec["vertex_source_path"]
+    _write_json(shader_path, spec)
 
-    diagnostics = validate_runtime_package(package_dir)
+    diagnostics = validate_runtime_package(shader_package)
 
     assert any(
-        diagnostic.path
-        == "shaders/shader-uuid.shader.json:artifacts.vulkan.vertex"
+        diagnostic.path == "shaders/shader-uuid.shader.json:artifacts.vulkan.vertex"
         and "has no corresponding 'vertex_source_path'" in diagnostic.message
         for diagnostic in diagnostics
     )
 
 
-def test_validate_runtime_package_rejects_stage_source_without_artifact(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
-    shader_path = package_dir / "shaders" / "shader-uuid.shader.json"
-    shader_spec = json.loads(shader_path.read_text(encoding="utf-8"))
-    for artifacts in shader_spec["artifacts"].values():
+def test_validate_runtime_package_rejects_stage_source_without_artifact(shader_package: Path) -> None:
+    shader_path = shader_package / SHADER["path"]
+    spec = json.loads(shader_path.read_bytes())
+    for artifacts in spec["artifacts"].values():
         del artifacts["vertex"]
-    _write_json(shader_path, shader_spec)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
+    _write_json(shader_path, spec)
 
-    diagnostics = validate_runtime_package(package_dir)
+    diagnostics = validate_runtime_package(shader_package)
 
     assert {
         diagnostic.path
         for diagnostic in diagnostics
-        if diagnostic.message
-        == "Runtime shader artifact target must contain 'vertex' stage"
+        if diagnostic.message == "Runtime shader artifact target must contain 'vertex' stage"
     } == {
         "shaders/shader-uuid.shader.json:artifacts.vulkan",
         "shaders/shader-uuid.shader.json:artifacts.opengl",
     }
 
 
-def test_validate_runtime_package_rejects_shader_without_explicit_language(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
-    shader_path = package_dir / "shaders" / "shader-uuid.shader.json"
-    shader_spec = json.loads(shader_path.read_text(encoding="utf-8"))
-    del shader_spec["language"]
-    _write_json(shader_path, shader_spec)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
+def test_validate_runtime_package_rejects_shader_without_explicit_language(shader_package: Path) -> None:
+    shader_path = shader_package / SHADER["path"]
+    spec = json.loads(shader_path.read_bytes())
+    del spec["language"]
+    _write_json(shader_path, spec)
 
-    diagnostics = validate_runtime_package(package_dir)
+    diagnostics = validate_runtime_package(shader_package)
 
     assert any(
         diagnostic.path == "shaders/shader-uuid.shader.json"
@@ -1006,55 +850,20 @@ def test_validate_runtime_package_rejects_shader_without_explicit_language(tmp_p
 
 
 def test_validate_runtime_package_accepts_versioned_shader_program(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[SHADER, SHADER_PROGRAM])
     _write_shader_resource(package_dir)
     _write_shader_program_resource(package_dir)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                },
-                {
-                    "type": "shader_program",
-                    "uuid": "program-uuid",
-                    "path": "shaders/program-uuid.shader-program.json",
-                },
-            ],
-        },
-    )
 
     assert validate_runtime_package(package_dir) == []
 
 
 def test_validate_runtime_package_rejects_incompatible_shader_program_schema(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[SHADER, SHADER_PROGRAM])
     _write_shader_resource(package_dir)
     _write_shader_program_resource(package_dir, schema_version=99)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                },
-                {
-                    "type": "shader_program",
-                    "uuid": "program-uuid",
-                    "path": "shaders/program-uuid.shader-program.json",
-                },
-            ],
-        },
-    )
 
     diagnostics = validate_runtime_package(package_dir)
+
     assert any(
         diagnostic.path == "shaders/program-uuid.shader-program.json"
         and diagnostic.message == "Runtime shader program spec requires schema_version 1"
@@ -1114,66 +923,21 @@ def test_validate_runtime_package_checks_shader_property_encoding_contract(
     properties: list[dict[str, object]],
     message: str,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[SHADER, SHADER_PROGRAM])
     _write_shader_resource(package_dir)
-    _write_shader_program_resource(package_dir)
-    program_path = package_dir / "shaders" / "program-uuid.shader-program.json"
-    program = json.loads(program_path.read_text(encoding="utf-8"))
-    program["properties"] = properties
-    _write_json(program_path, program)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                },
-                {
-                    "type": "shader_program",
-                    "uuid": "program-uuid",
-                    "path": "shaders/program-uuid.shader-program.json",
-                },
-            ],
-        },
-    )
+    _write_shader_program_resource(package_dir, properties=properties)
 
     diagnostics = validate_runtime_package(package_dir)
 
     assert any(diagnostic.message == message for diagnostic in diagnostics)
 
 
-def test_validate_runtime_package_accepts_unconstrained_texture_property(
-    tmp_path: Path,
-) -> None:
-    package_dir = _write_valid_package(tmp_path)
+def test_validate_runtime_package_accepts_unconstrained_texture_property(tmp_path: Path) -> None:
+    package_dir = _write_package(tmp_path, resources=[SHADER, SHADER_PROGRAM])
     _write_shader_resource(package_dir)
-    _write_shader_program_resource(package_dir)
-    program_path = package_dir / "shaders" / "program-uuid.shader-program.json"
-    program = json.loads(program_path.read_text(encoding="utf-8"))
-    program["properties"] = [
-        {"name": "u_input", "property_type": "Texture", "default": "white"}
-    ]
-    _write_json(program_path, program)
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                },
-                {
-                    "type": "shader_program",
-                    "uuid": "program-uuid",
-                    "path": "shaders/program-uuid.shader-program.json",
-                },
-            ],
-        },
+    _write_shader_program_resource(
+        package_dir,
+        properties=[{"name": "u_input", "property_type": "Texture", "default": "white"}],
     )
 
     diagnostics = validate_runtime_package(package_dir)
@@ -1181,47 +945,11 @@ def test_validate_runtime_package_accepts_unconstrained_texture_property(
     assert not [diagnostic for diagnostic in diagnostics if diagnostic.level == "error"]
 
 
-def test_validate_runtime_package_reports_missing_shader_artifact(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    (package_dir / "shaders" / "vulkan").mkdir(parents=True)
-    (package_dir / "shaders" / "vulkan" / "shader-uuid.vert.slang").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
-    (package_dir / "shaders" / "vulkan" / "shader-uuid.frag.slang").write_text(
-        "void main() {}",
-        encoding="utf-8",
-    )
-    _write_json(
-        package_dir / "shaders" / "shader-uuid.shader.json",
-        {
-            "uuid": "shader-uuid",
-            "language": "slang",
-            "vertex_source_path": "shaders/vulkan/shader-uuid.vert.slang",
-            "fragment_source_path": "shaders/vulkan/shader-uuid.frag.slang",
-            "artifacts": {
-                "vulkan": {
-                    "fragment": "shaders/vulkan/shader-uuid.frag.spv",
-                    "vertex": "shaders/vulkan/shader-uuid.vert.spv",
-                }
-            },
-        },
-    )
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
-        },
-    )
+def test_validate_runtime_package_reports_missing_shader_artifact(shader_package: Path) -> None:
+    for stage in ("frag", "vert"):
+        (shader_package / f"shaders/vulkan/shader-uuid.{stage}.spv").unlink()
 
-    diagnostics = validate_runtime_package(package_dir)
+    diagnostics = validate_runtime_package(shader_package)
 
     assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
         (
@@ -1237,106 +965,40 @@ def test_validate_runtime_package_reports_missing_shader_artifact(tmp_path: Path
     ]
 
 
-def test_validate_runtime_package_reports_scene_missing_material_resource(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_json(
-        package_dir / SCENE_PATH,
-        {
-            "uuid": "scene",
-            "entities": [
-                {
-                    "components": [
-                        {
-                            "type": "MeshRenderer",
-                            "data": {
-                                "material": {
-                                    "type": "uuid",
-                                    "uuid": "missing-material",
-                                    "name": "Missing Material",
-                                    "kind": "tc_material",
-                                }
-                            },
-                        }
-                    ]
-                }
-            ],
-        },
-    )
-
-    diagnostics = validate_runtime_package(package_dir)
-
-    assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"kind": "tc_material"}, "Runtime package references missing material resource uuid 'missing-material'"),
         (
-            "error",
-                f"scenes[{SCENE_IDENTITY}].entities[0].components[0].data.material",
-            "Runtime package references missing material resource uuid 'missing-material'",
-        )
-    ]
-
-
-def test_validate_runtime_package_rejects_legacy_scene_resource_ref(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_json(
-        package_dir / SCENE_PATH,
-        {
-            "uuid": "scene",
-            "entities": [
-                {
-                    "components": [
-                        {
-                            "type": "MeshRenderer",
-                            "data": {
-                                "material": {
-                                    "type": "uuid",
-                                    "uuid": "missing-material",
-                                    "name": "Missing Material",
-                                }
-                            },
-                        }
-                    ]
-                }
-            ],
-        },
-    )
-
-    diagnostics = validate_runtime_package(package_dir)
-
-    assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
-        (
-            "error",
-                f"scenes[{SCENE_IDENTITY}].entities[0].components[0].data.material",
+            {},
             "Runtime package rejected legacy material resource ref from legacy field name; "
             "add kind='tc_material' or role='material' to the uuid ref",
-        )
+        ),
+    ],
+    ids=["missing-resource", "legacy-ref"],
+)
+def test_validate_runtime_package_rejects_invalid_material_ref(
+    tmp_path: Path, fields: dict[str, str], message: str
+) -> None:
+    package_dir = _write_package(tmp_path)
+    material = {"type": "uuid", "uuid": "missing-material", "name": "Missing Material", **fields}
+    component = {"type": "MeshRenderer", "data": {"material": material}}
+    _write_json(package_dir / SCENE_PATH, {"uuid": "scene", "entities": [{"components": [component]}]})
+
+    diagnostics = validate_runtime_package(package_dir)
+
+    assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
+        ("error", f"scenes[{SCENE_IDENTITY}].entities[0].components[0].data.material", message)
     ]
 
 
 def test_validate_runtime_package_reports_material_phase_missing_shader(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[MATERIAL])
     _write_json(
-        package_dir / "materials" / "material-uuid.tmat.json",
+        package_dir / MATERIAL["path"],
         {
             "uuid": "material-uuid",
-            "phases": [
-                {
-                    "mark": "opaque",
-                    "shader": "missing-shader",
-                    "priority": 0,
-                }
-            ],
-        },
-    )
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "material",
-                    "uuid": "material-uuid",
-                    "path": "materials/material-uuid.tmat.json",
-                }
-            ],
+            "phases": [{"mark": "opaque", "shader": "missing-shader", "priority": 0}],
         },
     )
 
@@ -1365,25 +1027,18 @@ def test_validate_runtime_package_reports_material_phase_missing_shader(tmp_path
 def test_validate_runtime_material_target_reference(
     tmp_path: Path, target: object, channel: object, invalid_field: str | None,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    _write_shader_resource(package_dir)
     material_path = "materials/monitor.tmat.json"
+    package_dir = _write_package(
+        tmp_path,
+        resources=[SHADER, {"type": "material", "uuid": "monitor", "path": material_path}],
+    )
+    _write_shader_resource(package_dir)
     _write_json(
         package_dir / material_path,
         {
             "uuid": "monitor",
             "phases": [{"mark": "opaque", "shader": "shader-uuid", "priority": 0}],
             "textures": {"u_image": {"kind": "render_target", "target": target, "channel": channel}},
-        },
-    )
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {"type": "shader", "uuid": "shader-uuid", "path": "shaders/shader-uuid.shader.json"},
-                {"type": "material", "uuid": "monitor", "path": material_path},
-            ],
         },
     )
     diagnostics = validate_runtime_package(package_dir)
@@ -1397,9 +1052,9 @@ def test_validate_runtime_material_target_reference(
 
 
 def test_validate_runtime_package_checks_texture_resource_and_material_reference(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[SHADER, MATERIAL, TEXTURE])
     _write_json(
-        package_dir / "materials" / "material-uuid.tmat.json",
+        package_dir / MATERIAL["path"],
         {
             "uuid": "material-uuid",
             "phases": [{"mark": "opaque", "shader": "shader-uuid", "priority": 0}],
@@ -1410,7 +1065,7 @@ def test_validate_runtime_package_checks_texture_resource_and_material_reference
     )
     _write_shader_resource(package_dir)
     _write_json(
-        package_dir / "textures" / "texture-uuid.texture.json",
+        package_dir / TEXTURE["path"],
         {
             "uuid": "texture-uuid",
             "name": "Albedo",
@@ -1419,17 +1074,6 @@ def test_validate_runtime_package_checks_texture_resource_and_material_reference
         },
     )
     (package_dir / "textures" / "texture-uuid.png").write_bytes(b"PNG")
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {"type": "shader", "uuid": "shader-uuid", "path": "shaders/shader-uuid.shader.json"},
-                {"type": "material", "uuid": "material-uuid", "path": "materials/material-uuid.tmat.json"},
-                {"type": "texture", "uuid": "texture-uuid", "path": "textures/texture-uuid.texture.json"},
-            ],
-        },
-    )
 
     assert validate_runtime_package(package_dir) == []
 
@@ -1448,22 +1092,21 @@ def test_validate_runtime_package_checks_texture_resource_and_material_reference
 def test_validate_runtime_package_warns_about_material_texture_encoding_mismatch(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path, resources=[SHADER, SHADER_PROGRAM, MATERIAL, TEXTURE])
     _write_shader_resource(package_dir)
-    _write_shader_program_resource(package_dir)
-    program_path = package_dir / "shaders" / "program-uuid.shader-program.json"
-    program = json.loads(program_path.read_text(encoding="utf-8"))
-    program["properties"] = [
-        {
-            "name": "u_albedo",
-            "property_type": "Texture",
-            "expected_encoding": "srgb",
-            "default": "white",
-        }
-    ]
-    _write_json(program_path, program)
+    _write_shader_program_resource(
+        package_dir,
+        properties=[
+            {
+                "name": "u_albedo",
+                "property_type": "Texture",
+                "expected_encoding": "srgb",
+                "default": "white",
+            }
+        ],
+    )
     _write_json(
-        package_dir / "materials" / "material-uuid.tmat.json",
+        package_dir / MATERIAL["path"],
         {
             "uuid": "material-uuid",
             "shader_program": "program-uuid",
@@ -1474,7 +1117,7 @@ def test_validate_runtime_package_warns_about_material_texture_encoding_mismatch
         },
     )
     _write_json(
-        package_dir / "textures" / "texture-uuid.texture.json",
+        package_dir / TEXTURE["path"],
         {
             "uuid": "texture-uuid",
             "name": "Albedo",
@@ -1488,22 +1131,6 @@ def test_validate_runtime_package_warns_about_material_texture_encoding_mismatch
         },
     )
     (package_dir / "textures" / "texture-uuid.png").write_bytes(b"PNG")
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {"type": "shader", "uuid": "shader-uuid", "path": "shaders/shader-uuid.shader.json"},
-                {
-                    "type": "shader_program",
-                    "uuid": "program-uuid",
-                    "path": "shaders/program-uuid.shader-program.json",
-                },
-                {"type": "material", "uuid": "material-uuid", "path": "materials/material-uuid.tmat.json"},
-                {"type": "texture", "uuid": "texture-uuid", "path": "textures/texture-uuid.texture.json"},
-            ],
-        },
-    )
 
     diagnostics = validate_runtime_package(package_dir)
 
@@ -1520,23 +1147,10 @@ def test_validate_runtime_package_warns_about_material_texture_encoding_mismatch
 
 
 def test_validate_runtime_package_accepts_compiled_pipeline_template(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    pipeline_path = package_dir / "pipelines" / "pipeline-uuid.pipeline-template"
+    package_dir = _write_package(tmp_path, resources=[PIPELINE])
+    pipeline_path = package_dir / PIPELINE["path"]
     pipeline_path.parent.mkdir(parents=True, exist_ok=True)
     pipeline_path.write_bytes(_pipeline_template_payload())
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "pipeline",
-                    "uuid": "pipeline-uuid",
-                    "path": "pipelines/pipeline-uuid.pipeline-template",
-                }
-            ],
-        },
-    )
 
     assert validate_runtime_package(package_dir) == []
 
@@ -1544,7 +1158,7 @@ def test_validate_runtime_package_accepts_compiled_pipeline_template(tmp_path: P
 def test_validate_runtime_package_checks_canonical_scene_pipeline_template_ref(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_json(
         package_dir / SCENE_PATH,
         {
@@ -1566,23 +1180,9 @@ def test_validate_runtime_package_checks_canonical_scene_pipeline_template_ref(
 def test_validate_runtime_package_rejects_authored_or_malformed_pipeline_payload(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
-    pipeline_path = package_dir / "pipelines" / "pipeline-uuid.pipeline-template"
-    pipeline_path.parent.mkdir(parents=True, exist_ok=True)
+    package_dir = _write_package(tmp_path, resources=[PIPELINE])
+    pipeline_path = package_dir / PIPELINE["path"]
     _write_json(pipeline_path, {"passes": [], "nodes": []})
-    _write_json(
-        package_dir / "manifest.json",
-        {
-            **_scene_manifest(),
-            "resources": [
-                {
-                    "type": "pipeline",
-                    "uuid": "pipeline-uuid",
-                    "path": "pipelines/pipeline-uuid.pipeline-template",
-                }
-            ],
-        },
-    )
 
     diagnostics = validate_runtime_package(package_dir)
     assert [(diagnostic.level, diagnostic.path, diagnostic.message) for diagnostic in diagnostics] == [
@@ -1609,26 +1209,18 @@ def test_validate_runtime_package_rejects_authored_or_malformed_pipeline_payload
 
 
 def test_validate_runtime_package_reports_required_shader_target_missing(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_shader_resource(package_dir)
-    shader_spec_path = package_dir / "shaders" / "shader-uuid.shader.json"
-    shader_spec = json.loads(shader_spec_path.read_text(encoding="utf-8"))
+    shader_spec_path = package_dir / SHADER["path"]
+    shader_spec = json.loads(shader_spec_path.read_bytes())
     del shader_spec["artifacts"]["opengl"]
     _write_json(shader_spec_path, shader_spec)
     _write_json(
         package_dir / "manifest.json",
         {
             **_scene_manifest(),
-            "target_requirements": {
-                "backends": ["vulkan", "opengl"],
-            },
-            "resources": [
-                {
-                    "type": "shader",
-                    "uuid": "shader-uuid",
-                    "path": "shaders/shader-uuid.shader.json",
-                }
-            ],
+            "target_requirements": {"backends": ["vulkan", "opengl"]},
+            "resources": [SHADER],
         },
     )
 
@@ -1647,7 +1239,7 @@ def test_validate_runtime_package_reports_required_shader_target_missing(tmp_pat
 def test_validate_runtime_package_checks_pipeline_pass_variant_contract(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     _write_shader_resource(package_dir, "shv_surface_forward")
     shader_path = package_dir / "shaders" / "shv_surface_forward.shader.json"
     shader_spec = json.loads(shader_path.read_text(encoding="utf-8"))
@@ -1688,7 +1280,7 @@ def test_validate_runtime_package_checks_pipeline_pass_variant_contract(
 def test_validate_runtime_package_reports_missing_pipeline_pass_variant(
     tmp_path: Path,
 ) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     manifest_path = package_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["pipeline_shader_requirements"] = [
@@ -1718,7 +1310,7 @@ def test_validate_runtime_package_reports_missing_pipeline_pass_variant(
 
 
 def test_validate_runtime_package_requires_webgpu_layout_sidecars(tmp_path: Path) -> None:
-    package_dir = _write_valid_package(tmp_path)
+    package_dir = _write_package(tmp_path)
     shader_uuid = "webgpu-shader"
     shader_dir = package_dir / "shaders"
     (shader_dir / "vulkan").mkdir(parents=True, exist_ok=True)

@@ -47,7 +47,6 @@ def test_termin_app_is_an_explicit_application_payload_not_a_distribution() -> N
     payloads = load_application_payloads(repo_root)
 
     assert "termin-app" not in distributions
-    assert not (repo_root / "termin-app/setup.py").exists()
     assert [payload.name for payload in payloads] == ["termin-desktop"]
     assert payloads[0].paths == (
         "__init__.py",
@@ -86,18 +85,10 @@ def test_empty_profile_application_payload_manifest_needs_no_product_launcher(
     assert verify_application_python_payloads(sdk_root) == 0
 
 
-def test_representative_library_subset_has_no_termin_app_dependency() -> None:
+def test_library_packages_do_not_depend_on_termin_app() -> None:
     repo_root = _repo_root()
     packages = load_manifest(repo_root)
-    by_distribution = {entry.distribution: entry for entry in packages}
-    subset = {
-        "termin-base",
-        "termin-graphics-core",
-        "termin-display",
-        "termin-gui-native",
-    }
-
-    assert subset <= by_distribution.keys()
+    assert packages
     for package in packages:
         package_root = repo_root / package.path
         for metadata_path in (package_root / "setup.py", package_root / "pyproject.toml"):
@@ -107,40 +98,32 @@ def test_representative_library_subset_has_no_termin_app_dependency() -> None:
                 ).lower(), metadata_path
 
 
+def _write_application(repo_root: Path, *, with_editor: bool = False, native: bool = False) -> None:
+    source = repo_root / "app/termin"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text("APP = True\n", encoding="utf-8")
+    payload = {
+        "name": "test-app",
+        "source_root": "app/termin",
+        "destination_root": "termin",
+        "paths": ["__init__.py"],
+    }
+    if with_editor:
+        (source / "editor").mkdir()
+        (source / "editor/__init__.py").write_text("EDITOR = True\n", encoding="utf-8")
+        payload.update(paths=["__init__.py", "editor"], imports=["termin.editor"], executables=["test_editor"])
+    if native:
+        payload["native_extensions"] = [{"extension": "termin.editor._editor_native", "target": "_editor_native"}]
+
+    manifest = repo_root / "build-system/application-python-payloads.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schema": 1, "payloads": [payload]}), encoding="utf-8")
+
+
 def test_application_payload_install_uses_only_declared_roots(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"
-    source_root = repo_root / "app/termin"
-    editor = source_root / "editor"
-    editor.mkdir(parents=True)
-    (source_root / "__init__.py").write_text("ROOT = True\n", encoding="utf-8")
-    (editor / "__init__.py").write_text("EDITOR = True\n", encoding="utf-8")
-    (source_root / "private.py").write_text("LEAK = True\n", encoding="utf-8")
-    manifest_path = repo_root / "build-system/application-python-payloads.json"
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "payloads": [
-                    {
-                        "name": "test-app",
-                        "source_root": "app/termin",
-                        "destination_root": "termin",
-                        "paths": ["__init__.py", "editor"],
-                        "native_extensions": [
-                            {
-                                "extension": "termin.editor._editor_native",
-                                "target": "_editor_native",
-                            }
-                        ],
-                        "imports": ["termin.editor"],
-                        "executables": ["test_editor"],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write_application(repo_root, with_editor=True, native=True)
+    (repo_root / "app/termin/private.py").write_text("LEAK = True\n", encoding="utf-8")
     native = tmp_path / "build/_editor_native.so"
     native.parent.mkdir()
     native.write_bytes(b"native")
@@ -172,30 +155,7 @@ def test_application_payload_install_uses_only_declared_roots(tmp_path: Path) ->
 
 def test_application_payload_install_rejects_library_collision(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"
-    source_root = repo_root / "app/termin"
-    source_root.mkdir(parents=True)
-    (source_root / "__init__.py").write_text("APP = True\n", encoding="utf-8")
-    manifest_path = repo_root / "build-system/application-python-payloads.json"
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "payloads": [
-                    {
-                        "name": "test-app",
-                        "source_root": "app/termin",
-                        "destination_root": "termin",
-                        "paths": ["__init__.py"],
-                        "native_extensions": [],
-                        "imports": [],
-                        "executables": [],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write_application(repo_root)
     sdk_root = tmp_path / "sdk"
     site_packages = sdk_root / "lib/python3.10/site-packages"
     installed_init = site_packages / "termin/__init__.py"
@@ -218,37 +178,9 @@ def test_application_native_extension_is_not_attributed_to_a_distribution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo_root = tmp_path / "repo"
-    source_root = repo_root / "app/termin"
-    source_root.mkdir(parents=True)
-    (source_root / "__init__.py").write_text("APP = True\n", encoding="utf-8")
-    build_system = repo_root / "build-system"
-    build_system.mkdir()
-    (build_system / "packages.json").write_text(
+    _write_application(repo_root, native=True)
+    (repo_root / "build-system/packages.json").write_text(
         json.dumps({"schema": 1, "packages": []}), encoding="utf-8"
-    )
-    (build_system / "application-python-payloads.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "payloads": [
-                    {
-                        "name": "test-app",
-                        "source_root": "app/termin",
-                        "destination_root": "termin",
-                        "paths": ["__init__.py"],
-                        "native_extensions": [
-                            {
-                                "extension": "termin.editor._editor_native",
-                                "target": "_editor_native",
-                            }
-                        ],
-                        "imports": [],
-                        "executables": [],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
     )
     abi = sdk.PythonAbiIdentity.current()
     extension_suffix = ".pyd" if sys.platform == "win32" else ".so"

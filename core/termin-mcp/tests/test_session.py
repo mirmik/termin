@@ -17,6 +17,7 @@ def test_registry_is_stable_per_canonical_sdk_root(tmp_path: Path):
     second = sdk_session_registry_dir("editor", sdk_root=sdk_root / ".", temp_dir=tmp_path)
 
     assert first == second
+    assert first.parent.parent == tmp_path
     assert first.parent.name.startswith("termin-editor-mcp-")
     assert first.name == "sessions"
 

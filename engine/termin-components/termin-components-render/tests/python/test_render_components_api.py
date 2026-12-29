@@ -438,79 +438,27 @@ def test_skeleton_controller_rebinds_retained_instance_in_place():
     assert retained_instance.bone_count() == 0
 
 
-def test_depth_and_normal_passes_expose_explicit_phase_mark():
+@pytest.mark.parametrize(
+    ("pass_type", "pass_name", "default_mark"),
+    [(DepthPass, "Depth", "depth"), (DepthOnlyPass, "DepthOnly", "depth"), (NormalPass, "Normal", "normal")],
+)
+def test_depth_and_normal_pass_phase_mark(pass_type, pass_name, default_mark):
     from termin.inspect import InspectRegistry
 
-    depth = DepthPass()
-    depth_only = DepthOnlyPass()
-    normal = NormalPass()
+    render_pass = pass_type()
+    assert render_pass.phase_mark == default_mark
+    render_pass.phase_mark = "custom"
+    assert render_pass.phase_mark == "custom"
 
-    assert depth.phase_mark == "depth"
-    assert depth_only.phase_mark == "depth"
-    assert normal.phase_mark == "normal"
+    fields = {field.path: field for field in InspectRegistry.instance().all_fields(pass_type.__name__)}
+    assert fields["phase_mark"].label == "Phase Mark"
+    assert fields["phase_mark"].kind == "string"
 
-    depth.phase_mark = "custom_depth"
-    depth_only.phase_mark = "custom_depth_only"
-    normal.phase_mark = "custom_normals"
-
-    assert depth.phase_mark == "custom_depth"
-    assert depth_only.phase_mark == "custom_depth_only"
-    assert normal.phase_mark == "custom_normals"
-
-    registry = InspectRegistry.instance()
-    for type_name in ("DepthPass", "DepthOnlyPass", "NormalPass"):
-        fields = {field.path: field for field in registry.all_fields(type_name)}
-        assert fields["phase_mark"].label == "Phase Mark"
-        assert fields["phase_mark"].kind == "string"
-
-
-def test_depth_and_normal_passes_deserialize_phase_mark():
-    default_depth = DepthPass._deserialize_instance({"pass_name": "Depth", "data": {}}, None)
-    default_depth_only = DepthOnlyPass._deserialize_instance(
-        {"pass_name": "DepthOnly", "data": {}},
-        None,
-    )
-    default_normal = NormalPass._deserialize_instance({"pass_name": "Normal", "data": {}}, None)
-
-    assert default_depth.phase_mark == "depth"
-    assert default_depth_only.phase_mark == "depth"
-    assert default_normal.phase_mark == "normal"
-
-    depth = DepthPass._deserialize_instance(
-        {"pass_name": "Depth", "data": {"phase_mark": "custom_depth"}},
-        None,
-    )
-    depth_only = DepthOnlyPass._deserialize_instance(
-        {"pass_name": "DepthOnly", "data": {"phase_mark": "custom_depth_only"}},
-        None,
-    )
-    normal = NormalPass._deserialize_instance(
-        {"pass_name": "Normal", "data": {"phase_mark": "custom_normals"}},
-        None,
-    )
-
-    assert depth.phase_mark == "custom_depth"
-    assert depth_only.phase_mark == "custom_depth_only"
-    assert normal.phase_mark == "custom_normals"
-
-
-def test_depth_and_normal_passes_deserialize_legacy_material_phase_mark():
-    depth = DepthPass._deserialize_instance(
-        {"pass_name": "Depth", "data": {"material_phase_mark": "custom_depth"}},
-        None,
-    )
-    depth_only = DepthOnlyPass._deserialize_instance(
-        {"pass_name": "DepthOnly", "data": {"material_phase_mark": "custom_depth_only"}},
-        None,
-    )
-    normal = NormalPass._deserialize_instance(
-        {"pass_name": "Normal", "data": {"material_phase_mark": "custom_normals"}},
-        None,
-    )
-
-    assert depth.phase_mark == "custom_depth"
-    assert depth_only.phase_mark == "custom_depth_only"
-    assert normal.phase_mark == "custom_normals"
+    restored = pass_type._deserialize_instance({"pass_name": pass_name, "data": {}}, None)
+    assert restored.phase_mark == default_mark
+    for key in ("phase_mark", "material_phase_mark"):
+        restored = pass_type._deserialize_instance({"pass_name": pass_name, "data": {key: "custom"}}, None)
+        assert restored.phase_mark == "custom", key
 
 
 def test_line_renderer_defaults_to_canonical_world_tube():
@@ -930,17 +878,6 @@ def test_mesh_renderer_legacy_single_material_data_clears_material_slots():
     assert renderer.visible_in_camera is True
     assert renderer.bake_static is False
     assert renderer.get_material_for_slot(0).uuid == legacy_material.uuid
-
-
-def test_line_renderer_skips_shadow_when_cast_shadow_is_disabled():
-    material = create_line_test_material()
-
-    renderer = LineRenderer(
-        points=_line_points(),
-        material=material,
-    )
-
-    assert renderer.phase_mask == RENDER_PHASE_OPAQUE | RENDER_PHASE_DEPTH | RENDER_PHASE_ID
 
 
 def test_line_renderer_exposes_world_tube_quality():

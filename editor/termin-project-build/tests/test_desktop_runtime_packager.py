@@ -27,27 +27,13 @@ def _create_module_project(project: Path) -> None:
     venv.create(project / ".venv", with_pip=False, symlinks=os.name != "nt")
 
 
-def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
-    sdk = tmp_path / "fake-sdk"
-    bin_dir = sdk / "bin"
-    lib_dir = sdk / "lib"
-    python_home = lib_dir / "python3.10"
-    site_packages = python_home / "site-packages"
-    python_overlay = lib_dir / "python"
+def _write_player_files(sdk: Path, python_lib: Path) -> None:
+    site_packages = python_lib / "site-packages"
+    python_overlay = sdk / "lib" / "python"
     share_dir = sdk / "share" / "termin" / "builtin_shaders"
 
-    bin_dir.mkdir(parents=True)
-    lib_dir.mkdir(parents=True)
-    site_packages.mkdir(parents=True)
-    share_dir.mkdir(parents=True)
-
-    player = bin_dir / "termin_player"
-    player.write_text("#!/bin/sh\n", encoding="utf-8")
-    player.chmod(0o755)
-    (lib_dir / "libpython3.10.so").write_bytes(b"python")
-    (lib_dir / "libtermin_base.so").write_bytes(b"termin")
-    (python_home / "os.py").write_text("", encoding="utf-8")
-    (site_packages / "termin").mkdir()
+    (site_packages / "termin").mkdir(parents=True)
+    (python_lib / "os.py").write_text("", encoding="utf-8")
     (site_packages / "termin" / "__init__.py").write_text("", encoding="utf-8")
     _write_fake_player_runtime_distributions(site_packages)
     (python_overlay / "termin" / "player").mkdir(parents=True)
@@ -56,7 +42,21 @@ def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
         "# fresh player overlay\n",
         encoding="utf-8",
     )
+    share_dir.mkdir(parents=True)
     (share_dir / "termin_prelude.slang").write_text("// prelude\n", encoding="utf-8")
+
+
+def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
+    sdk = tmp_path / "fake-sdk"
+    bin_dir = sdk / "bin"
+    lib_dir = sdk / "lib"
+    _write_player_files(sdk, lib_dir / "python3.10")
+    bin_dir.mkdir()
+    player = bin_dir / "termin_player"
+    player.write_text("#!/bin/sh\n", encoding="utf-8")
+    player.chmod(0o755)
+    (lib_dir / "libpython3.10.so").write_bytes(b"python")
+    (lib_dir / "libtermin_base.so").write_bytes(b"termin")
     _write_json(
         sdk / "termin-sdk-capabilities.json",
         {
@@ -82,20 +82,6 @@ def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
     return sdk
 
 
-def test_legacy_app_build_entrypoints_do_not_shadow_sdk_manifest() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    app_root = repo_root / "editor" / "termin-app"
-    cpp_cmake = (app_root / "cpp" / "CMakeLists.txt").read_text(encoding="utf-8")
-
-    assert not (app_root / "CMakeLists.txt").exists()
-    assert not (app_root / "build.sh").exists()
-    assert not (app_root / "build.ps1").exists()
-    assert "termin-physics-fem" not in cpp_cmake
-    assert "TERMIN_SDK_PYTHON_PACKAGE_DIRS" not in cpp_cmake
-    assert "../termin-assets/termin_assets" not in cpp_cmake
-    assert "../termin-nodegraph/python/termin.nodegraph" not in cpp_cmake
-
-
 def test_linux_player_launcher_declares_relocatable_sdk_and_bundle_runpath() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     player_cmake = (repo_root / "editor/termin-player/CMakeLists.txt").read_text(
@@ -116,38 +102,30 @@ def test_linux_player_launcher_declares_relocatable_sdk_and_bundle_runpath() -> 
 def _write_fake_windows_desktop_sdk(tmp_path: Path) -> Path:
     sdk = tmp_path / "fake-windows-sdk"
     bin_dir = sdk / "bin"
-    lib_dir = sdk / "lib"
-    python_lib = sdk / "python" / "Lib"
     python_dlls = sdk / "python" / "DLLs"
-    site_packages = python_lib / "site-packages"
-    python_overlay = lib_dir / "python"
-    share_dir = sdk / "share" / "termin" / "builtin_shaders"
-
-    bin_dir.mkdir(parents=True)
-    lib_dir.mkdir(parents=True)
-    site_packages.mkdir(parents=True)
-    python_dlls.mkdir(parents=True)
-    share_dir.mkdir(parents=True)
+    _write_player_files(sdk, sdk / "python" / "Lib")
+    bin_dir.mkdir()
+    python_dlls.mkdir()
 
     (bin_dir / "termin_player.exe").write_bytes(b"player")
     (bin_dir / "termin_base.dll").write_bytes(b"termin")
     (bin_dir / "python312.dll").write_bytes(b"python")
     (sdk / "python" / "python.exe").write_bytes(b"python cli")
     (sdk / "python" / "python312.dll").write_bytes(b"python")
-    (python_lib / "os.py").write_text("", encoding="utf-8")
     (python_dlls / "_ctypes.pyd").write_bytes(b"ctypes extension")
     (python_dlls / "libffi-8.dll").write_bytes(b"libffi")
-    (site_packages / "termin").mkdir()
-    (site_packages / "termin" / "__init__.py").write_text("", encoding="utf-8")
-    _write_fake_player_runtime_distributions(site_packages)
-    (python_overlay / "termin" / "player").mkdir(parents=True)
-    (python_overlay / "termin" / "__init__.py").write_text("", encoding="utf-8")
-    (python_overlay / "termin" / "player" / "__main__.py").write_text(
-        "# fresh player overlay\n",
-        encoding="utf-8",
-    )
-    (share_dir / "termin_prelude.slang").write_text("// prelude\n", encoding="utf-8")
     return sdk
+
+
+def _assert_minimal_player_packages(site_packages: Path) -> None:
+    for package in (
+        "termin", "termin/display", "termin/viewport", "termin/skeleton", "termin/kinematic",
+        "termin/robotics", "termin_kinematic_component_specs", "termin/base", "termin/image",
+    ):
+        assert (site_packages / package / "__init__.py").is_file()
+    assert (site_packages / "termin/player/__main__.py").is_file()
+    for package in ("termin_build", "optional_extra", "termin/physics_fem", "termin/fem", "scipy"):
+        assert not (site_packages / package).exists()
 
 
 @full_runtime_package_exporter
@@ -230,32 +208,6 @@ def test_build_desktop_project_writes_bundle_contract(
     assert result.runtime_result.python_home == result.dist_dir / "lib" / "python3.10"
     assert result.runtime_result.python_package_policy == "minimal_strict"
     assert result.runtime_result.python_runtime_manifest_path == result.dist_dir / "python-runtime.json"
-    assert result.app_manifest_path.exists()
-    app_manifest = json.loads(result.app_manifest_path.read_text(encoding="utf-8"))
-    assert app_manifest["target"] == {
-        "kind": "desktop",
-        "os": "linux",
-        "arch": "x86_64",
-    }
-    assert app_manifest["runtime"]["backends"] == ["vulkan", "opengl"]
-    package_manifest = json.loads(
-        result.package_result.manifest_path.read_text(encoding="utf-8")
-    )
-    assert package_manifest["target_requirements"] == {
-        "platform": {"os": "linux", "arch": "x86_64"},
-        "backends": ["vulkan", "opengl"],
-    }
-    assert app_manifest["runtime"]["window"] == {
-        "width": 1366,
-        "height": 768,
-        "fullscreen": False,
-        "vsync": vsync,
-        "target_fps": 120,
-        "software_cursor": True,
-    }
-    assert result.package_result.manifest_path.exists()
-    assert result.module_result.manifest_path.exists()
-    assert result.runtime_result.python_runtime_manifest_path.exists()
     assert not (result.dist_dir / "build.json").exists()
     assert not (result.dist_dir / "assets").exists()
     assert (result.dist_dir / "package" / "modules" / "descriptors" / "game.pymodule").exists()
@@ -268,36 +220,7 @@ def test_build_desktop_project_writes_bundle_contract(
     assert (result.dist_dir / "lib" / "libpython3.10.so").exists()
     assert (result.dist_dir / "lib" / "libtermin_base.so").exists()
     assert (result.dist_dir / "lib" / "python3.10" / "os.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "display" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "viewport" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "skeleton" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "kinematic" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "robotics" / "__init__.py").exists()
-    assert (
-        result.dist_dir
-        / "lib"
-        / "python3.10"
-        / "site-packages"
-        / "termin_kinematic_component_specs"
-        / "__init__.py"
-    ).exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "base" / "__init__.py").exists()
-    assert (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "image" / "__init__.py").exists()
-    assert not (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin_build").exists()
-    assert not (result.dist_dir / "lib" / "python3.10" / "site-packages" / "optional_extra").exists()
-    assert not (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "physics_fem").exists()
-    assert not (result.dist_dir / "lib" / "python3.10" / "site-packages" / "termin" / "fem").exists()
-    assert not (result.dist_dir / "lib" / "python3.10" / "site-packages" / "scipy").exists()
-    assert (
-        result.dist_dir
-        / "lib"
-        / "python3.10"
-        / "site-packages"
-        / "termin"
-        / "player"
-        / "__main__.py"
-    ).exists()
+    _assert_minimal_player_packages(result.dist_dir / "lib/python3.10/site-packages")
     assert (result.dist_dir / "share" / "termin" / "builtin_shaders" / "termin_prelude.slang").exists()
 
     app_manifest_text = result.app_manifest_path.read_text(encoding="utf-8")
@@ -306,11 +229,11 @@ def test_build_desktop_project_writes_bundle_contract(
     assert app_manifest == {
         "version": 2,
         "format": "termin.desktop_bundle",
-            "target": {
-                "kind": "desktop",
-                "os": "linux",
-                "arch": "x86_64",
-            },
+        "target": {
+            "kind": "desktop",
+            "os": "linux",
+            "arch": "x86_64",
+        },
         "project_name": "DesktopGame",
         "application_id": "org.example.desktop",
         "package": {
@@ -328,9 +251,9 @@ def test_build_desktop_project_writes_bundle_contract(
                 },
             ],
         },
-            "runtime": {
-                "backends": ["vulkan", "opengl"],
-                "launcher": "DesktopGame",
+        "runtime": {
+            "backends": ["vulkan", "opengl"],
+            "launcher": "DesktopGame",
             "modules": {
                 "enabled": True,
                 "root": "package/modules",
@@ -372,6 +295,10 @@ def test_build_desktop_project_writes_bundle_contract(
     }
 
     package_manifest = json.loads(result.package_result.manifest_path.read_text(encoding="utf-8"))
+    assert package_manifest["target_requirements"] == {
+        "platform": {"os": "linux", "arch": "x86_64"},
+        "backends": ["vulkan", "opengl"],
+    }
     assert package_manifest["entry_scene"] == "Main.scene"
     assert package_manifest["world_controller"] is None
     assert package_manifest["scenes"] == [
@@ -844,45 +771,8 @@ def test_desktop_runtime_packager_accepts_windows_sdk_layout(tmp_path: Path) -> 
     assert (dist_dir / "python" / "Lib" / "os.py").exists()
     assert (dist_dir / "python" / "DLLs" / "_ctypes.pyd").exists()
     assert (dist_dir / "python" / "DLLs" / "libffi-8.dll").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "display" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "viewport" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "skeleton" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "kinematic" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "robotics" / "__init__.py").exists()
-    assert (
-        dist_dir
-        / "python"
-        / "Lib"
-        / "site-packages"
-        / "termin_kinematic_component_specs"
-        / "__init__.py"
-    ).exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "base" / "__init__.py").exists()
-    assert (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "image" / "__init__.py").exists()
-    assert (
-        dist_dir
-        / "python"
-        / "Lib"
-        / "site-packages"
-        / "termin"
-        / "gui_native"
-        / "__init__.py"
-    ).exists()
-    assert not (dist_dir / "python" / "Lib" / "site-packages" / "termin_build").exists()
-    assert not (dist_dir / "python" / "Lib" / "site-packages" / "optional_extra").exists()
-    assert not (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "physics_fem").exists()
-    assert not (dist_dir / "python" / "Lib" / "site-packages" / "termin" / "fem").exists()
-    assert not (dist_dir / "python" / "Lib" / "site-packages" / "scipy").exists()
-    assert (
-        dist_dir
-        / "python"
-        / "Lib"
-        / "site-packages"
-        / "termin"
-        / "player"
-        / "__main__.py"
-    ).exists()
+    _assert_minimal_player_packages(result.python_site_packages)
+    assert (result.python_site_packages / "termin/gui_native/__init__.py").is_file()
     assert (dist_dir / "share" / "termin" / "builtin_shaders" / "termin_prelude.slang").exists()
 
 
@@ -1129,36 +1019,23 @@ def test_desktop_runtime_packager_uses_later_compatible_requirement_distribution
     )
 
 
-def test_desktop_runtime_packager_includes_requested_extra_dependencies(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("requirement", "include_extra"),
+    [("termin-display[debug]", True), ("termin-display", False)],
+)
+def test_desktop_runtime_packager_only_includes_requested_extras(
+    tmp_path: Path, requirement: str, include_extra: bool,
 ) -> None:
     dist_dir = tmp_path / "dist" / "ExtraRequirementGame"
-
     result = package_desktop_runtime(
         dist_dir=dist_dir,
-        requirements=["termin-display[debug]"],
+        requirements=[requirement],
         sdk_root=_write_fake_desktop_sdk(tmp_path),
     )
 
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
     assert result.diagnostics == []
-    assert (target_site_packages / "optional_extra" / "__init__.py").exists()
-
-
-def test_desktop_runtime_packager_skips_unrequested_extra_dependencies(
-    tmp_path: Path,
-) -> None:
-    dist_dir = tmp_path / "dist" / "NoExtraRequirementGame"
-
-    result = package_desktop_runtime(
-        dist_dir=dist_dir,
-        requirements=["termin-display"],
-        sdk_root=_write_fake_desktop_sdk(tmp_path),
-    )
-
-    target_site_packages = dist_dir.resolve() / "lib" / "python3.10" / "site-packages"
-    assert result.diagnostics == []
-    assert not (target_site_packages / "optional_extra" / "__init__.py").exists()
+    optional_extra = dist_dir / "lib/python3.10/site-packages/optional_extra/__init__.py"
+    assert optional_extra.exists() == include_extra
 
 
 def test_desktop_runtime_packager_processes_extras_for_already_copied_distribution(

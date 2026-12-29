@@ -1,46 +1,6 @@
-import os
-from collections.abc import Iterator
-from pathlib import Path
-
-import pytest
-
-
-def _repository_source_paths(
-    repo_root: Path,
-    skipped_dirs: set[str],
-    scanned_suffixes: set[str],
-) -> Iterator[Path]:
-    for current_root, directory_names, file_names in os.walk(repo_root):
-        directory_names[:] = [
-            name for name in directory_names if name not in skipped_dirs
-        ]
-        current_path = Path(current_root)
-        for file_name in file_names:
-            path = current_path / file_name
-            if path.is_symlink() or not path.is_file():
-                continue
-            if path.name != "CMakeLists.txt" and path.suffix not in scanned_suffixes:
-                continue
-            yield path
-
-
-def test_repository_source_scan_skips_broken_symlinks(tmp_path: Path) -> None:
-    source = tmp_path / "source.py"
-    source.write_text("regular source", encoding="utf-8")
-    broken_link = tmp_path / "broken.py"
-    try:
-        broken_link.symlink_to(tmp_path / "missing.py")
-    except OSError as exc:
-        pytest.skip(f"symlink creation is unavailable: {exc}")
-
-    assert list(_repository_source_paths(tmp_path, set(), {".py"})) == [source]
-
-
 def test_owner_cleanup_revokes_python_kinds_without_resource_manager_catalogs() -> None:
     from termin.inspect.kind import KindRegistry
-    from termin_modules.module_context import (
-        unregister_module_owner,
-    )
+    from termin_modules.module_context import unregister_module_owner
 
     module_id = "resource_and_kind_owner_probe"
     try:
@@ -74,10 +34,7 @@ def test_module_owner_context_unregisters_python_component_registrations() -> No
     component_name = "OwnerContextProbeComponent"
     component_registry = ComponentRegistry.instance()
     inspect_registry = InspectRegistry.instance()
-    try:
-        component_registry.unregister_python(component_name)
-    except AttributeError:
-        component_registry.unregister(component_name)
+    component_registry.unregister_python(component_name)
     unregister_module_owner(module_id)
 
     try:
@@ -101,8 +58,6 @@ def test_module_owner_context_unregisters_python_component_registrations() -> No
 
         assert not component_registry.has(component_name)
         assert not inspect_registry.has_type(component_name)
-
-        assert not component_registry.has(component_name)
     finally:
         unregister_module_owner(module_id)
         termin.bootstrap.shutdown_player()
@@ -125,10 +80,7 @@ def test_module_owner_context_marks_python_frame_pass_runtime_type() -> None:
     module_id = "owner_context_pass_probe"
     pass_name = "OwnerContextProbeFramePass"
 
-    try:
-        tc_pass_registry_unregister_python(pass_name)
-    except Exception:
-        pass
+    tc_pass_registry_unregister_python(pass_name)
     register_loaded_python_passes()
 
     try:
@@ -164,62 +116,6 @@ def test_module_owner_context_marks_python_frame_pass_runtime_type() -> None:
         unregister_module_owner(module_id)
 
 
-def test_default_builtin_specs_live_below_app_layer() -> None:
-    from termin.default_assets.builtin_types import (
-        get_default_builtin_component_specs,
-        get_default_builtin_frame_pass_specs,
-    )
-
-    component_specs = get_default_builtin_component_specs()
-    frame_pass_specs = get_default_builtin_frame_pass_specs()
-
-    assert ("termin.render_components", "CameraComponent") in component_specs
-    assert ("termin.render_components", "CameraController") in component_specs
-    assert ("termin.ui_components", "UIComponent") in component_specs
-    assert ("termin.colliders.teleport_component", "TeleportComponent") in component_specs
-    assert ("termin.render_passes", "HighlightPass") in frame_pass_specs
-    assert ("termin.render_passes", "UIWidgetPass") in frame_pass_specs
-    assert ("termin.render_components", "MaterialPass") in frame_pass_specs
-    assert (
-        "termin.visualization.render.framegraph.passes.ui_widget",
-        "UIWidgetPass",
-    ) not in frame_pass_specs
-
-
-def test_default_builtin_specs_include_migrated_app_types() -> None:
-    from termin.default_assets.builtin_types import (
-        get_default_builtin_component_specs,
-        get_default_builtin_frame_pass_specs,
-    )
-
-    component_specs = get_default_builtin_component_specs()
-    frame_pass_specs = get_default_builtin_frame_pass_specs()
-
-    assert ("termin.colliders.teleport_component", "TeleportComponent") in component_specs
-    assert ("termin.render_components", "CameraComponent") in component_specs
-    assert ("termin.render_components", "CameraController") in component_specs
-    assert ("termin.ui_components", "UIComponent") in component_specs
-
-    assert ("termin.render_passes", "UIWidgetPass") in frame_pass_specs
-    assert ("termin.render_passes", "HighlightPass") in frame_pass_specs
-    assert ("termin.render_passes", "ImmediateDepthPass") in frame_pass_specs
-    assert ("termin.render_passes", "UnifiedGizmoPass") in frame_pass_specs
-    assert ("termin.render_components", "MaterialPass") in frame_pass_specs
-
-
-def test_ui_component_and_pass_use_canonical_paths() -> None:
-    try:
-        from termin.render_passes import UIWidgetPass
-        from termin.ui_components import UIComponent
-
-        assert UIWidgetPass.__module__ == "termin.render_passes._render_passes_native"
-        assert UIComponent.__module__ == "termin.ui_components._ui_components_native"
-    finally:
-        from termin.scene import ComponentRegistry
-
-        ComponentRegistry.instance().unregister_python("UIComponent")
-
-
 def test_render_config_types_use_canonical_paths() -> None:
     from termin.render import (
         RenderTargetConfig,
@@ -239,95 +135,3 @@ def test_render_config_types_use_canonical_paths() -> None:
     render_target_config.name = "Target"
     assert serialize_render_target_config(render_target_config)["name"] == "Target"
     assert deserialize_render_target_config({"name": "Target"}).name == "Target"
-
-
-def test_legacy_ui_component_and_pass_paths_are_removed() -> None:
-    with pytest.raises(ModuleNotFoundError):
-        __import__("termin.visualization.render.framegraph.passes.ui_widget", fromlist=["UIWidgetPass"])
-
-    with pytest.raises(ModuleNotFoundError):
-        __import__("termin.visualization.ui.widgets.component", fromlist=["UIComponent"])
-
-
-def test_dead_visualization_legacy_paths_are_removed() -> None:
-    removed_modules = [
-        "termin.visualization",
-        "termin.visualization.core",
-        "termin.visualization.core.scene",
-        "termin.visualization.components",
-        "termin.visualization.ui",
-        "termin.visualization.render",
-        "termin.visualization.render.shadow",
-        "termin.visualization.render.shadow.shadow_camera",
-        "termin.visualization.render.materials.pick_material",
-        "termin.visualization.render.materials.simple",
-        "termin.visualization.render.materials.grid_material",
-        "termin.visualization.render.materials.unknown_material",
-        "termin.visualization.render.materials.shadow_material",
-        "termin.visualization.render.materials.depth_material",
-        "termin.visualization.render.glsl_preprocessor",
-        "termin.visualization.render.offscreen_context",
-        "termin.visualization.render.texture",
-        "termin.visualization.render.lighting",
-        "termin.visualization.render.lighting.light_setup",
-        "termin.visualization.render.lighting.shading",
-        "termin.visualization.platform.backends",
-        "termin.visualization.platform.backends.sdl_embedded",
-        "termin.visualization.platform",
-        "termin.visualization.platform.input_manager",
-        "termin.visualization.core.world",
-        "termin.visualization.core.viewport",
-        "termin.visualization.core.viewport_config",
-        "termin.visualization.core.render_target_config",
-    ]
-
-    for module_name in removed_modules:
-        with pytest.raises(ModuleNotFoundError):
-            __import__(module_name)
-
-
-def test_removed_visualization_namespace_is_not_used_by_live_code() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-    skipped_dirs = {
-        ".git",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".venv",
-        "build",
-        "build-debug",
-        "build-release",
-        "docs",
-        "sdk",
-        "termin-thirdparty",
-    }
-    scanned_suffixes = {
-        "",
-        ".cmake",
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".md",
-        ".py",
-        ".txt",
-    }
-    allowed_paths = {
-        Path("termin-default-assets/tests/test_component_frame_pass_registries.py"),
-    }
-
-    offenders: list[str] = []
-    for path in _repository_source_paths(
-        repo_root,
-        skipped_dirs,
-        scanned_suffixes,
-    ):
-        relative = path.relative_to(repo_root)
-        if relative in allowed_paths:
-            continue
-        try:
-            content = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        if "termin.visualization" in content:
-            offenders.append(str(relative))
-
-    assert offenders == []

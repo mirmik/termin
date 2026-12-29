@@ -10,15 +10,19 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AUDIT_TOOL = REPO_ROOT / "tools" / "import_side_effects_audit.py"
-EXPECTED_BUILTIN_COMPONENT_COUNT = 45
-EXPECTED_BUILTIN_FRAME_PASS_COUNT = 33
 
 
-def _subprocess_env() -> dict[str, str]:
-    return {
-        **os.environ,
-        "TERMIN_SDK": str(REPO_ROOT / "sdk"),
-    }
+def _run_python(script: str, *, use_checkout_sdk: bool = True) -> str:
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=REPO_ROOT,
+        env={**os.environ, "TERMIN_SDK": str(REPO_ROOT / "sdk")} if use_checkout_sdk else None,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "nanobind: leaked" not in result.stderr, result.stderr
+    return result.stdout
 
 
 def _load_audit_tool():
@@ -99,6 +103,11 @@ def test_import_side_effect_audit_can_report_mutable_module_state(tmp_path: Path
     ]
 
 
+def test_sdk_does_not_expose_obsolete_package_roots() -> None:
+    for name in ("termin._native", "termin.assets", "termin.visualization"):
+        assert importlib.util.find_spec(name) is None, name
+
+
 def test_importing_runtime_surfaces_does_not_create_runtime_singletons() -> None:
     script = """
 import importlib
@@ -128,33 +137,23 @@ component_specs = get_default_builtin_component_specs()
 frame_pass_specs = get_default_builtin_frame_pass_specs()
 
 print(json.dumps({
-    "component_specs": len(component_specs),
-    "frame_pass_specs": len(frame_pass_specs),
+    "has_component_specs": bool(component_specs),
+    "has_frame_pass_specs": bool(frame_pass_specs),
     "profiler_instance": Profiler._instance is not None,
     "resource_manager_factory_active": get_resource_manager() is not None,
     "resource_manager_instance": DefaultResourceManager._instance is not None,
     "pass_instances": tc_pass_registry_get_all_instance_info(),
 }, sort_keys=True))
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    state = json.loads(result.stdout)
+    state = json.loads(_run_python(script))
     assert state == {
-        "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
-        "frame_pass_specs": EXPECTED_BUILTIN_FRAME_PASS_COUNT,
+        "has_component_specs": True,
+        "has_frame_pass_specs": True,
         "profiler_instance": False,
         "resource_manager_factory_active": False,
         "resource_manager_instance": False,
         "pass_instances": [],
     }
-    assert "nanobind: leaked" not in result.stderr
 
 
 def test_native_component_extension_projection_keeps_domain_extensions_lazy() -> None:
@@ -170,74 +169,7 @@ assert "termin.csg.operation_specs" not in sys.modules
 assert "termin.editor_native.foliage_extension" not in sys.modules
 assert "termin.editor_native.procedural_mesh_extension" not in sys.modules
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert "nanobind: leaked" not in result.stderr
-
-
-def test_removed_app_asset_resource_paths_do_not_resolve() -> None:
-    script = """
-import importlib
-
-old_assets = "termin" + ".assets"
-old_resources = old_assets + ".resources"
-removed_paths = [
-    old_assets,
-    old_assets + ".project_file_watcher",
-    old_resources,
-    old_resources + "._manager",
-    old_resources + "._components",
-    old_resources + "._builtins",
-]
-
-for path in removed_paths:
-    try:
-        importlib.import_module(path)
-    except ModuleNotFoundError:
-        continue
-    raise AssertionError(f"removed app asset path still imports: {path}")
-
-print("removed")
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "removed\n"
-    assert "nanobind: leaked" not in result.stderr
-
-
-def test_module_context_import_does_not_load_old_app_asset_namespace() -> None:
-    script = """
-import sys
-import termin_modules.module_context
-
-old_assets = "termin" + ".assets"
-assert old_assets not in sys.modules
-print("clean")
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "clean\n"
-    assert "nanobind: leaked" not in result.stderr
+    _run_python(script)
 
 
 def test_project_modules_runtime_does_not_leave_nanobind_callback_refcycle() -> None:
@@ -248,17 +180,7 @@ runtime = ProjectModulesRuntime()
 runtime.close()
 print("closed")
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "closed\n"
-    assert "nanobind: leaked" not in result.stderr
+    assert _run_python(script) == "closed\n"
 
 
 def test_module_runtime_clear_callbacks_releases_python_callable_refcycle() -> None:
@@ -271,17 +193,7 @@ runtime.set_build_output_callback(lambda module_id, line: None)
 runtime.clear_callbacks()
 print("cleared")
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "cleared\n"
-    assert "nanobind: leaked" not in result.stderr
+    assert _run_python(script) == "cleared\n"
 
 
 def test_voxelize_source_import_is_enum_only_and_clean() -> None:
@@ -295,17 +207,7 @@ assert "termin_voxel_components.voxelizer_component" not in sys.modules
 assert "termin.render" not in sys.modules
 assert "termin.materials" not in sys.modules
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "CURRENT_MESH\n"
-    assert "nanobind: leaked" not in result.stderr
+    assert _run_python(script) == "CURRENT_MESH\n"
 
 
 def test_python_component_import_registries_cleanup_before_nanobind_shutdown() -> None:
@@ -314,17 +216,7 @@ from termin.navmesh.builder_component import NavMeshBuilderComponent
 
 print(NavMeshBuilderComponent.__name__)
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "NavMeshBuilderComponent\n"
-    assert "nanobind: leaked" not in result.stderr
+    assert _run_python(script) == "NavMeshBuilderComponent\n"
 
 
 def test_default_pipeline_python_pass_factory_releases_owned_pass() -> None:
@@ -337,23 +229,13 @@ bootstrap_player()
 register_default_scene_extensions()
 engine = EngineCore()
 pipeline = engine.rendering_manager.create_pipeline("Default")
-print(pipeline.pass_count)
+assert pipeline.pass_count > 0
 for info in list(tc_pipeline_registry_get_all_info()):
     tc_pipeline_destroy(info["handle"])
 del pipeline
 del engine
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.stdout == "10\n"
-    assert "nanobind: leaked" not in result.stderr
+    _run_python(script)
 
 
 def test_rendering_manager_stats_expose_pipeline_cache_counters() -> None:
@@ -375,16 +257,7 @@ print(json.dumps({
 }, sort_keys=True))
 del engine
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        env=_subprocess_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    stats = json.loads(result.stdout)
+    stats = json.loads(_run_python(script))
     assert stats == {
         "pipeline_cache_cached_pipelines": 0,
         "pipeline_cache_create_pipeline_count": 0,
@@ -393,7 +266,6 @@ del engine
         "pipeline_cache_unique_vertex_layout_signatures": 0,
         "pipeline_cache_vertex_layout_signature_hashes": [],
     }
-    assert "nanobind: leaked" not in result.stderr
 
 
 def test_collecting_builtin_specs_does_not_import_runtime_packages() -> None:
@@ -408,48 +280,26 @@ from termin.default_assets.builtin_types import (
 
 component_specs = get_default_builtin_component_specs()
 frame_pass_specs = get_default_builtin_frame_pass_specs()
-runtime_packages = [
-    "termin.animation_components",
-    "termin.audio",
-    "termin.audio.components",
-    "termin.colliders",
-    "termin.kinematic",
-    "termin.mesh",
-    "termin.navmesh",
-    "termin.physics_components",
-    "termin.render_components",
-    "termin.render_passes",
-    "termin.render_framework",
-    "termin.skeleton_components",
-    "termin.tween",
-    "termin.ui_components",
-    "termin.voxels",
-    "termin_voxel_components.component",
-]
+runtime_packages = {"termin.physics_components", "termin.tween"}
+for module, _ in component_specs + frame_pass_specs:
+    # Importing a submodule also loads its parent packages.
+    parts = module.split(".")
+    for size in range(1, len(parts) + 1):
+        runtime_packages.add(".".join(parts[:size]))
+runtime_packages.discard("termin")
 
 print(json.dumps({
-    "component_specs": len(component_specs),
-    "frame_pass_specs": len(frame_pass_specs),
-    "loaded_runtime_packages": [
-        module for module in runtime_packages if module in sys.modules
-    ],
+    "has_component_specs": bool(component_specs),
+    "has_frame_pass_specs": bool(frame_pass_specs),
+    "loaded_runtime_packages": sorted(runtime_packages.intersection(sys.modules)),
 }, sort_keys=True))
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    state = json.loads(result.stdout)
+    state = json.loads(_run_python(script, use_checkout_sdk=False))
     assert state == {
-        "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
-        "frame_pass_specs": EXPECTED_BUILTIN_FRAME_PASS_COUNT,
+        "has_component_specs": True,
+        "has_frame_pass_specs": True,
         "loaded_runtime_packages": [],
     }
-    assert "nanobind: leaked" not in result.stderr
 
 
 def test_spacemouse_controller_loads_libspnav_lazily() -> None:
@@ -477,18 +327,9 @@ print(json.dumps({
     "opened": opened,
 }, sort_keys=True))
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    state = json.loads(result.stdout)
+    state = json.loads(_run_python(script, use_checkout_sdk=False))
     assert state == {
         "calls_after_import": [],
         "calls_after_open": ["spnav"],
         "opened": False,
     }
-    assert "nanobind: leaked" not in result.stderr

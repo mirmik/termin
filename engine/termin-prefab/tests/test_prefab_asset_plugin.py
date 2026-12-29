@@ -8,7 +8,7 @@ import textwrap
 import pytest
 
 from termin.prefab.asset import PrefabAsset
-from termin.prefab.asset_plugin import create_import_plugin, create_runtime_plugin
+from termin.prefab.asset_plugin import PrefabImportPlugin, create_import_plugin, create_runtime_plugin
 from termin_assets import AssetContext, PreLoadResult
 
 
@@ -113,7 +113,9 @@ def test_prefab_asset_file_helpers(tmp_path: Path) -> None:
 
 
 def test_prefab_entry_point_factories() -> None:
-    assert create_import_plugin().type_id == "prefab"
+    importer = create_import_plugin()
+    assert type(importer) is PrefabImportPlugin
+    assert importer.type_id == "prefab"
     assert create_runtime_plugin().type_id == "prefab"
 
 

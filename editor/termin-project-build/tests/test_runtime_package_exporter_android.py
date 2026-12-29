@@ -4,9 +4,9 @@ from pathlib import Path
 from termin.project_build import android_build, quest_openxr_build
 from termin.project_build.runtime_package_exporter import RuntimePackageExportDiagnostic
 
-from test_runtime_package_exporter import (
-    _write_json,
+from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
+    write_json as _write_json,
 )
 
 
