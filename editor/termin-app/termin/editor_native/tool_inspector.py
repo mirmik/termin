@@ -32,6 +32,7 @@ class NativeToolInspector:
         self.panels[normalized] = panel
 
     def unregister(self, key: str) -> WidgetRef | None:
+        key = key.strip()
         panel = self.panels.pop(key, None)
         if panel is not None and self.active_key == key:
             if not self.root.remove_child(panel):
@@ -41,7 +42,7 @@ class NativeToolInspector:
         return panel
 
     def set_target(self, key: object, *, label: str = "") -> None:
-        normalized = str(key)
+        normalized = str(key).strip()
         next_panel = self.panels.get(normalized)
         if next_panel is None:
             _logger.error("Missing native tool inspector panel '%s'", normalized)

@@ -74,7 +74,7 @@ editor.add_project_menu("port.tools", "Порт", model, activate)
 | `add_viewport_click_interceptor(fn)`, `remove_viewport_click_interceptor(fn)` | Подключение и снятие обработчика щелчков в рабочем виде |
 | `add_viewport_overlay_drawer(fn)`, `remove_viewport_overlay_drawer(fn)` | Подключение и снятие отрисовки поверх рабочего вида |
 | `begin_viewport_tool()`, `end_viewport_tool()` | Начало и завершение работы инструмента |
-| `register_tool_inspector_panel(key, panel)`, `show_tool_inspector_panel(key, label)`, `unregister_tool_inspector_panel(key)` | Регистрация, показ и снятие собственной панели инспектора |
+| `register_tool_inspector_panel(key, panel)`, `show_tool_inspector_panel(key, label)`, `unregister_tool_inspector_panel(key)` | Регистрация, показ и снятие собственной панели инспектора. Все три операции игнорируют пробелы по краям ключа |
 | `request_viewport_update()`, `request_stop_play()` | Запрос обновления вида или отложенной остановки игры |
 
 `set_viewport_click_interceptor(fn)` выделяет для проекта одно заменяемое

@@ -1,47 +1,29 @@
+from unittest.mock import Mock, call
+
 from termin.editor_core.scene_structure_observer import SceneStructureObserver
+from termin.scene import TcScene
 
 
-class Subscription:
-    def __init__(self) -> None:
-        self.unsubscribed = False
+def test_scene_structure_observer_coalesces_and_switches_safely(scene):
+    events = Mock()
+    observer = SceneStructureObserver(events.rebuild, events.redraw)
+    second = TcScene.create("second")
+    try:
+        observer.set_scene(scene)
+        scene.create_entity("One")
+        scene.create_entity("Two")
+        assert observer.pending and observer.poll()
+        assert not observer.poll()
+        assert events.mock_calls == [call.redraw(), call.redraw(), call.rebuild(), call.redraw()]
 
-    def unsubscribe(self) -> None:
-        self.unsubscribed = True
-
-
-class Scene:
-    def __init__(self) -> None:
-        self.callback = None
-        self.subscription = Subscription()
-
-    def subscribe_event(self, event_name, callback):
-        assert event_name == "tc.scene.structure_changed"
-        self.callback = callback
-        return self.subscription
-
-
-def test_scene_structure_observer_coalesces_and_switches_safely():
-    rebuilds = []
-    updates = []
-    observer = SceneStructureObserver(
-        lambda: rebuilds.append(True),
-        lambda: updates.append(True),
-    )
-    first = Scene()
-    second = Scene()
-    observer.set_scene(first)
-
-    first.callback(object())
-    first.callback(object())
-    assert observer.pending
-    assert observer.poll()
-    assert rebuilds == [True]
-    assert len(updates) == 3
-    assert not observer.poll()
-
-    observer.set_scene(second)
-    assert first.subscription.unsubscribed
-    second.callback(object())
-    observer.close()
-    assert second.subscription.unsubscribed
-    assert not observer.pending
+        observer.set_scene(second)
+        scene.create_entity("Detached")
+        assert not observer.pending
+        second.create_entity("New")
+        assert observer.pending
+        observer.close()
+        second.create_entity("Closed")
+        assert not observer.pending
+    finally:
+        observer.close()
+        second.destroy()

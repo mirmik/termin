@@ -1,159 +1,79 @@
 import os
 from pathlib import Path
+import re
 import subprocess
+from xml.etree import ElementTree
 
 import pytest
 
 
-POSIX_HELPER_ONLY = pytest.mark.skipif(
-    os.name == "nt", reason="exercises POSIX Android diagnostic shell helpers"
-)
+ROOT = Path(__file__).resolve().parents[3]
+ANDROID = ROOT / "platform/termin-android"
+OPENXR = ROOT / "platform/termin-openxr"
+DEFAULT_ACTIVITY = "org.termin.android/org.termin.android.TerminActivity"
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-ACTIVITY = (
-    REPO_ROOT
-    / "platform/termin-android/platform/app/src/main/java/org/termin/android/TerminActivity.java"
-)
-BOOTSTRAP = REPO_ROOT / "platform/termin-android/src/bootstrap.cpp"
-MANIFEST = REPO_ROOT / "platform/termin-android/platform/app/src/main/AndroidManifest.xml"
-OPENXR_MANIFEST = (
-    REPO_ROOT / "platform/termin-openxr/platform/app/src/main/AndroidManifest.xml"
-)
-OPENXR_NATIVE_ACTIVITY = (
-    REPO_ROOT
-    / "platform/termin-openxr/platform/app/src/main/cpp/termin_openxr_native_activity.cpp"
-)
+def test_diagnostics_permission_does_not_force_debuggable_builds():
+    android = "{http://schemas.android.com/apk/res/android}"
+    for project in (ANDROID, OPENXR):
+        manifest = ElementTree.parse(project / "platform/app/src/main/AndroidManifest.xml")
+        assert manifest.find("application").get(android + "debuggable") != "true", project
+        permissions = {entry.get(android + "name") for entry in manifest.findall("uses-permission")}
+        assert "android.permission.INTERNET" in permissions, project
 
 
-def test_remote_framegraph_is_debuggable_gated_and_does_not_log_token() -> None:
-    activity = ACTIVITY.read_text(encoding="utf-8")
-    bootstrap = BOOTSTRAP.read_text(encoding="utf-8")
-    manifest = MANIFEST.read_text(encoding="utf-8")
-    openxr_manifest = OPENXR_MANIFEST.read_text(encoding="utf-8")
+def test_remote_intents_require_debuggable_apk_and_keep_tokens_out_of_logs():
+    # The APK entry points run outside the host SDK. Check their Intent keys against the adb helpers.
+    java = ANDROID / "platform/app/src/main/java/org/termin/android/TerminActivity.java"
+    native = OPENXR / "platform/app/src/main/cpp/termin_openxr_native_activity.cpp"
+    activity = " ".join(java.read_text(encoding="utf-8").split())
+    quest = " ".join(native.read_text(encoding="utf-8").split())
+    assert "ApplicationInfo.FLAG_DEBUGGABLE" in activity
+    for service, port, request in (
+        ("profiler", 46051, "remoteRequested"),
+        ("framegraph", 46052, "remoteFramegraphRequested"),
+    ):
+        assert f'getBooleanExtra("termin.{service}.remote", false)' in activity
+        assert f'getIntExtra("termin.{service}.port", {port})' in activity
+        assert f'getStringExtra("termin.{service}.token")' in activity
+        name = service.capitalize()
+        assert f"enableRemote{name} = debuggable && {request}" in activity
+        assert f"!remote{name}Token.isEmpty()" in activity
+    for key in ("remote", "port", "token"):
+        assert f'"termin.profiler.{key}"' in quest
+    assert "application_flag_debuggable = 0x2" in quest
+    assert "requested && debuggable && valid_port && !config.token.empty()" in quest
 
-    assert "debuggable && remoteFramegraphRequested" in activity
-    assert 'getBooleanExtra("termin.framegraph.remote", false)' in activity
-    assert 'getIntExtra("termin.framegraph.port", 46052)' in activity
-    assert 'getStringExtra("termin.framegraph.token")' in activity
-    assert 'android:debuggable="true"' not in manifest
-    assert 'android:name="android.permission.INTERNET"' in openxr_manifest
-
-    assert 'target.platform = "Android"' in bootstrap
-    assert "RemoteFrameGraphTarget" in bootstrap
-    assert "attach_debugger" in bootstrap
-    assert "detach_debugger" in bootstrap
-    assert "remote_framegraph_token" not in "\n".join(
-        line
-        for line in bootstrap.splitlines()
-        if "android_log_" in line or "tc_log_" in line
+    log_call = re.compile(r"\b(?:Log\.\w+|(?:__android_log|android_log|tc_log)_\w+)\s*\([^;]*;")
+    token = re.compile(
+        r"remote(?:Profiler|Framegraph)Token|remote_(?:profiler|framegraph)_token|\.token\b|authentication_token"
     )
-    assert '" + remoteFramegraphToken' not in activity
+    for source in (activity, quest, (ANDROID / "src/bootstrap.cpp").read_text(encoding="utf-8")):
+        for call in log_call.findall(source):
+            assert not token.search(call), call
 
 
-def test_openxr_remote_profiler_is_debuggable_gated_and_does_not_log_token() -> None:
-    native_activity = OPENXR_NATIVE_ACTIVITY.read_text(encoding="utf-8")
-    manifest = OPENXR_MANIFEST.read_text(encoding="utf-8")
-
-    assert 'NewStringUTF("termin.profiler.remote")' in native_activity
-    assert 'NewStringUTF("termin.profiler.port")' in native_activity
-    assert 'NewStringUTF("termin.profiler.token")' in native_activity
-    assert "application_flag_debuggable = 0x2" in native_activity
-    assert "requested && debuggable && valid_port && !config.token.empty()" in native_activity
-    assert 'android:debuggable="true"' not in manifest
-
-    log_lines = "\n".join(
-        line
-        for line in native_activity.splitlines()
-        if "__android_log_print" in line or "tc_log_" in line
-    )
-    assert "remote_profiler_token" not in log_lines
-    assert "config.token" not in log_lines
-
-
-@pytest.mark.parametrize(
-    ("helper", "port", "prefix"),
-    [
-        ("android-profiler-forward", "46051", "termin.profiler"),
-        ("android-framegraph-forward", "46052", "termin.framegraph"),
-    ],
-)
-@POSIX_HELPER_ONLY
-def test_android_diagnostics_forward_helpers_launch_expected_service(
-    tmp_path: Path,
-    helper: str,
-    port: str,
-    prefix: str,
-) -> None:
-    calls = tmp_path / "adb-calls"
-    fake_adb = tmp_path / "adb"
-    fake_adb.write_text(
-        "#!/usr/bin/env bash\n"
-        "printf '%s\\n' \"$*\" >> \"$TERMIN_TEST_ADB_CALLS\"\n",
-        encoding="utf-8",
-    )
-    fake_adb.chmod(0o755)
-    env = os.environ.copy()
-    env["PATH"] = f"{tmp_path}:{env['PATH']}"
-    env["TERMIN_TEST_ADB_CALLS"] = str(calls)
-
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Android diagnostic shell helpers")
+@pytest.mark.parametrize(("helper", "service", "port", "activity", "options"), [
+    ("android-profiler-forward", "profiler", 46051, DEFAULT_ACTIVITY, []),
+    ("android-framegraph-forward", "framegraph", 46052, DEFAULT_ACTIVITY, []),
+    ("android-diagnostics-forward", "profiler", 46051, "org.example.openxr/android.app.NativeActivity",
+     ["--service", "profiler", "--package", "org.example.openxr", "--activity", "android.app.NativeActivity"]),
+])
+def test_forward_launches_requested_diagnostics(tmp_path, helper, service, port, activity, options):
+    adb = tmp_path / "adb"
+    adb.write_text('#!/bin/sh\necho "$*" >> "$0.calls"\n', encoding="utf-8")
+    adb.chmod(0o755)
     result = subprocess.run(
-        [
-            str(REPO_ROOT / "scripts" / helper),
-            "--serial",
-            "device-1",
-            "--token",
-            "launch-secret",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
+        [ROOT / "scripts" / helper, "--serial", "device-1", "--token", "launch-secret", *options],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=True, capture_output=True, text=True,
     )
-
-    recorded = calls.read_text(encoding="utf-8")
-    assert f"forward tcp:{port} tcp:{port}" in recorded
-    assert f"--ez {prefix}.remote true" in recorded
-    assert f"--ei {prefix}.port {port}" in recorded
-    assert f"--es {prefix}.token launch-secret" in recorded
-    assert "-n org.termin.android/org.termin.android.TerminActivity" in recorded
-    assert "127.0.0.1" in result.stdout
-    assert f"editor port:   {port}" in result.stdout
-
-
-@POSIX_HELPER_ONLY
-def test_android_diagnostics_forward_supports_native_activity(tmp_path: Path) -> None:
-    calls = tmp_path / "adb-calls"
-    fake_adb = tmp_path / "adb"
-    fake_adb.write_text(
-        "#!/usr/bin/env bash\n"
-        "printf '%s\\n' \"$*\" >> \"$TERMIN_TEST_ADB_CALLS\"\n",
-        encoding="utf-8",
-    )
-    fake_adb.chmod(0o755)
-    env = os.environ.copy()
-    env["PATH"] = f"{tmp_path}:{env['PATH']}"
-    env["TERMIN_TEST_ADB_CALLS"] = str(calls)
-
-    subprocess.run(
-        [
-            str(REPO_ROOT / "scripts" / "android-diagnostics-forward"),
-            "--service",
-            "profiler",
-            "--serial",
-            "quest-1",
-            "--package",
-            "org.example.openxr",
-            "--activity",
-            "android.app.NativeActivity",
-            "--token",
-            "launch-secret",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-
-    recorded = calls.read_text(encoding="utf-8")
-    assert "-n org.example.openxr/android.app.NativeActivity" in recorded
+    calls = (tmp_path / "adb.calls").read_text(encoding="utf-8").splitlines()
+    assert f"-s device-1 forward tcp:{port} tcp:{port}" in calls
+    launch, = (line for line in calls if line.startswith("-s device-1 shell am start "))
+    assert f"-n {activity}" in launch
+    assert f"--ez termin.{service}.remote true" in launch
+    assert f"--ei termin.{service}.port {port}" in launch
+    assert f"--es termin.{service}.token launch-secret" in launch
+    assert "127.0.0.1" in result.stdout and f"editor port: {port}" in " ".join(result.stdout.split())

@@ -1,24 +1,14 @@
 import os
-from pathlib import Path
-
-import pytest
 
 from termin.editor_core import shader_runtime
 
 
-def test_editor_shader_runtime_uses_local_app_data_cache_root_on_windows(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    if os.name != "nt":
-        pytest.skip("Windows LOCALAPPDATA shader cache path")
-
-    local_app_data = tmp_path / "LocalAppData"
-    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+def test_sdk_shader_cache_uses_platform_root_unless_overridden(monkeypatch, tmp_path):
     monkeypatch.delenv("TERMIN_SDK_SHADER_CACHE_ROOT", raising=False)
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    expected = "LocalAppData/Termin/Cache/sdk-shaders" if os.name == "nt" else "xdg/termin/sdk-shaders"
+    assert shader_runtime._sdk_shader_cache_root() == tmp_path / expected
 
-    assert (
-        shader_runtime._sdk_shader_cache_root()
-        == local_app_data / "Termin" / "Cache" / "sdk-shaders"
-    )
+    monkeypatch.setenv("TERMIN_SDK_SHADER_CACHE_ROOT", str(tmp_path / "override"))
+    assert shader_runtime._sdk_shader_cache_root() == tmp_path / "override"

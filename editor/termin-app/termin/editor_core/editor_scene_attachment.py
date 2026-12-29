@@ -198,8 +198,7 @@ class EditorSceneAttachment:
             self._viewport,
             False,
         ):
-            destroy_viewport(self._rendering_manager, self._display, self._viewport, self.camera)
-            self._viewport = None
+            self.detach(save_state=False)
             raise RuntimeError("Failed to register editor viewport attachment")
 
         # Start components in internal_entities hierarchy
@@ -228,7 +227,8 @@ class EditorSceneAttachment:
         Args:
             save_state: If True, retain state for a later live-scene reattach.
         """
-        if self._attached_scene is None:
+        # A failed attach can already own a camera and viewport before the scene is published.
+        if self._attached_scene is None and self._camera_manager is None:
             return
 
         if save_state:

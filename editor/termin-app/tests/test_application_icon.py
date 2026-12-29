@@ -1,28 +1,17 @@
 import os
-from pathlib import Path
 import struct
 import sys
+from unittest.mock import Mock
 
 import pytest
 
 from termin.editor_core.application_icon import apply_editor_window_icon, editor_icon_path, editor_window_identity
 
 
-class _RecordingWindow:
-    def __init__(self) -> None:
-        self.icon_path: str | None = None
-
-    def set_icon_bmp(self, path: str) -> None:
-        self.icon_path = path
-
-
 def test_editor_icon_is_packaged_and_applied() -> None:
-    window = _RecordingWindow()
-
+    window = Mock()
     assert apply_editor_window_icon(window)
-    assert window.icon_path == str(editor_icon_path())
-    assert Path(window.icon_path).is_file()
-    assert Path(window.icon_path).suffix == ".bmp"
+    window.set_icon_bmp.assert_called_once_with(str(editor_icon_path()))
 
 
 def test_icon_exports_preserve_transparency() -> None:

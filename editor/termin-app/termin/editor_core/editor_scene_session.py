@@ -56,24 +56,18 @@ class EditorSceneSession:
                 restore_state=restore_state,
                 transfer_camera_state=transfer_camera_state,
             )
-            self._bind_models(scene)
+            self._bind_scene(scene)
         except Exception:
             _logger.exception("Editor scene switch failed; restoring previous scene")
-            if previous is not None:
-                try:
-                    self._attachment.attach(
-                        previous,
-                        restore_state=False,
-                        transfer_camera_state=False,
-                    )
-                    self._bind_models(previous)
-                    if self._on_switched is not None:
-                        self._on_switched(previous)
-                except Exception:
-                    _logger.exception("Editor scene switch rollback failed")
+            try:
+                if previous is None or not _same_scene(self.scene, previous):
+                    self._attachment.detach(save_state=False)
+                    if previous is not None:
+                        self._attachment.attach(previous, restore_state=True, transfer_camera_state=False)
+                self._bind_scene(previous)
+            except Exception:
+                _logger.exception("Editor scene switch rollback failed")
             raise
-        if self._on_switched is not None:
-            self._on_switched(scene)
         return True
 
     def detach(self, *, save_state: bool = True) -> bool:
@@ -83,19 +77,16 @@ class EditorSceneSession:
             self._before_switch()
         self._clear_selection()
         self._attachment.detach(save_state=save_state)
-        self._scene_hierarchy.set_scene(None)
-        self._entity_inspector.set_scene(None)
-        self._scene_properties.set_scene(None)
-        self._shadow_settings.set_scene(None)
-        if self._on_switched is not None:
-            self._on_switched(None)
+        self._bind_scene(None)
         return True
 
-    def _bind_models(self, scene) -> None:
+    def _bind_scene(self, scene) -> None:
         self._scene_hierarchy.set_scene(scene)
         self._entity_inspector.set_scene(scene)
         self._scene_properties.set_scene(scene)
         self._shadow_settings.set_scene(scene)
+        if self._on_switched is not None:
+            self._on_switched(scene)
 
 
 def _same_scene(left, right) -> bool:

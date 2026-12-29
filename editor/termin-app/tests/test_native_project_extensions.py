@@ -1,129 +1,78 @@
-from __future__ import annotations
-
-from types import SimpleNamespace
+from unittest.mock import Mock, sentinel
 
 import pytest
 
+from termin.editor_core.inspector_model import InspectorModel
 from termin.editor_native.project_extensions import NativeProjectEditorContext
-from termin.gui_native import CommandData, CommandModel
+from termin.editor_native.tool_inspector import build_native_tool_inspector
+from termin.gui_native import CommandData, CommandModel, KeyCode, Rect
 
 
-class FakeMenuBar:
-    def __init__(self) -> None:
-        self.entries = []
-        self.callbacks = []
-
-    def connect_activated(self, callback):
-        self.callbacks.append(callback)
-        return callback
-
-    def activate(self, menu_index: int, command_id: int, command) -> None:
-        for callback in tuple(self.callbacks):
-            callback(menu_index, command_id, command)
-
-
-class FakeExtensionContext:
-    def __init__(self) -> None:
-        self.click_interceptors = []
-        self.overlay_drawers = []
-        self.active_tools = 0
-        self.tool_panels = {}
-        self.shown_tools = []
-
-    def add_viewport_click_interceptor(self, callback) -> None:
-        self.click_interceptors.append(callback)
-
-    def remove_viewport_click_interceptor(self, callback) -> None:
-        self.click_interceptors.remove(callback)
-
-    def add_viewport_overlay_drawer(self, callback) -> None:
-        self.overlay_drawers.append(callback)
-
-    def remove_viewport_overlay_drawer(self, callback) -> None:
-        self.overlay_drawers.remove(callback)
-
-    def begin_viewport_tool(self) -> None:
-        self.active_tools += 1
-
-    def end_viewport_tool(self) -> None:
-        self.active_tools -= 1
-
-
-def make_context():
-    menu_bar = FakeMenuBar()
-    extension_context = FakeExtensionContext()
-    renders = []
-    selected = [SimpleNamespace(name="selected")]
-    context = NativeProjectEditorContext(
-        document=object(),
-        menu_bar=menu_bar,
-        dialog_service=object(),
-        viewport=lambda: object(),
-        request_render=lambda: renders.append(True),
-        request_stop_play=lambda: False,
-        extension_context=extension_context,
-        get_scene=lambda: "scene",
-        get_selected_entity=lambda: selected[0],
-        select_scene_object=lambda entity: selected.__setitem__(0, entity),
-        register_tool_inspector=lambda key, panel: extension_context.tool_panels.__setitem__(key, panel),
-        unregister_tool_inspector=lambda key: extension_context.tool_panels.pop(key, None),
-        show_tool_inspector=lambda key, label: extension_context.shown_tools.append((key, label)),
+@pytest.fixture
+def project(document, extension_context, scene):
+    selection = InspectorModel(None)
+    tools = build_native_tool_inspector(document)
+    return NativeProjectEditorContext(
+        document=document, menu_bar=document.create_menu_bar(), dialog_service=None,
+        viewport=lambda: Rect(0, 0, 1280, 720), request_render=extension_context.request_render,
+        request_stop_play=lambda: False, extension_context=extension_context,
+        get_scene=lambda: scene, get_selected_entity=lambda: selection.target,
+        select_scene_object=selection.show_entity,
+        register_tool_inspector=tools.register, unregister_tool_inspector=tools.unregister,
+        show_tool_inspector=lambda key, label: tools.set_target(key, label=label),
     )
-    return context, menu_bar, extension_context, renders, selected
 
 
-def test_native_project_context_registers_and_routes_project_menu() -> None:
-    context, menu_bar, _extension_context, renders, _selected = make_context()
+def test_project_menu_routes_shortcut_only_to_its_owner(project):
+    other, selected = Mock(), Mock()
+    first = CommandModel()
+    first.append(CommandData("first", "First", shortcut="F11"))
+    project.add_project_menu("first", "First", first, other)
     model = CommandModel()
-    command_id = model.append(CommandData("action", "Action"))
-    activated = []
-
-    menu_index = context.add_project_menu(
-        "project.chronosquad",
-        "ChronoSquad",
-        model,
-        lambda selected_id, command: activated.append((selected_id, command.data.stable_id)),
-    )
-
-    assert menu_index == 0
-    assert menu_bar.entries[0].stable_id == "project.chronosquad"
-    menu_bar.activate(menu_index, command_id, model.command(command_id))
-    assert activated == [(command_id, "action")]
-    assert renders == [True]
+    action = model.append(CommandData("action", "Action", shortcut="F12"))
+    project.request_render.reset_mock()
+    index = project.add_project_menu("project.tools", "Tools", model, selected)
+    project.request_render.assert_called_once_with()
+    assert project.menu_bar.entries[index].stable_id == "project.tools"
+    assert project.menu_bar.dispatch_shortcut(KeyCode.F12.value, 0)
+    other.assert_not_called()
+    selected.assert_called_once()
+    command_id, command = selected.call_args.args
+    assert (command_id, command.stable_id) == (action, "action")
     with pytest.raises(ValueError, match="already registered"):
-        context.add_project_menu("project.chronosquad", "Duplicate", model, lambda *_: None)
+        project.add_project_menu("project.tools", "Duplicate", model, selected)
 
 
-def test_native_project_context_delegates_viewport_tools_and_selection() -> None:
-    context, _menu_bar, extension_context, renders, selected = make_context()
-    first = lambda _event: False
-    second = lambda _event: True
+def test_project_tool_replaces_its_interceptor_and_keeps_independent_listeners(project, extension_context):
+    independent, previous = Mock(return_value=False), Mock(return_value=True)
+    project.add_viewport_click_interceptor(independent)
+    project.set_viewport_click_interceptor(previous)
+    project.set_viewport_click_interceptor(lambda _: True)
+    project.add_viewport_overlay_drawer(project.request_viewport_update)
+    project.begin_viewport_tool()
+    assert extension_context.active_viewport_tools == 1
+    assert extension_context.dispatch_viewport_click(sentinel.click)
+    assert extension_context.draw_viewport_overlays()
+    extension_context.request_render.assert_called_once_with()
 
-    context.set_viewport_click_interceptor(first)
-    context.set_viewport_click_interceptor(second)
-    assert extension_context.click_interceptors == [second]
-    context.add_viewport_overlay_drawer(first)
-    context.begin_viewport_tool()
-    assert extension_context.overlay_drawers == [first]
-    assert extension_context.active_tools == 1
-    context.end_viewport_tool()
-    context.select_entity("next")
-    context.request_viewport_update()
-
-    assert extension_context.active_tools == 0
-    assert selected == ["next"]
-    assert context.scene == "scene"
-    assert context.selected_entity == "next"
+    project.end_viewport_tool()
+    project.set_viewport_click_interceptor(None)
+    assert not extension_context.dispatch_viewport_click(sentinel.click)
+    independent.assert_called_once_with(sentinel.click)
+    previous.assert_not_called()
+    assert extension_context.active_viewport_tools == 0
 
 
-def test_native_project_context_delegates_tool_inspector_lifecycle() -> None:
-    context, _menu_bar, extension_context, renders, _selected = make_context()
-    panel = object()
-
-    context.register_tool_inspector_panel("terrain", panel)
-    context.show_tool_inspector_panel("terrain", "Terrain")
-    assert extension_context.tool_panels == {"terrain": panel}
-    assert extension_context.shown_tools == [("terrain", "Terrain")]
-    assert renders == [True]
-    assert context.unregister_tool_inspector_panel("terrain") is panel
-    assert renders == [True]
+def test_project_tool_inspects_selected_entity(project):
+    target = project.scene.create_entity("Terrain")
+    project.select_entity(target)
+    assert project.selected_entity == target
+    panel = project.document.create_vstack("terrain-panel")
+    project.register_tool_inspector_panel("terrain", panel)
+    project.show_tool_inspector_panel("terrain", target.name)
+    assert panel.parent is not None
+    project.request_render.assert_called_once_with()
+    assert project.unregister_tool_inspector_panel("terrain") is panel
+    assert panel.parent is None
+    project.select_entity(None)
+    assert project.selected_entity is None

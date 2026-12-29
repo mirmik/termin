@@ -237,9 +237,13 @@ def test_native_editor_shell_projects_prefab_editing_chrome(shell):
     check(False)
 
 
-def test_native_shell_projects_the_canonical_menu_inventory(shell):
+def test_native_shell_projects_the_canonical_menu_inventory(debug_menu):
+    shell, activate = debug_menu
     for entry, spec in zip(shell.menu_bar.entries, build_editor_menu_inventory(), strict=True):
         assert (entry.stable_id, entry.label) == (spec.name.lower(), spec.name)
+        if entry.stable_id == "file":
+            commands = {command.data.stable_id for command in entry.menu.commands}
+            assert commands.isdisjoint({"new-project", "open-project", "load-components"})
         for index, item in enumerate(spec.items, start=1):
             command = entry.menu.command(index).data
             if item is None:
@@ -249,6 +253,11 @@ def test_native_shell_projects_the_canonical_menu_inventory(shell):
     game = shell.game_menu_model
     assert game.command(shell.build_profiles_command).data.label == "Build Profiles..."
     assert game.command(shell.install_selected_profile_command).data.label == "Install Selected Profile"
+    frustums = shell.camera_frustums_command
+    assert shell.debug_menu_model.command(frustums).data.checkable
+    for checked in (True, False):
+        activate(frustums)
+        assert shell.debug_menu_model.command(frustums).data.checked is checked
 
 
 @pytest.mark.parametrize("args, composition, frames, size, backend", [

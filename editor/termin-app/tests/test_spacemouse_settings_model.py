@@ -1,30 +1,21 @@
+from dataclasses import replace
+from unittest.mock import Mock
+
 import pytest
 
 from termin.editor_core.spacemouse_controller import SpaceMouseController
-from termin.editor_core.spacemouse_settings_model import (
-    SpaceMouseSettingsController,
-    SpaceMouseSettingsSnapshot,
-)
+from termin.editor_core.spacemouse_settings_model import SpaceMouseSettingsController
 
 
-def test_spacemouse_settings_controller_applies_and_validates():
-    spacemouse = SpaceMouseController()
-    changed = []
-    controller = SpaceMouseSettingsController(spacemouse, on_changed=lambda: changed.append(True))
-    initial = controller.load()
-    value = SpaceMouseSettingsSnapshot(
-        False, initial.horizon_lock, 0.00003, 0.00006, 0.003, 0.0002, 20,
-        True, False, True, False, True, False,
+def test_spacemouse_settings_apply_only_after_validation():
+    changed = Mock()
+    controller = SpaceMouseSettingsController(SpaceMouseController(), on_changed=changed)
+    value = replace(
+        controller.load(), fly_mode=False, deadzone=20, invert_x=True, invert_z=True, invert_ry=True,
+        pan_sensitivity=0.00003, zoom_sensitivity=0.00006, orbit_sensitivity=0.003, fly_sensitivity=0.0002,
     )
-
-    saved = controller.apply(value)
-
-    assert not spacemouse.fly_mode
-    assert saved.deadzone == 20
-    assert saved.invert_x
-    assert changed == [True]
-    with pytest.raises(ValueError):
-        controller.apply(SpaceMouseSettingsSnapshot(
-            True, True, 1.0, 0.00005, 0.002, 0.0001, 15,
-            False, False, False, False, False, False,
-        ))
+    assert controller.apply(value) == value
+    with pytest.raises(ValueError, match="pan sensitivity"):
+        controller.apply(replace(value, pan_sensitivity=1.0, fly_mode=True))
+    assert controller.load() == value
+    changed.assert_called_once_with()
