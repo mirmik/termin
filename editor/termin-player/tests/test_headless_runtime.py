@@ -449,6 +449,22 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
     assert not second.is_alive()
 
 
+def test_headless_project_phases_do_not_require_pipelines(tmp_path):
+    from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY
+    from termin.render import find_render_phase
+
+    _write_component_scene(tmp_path, HeadlessCounterComponent())
+    settings = tmp_path / "project_settings"
+    settings.mkdir()
+    slots = [""] * PROJECT_RENDER_PHASE_CAPACITY
+    slots[3] = "wet.glass"
+    (settings / "project.json").write_text(json.dumps({"render_phase_names": slots}), encoding="utf-8")
+    with _playing(tmp_path) as runtime:
+        _assert_no_display(runtime)
+        assert find_render_phase("wet.glass") == 1 << 19
+    assert find_render_phase("wet.glass") == 0
+
+
 def test_headless_runtime_ticks_scene_without_render_device_or_frames(tmp_path):
     _write_component_scene(tmp_path, HeadlessCounterComponent())
     with _playing(tmp_path) as runtime:

@@ -28,6 +28,7 @@ def _write_project(project: Path, *, background: bool, target_fps: int) -> None:
     settings.mkdir()
     (settings / "project.json").write_text(json.dumps({
         "entry_scene": "A.scene",
+        "render_phase_names": ["", "probe.rim", *([""] * 46)],
         "background_scene_loading": background,
         "player_window": {"target_fps": target_fps, "software_cursor": True},
         "application": {"id": "org.example.parity"},

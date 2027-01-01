@@ -141,3 +141,38 @@ def test_preload_registers_each_standard_shader_once(tmp_path: Path, monkeypatch
             assert manager.get_material_asset_by_uuid(f"test-build-{name}").material.phase_count > 0
     finally:
         cleanup_project_build_runtime_state("[TestBuild]")
+
+
+def test_build_loads_and_releases_project_phases(tmp_path: Path):
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY
+    from termin.render import find_render_phase
+    from termin.stdlib import stdlib_root
+
+    settings = tmp_path / "project_settings"
+    settings.mkdir()
+    slots = [""] * PROJECT_RENDER_PHASE_CAPACITY
+    slots[3] = "wet.glass"
+    (settings / "project.json").write_text(json.dumps({"render_phase_names": slots}), encoding="utf-8")
+    # Use a real shader alternative so this also checks publication of the
+    # material. Changing the registry only after collection would be too late.
+    source = (stdlib_root() / "shaders/SolidPBR.shader").read_text(encoding="utf-8")
+    (tmp_path / "Glass.shader").write_text(
+        source.partition("@phase ")[0].replace("SolidPBR", "Glass").replace("transparent", "wet.glass"), encoding="utf-8",
+    )
+    (tmp_path / "Glass.shader.meta").write_text(json.dumps({"uuid": "build-glass-shader"}), encoding="utf-8")
+    (tmp_path / "Glass.material").write_text(json.dumps({
+        "shader": "Glass", "shader_uuid": "build-glass-shader", "uuid": "build-glass",
+        "phase_marks": ["wet.glass"],
+    }), encoding="utf-8")
+    DefaultResourceManager.shutdown_instance()
+    initialize_project_build_runtime_state("[TestBuild]")
+    try:
+        preload_project_resources(tmp_path, "[TestBuild]")
+        material = DefaultResourceManager.instance().get_material_asset_by_uuid("build-glass").material
+        assert material is not None and material.is_loaded
+        assert material.phases[0].phase_mark == "wet.glass"
+        assert find_render_phase("wet.glass") == 1 << 19
+    finally:
+        cleanup_project_build_runtime_state("[TestBuild]")
+    assert find_render_phase("wet.glass") == 0

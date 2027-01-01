@@ -9,6 +9,7 @@ from termin.engine import WorldController, require_world_context
 from termin.input import InputComponent
 from termin.player import active_runtime, request_quit
 from termin.project_modules import get_project_modules_runtime
+from termin.render import find_render_phase
 from termin_assets import get_resource_manager
 
 
@@ -25,6 +26,7 @@ class ParityDirector(WorldController):
     def start(self, context):
         self.catalog = DefaultResourceManager.instance()
         assert get_resource_manager() is self.catalog
+        assert find_render_phase("probe.rim") == 1 << 17
         record("start")
         self.visits = 0
         ParityProbe.created = 0

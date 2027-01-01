@@ -5,6 +5,7 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <charconv>
@@ -43,6 +44,7 @@
 #include <termin/scene/scene_manager.hpp>
 #include <termin/scene/tc_scene_render_ext.hpp>
 #include <termin/tc_scene.hpp>
+#include <tgfx/resources/tc_phase.h>
 #include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/device_factory.hpp>
 #include <tgfx2/graphics_host.hpp>
@@ -653,6 +655,38 @@ namespace termin::player {
             return settings;
         }
 
+        using ProjectPhaseNames = std::array<std::string, TC_PHASE_PROJECT_CAPACITY>;
+
+        ProjectPhaseNames project_phase_names(const nos::trent& runtime) {
+            ProjectPhaseNames names;
+            const auto* value = dict_get(runtime, "render_phase_names");
+            if (!value) {
+                return names; // Schema v2 bundles without custom phases.
+            }
+            if (!value->is_list() || value->as_list().size() != names.size()) {
+                throw std::runtime_error("runtime.render_phase_names must contain " +
+                                         std::to_string(names.size()) + " strings");
+            }
+            size_t index = 0;
+            for (const auto& entry : value->as_list()) {
+                if (!entry.is_string() || (!entry.as_string().empty() &&
+                    !tc_phase_name_is_valid(entry.as_string().data(), entry.as_string().size()))) {
+                    throw std::runtime_error("invalid runtime.render_phase_names[" + std::to_string(index) + "]");
+                }
+                names[index++] = entry.as_string();
+            }
+            return names;
+        }
+
+        void configure_project_phases(const ProjectPhaseNames& names) {
+            std::array<const char*, TC_PHASE_PROJECT_CAPACITY> slots;
+            std::transform(names.begin(), names.end(), slots.begin(),
+                           [](const std::string& name) { return name.c_str(); });
+            if (!tc_phase_replace_project_names(slots.data(), slots.size())) {
+                throw std::runtime_error("duplicate or reserved name in runtime.render_phase_names");
+            }
+        }
+
         struct AppManifest {
             fs::path bundle_root;
             fs::path app_manifest_path;
@@ -666,6 +700,7 @@ namespace termin::player {
             std::string application_id;
             std::string mcp_options_json = "{}";
             PlayerWindowSettings window;
+            ProjectPhaseNames render_phase_names;
             std::optional<termin::runtime::RuntimePackageWorldControllerSelection> world_controller;
             bool background_scene_loading = false;
             bool modules_enabled = false;
@@ -708,6 +743,7 @@ namespace termin::player {
                 throw std::runtime_error("app manifest field 'runtime' must be an object");
             }
             manifest.runtime_backends = required_backend_list(*runtime, "backends", "app manifest runtime.backends");
+            manifest.render_phase_names = project_phase_names(*runtime);
             manifest.background_scene_loading = bool_field(*runtime, "background_scene_loading", false, "runtime");
             manifest.world_controller = required_world_controller_selection(
                 *runtime, "app manifest runtime.world_controller");
@@ -938,6 +974,7 @@ namespace termin::player {
                 install_player_signal_handlers();
                 bootstrap_python_player_runtime();
                 runtime_bootstrapped = true;
+                configure_project_phases(manifest.render_phase_names);
                 initialize_package_catalog();
 
                 engine = std::make_unique<EngineCore>();
@@ -1619,6 +1656,7 @@ print(json.dumps({
 
             if (runtime_bootstrapped) {
                 termin::bootstrap::shutdown_runtime();
+                tc_phase_clear_project_registry();
                 runtime_bootstrapped = false;
             }
 

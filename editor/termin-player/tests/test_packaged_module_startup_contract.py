@@ -56,6 +56,11 @@ def test_packaged_manifest_requires_matching_world_controller_metadata(reject):
     reject("runtime.world_controller does not match package manifest", world_controller=None)
 
 
+def test_packaged_manifest_rejects_malformed_render_phases(reject):
+    reject("runtime.render_phase_names must contain 48 strings", render_phase_names=["rim"])
+    reject("invalid runtime.render_phase_names[1]", render_phase_names=["", "bad name", *([""] * 46)])
+
+
 def test_packaged_module_failures_abort_before_package_loading(tmp_path, sdk, reject):
     # Reuse the bundled interpreter without exporting a game or copying the SDK.
     runtime = "python" if os.name == "nt" else "lib"

@@ -91,7 +91,12 @@ def preload_project_resources(project_root: Path, log_prefix: str) -> None:
     try:
         from termin.default_assets.default_preloaders import create_default_preloaders
         from termin.default_assets.resource_manager import DefaultResourceManager
+        from termin.project.settings import load_project_settings
+        from termin.render import configure_project_render_phases
 
+        # Standalone builds own the process registry until package validation
+        # finishes. Editor builds already have their project's phases loaded.
+        configure_project_render_phases(load_project_settings(project_root).render_phase_names)
         resource_manager = DefaultResourceManager.instance()
         processors = create_default_preloaders(resource_manager)
         by_extension = {
@@ -169,6 +174,11 @@ def cleanup_project_build_runtime_state(log_prefix: str) -> None:
         from termin.base import log
 
         log.error(f"{log_prefix} Failed to clean project build runtime state", exc_info=True)
+    finally:
+        from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY
+        from termin.render import configure_project_render_phases
+
+        configure_project_render_phases(("",) * PROJECT_RENDER_PHASE_CAPACITY)
 
 
 def read_project_name(project_root: Path) -> str:

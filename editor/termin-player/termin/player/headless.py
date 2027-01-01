@@ -58,6 +58,7 @@ class HeadlessRuntime:
         self._project_modules_runtime = None
         self._session_started = False
         self._bootstrap_started = False
+        self._project_phases_installed = False
         self.scene = None
         self.frames = 0
         self.simulated_time = 0.0
@@ -81,8 +82,15 @@ class HeadlessRuntime:
                 self.scene_extensions = _default_headless_scene_extensions()
             _validate_headless_scene_extensions(self.scene_extensions)
             from termin.engine import EngineCore
+            from termin.player.project_settings import load_project_runtime_settings
             from termin.project_modules.runtime_scene import install_project_scene_provider
+            from termin.render import configure_project_render_phases
 
+            # Components can read materials on the CPU even when the scanner
+            # deliberately skips all pipelines and no display is mounted.
+            settings = load_project_runtime_settings(self.project_path)
+            configure_project_render_phases(settings.render_phase_names)
+            self._project_phases_installed = True
             self._engine = EngineCore()
             log.info(f"[HeadlessRuntime] Initializing project: {self.project_path}")
             if self.register_builtin_resources:
@@ -186,6 +194,12 @@ class HeadlessRuntime:
         )
         self._project_modules_runtime = None
 
+        if self._project_phases_installed:
+            from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY
+            from termin.render import configure_project_render_phases
+
+            configure_project_render_phases(("",) * PROJECT_RENDER_PHASE_CAPACITY)
+            self._project_phases_installed = False
         if self._bootstrap_started:
             try:
                 from termin.bootstrap import shutdown_player
